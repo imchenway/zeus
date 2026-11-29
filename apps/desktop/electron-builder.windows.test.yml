@@ -6,7 +6,8 @@ artifactName: Zeus-Test-${version}-win32-${arch}.${ext}
 # 测试包保持独立可执行文件名，安装器不会误判正式实例。
 win:
   executableName: Zeus Test
-  icon: assets/icon-dev.png
+  # 从 macOS 的带开发标识图标生成 Windows ICO。
+  icon: assets/icon-dev.icns
 # 测试构建输出与正式发布隔离。
 directories:
   output: ../../dist/test

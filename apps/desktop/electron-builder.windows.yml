@@ -17,7 +17,8 @@ extraResources:
 # Windows 可执行文件及安装器沿用同一发行签名。
 win:
   executableName: Zeus
-  icon: assets/icon.png
+  # 从 macOS 的透明正式图标生成 Windows ICO。
+  icon: assets/icon.icns
   target:
     - nsis
   # 安装器、主程序、独立助手及 DLL 均纳入 Authenticode 签名。
