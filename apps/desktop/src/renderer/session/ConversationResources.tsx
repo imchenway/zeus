@@ -24,6 +24,7 @@ import { formatVisibleApplicationError, VisibleApplicationError } from '../ui/Ap
 import { ResourceLoading } from '../ui/ResourceLoading.js';
 import { pendingResourceDisplayName } from '../ui/pendingResourcePolicy.js';
 import { Button } from '../ui/Button.js';
+import { HugeiconsIcon } from '../ui/HugeiconsIcon.js';
 
 /** 图片回到虚拟窗口时复用预览地址、解码状态和固有尺寸。 */
 interface CachedConversationImage {
@@ -659,6 +660,8 @@ export function ConversationResourceCard(
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const subtitle = resourceSubtitle(props.resource, props.language);
+  /** 网页卡片的排版与本地浏览器图标使用同一分类。 */
+  const webPage = isWebPageResource(props.resource);
 
   /** 读取错误就地显示，打开目标仍由受控资源决定。 */
   async function open(target = defaultOpenTarget(props.resource)): Promise<void> {
@@ -675,10 +678,10 @@ export function ConversationResourceCard(
   }
 
   return (
-    <article className="session-resource-card" data-resource-kind={props.resource.kind} data-web-page={isWebPageResource(props.resource) || undefined} data-compact={props.compact || undefined} data-error={Boolean(error) || undefined}>
+    <article className="session-resource-card" data-resource-kind={props.resource.kind} data-web-page={webPage || undefined} data-compact={props.compact || undefined} data-error={Boolean(error) || undefined}>
       <Button unstyled type="button" className="session-resource-card-main" data-file-name={props.resource.displayName} data-icon-tooltip={props.resource.displayName} aria-busy={busy || undefined} onClick={() => open()}>
         <span className="session-resource-card-icon">
-          <ResourceIcon resource={props.resource} />
+          {webPage && props.resource.kind === 'file' ? <HugeiconsIcon name="browser" /> : <ResourceIcon resource={props.resource} />}
         </span>
         <span className="session-resource-card-copy">
           <strong>{pendingResourceDisplayName(props.resource.displayName, props.language)}</strong>
