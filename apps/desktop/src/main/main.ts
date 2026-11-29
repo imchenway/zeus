@@ -1604,7 +1604,7 @@ async function openAutomaticUpdateWindow(commandType: 'desktop.automatic_update.
   return activeMainCommandLedger().execute(request, commandType, async (_body, command) => {
     await command.markWriteStarted();
     if (desktopShutdown.signal.aborted) return { opened: false };
-    await controller.showOrCheck({ present: false });
+    await controller.showOrCheck({ present: false, checkWhenReady: commandType === 'desktop.automatic_update.menu_check' });
     return { opened: true, externalOperationId: command.externalOperationId };
   });
 }

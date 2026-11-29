@@ -23,8 +23,8 @@ export interface HomebrewUpdateController {
   warmup(): Promise<void>;
   /** 只显示当前状态；首次打开先显示正在检查，不触发网络或安装操作。 */
   show(): Promise<void>;
-  /** 已提前显示时不再次打开窗口，保留用户在等待期间的关闭选择。 */
-  showOrCheck(input?: { present?: boolean }): Promise<void>;
+  /** 只有主动检查才刷新已就绪的更新，已提前显示时保留用户的关闭选择。 */
+  showOrCheck(input?: { present?: boolean; checkWhenReady?: boolean }): Promise<void>;
   /** 检查开始前的记录失败结束等待状态，不覆盖已运行的下载或安装。 */
   reportOpenFailure(error: unknown): Promise<void>;
   checkAutomatically(input?: { blockedPrepareVersion?: string | null }): Promise<boolean>;
@@ -189,7 +189,8 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
         }
         phase = 'ready';
         if (updateIndicator) setIndicator(indicatorForReady(options.language(), update));
-        if (!hidden) await publish(copyFor(options.language(), 'ready', options.currentVersion, update));
+        // 后台检查完成后也保存就绪状态，供下次打开窗口直接显示。
+        await publish(copyFor(options.language(), 'ready', options.currentVersion, update));
         return update;
       }
       prepared = null;
@@ -263,8 +264,10 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
 
   async function installPreparedUpdate(): Promise<void> {
     if (!prepared) {
+      /** 从上次运行恢复时，用户选择的是窗口已显示的版本。 */
+      const selectedVersion = indicatorState.latestVersion;
       await prepareUpdate(false);
-      if (!prepared) return;
+      if (!prepared || indicatorState.phase !== 'ready' || indicatorState.latestVersion !== selectedVersion) return;
     }
     lastFailureStep = 'install';
     try {
@@ -448,8 +451,17 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
     showOrCheck: (input) => {
       /** 提前显示后仅推进检查，不能重新弹出用户刚关闭的窗口。 */
       const present = input?.present !== false;
-      // 手动点击先显示正在执行的任务，不能只等待隐藏的自动检查结束。
-      if (operation || phase === 'preparing' || phase === 'installing' || (phase === 'available' && currentUpdate) || (phase === 'failed' && lastState?.state === 'failed')) return present ? showCurrent() : Promise.resolve();
+      // 打开窗口时复用正在执行的任务和已就绪的下载结果。
+      if (
+        operation ||
+        phase === 'preparing' ||
+        phase === 'installing' ||
+        (phase === 'available' && currentUpdate) ||
+        (phase === 'ready' && !input?.checkWhenReady) ||
+        (phase === 'failed' && lastState?.state === 'failed')
+      ) {
+        return present ? showCurrent() : Promise.resolve();
+      }
       if (present) hidden = false;
       return runExclusive(() => checkAndPrepareUpdate(present));
     },
