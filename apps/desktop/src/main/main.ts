@@ -790,17 +790,6 @@ function applyApplicationVisualIdentity(): void {
   dock.setIcon(icon);
 }
 
-/** 只要主进程仍在运行，macOS 就保持 Zeus 为普通应用并保留 Dock 图标。 */
-function ensureMacOSDockIconVisible(): void {
-  if (process.platform !== 'darwin' || !app.isReady()) return;
-  app.setActivationPolicy('regular');
-  const dock = app.dock;
-  if (!dock) return;
-  void dock.show().catch((error: unknown) => {
-    console.error('Zeus 无法保持 macOS Dock 图标可见。', error);
-  });
-}
-
 function nativeUpdateProgressHelperPath(): string {
   const root = desktopRoot();
   if (app.isPackaged && basename(root) === 'app.asar') return join(dirname(root), 'app.asar.unpacked', 'dist', 'native', 'ZeusUpdateProgress');
@@ -881,11 +870,9 @@ async function resolveMainWindowStateForLaunch(persisted: PersistedMainWindowSta
   return resolveMainWindowState(persisted, screen.getAllDisplays(), screen.getPrimaryDisplay());
 }
 
+/** 唤回主窗口时恢复最小化状态，并将窗口带到前台。 */
 function revealMainWindow(window: BrowserWindow): void {
   if (window.isDestroyed()) return;
-  // macOS 直接启动、open 启动和 Codex Run 启动都必须把真实主窗口带到前台；
-  // 菜单栏入口还必须重新声明普通应用身份并恢复 Dock 图标，不能只显示窗口。
-  ensureMacOSDockIconVisible();
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
@@ -895,7 +882,6 @@ function revealMainWindow(window: BrowserWindow): void {
 /** Computer Use 冷启动只保留可捕获窗口；重复调用不得再次抬升已经显示的后台窗口。 */
 function revealMainWindowInBackground(window: BrowserWindow): void {
   if (window.isDestroyed()) return;
-  ensureMacOSDockIconVisible();
   if (!window.isVisible()) window.showInactive();
 }
 
@@ -4330,7 +4316,8 @@ async function initializeApplication(): Promise<void> {
     return previews.respond(url.hostname, url.pathname, request);
   });
   traceApplicationStartup('electron_ready');
-  ensureMacOSDockIconVisible();
+  // macOS 根据普通应用身份显示 Zeus 的 Dock 图标。
+  if (process.platform === 'darwin') app.setActivationPolicy('regular');
   applyApplicationVisualIdentity();
   if (readOnlyValidationDescriptor) {
     await verifyDesktopReadOnlyValidationDescriptor(readOnlyValidationDescriptor);
@@ -5224,22 +5211,11 @@ app.on('window-all-closed', () => {
       platform: process.platform,
       backgroundModeEnabled: appShellSettings.backgroundModeEnabled,
     });
-  if (shouldQuit) {
-    app.quit();
-    return;
-  }
-  // 后台模式保留 Main/Core 进程；即使最后一个窗口关闭，也不能让仍在运行的应用从 Dock 消失。
-  ensureMacOSDockIconVisible();
+  if (shouldQuit) app.quit();
 });
 
 app.on('activate', () => {
-  ensureMacOSDockIconVisible();
   void requestMainWindow();
-});
-
-// 切到其他应用后仍保持 regular activation policy，避免后台运行时 Dock 图标被系统隐藏。
-app.on('did-resign-active', () => {
-  ensureMacOSDockIconVisible();
 });
 
 /** Main 与浏览器使用 Core 的固定出口，代理规则只由 Core 实时维护。 */
