@@ -2,7 +2,7 @@ import { FilePreview } from '../code/FilePreview.js';
 import type { FilePreviewRequest } from '@zeus/shared';
 import { lazy, Suspense, type ReactNode } from 'react';
 import type { TaskGitFileDiff } from '../session/sessionTypes.js';
-import type { DiffAnnotationLine } from '../code/CodeDiffView.js';
+import type { CodeDiffViewProps, DiffAnnotationLine } from '../code/CodeDiffView.js';
 import type { FileStatus } from '../code/fileStatus.js';
 
 /** 重型代码视图仅在选中差异文件后加载。 */
@@ -32,6 +32,8 @@ function TaskGitTextDiffTable(props: {
   focusAnnotation?: DiffAnnotationLine;
   /** 仅对实际有评论的行渲染正文。 */
   renderLineComments?: (line: number, side: 'left' | 'right') => ReactNode;
+  /** 会话差异使用共享划词工具条。 */
+  selectionActions?: CodeDiffViewProps['selectionActions'];
 }) {
   if (!props.diff) {
     return (
@@ -45,13 +47,12 @@ function TaskGitTextDiffTable(props: {
         <CodeDiffView
           file={props.diff}
           singleSide={props.diff.changeType === 'added' ? 'right' : props.diff.changeType === 'deleted' ? 'left' : undefined}
-          label={
-            props.diff.changeType === 'added' ? (props.zh ? '新增文件代码' : 'Added file code') : props.diff.changeType === 'deleted' ? (props.zh ? '删除文件代码' : 'Deleted file code') : props.zh ? '左右代码差异' : 'Side-by-side code diff'
-          }
+          label={props.diff.changeType === 'added' ? (props.zh ? '新增文件代码' : 'Added file code') : props.diff.changeType === 'deleted' ? (props.zh ? '删除文件代码' : 'Deleted file code') : props.zh ? '代码差异' : 'Code diff'}
           annotationLines={props.annotationLines}
           focusAnnotation={props.focusAnnotation}
           renderLineNumber={props.renderLineNumber}
           renderLineComments={props.renderLineComments}
+          selectionActions={props.selectionActions}
         />
       </Suspense>
     </div>

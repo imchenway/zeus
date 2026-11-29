@@ -4,7 +4,8 @@ import { FileTypeIcon } from '../code/FileTypeIcon.js';
 import { FileTreeRow } from '../code/FileTreeRow.js';
 import { groupDirectoryFiles } from '../code/groupDirectoryFiles.js';
 import { AnimatedSize } from '../ui/AnimatedSize.js';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
+import { FileSelectionQuestionContext } from './sideQuestionContext.js';
 import { createPortal } from 'react-dom';
 import { ArrowClockwiseIcon as ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { ArrowCounterClockwiseIcon as ArrowCounterClockwise } from '@phosphor-icons/react/dist/csr/ArrowCounterClockwise';
@@ -207,6 +208,8 @@ export function TurnDiffWorkspace(props: {
   /** 权限变化仍会更新行号操作入口。 */
   const canComment = Boolean(props.onCommentsChange);
   const canOpen = Boolean(props.onOpenFile);
+  /** 侧栏提问和解释保持主会话已有的入口。 */
+  const askAboutSelection = useContext(FileSelectionQuestionContext);
   const zh = props.language === 'zh-CN';
   const [activeFileId, setActiveFileId] = useReadingState(`diff-file:${props.changeSet.id}`, props.fileRequest?.id ?? props.changeSet.files[0]?.id ?? null);
   /** 同一打开请求只应用一次，重新挂载时保留目录内的选择。 */
@@ -215,9 +218,7 @@ export function TurnDiffWorkspace(props: {
   const [busy, setBusy] = useState<ChangeAction | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [optimisticChangeSet, setOptimisticChangeSet] = useState<TurnChangeSet | null>(null);
-  const [draftPosition, setDraftPosition] = useState<ConversationCodeCommentPosition | null>(null);
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
-  const [rangeStart, setRangeStart] = useState<{ line: number; side: ConversationCodeCommentSide } | null>(null);
   const changeSet = optimisticChangeSet && optimisticChangeSet.id === props.changeSet.id && optimisticChangeSet.updatedAt >= props.changeSet.updatedAt ? optimisticChangeSet : props.changeSet;
   const action = availableAction(changeSet);
   const activeFile = changeSet.files.find((file) => file.id === activeFileId) ?? changeSet.files[0] ?? null;
@@ -249,8 +250,8 @@ export function TurnDiffWorkspace(props: {
   /** 窗口或分栏变窄时只限制显示宽度，保留用户原来的选择。 */
   const visibleTreeWidth = Math.min(treeWidth, maximumTreeWidth);
   const comments = useMemo(() => (props.comments ?? []).filter((comment) => comment.position.path === activePath), [props.comments, activePath]);
-  /** 只为实际评论和当前草稿登记位置，不遍历代码行。 */
-  const annotationLines = useMemo(() => [...comments.map((comment) => comment.position), ...(draftPosition ? [draftPosition] : [])], [comments, draftPosition]);
+  /** 只为已保存的评论登记行位置。 */
+  const annotationLines = useMemo(() => comments.map((comment) => comment.position), [comments]);
 
   useLayoutEffect(() => {
     /** 观察实际面板，覆盖窗口缩放与全宽切换。 */
@@ -312,9 +313,7 @@ export function TurnDiffWorkspace(props: {
   }, [changeSet.files]);
 
   useEffect(() => {
-    setDraftPosition(null);
     setEditingCommentId(null);
-    setRangeStart(null);
   }, [activeFile?.id]);
 
   /** 评论保存使用最新草稿集合，避免稳定回调保留过期数据。 */
@@ -326,7 +325,6 @@ export function TurnDiffWorkspace(props: {
         ? (callbacksRef.current.comments ?? []).map((comment) => (comment.id === existingId ? { ...comment, body } : comment))
         : [...(callbacksRef.current.comments ?? []), { id: crypto.randomUUID(), body, position, ...(diffHunk ? { diffHunk } : {}) }];
       callbacksRef.current.onCommentsChange(next);
-      setDraftPosition(null);
       setEditingCommentId(null);
     },
     [activeFile],
@@ -357,50 +355,27 @@ export function TurnDiffWorkspace(props: {
     }
   }, []);
 
-  /** 评论始终使用所在侧的行号；只有当前工作区存在的一侧允许打开源码。 */
+  /** 只有当前工作区存在的一侧允许点击行号打开源码。 */
   const renderLineNumber = useCallback(
     (line: number, side: ConversationCodeCommentSide): ReactNode => {
       /** 撤销后工作区恢复旧文件，其余稳定状态按新文件定位。 */
       const currentSide = changeSet.state === 'undone' || changeSet.state === 'reapplying' ? 'left' : 'right';
-      return (
-        <>
-          {activePath && canComment ? (
-            <Button
-              unstyled
-              type="button"
-              className="session-code-comment-add"
-              aria-label={zh ? `评论${side === 'left' ? '旧' : '新'}文件第 ${line} 行` : `Comment on ${side === 'left' ? 'old' : 'new'} line ${line}`}
-              onClick={(event) => {
-                /** 跨侧点击不延续选择，避免混用旧文件与新文件行号。 */
-                const useRange = event.shiftKey && rangeStart?.side === side;
-                /** 反向选择仍按递增顺序保存起点。 */
-                const startLine = useRange ? Math.min(rangeStart.line, line) : line;
-                /** 评论挂在选择范围的末行。 */
-                const endLine = useRange ? Math.max(rangeStart.line, line) : line;
-                setRangeStart({ line, side });
-                setEditingCommentId(null);
-                setDraftPosition({ path: activePath, line: endLine, side, ...(startLine !== endLine ? { startLine, startSide: side } : {}) });
-              }}
-            />
-          ) : null}
-          {side === currentSide && activeFile && canOpen ? (
-            <Button
-              unstyled
-              data-icon-tooltip={zh ? `在源码中打开第 ${line} 行` : `Open source at line ${line}`}
-              type="button"
-              className="session-diff-line-number"
-              aria-label={zh ? `在源码中打开第 ${line} 行` : `Open source at line ${line}`}
-              onClick={() => openFile(activeFile, line)}
-            >
-              {line}
-            </Button>
-          ) : (
-            <span className="session-diff-line-number">{line}</span>
-          )}
-        </>
+      return side === currentSide && activeFile && canOpen ? (
+        <Button
+          unstyled
+          data-icon-tooltip={zh ? `在源码中打开第 ${line} 行` : `Open source at line ${line}`}
+          type="button"
+          className="session-diff-line-number"
+          aria-label={zh ? `在源码中打开第 ${line} 行` : `Open source at line ${line}`}
+          onClick={() => openFile(activeFile, line)}
+        >
+          {line}
+        </Button>
+      ) : (
+        <span className="session-diff-line-number">{line}</span>
       );
     },
-    [changeSet.state, activePath, canComment, canOpen, rangeStart, activeFile, zh, openFile],
+    [changeSet.state, canOpen, activeFile, zh, openFile],
   );
 
   /** 将已保存评论和编辑草稿放在各自的旧／新文件行下，保留原有评论操作。 */
@@ -408,9 +383,7 @@ export function TurnDiffWorkspace(props: {
     (line: number, side: ConversationCodeCommentSide): ReactNode => {
       /** 同号的左右两行不能共享评论。 */
       const lineComments = comments.filter((comment) => comment.position.line === line && comment.position.side === side);
-      /** 草稿只属于当前路径下的一个行位置。 */
-      const draftHere = draftPosition?.line === line && draftPosition.side === side && draftPosition.path === activePath;
-      if (!lineComments.length && !draftHere) return null;
+      if (!lineComments.length) return null;
       return (
         <>
           {lineComments.map((comment) =>
@@ -430,7 +403,7 @@ export function TurnDiffWorkspace(props: {
             ) : (
               <span key={comment.id} className="session-saved-code-comment">
                 <strong>{zh ? '本地评论' : 'Local comment'}</strong>
-                <span>{comment.body}</span>
+                <span>{comment.body || comment.position.selectedText}</span>
                 <span className="session-saved-code-comment-actions">
                   <Button unstyled type="button" onClick={() => setEditingCommentId(comment.id)}>
                     {zh ? '编辑' : 'Edit'}
@@ -442,11 +415,10 @@ export function TurnDiffWorkspace(props: {
               </span>
             ),
           )}
-          {draftHere && draftPosition ? <CodeCommentPanel language={props.language} position={draftPosition} onCancel={() => setDraftPosition(null)} onSave={(body) => saveComment(draftPosition, body)} /> : null}
         </>
       );
     },
-    [comments, draftPosition, activePath, editingCommentId, props.language, zh, saveComment],
+    [comments, editingCommentId, props.language, zh, saveComment],
   );
 
   /** 切换按钮说明当前可用的布局，窄窗口固定使用全宽。 */
@@ -565,6 +537,7 @@ export function TurnDiffWorkspace(props: {
                   request={{ kind: 'turn', projectId: changeSet.projectId, conversationId: changeSet.conversationId, turnId: changeSet.turnId, changeSetId: changeSet.id, fileId: activeFile.id }}
                   revision={changeSet.updatedAt}
                   fileStatus={activeFile.changeType === 'binary' ? 'modified' : activeFile.changeType}
+                  defaultUnified={!props.fullWidth || !props.canSplit}
                   zh={zh}
                 >
                   {changeSet.contentProjection === 'summary' ? (
@@ -601,9 +574,10 @@ export function TurnDiffWorkspace(props: {
                         hasSelection
                         zh={zh}
                         annotationLines={annotationLines}
-                        focusAnnotation={draftPosition ?? comments.find((comment) => comment.id === editingCommentId)?.position}
+                        focusAnnotation={comments.find((comment) => comment.id === editingCommentId)?.position}
                         renderLineNumber={renderLineNumber}
                         renderLineComments={renderLineComments}
+                        selectionActions={activePath && (canComment || askAboutSelection) ? { path: activePath, onSave: canComment ? saveComment : undefined, onAsk: askAboutSelection ?? undefined } : undefined}
                       />
                     </div>
                   )}

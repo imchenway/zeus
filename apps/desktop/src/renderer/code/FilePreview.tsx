@@ -221,6 +221,8 @@ export function FilePreview(props: {
   onRevealDirectory?: (path: string) => void;
   /** Git 比较已知的变更状态同时用于媒体文件名称。 */
   fileStatus?: string;
+  /** 按当前审查宽度选择初始差异布局，已手动切换的布局优先。 */
+  defaultUnified?: boolean;
   /** 外部已知的修订用于显式刷新当前文件。 */
   revision?: string | number;
   /** 交付页的补丁与授权全文共用一次读取。 */
@@ -256,6 +258,7 @@ export function FilePreview(props: {
         actions={props.actions}
         onRevealDirectory={props.onRevealDirectory}
         fileStatus={props.fileStatus}
+        defaultUnified={props.defaultUnified}
         commentPath={props.commentPath}
         comments={props.comments}
         onCommentsChange={props.onCommentsChange}
@@ -288,6 +291,7 @@ function FilePreviewBody(props: {
   /** 嵌入预览的附加操作。 */ actions?: ReactNode;
   /** 已在源码页时直接定位其文件树。 */ onRevealDirectory?: (path: string) => void;
   /** 文件的实际 Git 变更状态。 */ fileStatus?: string;
+  /** 当前工作面在用户选择布局前采用的差异布局。 */ defaultUnified?: boolean;
   /** 弹窗提供关闭动作，单张图片据此使用纯预览布局。 */ onClose?: () => void;
   /** 会话评论使用的稳定文件路径。 */ commentPath?: string;
   /** 当前会话全部代码评论。 */ comments?: ConversationCodeComment[];
@@ -316,8 +320,10 @@ function FilePreviewBody(props: {
   const [mode, setMode] = useReadingState<'auto' | 'preview' | 'diff'>('mode', 'auto');
   /** 全文只改变显示范围，不改变 Git 比较端点。 */
   const [full, setFull] = useReadingState('full', false);
-  /** 布局与全文范围独立，切换范围不会重置布局。 */
-  const [unified, setUnified] = useReadingState('unified', false);
+  /** 仅记住手动选择，工作面变宽时仍可采用新的默认布局。 */
+  const [unifiedPreference, setUnified] = useReadingState<boolean | undefined>('unified', undefined);
+  /** 没有手动选择时使用当前工作面的布局，其他入口默认双列。 */
+  const unified = unifiedPreference ?? props.defaultUnified ?? false;
   /** 实际差异组件将公共控件挂到同一标题行。 */
   const [toolbarTarget, setToolbarTarget] = useState<HTMLElement | null>(null);
   /** 读取和保存共享代次，保存回执不能被较早读取覆盖。 */

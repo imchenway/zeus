@@ -3586,8 +3586,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                       transcriptReadActionsEnabled
                         ? (changeSet, fileId) => {
                             contextReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-                            // 首次进入审阅使用全宽，已打开时保留用户选择的分栏模式。
-                            if (!contextOpen || contextWorkspace.kind !== 'turn_diff') setContextFullWidth(true);
+                            // 首次进入审阅优先保留会话，窄窗口由工作区尺寸自动使用全宽。
+                            if (!contextOpen || contextWorkspace.kind !== 'turn_diff') setContextFullWidth(false);
                             setContextWorkspace({
                               kind: 'turn_diff',
                               turnId: changeSet.providerTurnId,
@@ -3797,7 +3797,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                             filesOpen={contextWorkspace.filesOpen}
                             onFilesOpenChange={(filesOpen) => setContextWorkspace((current) => (current.kind === 'turn_diff' ? { ...current, filesOpen } : current))}
                             language={props.language}
-                            fullWidth={contextFullWidth}
+                            fullWidth={contextCoversConversation}
                             onFullWidthChange={setContextFullWidth}
                             onClose={closeContextWorkspace}
                             loading={props.state?.snapshot?.v2Paging?.changeSetsByTurn[turnDiffChangeSet.providerTurnId]?.loading}

@@ -62,6 +62,9 @@
   padding-inline: 8px;
   white-space: nowrap;
 }
+.code-diff-view.is-unified .code-diff-line-number {
+  column-gap: 0.75ch;
+}
 .code-diff-view.is-unified .code-diff-line-number > span {
   min-width: 3ch;
   text-align: right;

@@ -2,7 +2,7 @@ import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode 
 import { ModalPortal } from '../ui/ModalPortal.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { createPortal } from 'react-dom';
-import { detectSourceLanguage, type FilePreviewBlameLine, type FilePreviewChangeRange } from '@zeus/shared';
+import { detectSourceLanguage, type ConversationCodeCommentPosition, type FilePreviewBlameLine, type FilePreviewChangeRange } from '@zeus/shared';
 import { Decoration, EditorView, GutterMarker, ViewPlugin, WidgetType, gutter, gutterLineClass, gutterWidgetClass, type ViewUpdate } from '@codemirror/view';
 import { Text, Prec, RangeSet, type Extension } from '@codemirror/state';
 import type { TaskGitFileDiff } from '../session/sessionTypes.js';
@@ -21,6 +21,7 @@ import { EditableCodeDiffView } from './EditableCodeDiffView.js';
 import { DiffReviewToolbar } from './DiffReviewToolbar.js';
 import { DiffConnectorLayer } from './DiffConnectorLayer.js';
 import { Button } from '../ui/Button.js';
+import { DiffSelectionActions } from '../session/CodeSelectionActions.js';
 
 /** 评论位置沿用原始文件的左右行号。 */
 export interface DiffAnnotationLine {
@@ -95,6 +96,15 @@ export interface CodeDiffViewProps {
   renderLineNumber?: (line: number, side: 'left' | 'right') => ReactNode;
   /** React 继续管理评论编辑，不随代码行滚出而卸载。 */
   renderLineComments?: (line: number, side: 'left' | 'right') => ReactNode;
+  /** 会话审查的选区可评论或引用到侧栏，其他差异入口按原样显示。 */
+  selectionActions?: {
+    /** 本轮变更使用的稳定文件路径。 */
+    path: string;
+    /** 将原始选区及评论附到当前会话草稿。 */
+    onSave?: (position: ConversationCodeCommentPosition, body: string) => void;
+    /** 将选区交给现有侧栏提问。 */
+    onAsk?: (position: ConversationCodeCommentPosition, sendImmediately: boolean) => void;
+  };
 }
 
 /** 差异全文存于编辑器文档，页面节点只覆盖可视区域。 */
@@ -205,6 +215,9 @@ const ReadonlyCodeDiffView = memo(function ReadonlyCodeDiffView(props: CodeDiffV
   }, [rows]);
   /** 两个编辑器共用纵向位置，横向保持独立。 */
   const views = useRef<{ left: EditorView | null; right: EditorView | null }>({ left: null, right: null });
+  /** 只在启用选区操作时渲染与编辑器生命周期绑定的浮层。 */
+  const [leftSelectionView, setLeftSelectionView] = useState<EditorView | null>(null);
+  const [rightSelectionView, setRightSelectionView] = useState<EditorView | null>(null);
   useEffect(() => {
     if (pending || !returnFocus.current) return;
     /** 等确认门户从文档移除后恢复焦点，避免 React 删除按钮时再次清空焦点。 */
@@ -384,9 +397,11 @@ const ReadonlyCodeDiffView = memo(function ReadonlyCodeDiffView(props: CodeDiffV
 
   /** 活跃评论容器身份稳定，其他评论变化不夺走输入焦点。 */
   const focusedPair = props.focusAnnotation ? pairs.find((pair) => pair.row === positions.get(`${props.focusAnnotation!.side}:${props.focusAnnotation!.line}`)) : undefined;
-  const focusBody = props.focusAnnotation ? focusedPair?.[props.focusAnnotation.side === 'left' ? 'leftBody' : 'rightBody'] : undefined;
+  /** 统一视图中的旧、新行评论都挂在同一个编辑器。 */
+  const focusBody = props.focusAnnotation ? focusedPair?.[unified || props.focusAnnotation.side === 'left' ? 'leftBody' : 'rightBody'] : undefined;
   useEffect(() => {
-    const side = props.focusAnnotation?.side;
+    /** 选择包含当前评论的编辑器，保留评论本身的旧、新版本身份。 */
+    const side = unified ? 'left' : props.focusAnnotation?.side;
     const view = side ? views.current[side] : null;
     if (!view || !focusedPair || !focusBody) return;
     let cancelled = false;
@@ -401,7 +416,7 @@ const ReadonlyCodeDiffView = memo(function ReadonlyCodeDiffView(props: CodeDiffV
     return () => {
       cancelled = true;
     };
-  }, [focusBody]);
+  }, [focusBody, unified]);
 
   /** 只定位本编辑器中的真实改动，不修改文件选择或片段操作范围。 */
   function navigateChange(direction: -1 | 1): void {
@@ -511,6 +526,7 @@ const ReadonlyCodeDiffView = memo(function ReadonlyCodeDiffView(props: CodeDiffV
             onView={(view) => {
               views.current.left = view;
               exposeDiffGutters(view);
+              setLeftSelectionView(view);
             }}
           />
         ) : null}
@@ -532,9 +548,31 @@ const ReadonlyCodeDiffView = memo(function ReadonlyCodeDiffView(props: CodeDiffV
             onView={(view) => {
               views.current.right = view;
               exposeDiffGutters(view);
+              setRightSelectionView(view);
             }}
           />
         ) : null}
+        {props.selectionActions
+          ? (
+              [
+                ['left', leftSelectionView],
+                ['right', rightSelectionView],
+              ] as const
+            ).map(([side, view]) => {
+              /** 未挂载的一侧和测量结束前的编辑器不提供选区动作。 */
+              const actions = props.selectionActions!;
+              return view ? (
+                <DiffSelectionActions
+                  key={side}
+                  view={view}
+                  language={preview?.zh === false ? 'en-US' : 'zh-CN'}
+                  resolve={(editor, from, to) => selectedDiffPosition(editor, from, to, rows, side, unified, actions.path)}
+                  onSave={actions.onSave}
+                  onAsk={actions.onAsk}
+                />
+              ) : null;
+            })
+          : null}
         {[...gutterPortals.entries.values()].map((portal) => {
           const row = rows[portal.row];
           if (!row) return null;
@@ -563,15 +601,17 @@ const ReadonlyCodeDiffView = memo(function ReadonlyCodeDiffView(props: CodeDiffV
           /** 统一视图的删除行使用旧版本，其余行使用新版本。 */
           const side = unified ? (row.kind === 'deletion' ? 'left' : 'right') : portal.side;
           const number = row[side === 'left' ? 'leftNumber' : 'rightNumber'];
+          /** 补位行号不能打开源码或添加评论。 */
+          const lineNumber = number === null ? null : (props.renderLineNumber?.(number, side) ?? number);
           return createPortal(
             <>
               {unified ? (
                 <>
-                  <span>{row.leftNumber ?? ''}</span>
-                  <span>{row.rightNumber ?? ''}</span>
+                  <span>{side === 'left' ? lineNumber : row.leftNumber}</span>
+                  <span>{side === 'right' ? lineNumber : row.rightNumber}</span>
                 </>
-              ) : number === null ? null : (
-                (props.renderLineNumber?.(number, portal.side) ?? number)
+              ) : (
+                lineNumber
               )}
             </>,
             portal.element,
@@ -581,13 +621,37 @@ const ReadonlyCodeDiffView = memo(function ReadonlyCodeDiffView(props: CodeDiffV
         {pairs.flatMap((pair) =>
           (['left', 'right'] as const).map((side) => {
             const number = rows[pair.row]?.[side === 'left' ? 'leftNumber' : 'rightNumber'];
-            return createPortal(number == null ? null : props.renderLineComments?.(number, side), pair[side === 'left' ? 'leftBody' : 'rightBody'], `${side}:${pair.row}:comment`);
+            return createPortal(number == null ? null : props.renderLineComments?.(number, side), pair[unified || side === 'left' ? 'leftBody' : 'rightBody'], `${side}:${pair.row}:comment`);
           }),
         )}
       </div>
     </div>
   );
 });
+
+/** 将折叠差异映射回旧／新文件行号，并跳过对齐补位及分隔行。 */
+function selectedDiffPosition(view: EditorView, from: number, to: number, rows: readonly DiffRow[], editorSide: DiffAnnotationLine['side'], unified: boolean, path: string): ConversationCodeCommentPosition | null {
+  /** 半开区间的结束位置可能是下一显示行的首列。 */
+  const start = view.state.doc.lineAt(from).number;
+  const end = view.state.doc.lineAt(to - 1).number;
+  /** 每条有效代码片段保留其原始版本和行号。 */
+  const segments: Array<DiffAnnotationLine & { text: string }> = [];
+  for (let number = start; number <= end; number += 1) {
+    const row = rows[number - 1];
+    if (!row) continue;
+    /** 统一视图用旧侧展示删除，其余代码来自新侧。 */
+    const side = unified ? (row.kind === 'deletion' ? 'left' : 'right') : editorSide;
+    const line = side === 'left' ? row.leftNumber : row.rightNumber;
+    if (line === null) continue;
+    const range = view.state.doc.line(number);
+    segments.push({ line, side, text: view.state.sliceDoc(Math.max(from, range.from), Math.min(to, range.to)) });
+  }
+  const first = segments[0];
+  const last = segments.at(-1);
+  const selectedText = segments.map((segment) => segment.text).join('\n');
+  if (!first || !last || !selectedText.trim()) return null;
+  return { path, line: last.line, side: last.side, ...(first.line !== last.line || first.side !== last.side ? { startLine: first.line, startSide: first.side } : {}), selectedText };
+}
 
 /** 可见行号借助门户保留原有 React 按钮及事件。 */
 class DiffGutterMarker extends GutterMarker {

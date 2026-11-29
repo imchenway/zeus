@@ -1,12 +1,12 @@
 import { FileSelectionQuestionContext } from './sideQuestionContext.js';
-import { SelectionQuestionActions } from './SelectionQuestionActions.js';
+import { SelectionToolbar } from './SelectionQuestionActions.js';
+import { codeSelectionBounds, codeSelectionPortalRoot, useCodeSelection } from './CodeSelectionActions.js';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChatTeardropDotsIcon as ChatTeardropDots } from '@phosphor-icons/react/dist/csr/ChatTeardropDots';
 import type { EditorView } from '@codemirror/view';
 import type { ConversationCodeComment, ConversationCodeCommentPosition, ConversationCodeCommentSide, ConversationFileLocation, FilePreviewBlameLine } from '@zeus/shared';
 import { SourceCodePreview } from '../code/SourceCodePreview.js';
-import { MotionPresence, PopoverSurface } from '../ui/MotionPresence.js';
+import { MotionPresence } from '../ui/MotionPresence.js';
 import { CodeCommentPanel } from './CodeCommentPanel.js';
 import { SelectionCommentEditor, selectionCommentEditorPoint, type SelectionOverlayBounds } from './SelectionCommentEditor.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
@@ -49,14 +49,6 @@ interface CommentableSourceCodePreviewProps {
   onCommentsChange?: (comments: ConversationCodeComment[]) => void;
 }
 
-/** 拖选完成后暂存准确文字锚点和评论入口位置。 */
-interface SourceSelectionCandidate {
-  position: ConversationCodeCommentPosition;
-  /** 鼠标松手点用于保持评论入口贴近用户操作位置。 */
-  pointer: { left: number; top: number };
-  point: { left: number; top: number; placement: 'above' | 'below' };
-}
-
 /** 含完整文字锚点的文件评论位置。 */
 type TextAnchoredCodePosition = ConversationCodeCommentPosition & Required<Pick<ConversationCodeCommentPosition, 'endOffset' | 'selectedText' | 'startOffset'>>;
 /** 含完整文字锚点的文件评论。 */
@@ -85,13 +77,16 @@ export function CommentableSourceCodePreview(props: CommentableSourceCodePreview
   /** 当前只读编辑器提供文档偏移和视口坐标。 */
   const [view, setView] = useState<EditorView | null>(null);
   /** 拖选后尚未确认创建的评论锚点。 */
-  const [candidate, setCandidate] = useState<SourceSelectionCandidate | null>(null);
+  const { candidate, setSelected, toolbarRef, point, layoutRevision } = useCodeSelection(view, selectionEnabled, (editor, from, to) => {
+    /** 源码编辑器正文与原文件一致，直接保留字符偏移。 */
+    const selectedText = editor.state.sliceDoc(from, to);
+    if (!selectedText.trim()) return null;
+    const startLine = editor.state.doc.lineAt(from).number;
+    const endLine = editor.state.doc.lineAt(to - 1).number;
+    return { path: props.path, side, line: endLine, ...(startLine !== endLine ? { startLine, startSide: side } : {}), startOffset: from, endOffset: to, selectedText };
+  });
   /** 当前正在编辑的已保存评论。 */
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
-  /** 滚动和尺寸变化只刷新浮层位置，不修改评论数据。 */
-  const [layoutRevision, setLayoutRevision] = useState(0);
-  /** 原生浮层保留主题继承并绕开编辑器裁剪。 */
-  const toolbarRef = useRef<HTMLDivElement>(null);
   /** 评论编辑框用于读取真实高度。 */
   const editorRef = useRef<HTMLDivElement>(null);
   /** 未挂载时为零，挂载后按真实高度重新定位。 */
@@ -101,9 +96,9 @@ export function CommentableSourceCodePreview(props: CommentableSourceCodePreview
 
   useEffect(() => {
     // 切换文件或版本后不能把上一份文件的临时选区带入当前内容。
-    setCandidate(null);
+    setSelected(null);
     setEditingCommentId(null);
-  }, [props.identity, props.path, side]);
+  }, [props.identity, props.path, side, setSelected]);
 
   /** 只处理当前文件和当前版本侧的评论。 */
   const comments = useMemo(() => (props.comments ?? []).filter((comment) => comment.position.path === props.path && comment.position.side === side), [props.comments, props.path, side]);
@@ -130,82 +125,6 @@ export function CommentableSourceCodePreview(props: CommentableSourceCodePreview
   const commentLabel = useCallback((line: number) => (zh ? `评论第 ${line} 行` : `Comment on line ${line}`), [zh]);
 
   useLayoutEffect(() => {
-    if (!candidate || !toolbarRef.current || !view) return;
-    if (!toolbarRef.current.matches(':popover-open')) toolbarRef.current.showPopover();
-    /** 挂载后按按钮真实尺寸再次夹紧到代码区。 */
-    const point = sourceSelectionToolbarPoint(candidate.pointer, sourceOverlayBounds(view), toolbarRef.current);
-    if (point.left !== candidate.point.left || point.top !== candidate.point.top || point.placement !== candidate.point.placement) setCandidate({ ...candidate, point });
-  }, [candidate, view]);
-
-  useEffect(() => {
-    if (!view || !selectionEnabled) return;
-    /** 只有从当前代码正文开始的拖选才生成评论入口。 */
-    let selecting = false;
-    /** 开始新选区时关闭旧入口，评论浮层上的操作不改变代码选区。 */
-    const handlePointerDown = (event: PointerEvent): void => {
-      selecting = false;
-      if ((event.target as Element | null)?.closest?.('.session-selection-toolbar, .session-response-annotation-marker, .session-response-annotation-editor')) return;
-      selecting = view.contentDOM.contains(event.target as Node);
-      setCandidate(null);
-    };
-    /** 松手后读取 CodeMirror 的最终选区，避免 DOM 虚拟化造成偏移错误。 */
-    const handlePointerUp = (event: PointerEvent): void => {
-      if (!selecting) return;
-      selecting = false;
-      requestAnimationFrame(() => {
-        const selection = view.state.selection.main;
-        const selectedText = view.state.sliceDoc(selection.from, selection.to);
-        if (selection.empty || !selectedText.trim() || selectedText.length > 20_000) {
-          setCandidate(null);
-          return;
-        }
-        /** 结束行使用最后一个已选字符，行尾选区不会误落到下一行。 */
-        const startLine = view.state.doc.lineAt(selection.from).number;
-        const endLine = view.state.doc.lineAt(Math.max(selection.from, selection.to - 1)).number;
-        /** 文件评论保留原有行号，同时增加准确字符锚点。 */
-        const position: ConversationCodeCommentPosition = {
-          path: props.path,
-          side,
-          line: endLine,
-          ...(startLine !== endLine ? { startLine, startSide: side } : {}),
-          startOffset: selection.from,
-          endOffset: selection.to,
-          selectedText,
-        };
-        /** 评论入口贴近鼠标松手点并限制在代码可见区域。 */
-        const pointer = { left: event.clientX, top: event.clientY };
-        setCandidate({ position, pointer, point: sourceSelectionToolbarPoint(pointer, sourceOverlayBounds(view), toolbarRef.current) });
-      });
-    };
-    view.dom.ownerDocument.addEventListener('pointerdown', handlePointerDown, true);
-    view.dom.ownerDocument.addEventListener('pointerup', handlePointerUp, true);
-    return () => {
-      view.dom.ownerDocument.removeEventListener('pointerdown', handlePointerDown, true);
-      view.dom.ownerDocument.removeEventListener('pointerup', handlePointerUp, true);
-    };
-  }, [selectionEnabled, props.path, side, view]);
-
-  useEffect(() => {
-    if (!view) return;
-    /** 滚动、窗口和分栏变化都重新计算评论标记与浮层位置。 */
-    const updateLayout = (): void => {
-      setCandidate((current) => (current ? { ...current, point: sourceSelectionToolbarPoint(current.pointer, sourceOverlayBounds(view), toolbarRef.current) } : null));
-      setLayoutRevision((revision) => revision + 1);
-    };
-    const window = view.dom.ownerDocument.defaultView;
-    view.scrollDOM.addEventListener('scroll', updateLayout, { passive: true });
-    window?.addEventListener('resize', updateLayout);
-    /** 分栏拖动不会触发窗口 resize，因此单独观察代码根节点。 */
-    const observer = new ResizeObserver(updateLayout);
-    observer.observe(view.dom);
-    return () => {
-      view.scrollDOM.removeEventListener('scroll', updateLayout);
-      window?.removeEventListener('resize', updateLayout);
-      observer.disconnect();
-    };
-  }, [view]);
-
-  useLayoutEffect(() => {
     /** 编辑框进入浏览器顶层后，固定定位才以视口为原点。 */
     const editor = editorRef.current;
     if (!editor) return;
@@ -227,7 +146,7 @@ export function CommentableSourceCodePreview(props: CommentableSourceCodePreview
     /** 评论先进入会话草稿，Esc 会按会话现有规则保留非空内容或删除空草稿。 */
     const id = crypto.randomUUID();
     props.onCommentsChange([...(props.comments ?? []), { id, body: '', position }]);
-    setCandidate(null);
+    setSelected(null);
     setEditingCommentId(id);
   }
 
@@ -249,7 +168,7 @@ export function CommentableSourceCodePreview(props: CommentableSourceCodePreview
   }
 
   /** 当前代码区边界用于决定标记和编辑浮层是否可见。 */
-  const bounds = sourceOverlayBounds(view);
+  const bounds = codeSelectionBounds(view);
   /** 当前文字评论的编辑对象。 */
   const editingSelectionComment = props.onCommentsChange ? (visibleSelectionComments.find((comment) => comment.id === editingCommentId) ?? null) : null;
   /** 评论编辑框锚定到选区末端。 */
@@ -266,7 +185,7 @@ export function CommentableSourceCodePreview(props: CommentableSourceCodePreview
     : [];
   void layoutRevision;
   /** 浮层离开代码滚动区但保留应用主题祖先，避免裁剪和样式丢失。 */
-  const portalRoot = view?.dom.closest<HTMLElement>('[aria-modal="true"]') ?? view?.dom.closest<HTMLElement>('.macos-ai-app.zeus-shell') ?? view?.dom.ownerDocument.body ?? document.body;
+  const portalRoot = codeSelectionPortalRoot(view);
 
   return (
     <>
@@ -328,38 +247,21 @@ export function CommentableSourceCodePreview(props: CommentableSourceCodePreview
       {createPortal(
         <>
           <MotionPresence>
-            {candidate ? (
-              <PopoverSurface
-                ref={toolbarRef}
-                popover="manual"
-                className="session-selection-toolbar"
-                data-placement={candidate.point.placement}
-                style={{ left: candidate.point.left, top: candidate.point.top }}
-                role="toolbar"
-                aria-label={zh ? '选中文字操作' : 'Selected text actions'}
-              >
-                {props.onCommentsChange ? (
-                  <Button
-                    unstyled
-                    type="button"
-                    aria-label={zh ? '评论选中文字' : 'Comment on selected text'}
-                    data-icon-tooltip={zh ? '评论' : 'Comment'}
-                    onPointerDown={(event) => event.preventDefault()}
-                    onClick={() => addSelectionComment(candidate.position)}
-                  >
-                    <ChatTeardropDots aria-hidden="true" weight="regular" />
-                  </Button>
-                ) : null}
-                {onAskInSidebar ? (
-                  <SelectionQuestionActions
-                    language={props.locale}
-                    onAsk={(sendImmediately) => {
-                      setCandidate(null);
-                      onAskInSidebar(candidate.position, sendImmediately);
-                    }}
-                  />
-                ) : null}
-              </PopoverSurface>
+            {candidate && point ? (
+              <SelectionToolbar
+                toolbarRef={toolbarRef}
+                point={point}
+                language={props.locale}
+                onComment={props.onCommentsChange ? () => addSelectionComment(candidate.position) : undefined}
+                onAsk={
+                  onAskInSidebar
+                    ? (sendImmediately) => {
+                        setSelected(null);
+                        onAskInSidebar(candidate.position, sendImmediately);
+                      }
+                    : undefined
+                }
+              />
             ) : null}
           </MotionPresence>
           {markers.map(({ comment, index, rect }) => (
@@ -413,42 +315,6 @@ function isTextAnchoredComment(comment: ConversationCodeComment): comment is Tex
 /** 文件内容变化后不猜测新位置，只有原文仍匹配时才显示锚点。 */
 function textAnchorMatchesContent(position: TextAnchoredCodePosition, content: string): boolean {
   return position.endOffset <= content.length && content.slice(position.startOffset, position.endOffset) === position.selectedText;
-}
-
-/** 计算代码视图与应用视口的可见交集。 */
-function sourceOverlayBounds(view: EditorView | null): SelectionOverlayBounds {
-  /** 未挂载时返回空边界，不显示任何浮层。 */
-  if (!view) return { left: 0, right: 0, top: 0, bottom: 0 };
-  /** 代码根节点会随分栏调整，不能只使用全局视口。 */
-  const rect = view.dom.getBoundingClientRect();
-  const window = view.dom.ownerDocument.defaultView;
-  return {
-    left: Math.max(0, rect.left),
-    right: Math.min(window?.innerWidth ?? rect.right, rect.right),
-    top: Math.max(0, rect.top),
-    bottom: Math.min(window?.innerHeight ?? rect.bottom, rect.bottom),
-  };
-}
-
-/** 评论入口贴近鼠标松手点，并按按钮真实尺寸限制在代码区。 */
-function sourceSelectionToolbarPoint(pointer: SourceSelectionCandidate['pointer'], bounds: SelectionOverlayBounds, toolbar: HTMLElement | null): SourceSelectionCandidate['point'] {
-  /** 浮层挂载前尺寸为零，布局阶段会立即校正。 */
-  const width = toolbar?.offsetWidth ?? 0;
-  /** 浮层高度用于判断选区上方是否可放置。 */
-  const height = toolbar?.offsetHeight ?? 0;
-  /** 评论入口与松手位置之间保留轻量间距。 */
-  const gap = 6;
-  /** 鼠标允许在正文外松开，但入口必须留在当前代码区。 */
-  const left = Math.max(bounds.left, Math.min(pointer.left, bounds.right));
-  /** 垂直位置同样限制在可见代码区。 */
-  const top = Math.max(bounds.top, Math.min(pointer.top, bounds.bottom));
-  /** 上方空间不足时放到选区下方。 */
-  const placement = top - bounds.top >= height + gap ? 'above' : 'below';
-  return {
-    left: Math.max(bounds.left, Math.min(left + gap, bounds.right - width)),
-    top: placement === 'above' ? top - gap : Math.min(top + gap, bounds.bottom - height),
-    placement,
-  };
 }
 
 /** 从 CodeMirror 文档偏移读取评论选区末端的视口坐标。 */

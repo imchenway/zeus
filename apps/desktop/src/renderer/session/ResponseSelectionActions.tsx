@@ -1,6 +1,5 @@
-import { SelectionQuestionActions } from './SelectionQuestionActions.js';
-import { MotionPresence, PopoverSurface } from '../ui/MotionPresence.js';
-import { ChatTeardropDotsIcon as ChatTeardropDots } from '@phosphor-icons/react/dist/csr/ChatTeardropDots';
+import { SelectionToolbar } from './SelectionQuestionActions.js';
+import { MotionPresence } from '../ui/MotionPresence.js';
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ConversationResponseAnnotation, ConversationResponseTextAnchor } from '@zeus/shared';
@@ -203,41 +202,30 @@ export function ResponseSelectionActions(props: {
     <>
       <MotionPresence>
         {candidate ? (
-          <PopoverSurface
-            ref={toolbarRef}
-            popover="manual"
-            className="session-selection-toolbar"
-            data-placement={candidate.point.placement}
-            style={{ left: candidate.point.left, top: candidate.point.top }}
-            role="toolbar"
-            aria-label={props.language === 'zh-CN' ? '选中文字操作' : 'Selected text actions'}
-          >
-            <Button
-              unstyled
-              type="button"
-              disabled={!props.onAddAnnotation}
-              aria-label={props.language === 'zh-CN' ? '评论选中文字' : 'Comment on selected text'}
-              data-icon-tooltip={props.language === 'zh-CN' ? '评论' : 'Comment'}
-              onPointerDown={(event) => event.preventDefault()}
-              onClick={() => {
-                const id = props.onAddAnnotation?.(candidate.anchor);
-                setCandidate(null);
-                if (id) setEditingId(id);
-              }}
-            >
-              <ChatTeardropDots aria-hidden="true" weight="regular" />
-            </Button>
-            {props.onAskInSidebar ? (
-              <SelectionQuestionActions
-                language={props.language}
-                onAsk={(sendImmediately) => {
-                  props.onAskInSidebar?.(candidate.anchor, sendImmediately);
-                  setCandidate(null);
-                  view?.getSelection()?.removeAllRanges();
-                }}
-              />
-            ) : null}
-          </PopoverSurface>
+          <SelectionToolbar
+            toolbarRef={toolbarRef}
+            point={candidate.point}
+            language={props.language}
+            showDisabledComment
+            onComment={
+              props.onAddAnnotation
+                ? () => {
+                    const id = props.onAddAnnotation?.(candidate.anchor);
+                    setCandidate(null);
+                    if (id) setEditingId(id);
+                  }
+                : undefined
+            }
+            onAsk={
+              props.onAskInSidebar
+                ? (sendImmediately) => {
+                    props.onAskInSidebar?.(candidate.anchor, sendImmediately);
+                    setCandidate(null);
+                    view?.getSelection()?.removeAllRanges();
+                  }
+                : undefined
+            }
+          />
         ) : null}
       </MotionPresence>
       {markers.map(({ annotation, index, left, top }) => (
