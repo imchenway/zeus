@@ -680,9 +680,7 @@ export function ConversationResourceCard(
   return (
     <article className="session-resource-card" data-resource-kind={props.resource.kind} data-web-page={webPage || undefined} data-compact={props.compact || undefined} data-error={Boolean(error) || undefined}>
       <Button unstyled type="button" className="session-resource-card-main" data-file-name={props.resource.displayName} data-icon-tooltip={props.resource.displayName} aria-busy={busy || undefined} onClick={() => open()}>
-        <span className="session-resource-card-icon">
-          {webPage && props.resource.kind === 'file' ? <HugeiconsIcon name="browser" /> : <ResourceIcon resource={props.resource} />}
-        </span>
+        <span className="session-resource-card-icon">{webPage && props.resource.kind === 'file' ? <HugeiconsIcon name="browser" /> : <ResourceIcon resource={props.resource} />}</span>
         <span className="session-resource-card-copy">
           <strong>{pendingResourceDisplayName(props.resource.displayName, props.language)}</strong>
           <small>{subtitle}</small>

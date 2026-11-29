@@ -452,14 +452,7 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
       /** 提前显示后仅推进检查，不能重新弹出用户刚关闭的窗口。 */
       const present = input?.present !== false;
       // 打开窗口时复用正在执行的任务和已就绪的下载结果。
-      if (
-        operation ||
-        phase === 'preparing' ||
-        phase === 'installing' ||
-        (phase === 'available' && currentUpdate) ||
-        (phase === 'ready' && !input?.checkWhenReady) ||
-        (phase === 'failed' && lastState?.state === 'failed')
-      ) {
+      if (operation || phase === 'preparing' || phase === 'installing' || (phase === 'available' && currentUpdate) || (phase === 'ready' && !input?.checkWhenReady) || (phase === 'failed' && lastState?.state === 'failed')) {
         return present ? showCurrent() : Promise.resolve();
       }
       if (present) hidden = false;
