@@ -1313,7 +1313,7 @@ export function AutomaticUpdateIndicatorButton(props: { state: AutomaticUpdateIn
   let label: string;
   switch (props.state.phase) {
     case 'available':
-      label = version ? (zh ? `升级到 ${version}` : `Upgrade to ${version}`) : (zh ? '升级' : 'Upgrade');
+      label = version ? (zh ? `升级到 ${version}` : `Upgrade to ${version}`) : zh ? '升级' : 'Upgrade';
       break;
     case 'manual':
       label = zh ? `${release} · 下载新版` : `${release} · Download new version`;
@@ -1348,7 +1348,9 @@ export function AutomaticUpdateIndicatorButton(props: { state: AutomaticUpdateIn
   return (
     <Button unstyled type="button" className="automatic-update-indicator" data-phase={props.state.phase} data-icon-tooltip={description} aria-haspopup="dialog" onClick={props.onOpen}>
       {icon}
-      <span className="sr-only" aria-live="polite" aria-atomic="true">{description}</span>
+      <span className="sr-only" aria-live="polite" aria-atomic="true">
+        {description}
+      </span>
     </Button>
   );
 }

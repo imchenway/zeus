@@ -381,11 +381,7 @@ export function createReleaseUpdateController(options: CreateReleaseUpdateContro
     const state = nextPhase === 'manual' ? manualCopy(options.language(), update, false) : copyFor(options.language(), nextPhase, options.currentVersion, update);
     lastState = { ...state, present: false };
     host?.update(lastState);
-    setIndicator(
-      nextPhase === 'upToDate'
-        ? idleIndicator(options.currentVersion)
-        : { phase: nextPhase, currentVersion: update.currentVersion, latestVersion: update.latestVersion, detail: state.detail, updatedAt: update.checkedAt },
-    );
+    setIndicator(nextPhase === 'upToDate' ? idleIndicator(options.currentVersion) : { phase: nextPhase, currentVersion: update.currentVersion, latestVersion: update.latestVersion, detail: state.detail, updatedAt: update.checkedAt });
   }
 
   /** 自动调度不改变正在执行的手动操作或窗口可见性。 */
