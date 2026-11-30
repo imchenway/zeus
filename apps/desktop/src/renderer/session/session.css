@@ -11561,6 +11561,19 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   color: var(--session-text-muted);
 }
 
+/* 空输入建议沿用占位排版，来源标签与正文有明确视觉区别。 */
+.session-codex-parity-v1 .session-input-suggestion-label {
+  display: inline-block;
+  margin-inline-end: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--zeus-interaction-hover);
+  color: var(--zeus-brand-text);
+  font-size: 0.82em;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
 /* 编辑器绘制的光标沿用正文颜色，适配当前会话主题。 */
 .session-codex-parity-v1 .structured-composer-editor .cm-cursor {
   border-left-color: var(--session-text);
@@ -11721,7 +11734,9 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
     0 2px 8px var(--session-shadow-soft);
   display: grid;
   gap: 2px;
-  inline-size: min(520px, calc(100vw - 48px));
+  /* 让命令和说明使用编辑区实际宽度，包含窄窗口和分栏布局。 */
+  box-sizing: border-box;
+  inline-size: 100%;
   inset-inline-start: 0;
   max-block-size: min(52vh, 420px);
   overflow-y: auto;
@@ -11731,12 +11746,11 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .structured-composer-option {
-  align-items: center;
   border-radius: 8px;
-  column-gap: 10px;
   cursor: pointer;
   display: grid;
-  grid-template-columns: 86px minmax(120px, auto) minmax(0, 1fr);
+  gap: 2px;
+  grid-template-columns: minmax(0, 1fr);
   min-block-size: 38px;
   padding: 6px 9px;
 }
@@ -11753,33 +11767,34 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   opacity: 0.48;
 }
 
-.session-codex-parity-v1 .structured-composer-option-group {
-  color: var(--session-text-muted);
-  font-size: 10px;
-  font-weight: 650;
-  letter-spacing: 0.02em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  text-transform: uppercase;
-  white-space: nowrap;
+/* 只为插件来源保留短标签，说明在下一行使用整行宽度。 */
+.session-codex-parity-v1 .structured-composer-option-heading {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
 }
 
-.session-codex-parity-v1 .structured-composer-option > strong {
+.session-codex-parity-v1 .structured-composer-option-heading > strong {
   color: var(--session-text);
   font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  min-inline-size: 0;
+}
+
+.session-codex-parity-v1 .structured-composer-option-group {
+  color: var(--session-text-muted);
+  font-size: 11px;
   white-space: nowrap;
 }
 
 .session-codex-parity-v1 .structured-composer-option > small,
 .session-codex-parity-v1 .structured-composer-empty {
   color: var(--session-text-muted);
-  font-size: 11px;
+  font-size: 12px;
   margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .session-codex-parity-v1 .session-expert-retry {
@@ -11796,17 +11811,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 
 .session-codex-parity-v1 .structured-composer-empty {
   padding: 12px;
-  white-space: normal;
-}
-
-@media (max-width: 720px) {
-  .session-codex-parity-v1 .structured-composer-option {
-    grid-template-columns: minmax(96px, auto) minmax(0, 1fr);
-  }
-
-  .session-codex-parity-v1 .structured-composer-option > small {
-    display: none;
-  }
 }
 
 @media (forced-colors: active) {

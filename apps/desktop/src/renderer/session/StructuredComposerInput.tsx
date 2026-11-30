@@ -64,7 +64,7 @@ export interface StructuredComposerInputProps {
   autoFocus?: boolean;
   ariaLabel: string;
   placeholder: string;
-  /** 空输入框的灰字提示，与结构化标签和发送正文分开。 */
+  /** 空输入建议独立标识，与结构化标签和发送正文分开。 */
   suggestion?: string | null;
   /** 草稿末尾的未采用补全，保持在文档之外。 */
   completion?: string | null;
@@ -89,6 +89,8 @@ export interface StructuredComposerInputProps {
 export function StructuredComposerInput(props: StructuredComposerInputProps) {
   const zh = props.language === 'zh-CN';
   const listboxId = useId();
+  /** 键盘高亮只滚动候选列表，避免带动会话正文。 */
+  const menuRef = useRef<HTMLDivElement>(null);
   const [tokens, setTokens] = useState<StructuredToken[]>(() => props.tokenDraft?.current ?? []);
   const [trigger, setTrigger] = useState<TriggerRange | null>(null);
   const [activeOption, setActiveOption] = useState(0);
@@ -244,7 +246,7 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
       if (query && !haystack.includes(query)) continue;
       values.push({
         id: `plugin:${plugin.id}`,
-        group: 'Plugin',
+        group: zh ? '插件' : 'Plugin',
         label: `/${plugin.displayName || plugin.name}`,
         detail: plugin.description,
         disabled: selectedIds.has(`plugin:${plugin.id}`),
@@ -255,27 +257,38 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
     for (const skill of catalog?.skills ?? []) {
       const pluginSkill = skill.source === 'plugin';
       const kind: StructuredTokenKind = pluginSkill ? 'plugin-skill' : 'skill';
-      const haystack = `${skill.name} ${skill.description} ${skill.shortDescription ?? ''} ${skill.pluginName ?? ''}`.toLocaleLowerCase();
+      /** 插件技能与供应商技能共用冒号命名空间，历史可以按命令显示而不混淆文件路径。 */
+      const name = pluginSkill ? skill.name.replace('/', ':') : skill.name;
+      const haystack = `${name} ${skill.description} ${skill.shortDescription ?? ''} ${skill.pluginName ?? ''}`.toLocaleLowerCase();
       if (query && !haystack.includes(query)) continue;
       values.push({
         id: `${kind}:${skill.id}`,
-        group: pluginSkill ? (zh ? 'Plugin Skill' : 'Plugin Skill') : 'Skill',
-        label: `/${skill.name}`,
+        group: pluginSkill ? (zh ? '插件技能' : 'Plugin skill') : zh ? '技能' : 'Skill',
+        label: `/${name}`,
         detail: skill.shortDescription || skill.description,
         disabled: selectedIds.has(`${kind}:${skill.id}`) || (!pluginSkill && selectedSkillCount >= 8),
         disabledReason: !pluginSkill && selectedSkillCount >= 8 ? (zh ? '每次最多选择 8 项技能（Skill）' : 'Choose up to 8 skills per request') : undefined,
-        // 复用目录已区分普通 Skill 与 Plugin Skill 的调用文本。
-        token: { kind, label: `/${skill.name}`, stableId: skill.id, invocation: skill.invocation },
+        // 只统一界面标签，实际调用继续使用目录提供的身份和文本。
+        token: { kind, label: `/${name}`, stableId: skill.id, invocation: skill.invocation },
       });
     }
-    return values;
+    if (!query) return values;
+    return values.sort((left, right) => {
+      /** 同级名称命中优先短命令；仅说明命中仍按目录顺序。 */
+      const leftRank = commandMatchRank(left.label, query);
+      return leftRank - commandMatchRank(right.label, query) || (leftRank < 3 ? left.label.length - right.label.length : 0);
+    });
   }, [catalog?.plugins, catalog?.skills, computerEnabled, employees, props.goalActive, props.goalAvailable, props.onOpenComputerSettings, tokens, trigger, zh]);
 
   useEffect(() => {
     const nextKey = options.map((option) => option.id).join('\u0000');
     if (nextKey === activeOptionKeyRef.current) return;
     activeOptionKeyRef.current = nextKey;
-    setActiveOption(firstEnabledOption(options));
+    /** 更换候选后立即显示第一条可用命令。 */
+    const first = firstEnabledOption(options);
+    setActiveOption(first);
+    if (menuRef.current) menuRef.current.scrollTop = 0;
+    revealCommandOption(menuRef.current, first);
   }, [options]);
 
   function updateTrigger(caret: number): void {
@@ -340,10 +353,17 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
   /** 先处理命令与原子标签，再交给会话的发送与输入法保护。 */
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
     if (props.disabled) return;
-    if (!composingRef.current && trigger && options.length > 0) {
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+      props.onKeyDown(event);
+      return;
+    }
+    if (trigger) {
+      if (options.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
         event.preventDefault();
-        setActiveOption((current) => nextEnabledOption(options, current, event.key === 'ArrowDown' ? 1 : -1));
+        /** 长描述和窄窗口中，高亮项也要随方向键带入可见区域。 */
+        const next = nextEnabledOption(options, activeOption, event.key === 'ArrowDown' ? 1 : -1);
+        setActiveOption(next);
+        revealCommandOption(menuRef.current, next);
         return;
       }
       // 纯 Tab 优先选择命令，带修饰键的 Tab 保留焦点或窗口导航。
@@ -359,7 +379,7 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
         return;
       }
     }
-    if (!composingRef.current && handleAtomicTokenKey(event, props.textareaRef.current, props.value, tokens, updateValue)) {
+    if (handleAtomicTokenKey(event, props.textareaRef.current, props.value, tokens, updateValue)) {
       setTrigger(null);
       return;
     }
@@ -393,12 +413,15 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
           setTrigger(null);
           return props.onCompositionStart?.();
         }}
-        onCompositionEnd={(value) => {
+        onCompositionEnd={(value, caret) => {
           composingRef.current = false;
+          // 上屏文本可能已在组合期间同步，结束事件仍须用最终光标重新计算候选。
+          setTrigger(caret === null || props.disabled ? null : findTrigger(value, caret));
           return props.onCompositionEnd?.(value);
         }}
         onBlur={(value) => {
           composingRef.current = false;
+          setTrigger(null);
           return props.onBlur?.(value);
         }}
       />
@@ -435,7 +458,7 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
       ) : null}
       <MotionPresence>
         {trigger && !props.disabled ? (
-          <PopoverSurface className="structured-composer-menu" id={listboxId} role="listbox" aria-label={trigger.kind === '@' ? (zh ? '选择数字员工' : 'Select digital employees') : zh ? '选择命令' : 'Select command'}>
+          <PopoverSurface ref={menuRef} className="structured-composer-menu" id={listboxId} role="listbox" aria-label={trigger.kind === '@' ? (zh ? '选择数字员工' : 'Select digital employees') : zh ? '选择命令' : 'Select command'}>
             {options.map((option, index) => (
               <div
                 id={`${listboxId}-${safeDomId(option.id)}`}
@@ -455,8 +478,10 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
                   choose(option);
                 }}
               >
-                <span className="structured-composer-option-group">{option.group}</span>
-                <strong>{option.label}</strong>
+                <div className="structured-composer-option-heading">
+                  <strong>{option.label}</strong>
+                  {option.token?.kind === 'plugin' || option.token?.kind === 'plugin-skill' ? <span className="structured-composer-option-group">{option.group}</span> : null}
+                </div>
                 <small>{option.disabledReason || option.detail}</small>
               </div>
             ))}
@@ -503,6 +528,30 @@ function findTrigger(value: string, caret: number): TriggerRange | null {
   const prefixLength = match[1]?.length ?? 0;
   const start = match.index + prefixLength;
   return { kind: match[2] as '@' | '/', start, end: caret, query: match[3] ?? '' };
+}
+
+/** 完整名称、名称前缀、名称包含、描述命中依次降低优先级。 */
+function commandMatchRank(label: string, query: string): number {
+  /** 显示名称可带命令前缀和扩展命名空间。 */
+  const qualified = label.replace(/^\//u, '').toLocaleLowerCase();
+  /** 允许用技能本名找到带命名空间的命令。 */
+  const name = qualified.split(/[:/]/u).at(-1) ?? qualified;
+  if (qualified === query || name === query) return 0;
+  if (qualified.startsWith(query) || name.startsWith(query)) return 1;
+  return qualified.includes(query) ? 2 : 3;
+}
+
+/** 只移动菜单自身的滚动位置，优先露出高亮项的命令名。 */
+function revealCommandOption(menu: HTMLDivElement | null, index: number): void {
+  /** 菜单按候选顺序渲染，高亮索引直接定位子项。 */
+  const option = menu?.children.item(index);
+  if (!menu || !(option instanceof HTMLElement)) return;
+  /** 超出窗口高度的候选从标题开始显示。 */
+  const top = option.offsetTop;
+  /** 单行候选的高度足够时，保留底部的整段说明。 */
+  const bottom = top + option.offsetHeight;
+  if (top < menu.scrollTop || option.offsetHeight >= menu.clientHeight) menu.scrollTop = top;
+  else if (bottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = bottom - menu.clientHeight;
 }
 
 /** 保留正文编辑范围外的引用，并更新后续标签的位置。 */

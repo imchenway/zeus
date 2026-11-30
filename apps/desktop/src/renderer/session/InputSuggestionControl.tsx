@@ -4,6 +4,7 @@ import { SparkleIcon } from '@phosphor-icons/react/dist/csr/Sparkle';
 import { CircleNotchIcon } from '@phosphor-icons/react/dist/csr/CircleNotch';
 import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { WarningCircleIcon } from '@phosphor-icons/react/dist/csr/WarningCircle';
+import { CheckIcon } from '@phosphor-icons/react/dist/csr/Check';
 import type { InputSuggestionResult } from '@zeus/shared';
 import { IconTooltip } from '../ui/IconTooltip.js';
 import { formatVisibleApplicationError, reportApplicationError } from '../ui/ApplicationErrorDialog.js';
@@ -73,8 +74,12 @@ export function InputSuggestionButton(props: { suggestion: SuggestionState; draf
   const previewRef = props.suggestion.previewRef;
   /** 展开状态反映原生浮层，关闭即放弃该候选。 */
   const [previewOpen, setPreviewOpen] = useState(false);
-  /** 只有当前输入对应的手动结果进入预览，空输入仍沿用灰字。 */
+  /** 润色通过浮层比较，空输入建议使用星光按钮的位置提供采用动作。 */
   const hasPreview = Boolean(props.suggestion.requestId && props.suggestion.polishedText && props.suggestion.sourceDraft !== null);
+  /** 只有当前空草稿匹配的建议可直接采用。 */
+  const readyToUse = Boolean(props.suggestion.text);
+  /** 鼠标与键盘使用同一个采用名称。 */
+  const useLabel = props.language === 'zh-CN' ? '采用输入建议' : 'Use input suggestion';
   useEffect(() => {
     // 每个有效手动请求只展开一次，不因输入法状态、相同文本或组件挂载而重放。
     if (hasPreview && previewRef.current && props.suggestion.requestId && props.suggestion.claimPreview(props.suggestion.requestId)) previewRef.current.showPopover();
@@ -134,13 +139,15 @@ export function InputSuggestionButton(props: { suggestion: SuggestionState; draf
         ? props.language === 'zh-CN'
           ? '取消生成'
           : 'Cancel generation'
-        : props.suggestion.text || hasPreview
-          ? props.language === 'zh-CN'
-            ? '重新生成输入建议'
-            : 'Regenerate input suggestion'
-          : props.language === 'zh-CN'
-            ? '生成输入建议'
-            : 'Generate input suggestion';
+        : readyToUse
+          ? useLabel
+          : hasPreview
+            ? props.language === 'zh-CN'
+              ? '重新生成输入建议'
+              : 'Regenerate input suggestion'
+            : props.language === 'zh-CN'
+              ? '生成输入建议'
+              : 'Generate input suggestion';
   /** 读屏名称保留实际动作和状态，不重复解释快捷键操作。 */
   const label = [message, actionLabel].filter(Boolean).join(' ');
   /** 生成期间统一显示简短状态，常态保留名称和快捷键，故障保留具体反馈。 */
@@ -154,7 +161,7 @@ export function InputSuggestionButton(props: { suggestion: SuggestionState; draf
       ? message
       : failed || !props.configured || props.suggestion.reason === 'no_change'
         ? label
-        : [props.language === 'zh-CN' ? '输入建议' : 'Input suggestions', props.suggestion.available && (!props.draft || props.suggestion.completion || hasPreview) ? 'Tab' : ''].filter(Boolean).join(' · ');
+        : [readyToUse ? useLabel : props.language === 'zh-CN' ? '输入建议' : 'Input suggestions', props.suggestion.available && (!props.draft || props.suggestion.completion || hasPreview) ? 'Tab' : ''].filter(Boolean).join(' · ');
   // 容器标记忙碌，按钮保留取消操作，避免全局忙碌按钮样式追加圆点并屏蔽点击。
   return (
     <span className="session-suggestion-action" aria-busy={props.suggestion.pending || undefined}>
@@ -166,7 +173,7 @@ export function InputSuggestionButton(props: { suggestion: SuggestionState; draf
           className="session-suggestion-button"
           aria-label={label}
           data-error={failed || undefined}
-          data-ready={hasPreview || undefined}
+          data-ready={hasPreview || readyToUse || undefined}
           aria-haspopup={hasPreview ? 'dialog' : undefined}
           aria-expanded={hasPreview ? previewOpen : undefined}
           aria-controls={hasPreview ? previewId : undefined}
@@ -184,7 +191,9 @@ export function InputSuggestionButton(props: { suggestion: SuggestionState; draf
                 title: props.language === 'zh-CN' ? '输入建议生成失败' : 'Input suggestion failed',
                 showDetails: true,
               });
-            else {
+            else if (readyToUse) {
+              if (props.suggestion.accept(props.inputRef.current)) props.inputRef.current?.focus();
+            } else {
               // 每次点击都按当前输入生成，不通过原生按钮默认行为重开旧候选。
               event.preventDefault();
               props.suggestion.requestManual();
@@ -203,6 +212,8 @@ export function InputSuggestionButton(props: { suggestion: SuggestionState; draf
             <ArrowClockwiseIcon aria-hidden="true" />
           ) : failed ? (
             <WarningCircleIcon aria-hidden="true" />
+          ) : readyToUse ? (
+            <CheckIcon aria-hidden="true" />
           ) : completing ? (
             <CompletionSparkle />
           ) : (

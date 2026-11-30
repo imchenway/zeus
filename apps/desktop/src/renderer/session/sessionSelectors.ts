@@ -38,7 +38,9 @@ export function selectPendingExecutionMessage(state: NativeSessionState): Native
       if (!isInputSuggestionPendingMessage(item) || item.providerItemId || state.terminalTurnIds[item.turnId] || item.payload.questionAnswer) return false;
       /** 权威队列到达后按实际等待关系接管，不能继续使用本地发送假设。 */
       const submission = state.queue?.submissions.find((candidate) => candidate.id === item.payload.submissionId || Boolean(candidate.clientUserMessageId && candidate.clientUserMessageId === item.clientUserMessageId));
-      return !isSubmissionWaitingInQueue(state, submission ?? null);
+      if (submission) return !isSubmissionWaitingInQueue(state, submission);
+      // 本地已知的排队和连接恢复草稿仍在等待，不提前显示为本轮准备。
+      return item.payload.queuedForActiveTurn !== true && item.payload.queuedUntilHydrated !== true;
     });
 }
 

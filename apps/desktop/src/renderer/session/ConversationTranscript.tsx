@@ -2705,7 +2705,7 @@ export function transcriptRunStatus(state: NativeSessionState): 'starting' | 'ch
   // 暂停或未知送达不代表模型继续运行，错误与核对入口由系统操作行承载。
   if (state.queue?.state.type === 'paused' || state.queue?.submissions.some((submission) => submission.internalOperation && submission.pausedReason === 'outcome_unknown')) return null;
   if (state.providerReconnectAttempt > 0 && state.providerReconnectTurnId && !state.terminalTurnIds[state.providerReconnectTurnId]) return 'reconnecting';
-  /** 本地消息仅提供连接反馈，执行状态需要已经开始的 Provider 轮次。 */
+  /** 本地提交提供连接或准备反馈，执行状态仍由已开始的 Provider 轮次决定。 */
   const pendingMessage = selectPendingExecutionMessage(state);
   if (state.transportState === 'failed') return null;
   if (state.transportState === 'reconnecting' && pendingMessage && pendingMessage.status !== 'unconfirmed') return 'reconnecting';
@@ -2722,7 +2722,10 @@ export function transcriptRunStatus(state: NativeSessionState): 'starting' | 'ch
     (!state.queue.waitReason || state.queue.waitReason === 'dispatch_pending' || state.queue.waitReason === 'execution_context_preparing' || state.queue.waitReason === 'conversation_restoring')
   )
     return 'starting';
-  if (!selectHasActiveProviderTurn(state)) return null;
+  if (!selectHasActiveProviderTurn(state)) {
+    // 用户消息和准备反馈同帧出现，等服务端队列或轮次接手后再更新进度。
+    return state.transportState === 'ready' && pendingMessage && pendingMessage.status !== 'unconfirmed' ? 'starting' : null;
+  }
   // 切回会话需要重新订阅和读取权威状态，只有明确的重连状态才说明连接中断。
   if (state.transportState === 'reconnecting') return 'reconnecting';
   if (state.transportState !== 'ready') {
@@ -2757,7 +2760,7 @@ function TranscriptActiveStatus(props: { language: SessionUiLanguage; kind: NonN
   // 整理状态与活动记录沿用同一套用户表述，由当前状态位置统一承载进度。
   const labels = {
     starting: ['正在准备', 'Preparing'],
-    checking_plugin: ['正在等待 Plugin Hook 检查', 'Waiting for Plugin Hook checks'],
+    checking_plugin: ['正在检查插件', 'Checking plugins'],
     executing: ['正在执行', 'Executing'],
     cached_summary: ['正在执行', 'Executing'],
     compacting: ['正在整理较早对话以继续工作', 'Organizing earlier conversation to continue'],

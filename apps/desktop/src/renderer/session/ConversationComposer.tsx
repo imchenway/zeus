@@ -100,7 +100,6 @@ const labels = {
     placeholder: '继续对话，Enter 发送，Shift+Enter 换行',
     send: '发送',
     /** 空输入时，发送按钮明确提交当前可见建议。 */
-    sendSuggestion: '发送输入建议',
     stop: '停止',
     attach: '添加附件',
     removeAttachment: '移除附件',
@@ -122,7 +121,6 @@ const labels = {
     placeholder: 'Continue the conversation. Enter to send, Shift+Enter for a newline.',
     send: 'Send',
     /** 与中文一致说明直接发送建议的操作。 */
-    sendSuggestion: 'Send input suggestion',
     stop: 'Stop',
     attach: 'Add attachment',
     removeAttachment: 'Remove attachment',
@@ -250,12 +248,8 @@ export function ConversationComposer(props: ConversationComposerProps) {
     generate: props.onGenerateInputSuggestion,
     eligible: inputWritable && !busy && !goalInputActive && !goalOperationBusy && !isComposing && !inputResources.processing,
   });
-  /** 有附件时，发送按钮使用当前草稿，灰字由用户先采纳。 */
-  const sendableSuggestion = editorValue.length === 0 && !hasAttachments ? suggestion.text : null;
-  /** 按钮启用与真正发送共用当前可提交的内容，生成中和空结果不计入。 */
-  const hasSendableContent = hasDraft || Boolean(sendableSuggestion?.trim());
-  /** 主会话运行中也允许把已生成的建议加入原有发送队列。 */
-  const showSendCommand = props.inputBlocked !== true && (goalInputActive || !active || hasSendableContent);
+  /** 发送只对已编辑或采用的正文及附加内容开放。 */
+  const showSendCommand = props.inputBlocked !== true && (goalInputActive || !active || hasDraft);
 
   useEffect(() => {
     // 拼音尚未上屏时由编辑器本地值持有组合文本，避免会话快照或草稿持久化回写打断输入法。
@@ -267,17 +261,13 @@ export function ConversationComposer(props: ConversationComposerProps) {
     setGoalInputScope(null);
   }, [props.goal]);
 
-  /** 发送按钮明确允许采纳灰字；输入框 Enter 沿用原有草稿发送行为。 */
-  function submit(nextDelivery: 'queue' | 'steer_now', acceptSuggestion = false): void {
+  /** 发送按钮和 Enter 都提交当前草稿，采用建议由建议入口处理。 */
+  function submit(nextDelivery: 'queue' | 'steer_now'): void {
     // 附件尚在导入时不能提交，避免正文先发出而附件随后落回草稿。
-    if (!inputWritable || busy || goalOperationBusy || isComposing || composingRef.current || inputResources.processing) return;
+    if (!inputWritable || busy || goalOperationBusy || isComposing || composingRef.current || inputResources.processing || !hasDraft) return;
     if (nextDelivery === 'queue' && !selectedCapability) return;
-    // 点击按钮后编辑器已失去焦点，使用核对空原文的事务；失败时不发送或清空候选。
-    if (acceptSuggestion && sendableSuggestion?.trim()) {
-      if (!textareaRef.current?.replaceDraft?.('', sendableSuggestion)) return;
-    } else if (!hasDraft) return;
     suggestion.dismiss();
-    /** 采纳事务同步更新正文与引用后，再捕获发送内容，避免提交空正文。 */
+    /** 正文和引用采用同一份当前草稿的投影。 */
     const structured = structuredSelectionRef.current;
     const settings =
       nextDelivery === 'queue' && effectiveModel
@@ -710,9 +700,9 @@ export function ConversationComposer(props: ConversationComposerProps) {
                   unstyled
                   type="button"
                   className="session-send-button"
-                  aria-label={goalInputActive ? copy.createGoal : sendableSuggestion ? copy.sendSuggestion : copy.send}
-                  onClick={() => (goalInputActive ? setGoalObjective(editorValue) : submit('queue', true))}
-                  disabled={!inputWritable || !settingsWritable || busy || goalOperationBusy || inputResources.processing || (goalInputActive ? !goalDraftValid : !hasSendableContent)}
+                  aria-label={goalInputActive ? copy.createGoal : copy.send}
+                  onClick={() => (goalInputActive ? setGoalObjective(editorValue) : submit('queue'))}
+                  disabled={!inputWritable || !settingsWritable || busy || goalOperationBusy || inputResources.processing || (goalInputActive ? !goalDraftValid : !hasDraft)}
                   aria-busy={busy || goalOperationBusy || inputResources.processing || undefined}
                 >
                   {busy || goalOperationBusy || inputResources.processing ? <span className="session-command-spinner" aria-hidden="true" /> : <ArrowUp aria-hidden="true" weight="bold" />}

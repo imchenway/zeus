@@ -50,7 +50,7 @@ interface MarkdownComposerEditorProps {
   ariaLabel: string;
   ariaKeyShortcuts?: string;
   placeholder: string;
-  /** 灰字只属于 placeholder，不改变文档、撤销栈或草稿。 */
+  /** 有标识的输入建议只作为占位内容，不改变文档、撤销栈或草稿。 */
   suggestion?: string | null;
   /** 末尾灰字不属于正文，Tab 采用后才追加。 */
   completion?: string | null;
@@ -65,7 +65,8 @@ interface MarkdownComposerEditorProps {
   onKeyDown: KeyboardEventHandler<HTMLDivElement>;
   onPaste?: ClipboardEventHandler<HTMLTextAreaElement | HTMLDivElement>;
   onCompositionStart(): void;
-  onCompositionEnd(value: string): void;
+  /** 光标只在组合输入结束后编辑器仍有焦点时提供。 */
+  onCompositionEnd(value: string, caret: number | null): void;
   onBlur?(value: string): void;
 }
 
@@ -179,11 +180,12 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
 
   useLayoutEffect(() => {
     /** 禁用和菜单语义同步到实际可编辑节点。 */
+    const { suggestion } = props;
     viewRef.current?.dispatch({
       effects: options.current.reconfigure([
         EditorState.readOnly.of(Boolean(props.disabled)),
         EditorView.editable.of(!props.disabled),
-        placeholder(props.suggestion ?? props.placeholder),
+        placeholder(suggestion ? (view) => labeledSuggestion(view.contentDOM.ownerDocument, suggestion, props.language) : props.placeholder),
         EditorView.contentAttributes.of({
           role: 'textbox',
           'aria-multiline': 'true',
@@ -195,8 +197,8 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
               : `Completion: ${props.completion} Press Tab to append, or Escape to dismiss.`
             : props.suggestion
               ? props.language === 'zh-CN'
-                ? `输入建议：${props.suggestion} 按 Tab 采纳后编辑，或点击发送按钮直接发送；按 Escape 清除。`
-                : `Input suggestion: ${props.suggestion} Press Tab to accept and edit, click Send to send directly, or press Escape to dismiss.`
+                ? `输入建议：${props.suggestion} 按 Tab 采用后编辑，或按 Escape 清除。`
+                : `Input suggestion: ${props.suggestion} Press Tab to use and edit it, or Escape to dismiss.`
               : '',
           'aria-keyshortcuts': props.ariaKeyShortcuts ?? '',
           'aria-disabled': String(Boolean(props.disabled)),
@@ -247,15 +249,29 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
       onCompositionEnd={() => {
         // 等待编辑器收取最终组合文本，再解除调用方的草稿持久化保护。
         requestAnimationFrame(() => {
-          if (viewRef.current) {
+          /** 光标与上屏正文来自同一份编辑器状态。 */
+          const view = viewRef.current;
+          if (view) {
             composing.current = false;
-            latest.current.onCompositionEnd(viewRef.current.state.doc.toString());
+            latest.current.onCompositionEnd(view.state.doc.toString(), view.hasFocus ? view.state.selection.main.head : null);
             // 输入法结束后刷新焦点条件，最终上屏事务可能仍处于组合输入标记内。
-            viewRef.current.dispatch({});
+            view.dispatch({});
           }
         });
       }}
       onBlur={() => props.onBlur?.(viewRef.current?.state.doc.toString() ?? props.value)}
     />
   );
+}
+
+/** 空输入建议以独立标签区分来源，普通占位提示沿用原样。 */
+function labeledSuggestion(document: Document, text: string, language: MarkdownComposerEditorProps['language']): HTMLElement {
+  /** 整段仍由 CodeMirror 作为文档之外的占位内容渲染。 */
+  const suggestion = document.createElement('span');
+  /** 标签为建议内容提供可见的来源提示，不写入候选文本。 */
+  const label = document.createElement('span');
+  label.className = 'session-input-suggestion-label';
+  label.textContent = language === 'zh-CN' ? '输入建议' : 'Suggestion';
+  suggestion.append(label, text);
+  return suggestion;
 }
