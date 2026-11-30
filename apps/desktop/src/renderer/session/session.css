@@ -9094,6 +9094,51 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   padding: 16px 16px 12px;
 }
 
+/* 可审阅的轮次用一行入口，文件列表在审阅区展开。 */
+.session-codex-parity-v1 .session-turn-change-card[data-review-entry='true'] {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+}
+
+.session-codex-parity-v1 .session-turn-change-card > .session-turn-change-review {
+  background: color-mix(in oklab, var(--zeus-brand-text) 7%, var(--session-canvas));
+  border-color: color-mix(in oklab, var(--zeus-brand-text) 20%, var(--session-line));
+  color: var(--zeus-brand-text);
+  gap: 8px;
+  inline-size: min(100%, 320px);
+  justify-content: flex-start;
+  min-block-size: 38px;
+  text-align: start;
+}
+
+.session-codex-parity-v1 .session-turn-change-card > .session-turn-change-review:is(:hover, [aria-current='true']) {
+  background: color-mix(in oklab, var(--zeus-brand-text) 12%, var(--session-canvas));
+}
+
+.session-codex-parity-v1 .session-turn-change-review > :is(span, .session-turn-change-availability) {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-codex-parity-v1 .session-turn-change-review > svg {
+  flex: none;
+}
+
+.session-codex-parity-v1 .session-turn-change-review > .session-turn-change-review-count,
+.session-codex-parity-v1 .session-turn-change-review[aria-current='true'] > svg:last-child {
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+
+.session-codex-parity-v1 .session-turn-change-card[data-review-entry='true'] > .session-turn-change-error {
+  margin-block-start: 6px;
+}
+
 .session-codex-parity-v1 .session-turn-change-summary {
   align-items: center;
   display: flex;
@@ -9210,10 +9255,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   inline-size: 15px;
 }
 
-.session-codex-parity-v1 .session-turn-change-card nav > .session-turn-change-review {
-  background: var(--session-control);
-  border: 1px solid var(--session-line);
-  padding-inline: 12px;
+.session-codex-parity-v1 .session-turn-change-card nav:empty {
+  display: none;
 }
 
 /* 展开只使用轻量箭头，完整操作说明保留在无障碍名称和悬浮提示中。 */
@@ -9261,30 +9304,13 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .session-turn-change-files > li {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-}
-
-.session-codex-parity-v1 .session-turn-change-files button {
   align-items: center;
-  appearance: none;
-  background: transparent;
-  border: 0;
-  border-radius: 7px;
-  cursor: pointer;
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
-  inline-size: 100%;
-  /* 文件行保留适度留白，图标、名称与统计维持同一行。 */
+  /* 无审阅入口时仍能读到文件和统计。 */
   min-block-size: 36px;
   padding: 6px 8px;
-  text-align: start;
-}
-
-.session-codex-parity-v1 .session-turn-change-files button:hover:not(:disabled):not([aria-disabled='true']) {
-  background: var(--session-control-hover);
 }
 
 .session-codex-parity-v1 .session-turn-change-path {
@@ -9545,9 +9571,23 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 
 .session-codex-parity-v1 .session-turn-diff-header .session-turn-diff-summary {
   display: inline-flex;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   gap: 5px;
   font-variant-numeric: tabular-nums;
+}
+
+/* 环境卡提供按钮之前，审阅工具栏无需为入口留空。 */
+.session-codex-parity-v1 .session-turn-diff-delivery {
+  display: inline-flex;
+  margin-inline: 4px;
+}
+
+.session-codex-parity-v1 .session-turn-diff-delivery:empty {
+  display: none;
+}
+
+.session-codex-parity-v1 .session-turn-diff-delivery-action {
+  white-space: nowrap;
 }
 
 .session-codex-parity-v1 .session-turn-diff-line-counts {

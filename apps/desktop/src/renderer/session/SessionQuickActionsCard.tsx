@@ -38,6 +38,8 @@ interface SessionQuickActionsCardProps {
   persistentHost?: HTMLElement | null;
   /** 浏览器展开时将环境信息放进独立布局区，保留网页可见性。 */
   dockHost?: HTMLElement | null;
+  /** 审阅中把现有开窗入口显示在审阅顶栏。 */
+  deliveryActionHost?: HTMLElement | null;
   forceCollapsed?: boolean;
   suppressed?: boolean;
   capabilities?: CodexConversationCapabilities | null;
@@ -200,6 +202,8 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
               : { icon: 'unavailable', state: 'unavailable', label: zh ? '非 Git 目录' : 'Not a Git repository' };
   /** 进入页面不依赖预读成功；加载和目录错误由交付页呈现并提供重试。 */
   const canOpenDelivery = Boolean(conversationGitClient || (useTaskWorkspaces && props.onOpenGitDelivery));
+  /** 有可用入口时才从环境卡迁到审阅，进度仍由环境卡展示。 */
+  const deliveryActionHost = canOpenDelivery && !props.suppressed ? props.deliveryActionHost : null;
   const codeReviewUnavailableReason = resolveCodeReviewUnavailableReason({
     zh,
     taskId: useTaskWorkspaces ? taskId : null,
@@ -223,7 +227,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   /** 返回主窗口或靠近入口时补齐预热；失败仍由真实打开报告。 */
   const preloadDelivery = useCallback(() => {
     if (props.suppressed || !canOpenDelivery) return;
-    void window.zeus?.openTaskGitDeliveryWindow({ ...JSON.parse(deliveryTargetKey), preload: true }).catch(() => undefined);
+    void window.zeus?.openTaskGitDeliveryWindow?.({ ...JSON.parse(deliveryTargetKey), preload: true }).catch(() => undefined);
   }, [props.suppressed, canOpenDelivery, deliveryTargetKey]);
   useEffect(() => {
     if (props.suppressed || !canOpenDelivery || !window.zeus?.openTaskGitDeliveryWindow) return;
@@ -409,7 +413,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
 
   /** 同一个按钮统一打开原生交付窗口，任务范围保留现有工作区定位。 */
   async function openDelivery(): Promise<void> {
-    if (openingDelivery?.conversationId === props.conversation.id) return;
+    if (!canOpenDelivery || openingDelivery?.conversationId === props.conversation.id) return;
     /** 与快捷键共用目录模式，摘要只补充尚未带回的任务工作区身份。 */
     const target = conversationGitDeliveryTarget({ ...props.conversation, taskId }, props.conversation.workspaceId ?? workspace?.id ?? null);
     /** 按钮立即反馈并防止重复提交，窗口可用后再关闭浮动面板。 */
@@ -429,6 +433,19 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
       setOpeningDelivery((current) => (current === opening ? null : current));
     }
   }
+
+  /** 两种摆放位置共用入口名称、忙碌状态、开窗和预热。 */
+  const deliveryLabel = zh ? '代码交付' : 'Code delivery';
+  const deliveryOpening = openingDelivery?.conversationId === props.conversation.id;
+  const deliveryButtonProps = {
+    type: 'button' as const,
+    disabled: !canOpenDelivery || deliveryOpening,
+    'aria-busy': deliveryOpening || undefined,
+    'data-icon-tooltip': !canOpenDelivery ? (zh ? '当前会话没有可用的项目 Git 入口' : 'Project Git is unavailable for this conversation') : undefined,
+    onClick: openDelivery,
+    onPointerEnter: preloadDelivery,
+    onFocus: preloadDelivery,
+  };
 
   /** 浮层关闭后使用环境入口恢复焦点，避免引用已经卸载的工具行。 */
   function toggleTool(trigger: HTMLButtonElement, action: ((trigger: HTMLButtonElement) => void) | undefined): void {
@@ -472,6 +489,16 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
           <HugeiconsIcon name="computer" />
         </Button>
       )}
+
+      {deliveryActionHost
+        ? createPortal(
+            <Button {...deliveryButtonProps} variant="primary" size="compact" className="session-turn-diff-delivery-action">
+              {deliveryLabel}
+              <HugeiconsIcon name="external" />
+            </Button>,
+            deliveryActionHost,
+          )
+        : null}
 
       {cardPresent ? (
         <SessionQuickActionsCardMount persistent={persistent || docked} host={docked ? props.dockHost : props.persistentHost}>
@@ -597,45 +624,43 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                     <HugeiconsIcon name="external" />
                   </Button>
 
-                  <div className="session-quick-actions-delivery">
-                    <Button
-                      unstyled
-                      type="button"
-                      className="session-quick-actions-row"
-                      disabled={!canOpenDelivery || openingDelivery?.conversationId === props.conversation.id}
-                      aria-busy={openingDelivery?.conversationId === props.conversation.id || undefined}
-                      data-icon-tooltip={!canOpenDelivery ? (zh ? '当前会话没有可用的项目 Git 入口' : 'Project Git is unavailable for this conversation') : undefined}
-                      onClick={openDelivery}
-                      onPointerEnter={preloadDelivery}
-                      onFocus={preloadDelivery}
-                    >
-                      <HugeiconsIcon name="delivery" />
-                      <span className="session-quick-actions-copy">
-                        <strong>{zh ? '代码交付' : 'Code delivery'}</strong>
-                        {deliveryProgressError ? <small role="status">{zh ? '交付进度读取失败' : 'Delivery progress unavailable'}</small> : null}
-                      </span>
-                      {deliveryRun ? null : (
-                        <IconTooltip label={deliveryStatus.label}>
-                          <HugeiconsIcon
-                            name={deliveryStatus.icon}
-                            role="img"
-                            aria-hidden={false}
-                            aria-label={deliveryStatus.label}
-                            className={`session-quick-actions-delivery-status${deliveryStatus.state === 'loading' ? ' session-conversation-state-spinner' : ''}`}
-                            data-state={deliveryStatus.state}
-                            width={17}
-                            height={17}
-                          />
-                        </IconTooltip>
+                  {!deliveryActionHost || deliveryRun || deliveryProgressError ? (
+                    <div className="session-quick-actions-delivery">
+                      {deliveryActionHost ? (
+                        deliveryProgressError ? (
+                          <small role="status">{zh ? '交付进度读取失败' : 'Delivery progress unavailable'}</small>
+                        ) : null
+                      ) : (
+                        <Button {...deliveryButtonProps} unstyled className="session-quick-actions-row">
+                          <HugeiconsIcon name="delivery" />
+                          <span className="session-quick-actions-copy">
+                            <strong>{deliveryLabel}</strong>
+                            {deliveryProgressError ? <small role="status">{zh ? '交付进度读取失败' : 'Delivery progress unavailable'}</small> : null}
+                          </span>
+                          {deliveryRun ? null : (
+                            <IconTooltip label={deliveryStatus.label}>
+                              <HugeiconsIcon
+                                name={deliveryStatus.icon}
+                                role="img"
+                                aria-hidden={false}
+                                aria-label={deliveryStatus.label}
+                                className={`session-quick-actions-delivery-status${deliveryStatus.state === 'loading' ? ' session-conversation-state-spinner' : ''}`}
+                                data-state={deliveryStatus.state}
+                                width={17}
+                                height={17}
+                              />
+                            </IconTooltip>
+                          )}
+                        </Button>
                       )}
-                    </Button>
-                    {deliveryRun ? (
-                      <div className="session-quick-actions-delivery-progress">
-                        <GitDeliveryProgress run={deliveryRun} zh={zh} showErrorSummaries />
-                        {gitClient ? <GitDeliveryRunActions client={gitClient} run={deliveryRun} zh={zh} onUpdated={() => refreshDelivery()} /> : null}
-                      </div>
-                    ) : null}
-                  </div>
+                      {deliveryRun ? (
+                        <div className="session-quick-actions-delivery-progress">
+                          <GitDeliveryProgress run={deliveryRun} zh={zh} showErrorSummaries />
+                          {gitClient ? <GitDeliveryRunActions client={gitClient} run={deliveryRun} zh={zh} onUpdated={() => refreshDelivery()} /> : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
 
                 <section className="session-quick-actions-sources" aria-label={zh ? '来源' : 'Sources'}>

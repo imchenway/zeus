@@ -88,7 +88,9 @@ export interface ConversationTranscriptProps {
   onOpenResource?: (resource: ConversationResource, target: ConversationOpenTarget, location?: ConversationFileLocation) => void | Promise<void>;
   onLoadResourcePreview?: (resource: ConversationResource) => Promise<ConversationResourcePreview>;
   onCallMcpAppTool?: (input: McpAppToolCall) => Promise<McpAppToolResult>;
-  onReviewTurnChanges?: (changeSet: TurnChangeSet, fileId?: string) => void;
+  /** 只标记当前显示在审阅区中的轮次。 */
+  reviewedTurnId?: string | null;
+  onReviewTurnChanges?: (changeSet: TurnChangeSet, trigger: HTMLButtonElement) => void;
   onOperateTurnChangeSet?: (changeSet: TurnChangeSet, action: 'undo' | 'reapply') => Promise<TurnChangeSetOperationResult>;
   /** 有未读轮次时，回执绑定实际进入视口的结果。 */
   attentionTurnId?: string | null;
@@ -2989,7 +2991,7 @@ function renderTurnArtifacts(turnId: string, props: ConversationTranscriptProps,
   return (
     <>
       {changeSet && changeSet.state !== 'capturing' && (changeSet.fileCount > 0 || changeSet.state === 'conflicted' || changeSet.conflict) ? (
-        <TurnChangeCard changeSet={changeSet} language={props.language} onReview={props.onReviewTurnChanges} onOperate={props.onOperateTurnChangeSet} />
+        <TurnChangeCard changeSet={changeSet} language={props.language} reviewActive={props.reviewedTurnId === changeSet.providerTurnId} onReview={props.onReviewTurnChanges} onOperate={props.onOperateTurnChangeSet} />
       ) : null}
     </>
   );

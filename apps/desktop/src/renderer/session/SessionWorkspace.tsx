@@ -2197,6 +2197,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const [quickActionsPersistentHost, setQuickActionsPersistentHost] = useState<HTMLDivElement | null>(null);
   /** 右侧工作面的标签和标题直接挂在会话顶栏。 */
   const [contextToolbarHost, setContextToolbarHost] = useState<HTMLDivElement | null>(null);
+  /** 审阅顶栏承载环境卡的交付入口，退出期间与顶栏一起保留。 */
+  const [turnDiffDeliveryHost, setTurnDiffDeliveryHost] = useState<HTMLSpanElement | null>(null);
   /** 环境卡在浏览器旁占用实际空间，避免遮盖原生网页。 */
   const [browserEnvironmentHost, setBrowserEnvironmentHost] = useState<HTMLDivElement | null>(null);
   /** 分栏比例属于本机阅读偏好，跨会话和重启恢复。 */
@@ -3365,6 +3367,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                   task={props.task}
                   persistentHost={quickActionsPersistentHost}
                   dockHost={browserPresent ? browserEnvironmentHost : null}
+                  deliveryActionHost={contextPresent && contextWorkspace.kind === 'turn_diff' ? turnDiffDeliveryHost : null}
                   conversationColumnWidth={conversationColumnWidth}
                   suppressed={props.quickActionsSuppressed}
                   capabilities={props.capabilities}
@@ -3582,17 +3585,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     onLoadTurnArtifacts={transcriptReadActionsEnabled ? actions.onLoadTurnArtifacts : undefined}
                     onLoadV2Content={transcriptReadActionsEnabled ? actions.onLoadV2Content : undefined}
                     onLoadV2ToolResult={transcriptReadActionsEnabled ? actions.onLoadV2ToolResult : undefined}
+                    reviewedTurnId={contextOpen && contextWorkspace.kind === 'turn_diff' ? contextWorkspace.turnId : null}
                     onReviewTurnChanges={
                       transcriptReadActionsEnabled
-                        ? (changeSet, fileId) => {
-                            contextReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                        ? (changeSet, trigger) => {
+                            contextReturnFocusRef.current = trigger;
                             // 首次进入审阅优先保留会话，窄窗口由工作区尺寸自动使用全宽。
                             if (!contextOpen || contextWorkspace.kind !== 'turn_diff') setContextFullWidth(false);
                             setContextWorkspace({
                               kind: 'turn_diff',
                               turnId: changeSet.providerTurnId,
-                              filesOpen: fileId === undefined,
-                              fileRequest: fileId === undefined ? undefined : { id: fileId },
+                              filesOpen: true,
                             });
                             // 审阅入口也负责重试尚未补齐的正文，不能只打开空白摘要。
                             if (changeSet.contentProjection === 'summary') void actions.onLoadTurnArtifacts?.(changeSet.providerTurnId);
@@ -3791,9 +3794,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                         {contextWorkspace.kind === 'turn_diff' && turnDiffChangeSet ? (
                           <TurnDiffWorkspace
                             toolbarHost={contextToolbarHost}
+                            deliveryActionRef={setTurnDiffDeliveryHost}
                             canSplit={browserLayoutWidth > 840}
                             changeSet={turnDiffChangeSet}
-                            fileRequest={contextWorkspace.fileRequest}
                             filesOpen={contextWorkspace.filesOpen}
                             onFilesOpenChange={(filesOpen) => setContextWorkspace((current) => (current.kind === 'turn_diff' ? { ...current, filesOpen } : current))}
                             language={props.language}

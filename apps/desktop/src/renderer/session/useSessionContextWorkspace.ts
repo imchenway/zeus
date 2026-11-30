@@ -15,7 +15,7 @@ export type SessionContextWorkspace =
   | { kind: 'plan'; item: NativeSessionItemBuffer }
   | { kind: 'file'; request: FilePreviewRequest; location?: ConversationFileLocation; commentPath?: string }
   | { kind: 'source'; preview: ConversationResourcePreview; viewMode: SourceWorkspaceViewMode }
-  | { kind: 'turn_diff'; turnId: string; fileRequest?: { id: string }; filesOpen: boolean };
+  | { kind: 'turn_diff'; turnId: string; filesOpen: boolean };
 
 /** 只保留展示状态，不保存组件、焦点或浏览器页面副本。 */
 interface SessionContextState {

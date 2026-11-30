@@ -4,7 +4,7 @@ import { FileTypeIcon } from '../code/FileTypeIcon.js';
 import { FileTreeRow } from '../code/FileTreeRow.js';
 import { groupDirectoryFiles } from '../code/groupDirectoryFiles.js';
 import { AnimatedSize } from '../ui/AnimatedSize.js';
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
 import { FileSelectionQuestionContext } from './sideQuestionContext.js';
 import { createPortal } from 'react-dom';
 import { ArrowClockwiseIcon as ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
@@ -12,6 +12,7 @@ import { ArrowCounterClockwiseIcon as ArrowCounterClockwise } from '@phosphor-ic
 import { ArrowsInIcon as ArrowsIn } from '@phosphor-icons/react/dist/csr/ArrowsIn';
 import { ArrowsOutIcon as ArrowsOut } from '@phosphor-icons/react/dist/csr/ArrowsOut';
 import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { CaretRightIcon as CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { FileCodeIcon as FileCode } from '@phosphor-icons/react/dist/csr/FileCode';
 import { FilesIcon as Files } from '@phosphor-icons/react/dist/csr/Files';
 import { GitDiffIcon as GitDiff } from '@phosphor-icons/react/dist/csr/GitDiff';
@@ -39,7 +40,9 @@ type ChangeAction = 'undo' | 'reapply';
 export function TurnChangeCard(props: {
   changeSet: TurnChangeSet;
   language: SessionUiLanguage;
-  onReview?: (changeSet: TurnChangeSet, fileId?: string) => void;
+  /** 当前审阅的轮次由工作区传入，摘要不重复展示审阅中的文件数。 */
+  reviewActive?: boolean;
+  onReview?: (changeSet: TurnChangeSet, trigger: HTMLButtonElement) => void;
   onOperate?: (changeSet: TurnChangeSet, action: ChangeAction) => Promise<TurnChangeSetOperationResult>;
 }) {
   const zh = props.language === 'zh-CN';
@@ -51,8 +54,14 @@ export function TurnChangeCard(props: {
   const visibleFiles = expanded ? changeSet.files : changeSet.files.slice(0, 3);
   const hiddenCount = Math.max(0, changeSet.files.length - visibleFiles.length);
   const action = availableAction(changeSet);
+  /** 可审阅时，全文和单文件选择统一在右侧工作面展示。 */
+  const canReview = Boolean(props.onReview && changeSet.files.length);
+  /** 文件数量沿用轮次摘要，包含尚未补齐的文件内容。 */
+  const fileTotal = zh ? `${changeSet.fileCount} 个文件` : `${changeSet.fileCount} files`;
+  /** 无需处理的完成态使用统一标题。 */
+  const fileChanges = zh ? '文件更改' : 'File changes';
   /** 普通摘要使用稳定标题，正在操作或发生冲突时保留明确的阶段反馈。 */
-  const title = ['applied', 'undone', 'unavailable'].includes(changeSet.state) ? (zh ? '文件更改' : 'File changes') : changeSetTitle(changeSet, props.language);
+  const title = ['applied', 'undone', 'unavailable'].includes(changeSet.state) ? fileChanges : changeSetTitle(changeSet, props.language);
   /** 只标记已经执行的撤销结果。 */
   const availability = changeSet.state === 'undone' ? (zh ? '已撤销' : 'Undone') : null;
 
@@ -71,63 +80,70 @@ export function TurnChangeCard(props: {
   }
 
   return (
-    <section className="session-turn-change-card" data-state={changeSet.state}>
-      <header>
-        <span className="session-turn-change-summary">
-          <span className="session-turn-change-icon">
-            <Files aria-hidden="true" weight="regular" />
-          </span>
-          <span>
-            <span className="session-turn-change-heading">
-              <span className="session-turn-change-title" data-icon-tooltip={changeSetTitle(changeSet, props.language)}>
-                {title}
-              </span>
-              {availability ? <span className="session-turn-change-availability">{availability}</span> : null}
+    <section className="session-turn-change-card" data-state={changeSet.state} data-review-entry={canReview || undefined}>
+      {canReview ? (
+        <Button size="compact" className="session-turn-change-review" aria-current={props.reviewActive || undefined} onClick={(event) => props.onReview?.(changeSet, event.currentTarget)}>
+          <GitDiff aria-hidden="true" />
+          <span>{zh ? '查看本轮改动' : 'View turn changes'}</span>
+          {availability || title !== fileChanges ? <small className="session-turn-change-availability">{availability ?? title}</small> : null}
+          {props.reviewActive ? null : <small className="session-turn-change-review-count">{fileTotal}</small>}
+          <CaretRight aria-hidden="true" />
+        </Button>
+      ) : (
+        <header>
+          <span className="session-turn-change-summary">
+            <span className="session-turn-change-icon">
+              <Files aria-hidden="true" weight="regular" />
             </span>
-            <small
-              data-icon-tooltip={
-                zh ? `${changeSet.fileCount} 个文件，新增 ${changeSet.addedLines} 行，删除 ${changeSet.deletedLines} 行` : `${changeSet.fileCount} files, ${changeSet.addedLines} added lines, ${changeSet.deletedLines} deleted lines`
-              }
-            >
-              <span className="session-turn-change-total">{zh ? `${changeSet.fileCount} 个文件` : `${changeSet.fileCount} files`}</span>
-              <span className="session-turn-change-stats">
-                <span className="session-change-added">+{changeSet.addedLines}</span> <span className="session-change-deleted">-{changeSet.deletedLines}</span>
+            <span>
+              <span className="session-turn-change-heading">
+                <span className="session-turn-change-title" data-icon-tooltip={changeSetTitle(changeSet, props.language)}>
+                  {title}
+                </span>
+                {availability ? <span className="session-turn-change-availability">{availability}</span> : null}
               </span>
-            </small>
+              <small
+                data-icon-tooltip={
+                  zh ? `${changeSet.fileCount} 个文件，新增 ${changeSet.addedLines} 行，删除 ${changeSet.deletedLines} 行` : `${changeSet.fileCount} files, ${changeSet.addedLines} added lines, ${changeSet.deletedLines} deleted lines`
+                }
+              >
+                <span className="session-turn-change-total">{fileTotal}</span>
+                <span className="session-turn-change-stats">
+                  <span className="session-change-added">+{changeSet.addedLines}</span> <span className="session-change-deleted">-{changeSet.deletedLines}</span>
+                </span>
+              </small>
+            </span>
           </span>
-        </span>
-        <nav aria-label={zh ? '文件变更操作' : 'File change actions'}>
-          {hiddenCount > 0 || (expanded && changeSet.files.length > 3) ? (
-            <Button
-              unstyled
-              type="button"
-              className="session-turn-change-more"
-              aria-expanded={expanded}
-              aria-label={expanded ? (zh ? '收起文件' : 'Show fewer files') : zh ? `再显示 ${hiddenCount} 个文件` : `Show ${hiddenCount} more files`}
-              data-icon-tooltip={expanded ? (zh ? '收起文件' : 'Show fewer files') : zh ? `再显示 ${hiddenCount} 个文件` : `Show ${hiddenCount} more files`}
-              onClick={() => setExpanded((value) => !value)}
-            >
-              <CaretDown aria-hidden="true" data-expanded={expanded || undefined} />
-            </Button>
-          ) : null}
-          {action ? (
-            <Button
-              unstyled
-              type="button"
-              className="session-turn-change-undo"
-              data-icon-tooltip={zh ? '仅操作此卡片列出的已记录变更' : 'Only affects recorded changes listed in this card'}
-              disabled={Boolean(busy) || !props.onOperate}
-              onClick={() => operate()}
-            >
-              {action === 'undo' ? <ArrowCounterClockwise aria-hidden="true" /> : <ArrowClockwise aria-hidden="true" />}
-              <span>{busy ? (zh ? '处理中…' : 'Working…') : action === 'undo' ? (zh ? '撤销' : 'Undo') : zh ? '重新应用' : 'Reapply'}</span>
-            </Button>
-          ) : null}
-          <Button unstyled type="button" className="session-turn-change-review" disabled={!props.onReview || changeSet.files.length === 0} onClick={() => props.onReview?.(changeSet)}>
-            {zh ? '审核' : 'Review'}
-          </Button>
-        </nav>
-      </header>
+          <nav aria-label={zh ? '文件变更操作' : 'File change actions'}>
+            {hiddenCount > 0 || (expanded && changeSet.files.length > 3) ? (
+              <Button
+                unstyled
+                type="button"
+                className="session-turn-change-more"
+                aria-expanded={expanded}
+                aria-label={expanded ? (zh ? '收起文件' : 'Show fewer files') : zh ? `再显示 ${hiddenCount} 个文件` : `Show ${hiddenCount} more files`}
+                data-icon-tooltip={expanded ? (zh ? '收起文件' : 'Show fewer files') : zh ? `再显示 ${hiddenCount} 个文件` : `Show ${hiddenCount} more files`}
+                onClick={() => setExpanded((value) => !value)}
+              >
+                <CaretDown aria-hidden="true" data-expanded={expanded || undefined} />
+              </Button>
+            ) : null}
+            {action ? (
+              <Button
+                unstyled
+                type="button"
+                className="session-turn-change-undo"
+                data-icon-tooltip={zh ? '仅操作此卡片列出的已记录变更' : 'Only affects recorded changes listed in this card'}
+                disabled={Boolean(busy) || !props.onOperate}
+                onClick={() => operate()}
+              >
+                {action === 'undo' ? <ArrowCounterClockwise aria-hidden="true" /> : <ArrowClockwise aria-hidden="true" />}
+                <span>{busy ? (zh ? '处理中…' : 'Working…') : action === 'undo' ? (zh ? '撤销' : 'Undo') : zh ? '重新应用' : 'Reapply'}</span>
+              </Button>
+            ) : null}
+          </nav>
+        </header>
+      )}
       {/* 不可恢复只影响操作能力；真正的操作冲突才显示错误。 */}
       {changeSet.conflict && changeSet.state !== 'unavailable' ? (
         <p className="session-turn-change-error" role="alert">
@@ -139,28 +155,19 @@ export function TurnChangeCard(props: {
           <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />
         </p>
       ) : null}
-      {visibleFiles.length ? (
+      {!canReview && visibleFiles.length ? (
         <AnimatedSize changeKey={expanded}>
           <ul className="session-turn-change-files">
             {visibleFiles.map((file) => (
-              <li key={file.id}>
-                <Button
-                  unstyled
-                  type="button"
-                  data-file-path={file.newPath ?? file.oldPath ?? undefined}
-                  aria-label={`${displayPath(file)} · ${localizedChangeType(file, props.language)}`}
-                  onClick={() => props.onReview?.(changeSet, file.id)}
-                  disabled={!props.onReview}
-                >
-                  <FileTypeIcon path={file.newPath ?? file.oldPath ?? ''} />
-                  <span className="session-turn-change-path" data-icon-tooltip={displayPath(file)} data-file-status={file.changeType === 'binary' ? 'modified' : file.changeType}>
-                    {displayPath(file)}
-                  </span>
-                  <span className="session-turn-change-file-counts">
-                    {file.addedLines ? <span className="session-change-added">+{file.addedLines}</span> : null}
-                    {file.deletedLines ? <span className="session-change-deleted">-{file.deletedLines}</span> : null}
-                  </span>
-                </Button>
+              <li key={file.id} data-file-path={file.newPath ?? file.oldPath ?? undefined} aria-label={`${displayPath(file)} · ${localizedChangeType(file, props.language)}`}>
+                <FileTypeIcon path={file.newPath ?? file.oldPath ?? ''} />
+                <span className="session-turn-change-path" data-icon-tooltip={displayPath(file)} data-file-status={file.changeType === 'binary' ? 'modified' : file.changeType}>
+                  {displayPath(file)}
+                </span>
+                <span className="session-turn-change-file-counts">
+                  {file.addedLines ? <span className="session-change-added">+{file.addedLines}</span> : null}
+                  {file.deletedLines ? <span className="session-change-deleted">-{file.deletedLines}</span> : null}
+                </span>
               </li>
             ))}
           </ul>
@@ -184,6 +191,8 @@ export function TurnDiffWorkspace(props: {
   language: SessionUiLanguage;
   /** 会话共享顶栏已挂载时，审阅标题和操作进入同一行。 */
   toolbarHost: HTMLElement | null;
+  /** 环境卡将同一个代码交付入口挂入当前审阅顶栏。 */
+  deliveryActionRef?: Ref<HTMLSpanElement>;
   /** 容器较窄时与源码页一样使用全宽。 */
   canSplit: boolean;
   fullWidth: boolean;
@@ -449,16 +458,12 @@ export function TurnDiffWorkspace(props: {
             <span>{busy ? (zh ? '处理中…' : 'Working…') : action === 'undo' ? (zh ? '撤销' : 'Undo') : zh ? '重新应用' : 'Reapply'}</span>
           </Button>
         ) : null}
-        <Button
-          unstyled
-          type="button"
-          disabled={!props.canSplit}
-          aria-label={widthAction}
-          data-icon-tooltip={props.canSplit ? widthAction : zh ? '窗口较窄，已自动全宽显示' : 'This window is too narrow for split view'}
-          onClick={() => props.onFullWidthChange(!props.fullWidth)}
-        >
-          {props.fullWidth ? <ArrowsIn aria-hidden="true" /> : <ArrowsOut aria-hidden="true" />}
-        </Button>
+        {props.canSplit ? (
+          <Button unstyled type="button" aria-label={widthAction} data-icon-tooltip={widthAction} onClick={() => props.onFullWidthChange(!props.fullWidth)}>
+            {props.fullWidth ? <ArrowsIn aria-hidden="true" /> : <ArrowsOut aria-hidden="true" />}
+          </Button>
+        ) : null}
+        {props.deliveryActionRef ? <span className="session-turn-diff-delivery" ref={props.deliveryActionRef} /> : null}
         <Button unstyled type="button" aria-label={zh ? '关闭变更审核' : 'Close change review'} data-icon-tooltip={zh ? '关闭' : 'Close'} onClick={props.onClose}>
           <X aria-hidden="true" />
         </Button>
@@ -678,7 +683,7 @@ function availableAction(changeSet: TurnChangeSet): ChangeAction | null {
 
 function changeSetTitle(changeSet: TurnChangeSet, language: SessionUiLanguage): string {
   const zh = language === 'zh-CN';
-  const subject = changeSet.fileCount === 1 ? displayPath(changeSet.files[0]!) : zh ? `${changeSet.fileCount} 个文件` : `${changeSet.fileCount} files`;
+  const subject = changeSet.fileCount === 1 && changeSet.files[0] ? displayPath(changeSet.files[0]) : zh ? `${changeSet.fileCount} 个文件` : `${changeSet.fileCount} files`;
   if (changeSet.state === 'capturing') return zh ? '正在记录文件变更' : 'Recording file changes';
   if (changeSet.state === 'undoing') return zh ? '正在撤销文件变更' : 'Undoing file changes';
   if (changeSet.state === 'reapplying') return zh ? '正在重新应用文件变更' : 'Reapplying file changes';
