@@ -67,8 +67,10 @@ function TaskGitReviewModalContent(props: TaskGitReviewModalContentProps) {
   const [batchResult, setBatchResult] = useState<BatchTaskWorkspaceResponse | null>(null);
 
   const activeWorkspaceIndex = workspaceIndex?.items.find((workspace) => workspace.id === activeWorkspaceId) ?? null;
-  const activeWorkspace = workspaceDetails[activeWorkspaceId] ?? null;
+  const activeWorkspace = activeWorkspaceIndex?.unavailable ? null : (workspaceDetails[activeWorkspaceId] ?? null);
   const files = useMemo(() => collectReviewFiles(activeWorkspace), [activeWorkspace]);
+  /** 按整个任务执行的提交或推送须能核对全部仓库。 */
+  const batchUnavailable = !workspaceIndex?.items.length || Boolean(workspaceIndex.unavailableRepositories?.length);
 
   useEffect(() => {
     if (!interactionOpen || !props.task || !props.client) return;
@@ -105,8 +107,10 @@ function TaskGitReviewModalContent(props: TaskGitReviewModalContentProps) {
           props.onClose();
           return;
         }
-        const preferred = next.items.find((workspace) => workspace.id === props.preferredWorkspaceId && (props.mode === 'commit' || !closedWorkspaceStates.has(workspace.state)));
-        const first = preferred ?? next.items.find((workspace) => !closedWorkspaceStates.has(workspace.state)) ?? next.items[0];
+        /** 保留失效行，默认审阅焦点落到仍可读取的仓库。 */
+        const available = next.items.filter((workspace) => !workspace.unavailable);
+        const preferred = available.find((workspace) => workspace.id === props.preferredWorkspaceId && (props.mode === 'commit' || !closedWorkspaceStates.has(workspace.state)));
+        const first = preferred ?? available.find((workspace) => !closedWorkspaceStates.has(workspace.state)) ?? available[0];
         setActiveWorkspaceId(first?.id ?? '');
         setStatus('ready');
       })
@@ -121,7 +125,7 @@ function TaskGitReviewModalContent(props: TaskGitReviewModalContentProps) {
   }, [interactionOpen, props.task?.id, props.client, props.mode, props.preferredWorkspaceId]);
 
   useEffect(() => {
-    if (!interactionOpen || !props.task || !props.client || !activeWorkspaceId || activeWorkspace) return;
+    if (!interactionOpen || !props.task || !props.client || !activeWorkspaceId || activeWorkspaceIndex?.unavailable || activeWorkspace) return;
     let cancelled = false;
     setDetailStates((current) => ({ ...current, [activeWorkspaceId]: 'loading' }));
     void props.client
@@ -143,7 +147,7 @@ function TaskGitReviewModalContent(props: TaskGitReviewModalContentProps) {
     return () => {
       cancelled = true;
     };
-  }, [interactionOpen, props.task?.id, props.client, activeWorkspaceId, activeWorkspace]);
+  }, [interactionOpen, props.task?.id, props.client, activeWorkspaceId, activeWorkspaceIndex?.unavailable, activeWorkspace]);
 
   useEffect(() => {
     if (!activeWorkspace) return;
@@ -181,16 +185,13 @@ function TaskGitReviewModalContent(props: TaskGitReviewModalContentProps) {
     if (!props.task || !props.client) throw new Error('Task Git client is unavailable.');
     const next = await props.client.loadTaskGitWorkspaceIndex(props.task.id);
     setWorkspaceIndex(next);
-    if (invalidatedWorkspaceId) {
-      setWorkspaceDetails((current) => {
-        const updated = { ...current };
-        delete updated[invalidatedWorkspaceId];
-        return updated;
-      });
-    }
-    const preferred = preferredWorkspaceId ? next.items.find((workspace) => workspace.id === preferredWorkspaceId && !closedWorkspaceStates.has(workspace.state)) : undefined;
-    const firstPending = preferred ?? next.items.find((workspace) => !closedWorkspaceStates.has(workspace.state));
-    setActiveWorkspaceId(firstPending?.id ?? next.items[0]?.id ?? '');
+    /** 清除已断开仓库的缓存；恢复连接后按新索引重新取详情。 */
+    const available = next.items.filter((workspace) => !workspace.unavailable);
+    const availableIds = new Set(available.map((workspace) => workspace.id));
+    setWorkspaceDetails((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== invalidatedWorkspaceId && availableIds.has(id))));
+    const preferred = available.find((workspace) => workspace.id === preferredWorkspaceId && !closedWorkspaceStates.has(workspace.state));
+    const firstPending = preferred ?? available.find((workspace) => !closedWorkspaceStates.has(workspace.state));
+    setActiveWorkspaceId(firstPending?.id ?? available[0]?.id ?? '');
   }
 
   async function commit(): Promise<void> {
@@ -337,6 +338,7 @@ function TaskGitReviewModalContent(props: TaskGitReviewModalContentProps) {
         <div className="task-git-review-layout">
           <TaskWorkspaceBranchList
             workspaces={workspaceIndex?.items ?? []}
+            unavailableRepositories={workspaceIndex?.unavailableRepositories?.filter((repository) => !repository.workspaceId)}
             selectedWorkspaceId={activeWorkspaceId}
             zh={zh}
             disabled={busy}
@@ -533,11 +535,11 @@ function TaskGitReviewModalContent(props: TaskGitReviewModalContentProps) {
           </span>
           <span>
             {props.mode === 'commit' || props.mode === 'commit-only' ? (
-              <Button variant="secondary" size="regular" busy={busy} onClick={() => commitAll()} disabled={busy || !workspaceIndex?.items.length}>
+              <Button variant="secondary" size="regular" busy={busy} onClick={() => commitAll()} disabled={busy || batchUnavailable}>
                 {zh ? '提交全部有变化仓库' : 'Commit all changed repositories'}
               </Button>
             ) : props.mode === 'push-only' ? (
-              <Button variant="secondary" size="regular" busy={busy} onClick={() => pushAll()} disabled={busy || !workspaceIndex?.items.length}>
+              <Button variant="secondary" size="regular" busy={busy} onClick={() => pushAll()} disabled={busy || batchUnavailable}>
                 {zh ? '推送全部已提交仓库' : 'Push all committed repositories'}
               </Button>
             ) : null}

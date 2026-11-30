@@ -13,6 +13,7 @@ import { resolveArchivedTaskManagementStatus, type ArchivedProjectTaskStatuses }
 import { resolveConversationGitRepository, resolveConversationGitWorkspace, resolveRecoveredConversationGitRepositories } from './conversationGitWorkspace.js';
 import { parseJsonObject, resolveInteractiveRuntimeShell } from './localServerPlatformSupport.js';
 import { missingTaskRepositories } from './taskRepositoryMembership.js';
+import type { UnavailableTaskRepository } from '@zeus/shared';
 import type { AutomationExecutionState, CommandActor, CodexSubscriptionConnectionDiagnostic, FilePreviewIntent, FilePreviewRequest, InputSuggestionModelOption } from '@zeus/shared';
 import { DefectWorkflowRepository, EmployeeMemoryProposalRepository, InputSuggestionJobRepository, migrateEmployeeAutomationsToUnified, WorkArtifactRepository } from '@zeus/storage';
 import { WorkArtifactDelivery } from './workArtifactDelivery.js';
@@ -2911,14 +2912,19 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     if (!task) return reply.code(404).send({ error: 'ZEUS_TASK_NOT_FOUND', message: 'Task not found' });
     const project = projects.getById(task.projectId);
     if (!project) return reply.code(404).send({ error: 'ZEUS_PROJECT_NOT_FOUND', message: 'Project not found' });
+    /** 目录扫描返回未登记的失效路径，也保留已登记工作树的身份。 */
+    let unavailableRepositories: UnavailableTaskRepository[];
     try {
-      if (!readOnlyValidation) await reconcileTaskRepositories(project, task.id);
+      unavailableRepositories = readOnlyValidation ? [] : await reconcileTaskRepositories(project, task.id);
     } catch (error) {
       return sendTaskGitApiError(reply, error);
     }
+    /** 不把失效状态写回数据库，现有会话仍可按工作区身份定位同环境的其他仓库。 */
+    const unavailableIds = new Set(unavailableRepositories.map((entry) => entry.workspaceId));
     const items = taskWorkspaces.listByTask(task.id).map((workspace) => ({
       ...workspace,
       activeConversationCount: countTaskWorkspaceActiveConversations(workspace),
+      ...(unavailableIds.has(workspace.id) ? { unavailable: true } : {}),
     }));
     /** 新增仓库按任务环境展示，不因缺少任务工作区记录而从交付页消失。 */
     const pendingRepositories = taskEnvironments.listByTask(task.id).flatMap((environment: ZeusTaskEnvironmentRecord) => {
@@ -2933,7 +2939,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         branchName: members.find((member) => member.kind !== 'conflict' && member.state !== 'discarded')?.branchName ?? '',
       }));
     });
-    return { taskId: task.id, projectId: project.id, items, workspaces: items, pendingRepositories };
+    return { taskId: task.id, projectId: project.id, items, workspaces: items, pendingRepositories, ...(unavailableRepositories.length ? { unavailableRepositories } : {}) };
   });
 
   server.get('/api/tasks/:taskId/git-workspaces/:workspaceId/snapshot', async (request: FastifyRequest<{ Params: { taskId: string; workspaceId: string } }>, reply) => {

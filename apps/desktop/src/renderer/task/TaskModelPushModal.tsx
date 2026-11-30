@@ -1,6 +1,7 @@
 import { contextCapacitySelectionAllowed, contextCapacitySelectionOptions, contextCapacitySelectionFromValue, contextCapacitySelectionValue } from '../session/contextCapacitySelection.js';
 import { usePresenceOpen } from '../ui/MotionPresence.js';
 import { BranchPicker } from '../git/GitRepositoryControls.js';
+import { UnavailableTaskRepositories } from './TaskWorkspaceBranchList.js';
 import { type Dispatch, type FormEvent, type SetStateAction, useEffect, useMemo, useRef, useState } from 'react';
 import {
   formatZeusDateTime,
@@ -1301,7 +1302,7 @@ export function TaskModelPushModal(props: {
                       <li key={`${repository.repositoryId ?? repository.repositoryRelativePath}:${repository.branchName}`}>
                         <span>{repository.repositoryName}</span>
                         <code>{repository.branchName}</code>
-                        <small>{zh ? `来源：${repository.sourceBranch}` : `Source: ${repository.sourceBranch}`}</small>
+                        <small>{'unavailable' in repository && repository.unavailable ? (zh ? '不可用' : 'Unavailable') : zh ? `来源：${repository.sourceBranch}` : `Source: ${repository.sourceBranch}`}</small>
                       </li>
                     ))}
                   </ul>
@@ -1310,6 +1311,7 @@ export function TaskModelPushModal(props: {
                     {zh ? '请选择一组当前可继续的任务分支。' : 'Choose a task branch environment that is currently available.'}
                   </p>
                 )}
+                <UnavailableTaskRepositories repositories={environmentRepositoryIndex?.unavailableRepositories?.filter((entry) => entry.environmentId === props.form.environmentId && !entry.workspaceId)} zh={zh} />
                 {environmentRepositoryError ? <VisibleApplicationError error={environmentRepositoryError} language={zh ? 'zh-CN' : 'en'} /> : null}
                 {pendingEnvironmentRepositories.length > 0 ? (
                   <details>

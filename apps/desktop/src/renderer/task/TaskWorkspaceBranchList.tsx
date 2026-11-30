@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import type { UnavailableTaskRepository } from '@zeus/shared';
 import type { TaskWorkspaceIndexSnapshot } from '../session/sessionTypes.js';
 import { Button } from '../ui/Button.js';
 
@@ -7,8 +8,35 @@ interface TaskWorkspaceBranchGroup<Workspace extends TaskWorkspaceIndexSnapshot>
   workspaces: Workspace[];
 }
 
+/** 工作树未能登记或 Git 目录不可读时，使用当前界面语言显示原因。 */
+const unavailableReasons = {
+  branch_unavailable: ['无法核对工作树或当前本地分支', 'Cannot verify the worktree or its local branch'],
+  worktree_unregistered: ['Git 未登记这个工作树', 'Git does not list this worktree'],
+  source_mismatch: ['工作树与原仓身份不一致', 'The worktree belongs to a different repository'],
+  git_directory_unavailable: ['无法读取工作树的 Git 目录', 'Cannot read the Git directory for this worktree'],
+} as const;
+
+/** 无法操作的仓库仍显示实际相对路径，不为未登记的仓库生成操作入口。 */
+export function UnavailableTaskRepositories(props: { repositories?: UnavailableTaskRepository[]; zh: boolean }) {
+  if (!props.repositories?.length) return null;
+  return (
+    <ul className="task-model-push-existing-repositories" aria-label={props.zh ? '不可用的仓库' : 'Unavailable repositories'}>
+      {props.repositories.map(({ environmentId, relativePath, reason }) => (
+        <li key={`${environmentId}:${relativePath}`}>
+          <span style={{ gridColumn: '1 / -1', overflowWrap: 'anywhere' }}>{relativePath}</span>
+          <small style={{ whiteSpace: 'normal' }}>
+            {props.zh ? '不可用' : 'Unavailable'} · {unavailableReasons[reason ?? 'git_directory_unavailable'][props.zh ? 0 : 1]}
+          </small>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function TaskWorkspaceBranchList<Workspace extends TaskWorkspaceIndexSnapshot>(props: {
   workspaces: Workspace[];
+  /** 尚无工作区身份的失效路径不能选择分支。 */
+  unavailableRepositories?: UnavailableTaskRepository[];
   selectedWorkspaceId: string;
   currentConversationWorkspaceId?: string | null;
   zh: boolean;
@@ -53,10 +81,19 @@ export function TaskWorkspaceBranchList<Workspace extends TaskWorkspaceIndexSnap
                 const showRelativePath = Boolean(workspace.repositoryRelativePath && workspace.repositoryRelativePath !== repositoryLabel);
                 const active = workspace.id === props.selectedWorkspaceId;
                 return (
-                  <Button data-busy-behavior="background" unstyled type="button" key={workspace.id} className={active ? 'is-active' : ''} aria-pressed={active} onClick={() => props.onSelect(workspace.id)} disabled={props.disabled}>
+                  <Button
+                    data-busy-behavior="background"
+                    unstyled
+                    type="button"
+                    key={workspace.id}
+                    className={active ? 'is-active' : ''}
+                    aria-pressed={active}
+                    onClick={() => props.onSelect(workspace.id)}
+                    disabled={props.disabled || workspace.unavailable}
+                  >
                     <span>{repositoryLabel}</span>
                     {showRelativePath ? <small>{workspace.repositoryRelativePath}</small> : null}
-                    <small>{props.stateLabel(workspace, props.zh)}</small>
+                    <small>{workspace.unavailable ? (props.zh ? '不可用' : 'Unavailable') : props.stateLabel(workspace, props.zh)}</small>
                   </Button>
                 );
               })}
@@ -64,6 +101,7 @@ export function TaskWorkspaceBranchList<Workspace extends TaskWorkspaceIndexSnap
           </section>
         );
       })}
+      <UnavailableTaskRepositories repositories={props.unavailableRepositories} zh={props.zh} />
     </aside>
   );
 }

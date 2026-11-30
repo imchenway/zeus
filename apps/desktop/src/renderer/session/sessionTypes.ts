@@ -1352,10 +1352,14 @@ export interface TaskWorkspaceSnapshot extends TaskWorkspaceRecord {
 }
 
 export interface TaskWorkspaceIndexSnapshot extends TaskWorkspaceRecord {
+  /** 本次目录扫描确认工作树不可用；登记状态仍用于定位原任务环境。 */
+  unavailable?: true;
   activeConversationCount: number;
 }
 
 export interface TaskWorkspaceIndexCollection {
+  /** 包含中途出现但尚未登记的失效仓库，按任务环境区分相同相对路径。 */
+  unavailableRepositories?: import('@zeus/shared').UnavailableTaskRepository[];
   /** 已发现但尚未加入对应任务环境的仓库，所有仓库采用相同补入流程。 */
   pendingRepositories?: Array<{ environmentId: string; repositoryId: string; repositoryName: string; relativePath: string; branchName: string }>;
   taskId: string;

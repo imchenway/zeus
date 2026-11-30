@@ -1,5 +1,6 @@
 import { useDeliveryFileMenu } from './DeliveryFileMenu.js';
-import type { FilePreviewRequest, GitDeliveryInput, GitDeliverySettings } from '@zeus/shared';
+import type { FilePreviewRequest, GitDeliveryInput, GitDeliverySettings, UnavailableTaskRepository } from '@zeus/shared';
+import { UnavailableTaskRepositories } from '../task/TaskWorkspaceBranchList.js';
 import { groupRepositoriesByBranch } from './repositoryBranchGroups.js';
 import { GitDeliveryCombinationContext, readGitDeliveryFollowUps, readGitDeliverySettings } from './gitDeliverySettings.js';
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type ComponentProps } from 'react';
@@ -151,11 +152,13 @@ export function DeliveryRepositoryFileTree(props: {
   /** 文件操作期间锁定提交等动作。 */
   onBusyChange: (busy: boolean) => void;
   groups: DeliveryRepositoryGroup[];
+  /** 整个任务目录展示所有仓库，包括无变动的仓库和仅能显示路径的失效工作树。 */
+  taskDirectory?: { unavailableRepositories: UnavailableTaskRepository[] };
   detailStates: Record<string, 'loading' | 'error'>;
   diffScope: DiffScope;
   /** 历史交付只保存已提交文件，可查看差异但无法勾选提交。 */
   committedOnly?: boolean;
-  totalWorkingFiles: number;
+  totalWorkingFiles: number | null;
   /** 未完成或失败的比较没有可靠计数，不能显示为零。 */
   totalCommittedFiles: number | null;
   focusedWorkspaceId: string;
@@ -227,7 +230,7 @@ export function DeliveryRepositoryFileTree(props: {
     return () => window.clearTimeout(timer);
   }, [copiedBranch]);
   /** 同一任务分支下的仓库保持现有排序与交付范围。 */
-  const visibleGroups = props.groups.filter((group) => group.files.length > 0 || group.loadState || props.detailStates[group.workspace.id]);
+  const visibleGroups = props.taskDirectory ? props.groups : props.groups.filter((group) => group.files.length > 0 || group.loadState || props.detailStates[group.workspace.id]);
   /** 分支全选只作用于当前文件范围中的可见仓库。 */
   const branchGroups = groupRepositoriesByBranch(visibleGroups, (group) => group.workspace.branchName);
   return (
@@ -244,7 +247,7 @@ export function DeliveryRepositoryFileTree(props: {
               onClick={() => props.onScopeChange('working')}
               disabled={props.disabled}
             >
-              <span>{props.zh ? '本机未提交' : 'Local uncommitted'}</span> <small>{props.totalWorkingFiles}</small>
+              <span>{props.zh ? '本机未提交' : 'Local uncommitted'}</span> <small>{props.totalWorkingFiles ?? '—'}</small>
             </Button>
           ) : null}
           <Button
@@ -261,7 +264,7 @@ export function DeliveryRepositoryFileTree(props: {
         </span>
       </header>
       <div className="task-git-delivery-file-tree">
-        {visibleGroups.length === 0 ? <p className="task-git-delivery-repository-state">{props.zh ? '当前范围没有变动文件。' : 'No changed files in this scope.'}</p> : null}
+        {visibleGroups.length === 0 && !props.taskDirectory?.unavailableRepositories.length ? <p className="task-git-delivery-repository-state">{props.zh ? '当前范围没有变动文件。' : 'No changed files in this scope.'}</p> : null}
         {branchGroups.map((branchGroup) => {
           /** 分支勾选只覆盖当前分组中的仓库。 */
           const workspaceIds = branchGroup.repositories.map((group) => group.workspace.id);
@@ -351,6 +354,7 @@ export function DeliveryRepositoryFileTree(props: {
             </section>
           );
         })}
+        <UnavailableTaskRepositories repositories={props.taskDirectory?.unavailableRepositories} zh={props.zh} />
       </div>
       {fileMenu.dialogs}
     </aside>

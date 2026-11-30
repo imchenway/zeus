@@ -1,6 +1,18 @@
 import type { CodexServiceTierId } from './codexServiceTier.js';
 import type { UserFacingErrorCause } from './userFacingError.js';
 
+/** 任务目录中无法使用的仓库；中途加入且尚未登记的仓库只有环境和相对路径。 */
+export interface UnavailableTaskRepository {
+  /** 同一相对路径可以出现在多个任务环境中。 */
+  environmentId: string;
+  /** 相对于任务工作目录的 Git 仓库位置。 */
+  relativePath: string;
+  /** 已登记工作树保留原身份，以便定位同目录的其他仓库。 */
+  workspaceId?: string;
+  /** 未能登记新仓库的原因；缺省表示工作树的 Git 目录不可用。 */
+  reason?: 'branch_unavailable' | 'worktree_unregistered' | 'source_mismatch';
+}
+
 /** 交付入口固定到真实任务或会话，不接受客户端提供的绝对目录。 */
 export type GitDeliveryScope = { kind: 'task'; taskId: string } | { kind: 'conversation'; conversationId: string };
 

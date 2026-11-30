@@ -2,9 +2,9 @@ import { resolve } from 'node:path';
 import { discoverGitRepositoryRoots } from '@zeus/git-core';
 import type { ZeusProjectRepositoryRecord, ZeusTaskWorkspaceRecord } from '@zeus/storage';
 
-/** 工作区登记和全目录交付都覆盖同一任务根下的独立 Git 仓库。 */
-export function discoverTaskRepositoryRoots(rootPath: string) {
-  return discoverGitRepositoryRoots(rootPath, Number.MAX_SAFE_INTEGER);
+/** 全深度发现任务仓库。索引可收集断开的工作树，交付必须成功核对每一个仓库。 */
+export function discoverTaskRepositoryRoots(rootPath: string, onDanglingWorktree?: (relativePath: string) => void) {
+  return discoverGitRepositoryRoots(rootPath, Number.MAX_SAFE_INTEGER, undefined, onDanglingWorktree);
 }
 
 /** 项目清单与任务环境按真实来源路径比对，登记身份变化也不会重复补入同一仓库。 */

@@ -10,6 +10,7 @@ import {
   canSkipTaskMergeWithoutSource,
   defaultGitDeliveryMergeMode,
   gitConflictPreservationInstructions,
+  resolveGitDeliveryRootWorkspace,
   type GitDeliveryInput,
   type GitDeliverySettings,
   type TaskWorkspaceConflictRecovery,
@@ -240,6 +241,9 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
     () => deliveryWorkspacesForConversationBranch(workspaceIndex?.items ?? [], props.currentConversationWorkspaceId || workspaceId),
     [workspaceIndex?.items, props.currentConversationWorkspaceId, workspaceId],
   );
+  /** 冲突开发线沿用原环境；其他任务环境的失效仓库不应阻止当前目录交付。 */
+  const environmentIds = new Set(visibleWorkspaceItems.map((workspace) => (workspace.kind === 'conflict' ? resolveGitDeliveryRootWorkspace(workspaceIndex?.items ?? [], workspace.id) : workspace)?.environmentId));
+  const unavailableRepositories = workspaceIndex?.unavailableRepositories?.filter((repository) => environmentIds.has(repository.environmentId)) ?? [];
   /** 用户选择只属于当前窗口，刷新目录不覆盖已选目标。 */
   const [selectedTargetBranches, setSelectedTargetBranches] = useState<Record<string, string>>({});
   /** 未手动选择的仓库默认使用创建时记录的来源分支。 */
@@ -255,7 +259,7 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
     return !workspace || !canSkipTaskMergeWithoutSource(workspace, workspace.review, workspace.branchComparison?.taskHeadSha);
   });
   /** 缺失仓库详情不能从请求中被 flatMap 静默排除。 */
-  const directoryUnavailable = !directoryWorkspaceIds.length || directoryWorkspaceIds.some((id) => !workspaceDetails[id] || workspaceDetails[id].reviewError || workspaceDetails[id].comparisonError);
+  const directoryUnavailable = unavailableRepositories.length > 0 || !directoryWorkspaceIds.length || directoryWorkspaceIds.some((id) => !workspaceDetails[id] || workspaceDetails[id].reviewError || workspaceDetails[id].comparisonError);
   /** 全目录交付冻结全部文件和各仓库当前选择的目标分支。 */
   const directoryInput: Omit<GitDeliveryInput, 'settings'> = {
     scope: { kind: 'task', taskId: props.task.id },
@@ -315,18 +319,20 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
   const committedFiles = useMemo(() => (selectedWorkspace?.branchComparison?.files ?? []).map(toCommittedDeliveryFile), [selectedWorkspace?.branchComparison?.files]);
   const repositoryGroups = useMemo<DeliveryRepositoryGroup[]>(
     () =>
-      visibleWorkspaceItems.map((workspace) => {
-        const detail = workspaceDetails[workspace.id];
-        return {
-          workspace,
-          localPath: detail?.worktreePath ?? detail?.repositoryPath,
-          detail,
-          workingPaths: detail && !detail.reviewError && !detailStates[workspace.id] ? collectWorkingFiles(detail).map((file) => file.path) : undefined,
-          loadState: detailStates[workspace.id] ?? ((diffScope === 'committed' ? detail?.comparisonError : detail?.reviewError) ? ('error' as const) : undefined),
-          statusLabel: workspaceStateLabel(workspace, detail, detailStates[workspace.id], zh, integrations, targetBranchesByWorkspace[workspace.id]),
-          files: diffScope === 'committed' ? (detail?.branchComparison?.files ?? []).map(toCommittedDeliveryFile) : collectWorkingFiles(detail).map(toWorkingDeliveryFile),
-        };
-      }),
+      visibleWorkspaceItems
+        .filter((workspace) => !workspace.unavailable)
+        .map((workspace) => {
+          const detail = workspaceDetails[workspace.id];
+          return {
+            workspace,
+            localPath: detail?.worktreePath ?? detail?.repositoryPath,
+            detail,
+            workingPaths: detail && !detail.reviewError && !detailStates[workspace.id] ? collectWorkingFiles(detail).map((file) => file.path) : undefined,
+            loadState: detailStates[workspace.id] ?? ((diffScope === 'committed' ? detail?.comparisonError : detail?.reviewError) ? ('error' as const) : undefined),
+            statusLabel: workspaceStateLabel(workspace, detail, detailStates[workspace.id], zh, integrations, targetBranchesByWorkspace[workspace.id]),
+            files: diffScope === 'committed' ? (detail?.branchComparison?.files ?? []).map(toCommittedDeliveryFile) : collectWorkingFiles(detail).map(toWorkingDeliveryFile),
+          };
+        }),
     [visibleWorkspaceItems, workspaceDetails, diffScope, zh, detailStates, integrations, targetBranchesByWorkspace],
   );
   /** 预读当前文件附近的条目，首次显示不等待其他仓库或全部文件。 */
@@ -432,12 +438,13 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
         if (cancelled || revision !== reloadRevision.current) return;
         setWorkspaceIndex(workspaceSnapshot);
         setWorkspaceDetails({});
-        setDetailStates(Object.fromEntries(workspaceSnapshot.items.map((workspace) => [workspace.id, 'loading' as const])));
+        setDetailStates(Object.fromEntries(workspaceSnapshot.items.filter((workspace) => !workspace.unavailable).map((workspace) => [workspace.id, 'loading' as const])));
         setIntegrations(integrationSnapshot.items);
         /** 审阅焦点的回退仓库不代表会话范围发生了变化。 */
         const conversationWorkspaceId = initialConversationWorkspaceIdRef.current;
         const preferredWorkspace = workspaceSnapshot.items.find((workspace) => workspace.id === conversationWorkspaceId && workspace.state !== 'discarded');
-        const firstWorkspace = preferredWorkspace ?? workspaceSnapshot.items.find((workspace) => workspace.state !== 'discarded') ?? workspaceSnapshot.items[0];
+        const visible = deliveryWorkspacesForConversationBranch(workspaceSnapshot.items, conversationWorkspaceId);
+        const firstWorkspace = (preferredWorkspace?.unavailable ? undefined : preferredWorkspace) ?? visible.find((workspace) => !workspace.unavailable && workspace.state !== 'discarded') ?? visible[0];
         initialConversationWorkspaceIdRef.current ||= firstWorkspace?.id;
         const recoverable = findRecoverableIntegration(integrationSnapshot.items, firstWorkspace?.id);
         setWorkspaceId(firstWorkspace?.id ?? '');
@@ -570,7 +577,7 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
     setWorkspaceId((current) => {
       /** 等待读取时用户可能已选择另一个仓库，后台结果不抢回焦点。 */
       const preferred = background ? current : preferredWorkspaceId;
-      return visibleWorkspaces.find((workspace) => workspace.id === preferred)?.id ?? initialDeliveryReviewWorkspaceId(details, workspaceSnapshot.items, initialConversationWorkspaceIdRef.current, preferred);
+      return visibleWorkspaces.find((workspace) => workspace.id === preferred && !workspace.unavailable)?.id ?? initialDeliveryReviewWorkspaceId(details, workspaceSnapshot.items, initialConversationWorkspaceIdRef.current, preferred);
     });
   }
 
@@ -1161,10 +1168,13 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
                   onRefresh={() => reload(workspaceId, true)}
                   onBusyChange={(busy) => setBusyAction(busy ? 'files' : null)}
                   groups={repositoryGroups}
+                  taskDirectory={{ unavailableRepositories }}
                   detailStates={detailStates}
                   diffScope={diffScope}
-                  totalWorkingFiles={totalWorkingFiles}
-                  totalCommittedFiles={visibleWorkspaceItems.some((workspace) => !workspaceDetails[workspace.id] || detailStates[workspace.id] || workspaceDetails[workspace.id]?.comparisonError) ? null : totalCommittedFiles}
+                  totalWorkingFiles={unavailableRepositories.length ? null : totalWorkingFiles}
+                  totalCommittedFiles={
+                    unavailableRepositories.length || visibleWorkspaceItems.some((workspace) => !workspaceDetails[workspace.id] || detailStates[workspace.id] || workspaceDetails[workspace.id]?.comparisonError) ? null : totalCommittedFiles
+                  }
                   focusedWorkspaceId={workspaceId}
                   selectedFile={selectedFile}
                   selectedWorkspaceIds={selectedWorkspaceIdSet}
@@ -1400,8 +1410,10 @@ async function loadWorkspaceDetailCollection(
   workspaces: TaskWorkspaceIndexSnapshot[],
   onLoaded?: (workspaceId: string, detail: TaskWorkspaceSnapshot | null) => void,
 ): Promise<{ details: Record<string, TaskWorkspaceSnapshot>; states: Record<string, 'error'> }> {
+  /** 已确认断开的工作树保留在目录范围内，详情只向能读取的仓库请求。 */
+  const available = workspaces.filter((workspace) => !workspace.unavailable);
   const snapshots = await Promise.allSettled(
-    workspaces.map((workspace) =>
+    available.map((workspace) =>
       client.loadTaskGitWorkspaceSnapshot(taskId, workspace.id).then(
         (result) => {
           onLoaded?.(workspace.id, result.workspace);
@@ -1417,7 +1429,7 @@ async function loadWorkspaceDetailCollection(
   const details: Record<string, TaskWorkspaceSnapshot> = {};
   const states: Record<string, 'error'> = {};
   snapshots.forEach((snapshot, index) => {
-    const workspaceId = workspaces[index]?.id;
+    const workspaceId = available[index]?.id;
     if (!workspaceId) return;
     if (snapshot.status === 'fulfilled') details[workspaceId] = snapshot.value.workspace;
     else states[workspaceId] = 'error';
@@ -1430,7 +1442,8 @@ function initialDeliveryReviewWorkspaceId(details: Record<string, TaskWorkspaceS
   /** 与文件树共用同一分支投影，避免聚焦到已隐藏的历史 workspace。 */
   const visibleWorkspaces = deliveryWorkspacesForConversationBranch(workspaces, currentConversationWorkspaceId);
   /** 未提交文件优先；没有修改时保留当前会话仓库或该分支首仓库。 */
-  return visibleWorkspaces.find((workspace) => collectWorkingFiles(details[workspace.id]).length > 0)?.id ?? visibleWorkspaces.find((workspace) => workspace.id === fallbackWorkspaceId)?.id ?? visibleWorkspaces[0]?.id ?? '';
+  const available = visibleWorkspaces.filter((workspace) => !workspace.unavailable);
+  return available.find((workspace) => collectWorkingFiles(details[workspace.id]).length > 0)?.id ?? available.find((workspace) => workspace.id === fallbackWorkspaceId)?.id ?? available[0]?.id ?? visibleWorkspaces[0]?.id ?? '';
 }
 
 /** 按当前会话分支勾选可交付文件，用户调整后只移除失效的勾选。 */
