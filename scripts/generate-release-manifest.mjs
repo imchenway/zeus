@@ -99,16 +99,7 @@ async function discoverArtifacts({ distDir, version, repository, platform }) {
   return artifacts.sort((left, right) => `${left.arch}-${left.kind}`.localeCompare(`${right.arch}-${right.kind}`));
 }
 
-export async function generateReleaseManifest({
-  version,
-  channel = 'stable',
-  repository = defaultRepository,
-  outputPath,
-  distDir = join(rootDir, 'dist'),
-  signed = false,
-  notarized = false,
-  platform = 'darwin',
-}) {
+export async function generateReleaseManifest({ version, channel = 'stable', repository = defaultRepository, outputPath, distDir = join(rootDir, 'dist'), signed = false, notarized = false, platform = 'darwin' }) {
   const normalizedVersion = normalizeVersion(version);
   const normalizedRepository = normalizeRepository(repository);
   const artifacts = await discoverArtifacts({

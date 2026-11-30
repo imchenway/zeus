@@ -285,11 +285,7 @@ export function parseReleaseUpdateManifest(value: unknown, options: { allowLoopb
   /** 安装包地址必须绑定清单版本，不能将另一个版本作为备用文件。 */
   const version = normalizeVersion(value.version);
   const artifacts = value.artifacts.map((candidate) => parseReleaseArtifact(candidate, version, Boolean(options.allowLoopbackDownloadUrls), platform));
-  if (
-    !isTrustedGithubUrl(value.releasePageUrl, repository) ||
-    !isTrustedGithubUrl(value.latestReleaseUrl, repository) ||
-    !isTrustedGithubUrl(value.releaseNotesUrl, repository)
-  ) {
+  if (!isTrustedGithubUrl(value.releasePageUrl, repository) || !isTrustedGithubUrl(value.latestReleaseUrl, repository) || !isTrustedGithubUrl(value.releaseNotesUrl, repository)) {
     throw new Error('Release update manifest links are invalid.');
   }
   return {
