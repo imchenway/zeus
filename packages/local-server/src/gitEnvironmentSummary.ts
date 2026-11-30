@@ -6,9 +6,9 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { deliveryWorkspacesForConversationBranch, userFacingErrorCause, type GitEnvironmentScope, type GitEnvironmentSummary, type GitEnvironmentStatus } from '@zeus/shared';
-import { buildTaskEnvironmentRootPath, discoverGitRepositories, getGitCommonDirectory, getGitWorktreeClean, getTaskWorkspaceReview, type DiscoveredGitRepository, type TaskWorkspaceReview } from '@zeus/git-core';
+import { buildTaskEnvironmentRootPath, getGitCommonDirectory, getGitWorktreeClean, getTaskWorkspaceReview, type TaskWorkspaceReview } from '@zeus/git-core';
 import type { ProjectRepository, TaskRepository, TaskEnvironmentRepository, TaskWorkspaceRepository, ConversationRepository, ConversationSubmissionRepository, ZeusTaskWorkspaceRecord } from '@zeus/storage';
-import { conversationRepositoryId, resolveConversationGitWorkspace } from './conversationGitWorkspace.js';
+import { conversationRepositoryId, discoverGitEnvironmentRepositories, resolveConversationGitWorkspace } from './conversationGitWorkspace.js';
 import type { ConversationRealtimeSocket } from './conversationSyncRoutes.js';
 
 /** Git 目录由 Git 自身解析，支持普通仓库、独立 worktree 和路径别名。 */
@@ -54,6 +54,9 @@ interface SummarySource {
   /** 普通项目只移除嵌套仓库的未跟踪目录占位，不隐藏父仓已跟踪文件。 */
   nestedPaths?: string[];
 }
+
+/** 仓库范围只含目录和分支，未提交更改按嵌套仓库规则独立读取。 */
+type EnvironmentRepositories = Awaited<ReturnType<typeof discoverGitEnvironmentRepositories>>;
 
 /** Git 状态服务提供卡片按需读取与交付窗口订阅，共用工作区身份校验。 */
 export class GitEnvironmentSummaryService {
@@ -164,7 +167,7 @@ export class GitEnvironmentSummaryService {
   }
 
   /** 卡片读取与交付订阅共用持久身份校验和仓库范围。 */
-  private async resolveScope(projectId: string, scope: GitEnvironmentScope, discovered?: DiscoveredGitRepository[]) {
+  private async resolveScope(projectId: string, scope: GitEnvironmentScope, discovered?: EnvironmentRepositories) {
     /** 项目路径可能被设置页修改，读取前使用最新记录。 */
     const project = this.options.projects.getById(projectId);
     if (!project) throw new Error('项目已不存在。');
@@ -212,9 +215,9 @@ export class GitEnvironmentSummaryService {
         cwd = repository.localPath;
         discovered = repository.repositories;
         sourceBranches = repository.sourceBranches;
-      } else discovered ??= await discoverGitRepositories(cwd);
+      } else discovered ??= await discoverGitEnvironmentRepositories(cwd);
       repositoryCount = discovered.length;
-      workingBranches = discovered.map((repository) => ({ repositoryRelativePath: repository.relativePath, branch: repository.context.detached ? null : repository.branch || null }));
+      workingBranches = discovered.map((repository) => ({ repositoryRelativePath: repository.relativePath, branch: repository.branch }));
       sources = discovered.map((repository) => ({
         id: scope.conversationId ? conversationRepositoryId(scope.conversationId, repository.relativePath) : `project_git_repository_${createHash('sha256').update(`${projectId}\0${repository.relativePath}`).digest('hex').slice(0, 24)}`,
         path: repository.localPath,
@@ -269,7 +272,7 @@ export class GitEnvironmentSummaryService {
     /** 仓库操作只失效对应工作树；未知身份保守核对整个当前范围。 */
     const repositories = new Map<string, SummaryEntry>();
     /** 普通项目的仓库目录在结构变化时重新发现。 */
-    let discovered: DiscoveredGitRepository[] | undefined;
+    let discovered: EnvironmentRepositories | undefined;
     /** 未登记仓库不会出现在摘要中，目录修订变化也要通知交付页重读索引。 */
     let directoryRevision = 0;
     /** 项目容器监听仅负责新增和移除仓库。 */

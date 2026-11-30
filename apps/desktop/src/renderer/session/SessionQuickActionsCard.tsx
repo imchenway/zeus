@@ -89,7 +89,7 @@ const DEFAULT_VISIBLE_SOURCE_COUNT = 3;
 const environmentStatusCache = new WeakMap<DashboardClient, Map<string, GitEnvironmentStatus>>();
 
 /** 分支引用一致时提供单键复制，存在差异时按仓库展示。 */
-function SessionBranchCard(props: { kind: 'source' | 'current'; zh: boolean; branches?: GitEnvironmentStatus['sourceBranches']; branch: string | null; emptyLabel: string }) {
+function SessionBranchCard(props: { kind: 'source' | 'current'; zh: boolean; branches?: GitEnvironmentStatus['sourceBranches']; branch: string | null; emptyLabel: string; error?: unknown }) {
   /** 来源是工作树创建时的引用，当前分支是实际签出的引用。 */
   const label = props.kind === 'source' ? (props.zh ? '来源分支' : 'Source branch') : props.zh ? '当前分支' : 'Current branch';
   /** 同名判断以首仓真实分支为起点。 */
@@ -103,7 +103,13 @@ function SessionBranchCard(props: { kind: 'source' | 'current'; zh: boolean; bra
       <HugeiconsIcon name={props.kind === 'source' ? 'sourceBranch' : 'branch'} />
       <span className="session-quick-actions-copy">
         <small>{label}</small>
-        <strong title={value}>{value}</strong>
+        {props.error ? (
+          <span role="alert">
+            <VisibleApplicationError error={props.error} summary={props.emptyLabel} language={props.zh ? 'zh-CN' : 'en'} />
+          </span>
+        ) : (
+          <strong title={value}>{value}</strong>
+        )}
       </span>
       {copyableBranch ? <RuntimeCopyButton text={copyableBranch} label={props.zh ? `复制${label}` : `Copy ${label.toLowerCase()}`} copiedLabel={props.zh ? `${label}已复制` : `${label} copied`} icon={<HugeiconsIcon name="copy" />} /> : null}
     </div>
@@ -474,11 +480,6 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
 
   return (
     <div className="session-quick-actions-anchor" ref={rootRef}>
-      {workspaceError ? (
-        <span role="alert">
-          <VisibleApplicationError error={workspaceError} language={zh ? 'zh-CN' : 'en'} />
-        </span>
-      ) : null}
       {props.suppressed ? null : (
         <Button
           unstyled
@@ -565,7 +566,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                       emptyLabel={branchLoading ? (zh ? '正在读取分支…' : 'Loading branch…') : zh ? '未记录' : 'Not recorded'}
                     />
                   ) : null}
-                  <SessionBranchCard kind="current" zh={zh} branches={workspaceState === 'error' ? undefined : summary?.workingBranches} branch={currentBranch} emptyLabel={missingCurrentBranch} />
+                  <SessionBranchCard kind="current" zh={zh} branches={workspaceState === 'error' ? undefined : summary?.workingBranches} branch={currentBranch} emptyLabel={missingCurrentBranch} error={workspaceError} />
 
                   {subagentCount > 0 && props.onOpenSubagents ? (
                     <Button unstyled type="button" className="session-quick-actions-row" onClick={(event) => openSubagents(event.currentTarget)}>

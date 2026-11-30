@@ -1,4 +1,4 @@
-import { discoverGitRepositories, discoverGitRepositoryRoots, projectGitRepositoryId, readGitBranchSource, readGitBranchSourceHead, withLocalGitObjects } from '@zeus/git-core';
+import { discoverGitRepositoryRoots, getGitWorktrees, getProjectGitBranchSnapshot, projectGitRepositoryId, readGitBranchSource, readGitBranchSourceHead, withLocalGitObjects } from '@zeus/git-core';
 import type { GitEnvironmentSummary } from '@zeus/shared';
 import type { ConversationRepository, ConversationSubmissionRepository, ConversationWorktreeRecovery, ConversationWorktreeRecoveryRepository, ZeusProjectRecord } from '@zeus/storage';
 import { execFile } from 'node:child_process';
@@ -15,6 +15,25 @@ const execute = promisify(execFile);
 async function commonGitDirectory(cwd: string): Promise<string> {
   const result = await execute('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd, timeout: 15_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
   return realpath(result.stdout.trim());
+}
+
+/** 环境范围只需仓库目录和当前分支，未提交更改留给范围确定后的读取。 */
+export async function discoverGitEnvironmentRepositories(path: string, onDanglingWorktree?: (relativePath: string) => void) {
+  return mapWithConcurrency(await discoverGitRepositoryRoots(path, undefined, undefined, onDanglingWorktree), async (repository) => {
+    /** 读取 HEAD 同时核对 Git 根，分离的 HEAD 没有当前分支。 */
+    const head = await getProjectGitBranchSnapshot(repository.localPath, false);
+    return { ...repository, branch: head.detached ? null : head.branch };
+  });
+}
+
+/** 只接受 Git 登记的有效工作树；登记路径使用别名时再比较真实路径。 */
+async function isRegisteredWorktree(repositoryPath: string, worktreePath: string): Promise<boolean> {
+  /** 裸仓库和已失效的登记均不能作为会话工作树。 */
+  const entries = (await getGitWorktrees(repositoryPath)).filter((entry) => !entry.bare && !entry.prunable);
+  if (entries.some((entry) => entry.path === worktreePath)) return true;
+  /** 单条登记可能已经移除，其余登记仍参与路径别名匹配。 */
+  const paths = await Promise.all(entries.map((entry) => realpath(entry.path).catch(() => null)));
+  return paths.includes(worktreePath);
 }
 
 /** 会话 Git 范围的持久仓库身份前缀。 */
@@ -52,7 +71,7 @@ export async function resolveConversationGitWorkspace(
   if (!context || typeof context.projectLocalPath !== 'string') throw unavailable();
   /** 只读工作台保留可用仓库，并返回发现的失效仓库相对路径。 */
   const unavailableRepositories = new Set<string>();
-  const discover = (path: string) => discoverGitRepositories(path, undefined, undefined, allowPartialRead ? (relativePath) => unavailableRepositories.add(relativePath) : undefined);
+  const discover = (path: string) => discoverGitEnvironmentRepositories(path, allowPartialRead ? (relativePath) => unavailableRepositories.add(relativePath) : undefined);
   try {
     const [root, cwd] = await Promise.all([realpath(project.localPath), realpath(context.projectLocalPath)]);
     /** 交付隔离目录按持久步骤校验，不能用项目相对目录布局判定归属。 */
@@ -73,8 +92,7 @@ export async function resolveConversationGitWorkspace(
       );
       const member = (await discover(cwd)).find((entry) => entry.localPath === cwd);
       if (!source || !member || (await commonGitDirectory(source.localPath)) !== (await commonGitDirectory(cwd))) throw unavailable();
-      const registered = await Promise.all(member.context.worktrees.filter((entry) => !entry.bare && !entry.prunable).map((entry) => realpath(entry.path).catch(() => null)));
-      if (!registered.includes(cwd) || cwd === (await realpath(source.localPath))) throw unavailable();
+      if (cwd === (await realpath(source.localPath)) || !(await isRegisteredWorktree(cwd, cwd))) throw unavailable();
       return {
         id: conversationRepositoryId(conversation.id, '.'),
         name: conversation.title || '冲突工作目录',
@@ -113,22 +131,18 @@ export async function resolveConversationGitWorkspace(
       members.map(async (member) => {
         /** 新增仓库也必须是会话真实目录中的独立 Git 根。 */
         const source = sources.find((entry) => entry.relativePath === member.relativePath);
-        /** 仓库发现已核对 Git 根、分支和工作树，当前请求复用同一份身份。 */
-        const workspace = member.context;
+        /** 发现时已核对 Git 根，这里按真实路径确认成员仍在会话目录内。 */
         const memberPath = await realpath(member.localPath);
         const child = relative(cwd, memberPath);
-        if (isAbsolute(child) || child === '..' || child.startsWith(`..${sep}`) || !workspace.isRepository || (await realpath(workspace.topLevel)) !== memberPath) throw unavailable();
+        if (isAbsolute(child) || child === '..' || child.startsWith(`..${sep}`)) throw unavailable();
         if (source) {
           /** 原项目成员仍须匹配相对布局、工作树登记和公共 Git 身份，不能被新增仓库替换。 */
-          /** 原项目的登记列表也来自本轮发现，不重复启动整组 Git 查询。 */
-          const repository = source.context;
-          const registeredPaths = await Promise.all(repository.worktrees.filter((entry) => !entry.bare && !entry.prunable).map((entry) => realpath(entry.path).catch(() => null)));
-          if (!registeredPaths.includes(memberPath) || memberPath === (await realpath(source.localPath))) throw unavailable();
+          if (memberPath === (await realpath(source.localPath)) || !(await isRegisteredWorktree(source.localPath, memberPath))) throw unavailable();
           const [projectGit, workspaceGit] = await Promise.all([commonGitDirectory(source.localPath), commonGitDirectory(memberPath)]);
           if (projectGit !== workspaceGit) throw unavailable();
           managedPaths.add(member.localPath);
         }
-        return { repositoryRelativePath: member.relativePath, branch: workspace.detached ? null : await readGitBranchSource(member.localPath, workspace.branch) };
+        return { repositoryRelativePath: member.relativePath, branch: member.branch ? await readGitBranchSource(member.localPath, member.branch) : null };
       }),
     );
     /** 新增仓库不能单独证明一个任意目录属于当前项目的会话工作树。 */

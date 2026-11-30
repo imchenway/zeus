@@ -751,13 +751,18 @@ async function readGitRepositoryHead(cwd: string): Promise<Pick<GitRepositoryCon
   return { branch: branch || 'detached', detached: !branch, headSha };
 }
 
+/** 读取仓库登记的工作树及其可用状态，供分支选择和目录归属校验共用。 */
+export async function getGitWorktrees(cwd: string): Promise<GitWorktreeEntry[]> {
+  return parseGitWorktreeList(await requireGitStdout(cwd, ['worktree', 'list', '--porcelain']));
+}
+
 /** 按命名空间提取分支名。菜单传入严格读取，以便报告并重试失败。 */
 async function readGitRepositoryReferences(cwd: string, readReferences = readGitStdout): Promise<Pick<GitRepositoryContext, 'localBranches' | 'remoteBranches' | 'remotes' | 'worktrees'>> {
   const [local, remote, remotes, worktrees] = await Promise.all([
     readReferences(cwd, ['for-each-ref', '--format=%(refname)', 'refs/heads']),
     readReferences(cwd, ['for-each-ref', '--format=%(refname)', 'refs/remotes']),
     readReferences(cwd, ['remote']),
-    requireGitStdout(cwd, ['worktree', 'list', '--porcelain']),
+    getGitWorktrees(cwd),
   ]);
   return {
     localBranches: splitLines(local).map((ref) => ref.slice('refs/heads/'.length)),
@@ -765,7 +770,7 @@ async function readGitRepositoryReferences(cwd: string, readReferences = readGit
       .filter((ref) => !ref.endsWith('/HEAD'))
       .map((ref) => ref.slice('refs/remotes/'.length)),
     remotes: splitLines(remotes),
-    worktrees: parseGitWorktreeList(worktrees),
+    worktrees,
   };
 }
 
