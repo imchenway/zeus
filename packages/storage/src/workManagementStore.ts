@@ -2045,10 +2045,12 @@ export class TaskWorkspaceRepository {
 
   /** 只确认可交付工作区尚未填写的来源；重复确认同名分支保留原起点。 */
   confirmSource(workspaceId: string, source: Pick<ZeusTaskWorkspaceRecord, 'sourceBranch' | 'sourceHeadSha'>): boolean {
-    this.db.execute(
-      "UPDATE task_workspaces SET source_branch = ?, source_head_sha = ?, updated_at = ? WHERE id = ? AND source_branch = '' AND state IN ('ready', 'reclaimed')",
-      [source.sourceBranch, source.sourceHeadSha, nowIso(), workspaceId],
-    );
+    this.db.execute("UPDATE task_workspaces SET source_branch = ?, source_head_sha = ?, updated_at = ? WHERE id = ? AND source_branch = '' AND state IN ('ready', 'reclaimed')", [
+      source.sourceBranch,
+      source.sourceHeadSha,
+      nowIso(),
+      workspaceId,
+    ]);
     const current = this.getById(workspaceId);
     return Boolean(current && (current.state === 'ready' || current.state === 'reclaimed') && current.sourceBranch === source.sourceBranch);
   }

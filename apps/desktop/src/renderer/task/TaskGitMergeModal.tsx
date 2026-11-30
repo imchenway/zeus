@@ -5,7 +5,15 @@ import { GitDeliveryRunControl, readGitDeliverySettings, type GitDeliveryClient 
 import { usePresenceOpen } from '../ui/MotionPresence.js';
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useGitDiffReadAhead, useGitDeliveryFileDiff, type GitDiffRead, type GitDiffReadTarget } from '../git/gitDiffReadAhead.js';
-import { buildTaskCommitMessageSuggestion, canSkipTaskMergeWithoutSource, defaultGitDeliveryMergeMode, gitConflictPreservationInstructions, type GitDeliveryInput, type GitDeliverySettings, type TaskWorkspaceConflictRecovery } from '@zeus/shared';
+import {
+  buildTaskCommitMessageSuggestion,
+  canSkipTaskMergeWithoutSource,
+  defaultGitDeliveryMergeMode,
+  gitConflictPreservationInstructions,
+  type GitDeliveryInput,
+  type GitDeliverySettings,
+  type TaskWorkspaceConflictRecovery,
+} from '@zeus/shared';
 import { type DashboardClient, type TaskRecord, ZeusApiError } from '../apiClient.js';
 import type {
   TaskBranchFileChange,
@@ -290,15 +298,15 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
               ? zh
                 ? '没有可合入的本地来源分支。'
                 : 'No local source branch is available.'
-            : !workspace.targetBranches.includes(targetBranch)
-              ? zh
-                ? `本地没有目标分支 ${targetBranch}。`
-                : `Local target branch ${targetBranch} is missing.`
-              : recovery && recovery.targetBranch !== targetBranch
+              : !workspace.targetBranches.includes(targetBranch)
                 ? zh
-                  ? `上次合入 ${recovery.targetBranch} 尚未完成，请先处理原合入。`
-                  : `The previous merge into ${recovery.targetBranch} is unfinished. Resolve it first.`
-                : '';
+                  ? `本地没有目标分支 ${targetBranch}。`
+                  : `Local target branch ${targetBranch} is missing.`
+                : recovery && recovery.targetBranch !== targetBranch
+                  ? zh
+                    ? `上次合入 ${recovery.targetBranch} 尚未完成，请先处理原合入。`
+                    : `The previous merge into ${recovery.targetBranch} is unfinished. Resolve it first.`
+                  : '';
         return message ? [{ workspaceId: selectedId, repositoryName: repositoryLabel(workspace, zh), status: 'skipped' as const, message }] : [];
       }),
     [mergeWorkspaceIds, workspaceDetails, targetBranchesByWorkspace, integrations, zh],

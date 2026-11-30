@@ -377,8 +377,7 @@ export class GitDeliveryExecution {
           if (input.settings.merge) {
             const workspace = input.scope.kind === 'task' ? this.options.taskWorkspaces.getById(selection.repositoryId) : undefined;
             if (!selection.mergeBranch || (workspace && !workspace.sourceBranch)) {
-              if (!workspace || !['ready', 'reclaimed'].includes(workspace.state) || (!workspace.worktreePath && workspace.state !== 'reclaimed'))
-                throw deliveryError(`${context.name} 的任务分支不可用，请重新读取。`);
+              if (!workspace || !['ready', 'reclaimed'].includes(workspace.state) || (!workspace.worktreePath && workspace.state !== 'reclaimed')) throw deliveryError(`${context.name} 的任务分支不可用，请重新读取。`);
               const review = workspace.worktreePath ? await this.options.readTaskWorkspaceReview(workspace) : null;
               const taskHead = review ? review.headSha : await getGitBranchHead(context.repositoryPath ?? context.path, workspace.branchName);
               if ((review?.branch ?? workspace.branchName) !== workspace.branchName || workspace.branchName !== selection.expectedBranch || taskHead !== selection.expectedHeadSha)
@@ -1061,8 +1060,7 @@ export class GitDeliveryExecution {
     if (step.state === 'unknown') throw deliveryError('上次写入结果尚未确定，请核对原命令回执和仓库状态；不会重复执行。', 'ZEUS_GIT_DELIVERY_OUTCOME_UNKNOWN');
     /** 无成果的仓库仍在交付范围内，执行前复核后省略它的合入和推送。 */
     if (taskSnapshot && run.input.settings.merge && !selection.mergeBranch && step.action !== 'commit') {
-      if (!canSkipTaskMergeWithoutSource(taskSnapshot, taskSnapshot.review, taskSnapshot.branchComparison?.taskHeadSha))
-        throw deliveryError(`${step.repositoryName} 已有新改动，请重新核对来源分支。`);
+      if (!canSkipTaskMergeWithoutSource(taskSnapshot, taskSnapshot.review, taskSnapshot.branchComparison?.taskHeadSha)) throw deliveryError(`${step.repositoryName} 已有新改动，请重新核对来源分支。`);
       this.succeed(step);
       return true;
     }

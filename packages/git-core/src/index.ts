@@ -1032,7 +1032,9 @@ export async function recordGitBranchSource(cwd: string, branchName: string, sou
 export async function readGitBranchCreation(cwd: string, branchName: string): Promise<{ headSha: string; sourceRef: string } | null> {
   const branch = await assertGitBranchFormat(cwd, branchName, 'branch');
   const reflog = await requireGitStdout(cwd, ['reflog', 'show', '--format=%H%x09%gs', localBranchRef(branch)]);
-  const creation = splitLines(reflog).map((line) => /^([a-f0-9]+)\tbranch: Created from (.+)$/u.exec(line)).find(Boolean);
+  const creation = splitLines(reflog)
+    .map((line) => /^([a-f0-9]+)\tbranch: Created from (.+)$/u.exec(line))
+    .find(Boolean);
   return creation ? { headSha: creation[1]!, sourceRef: creation[2]! } : null;
 }
 
@@ -1682,8 +1684,7 @@ export async function commitTaskWorkspace(input: CommitTaskWorkspaceInput): Prom
   /** 提交前重新读取文件状态，不把页面打开时的路径当作当前事实。 */
   const review = await getTaskWorkspaceReview(input.cwd, input.ignoredPaths, undefined, input.nestedPaths);
   if (review.branch === 'detached') throw gitCoreError('ZEUS_TASK_WORKSPACE_DETACHED', 'Task workspace is detached and cannot be committed.');
-  if (input.expectedBranch && review.branch !== input.expectedBranch)
-    throw gitCoreError('ZEUS_TASK_COMMIT_SELECTION_CHANGED', '任务工作树已切换分支，请重新读取后提交。');
+  if (input.expectedBranch && review.branch !== input.expectedBranch) throw gitCoreError('ZEUS_TASK_COMMIT_SELECTION_CHANGED', '任务工作树已切换分支，请重新读取后提交。');
   if (input.repositoryPath && resolve(input.repositoryPath) !== resolve(input.cwd)) {
     const [taskGit, sourceGit] = await Promise.all([getGitCommonDirectory(input.cwd), getGitCommonDirectory(input.repositoryPath)]);
     if (taskGit !== sourceGit) throw gitCoreError('ZEUS_TASK_COMMIT_SELECTION_CHANGED', '任务工作树已指向其他 Git 仓库，请重新读取后提交。');

@@ -1017,9 +1017,7 @@ export function GitDeliveryActions(props: {
             <div className="task-git-delivery-targets">
               {props.mergeTargets.map((target) => {
                 /** 任务没有已确认来源时，选择的本地分支即本次合入目标。 */
-                const branchLabel = props.mergeAll && !target.value
-                  ? (props.zh ? '选择来源分支' : 'Choose source branch')
-                  : (props.zh ? '选择合入目标分支' : 'Choose merge target branch');
+                const branchLabel = props.mergeAll && !target.value ? (props.zh ? '选择来源分支' : 'Choose source branch') : props.zh ? '选择合入目标分支' : 'Choose merge target branch';
                 return (
                   <div className="task-git-delivery-source-branch" key={target.repositoryId}>
                     <BranchPicker

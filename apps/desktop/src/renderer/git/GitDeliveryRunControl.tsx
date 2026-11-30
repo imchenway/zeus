@@ -461,7 +461,12 @@ export function GitDeliveryRunControl(props: {
     <>
       {combinationHost
         ? createPortal(
-            <GitDeliveryCombinationPopover zh={props.zh} summary={runLabel} runDisabled={controlsDisabled || (executionSettings.merge && !canMerge) || !props.input.repositories.length || !summary || (commandCount > 0 && !commandsLoaded)} onStart={start}>
+            <GitDeliveryCombinationPopover
+              zh={props.zh}
+              summary={runLabel}
+              runDisabled={controlsDisabled || (executionSettings.merge && !canMerge) || !props.input.repositories.length || !summary || (commandCount > 0 && !commandsLoaded)}
+              onStart={start}
+            >
               <div className="git-delivery-workflow-steps">
                 {combinationOption('commit', actionLabel('commit', props.zh))}
                 {combinationOption('merge', actionLabel('merge', props.zh, props.input.mode))}
