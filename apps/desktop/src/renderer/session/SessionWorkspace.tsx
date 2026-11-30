@@ -2187,8 +2187,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     setContextWorkspace,
     contextFullWidth: requestedContextFullWidth,
     setContextFullWidth,
-    conversationUltraWide,
-    setConversationUltraWide,
     environmentCollapsed,
     setEnvironmentCollapsed,
     imagePreviewRequest,
@@ -2198,6 +2196,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     sideQuestionState,
     setSideQuestionState,
   } = useSessionContextWorkspace(props.conversation?.projectId, navigationId);
+  /** 顶栏和正文从首次渲染起共用本机宽度偏好。 */
+  const conversationUltraWide = useSyncExternalStore(subscribeConversationUltraWide, readConversationUltraWide, readConversationUltraWide);
   useEffect(() => {
     if (!props.renderSideQuestion || !props.conversation || sideQuestionState) return;
     /** 完整目录保留侧栏身份；新窗口也能恢复已有主子会话，而非新建同名会话。 */
@@ -3380,7 +3380,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                   aria-label={copy.ultraWide}
                   aria-pressed={conversationUltraWide}
                   data-icon-tooltip={conversationUltraWide ? copy.standardWidth : copy.ultraWide}
-                  onClick={() => setConversationUltraWide(!conversationUltraWide)}
+                  onClick={toggleConversationUltraWide}
                 >
                   {conversationUltraWide ? <ArrowsInLineHorizontal aria-hidden="true" /> : <ArrowsOutLineHorizontal aria-hidden="true" />}
                 </Button>
@@ -5114,6 +5114,41 @@ function browserConversationStorage(): Storage | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** 正文宽度在本机按应用保存，项目和会话共用同一个值。 */
+const conversationUltraWideKey = 'zeus.conversation.ultra-wide';
+
+/** 首次打开和重启时读取已保存的宽度，缺省为标准宽度。 */
+function readConversationUltraWide(): boolean {
+  return browserConversationStorage()?.getItem(conversationUltraWideKey) === 'true';
+}
+
+/** 当前窗口接收即时通知，其他窗口接收同一偏好的存储事件。 */
+function subscribeConversationUltraWide(listener: () => void): () => void {
+  /** 只在宽度偏好被修改或清空时重新读取。 */
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === conversationUltraWideKey || event.key === null) listener();
+  };
+  window.addEventListener(conversationUltraWideKey, listener);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(conversationUltraWideKey, listener);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+/** 从最新共享值切换宽度，保存成功后更新当前窗口。 */
+function toggleConversationUltraWide(): void {
+  /** 本机存储不可用时保持当前宽度。 */
+  const storage = browserConversationStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(conversationUltraWideKey, String(!readConversationUltraWide()));
+  } catch {
+    return;
+  }
+  window.dispatchEvent(new Event(conversationUltraWideKey));
 }
 
 function conversationNextTurnSettingsStorageKey(projectId: string, conversationId: string): string {

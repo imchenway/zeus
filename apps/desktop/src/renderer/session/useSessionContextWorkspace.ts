@@ -17,14 +17,12 @@ export type SessionContextWorkspace =
   | { kind: 'source'; preview: ConversationResourcePreview; viewMode: SourceWorkspaceViewMode }
   | { kind: 'turn_diff'; turnId: string; filesOpen: boolean };
 
-/** 保存会话正文和右侧工作区的展示状态。 */
+/** 保存右侧工作区和环境卡片的会话展示状态。 */
 interface SessionContextState {
   /** 当前打开的工作区及其已授权资源。 */
   workspace: SessionContextWorkspace;
   /** 右侧工作区是否占满会话工作区。 */
   fullWidth: boolean;
-  /** 正文和输入区是否使用内容列的可用宽度。 */
-  ultraWide: boolean;
   /** 有常驻空间时，是否仍收起环境卡片。 */
   environmentCollapsed: boolean;
   /** 独立于右侧工作区的图片预览入口。 */
@@ -39,7 +37,6 @@ interface SessionContextState {
 const emptyState: SessionContextState = {
   workspace: { kind: 'none' },
   fullWidth: false,
-  ultraWide: false,
   environmentCollapsed: false,
   imagePreviewRequest: null,
   sourceState: null,
@@ -128,7 +125,7 @@ export function useSessionContextWorkspace(projectId: string | undefined, conver
       /** 状态不变时无需通知订阅方。 */
       const next = update(current);
       if (next === current) return;
-      if (next.workspace.kind === 'none' && !next.ultraWide && !next.environmentCollapsed && !next.imagePreviewRequest && !next.questionState) workspaces.delete(key);
+      if (next.workspace.kind === 'none' && !next.environmentCollapsed && !next.imagePreviewRequest && !next.questionState) workspaces.delete(key);
       else workspaces.set(key, next);
       for (const listener of listeners) listener();
     },
@@ -148,8 +145,6 @@ export function useSessionContextWorkspace(projectId: string | undefined, conver
   );
   /** 全宽选择跟随会话，不被导航重置。 */
   const setContextFullWidth = useCallback((update: SetStateAction<boolean>) => setState((current) => ({ ...current, fullWidth: typeof update === 'function' ? update(current.fullWidth) : update })), [setState]);
-  /** 独立切换正文宽度，保留右侧工作区和环境卡片的开关状态。 */
-  const setConversationUltraWide = useCallback((ultraWide: boolean) => setState((current) => ({ ...current, ultraWide })), [setState]);
   /** 常驻卡片的手动收起选择随会话恢复。 */
   const setEnvironmentCollapsed = useCallback((environmentCollapsed: boolean) => setState((current) => ({ ...current, environmentCollapsed })), [setState]);
   /** 图片关闭只改变图片预览，不改变右侧内容。 */
@@ -173,8 +168,6 @@ export function useSessionContextWorkspace(projectId: string | undefined, conver
     setContextWorkspace,
     contextFullWidth: state.fullWidth,
     setContextFullWidth,
-    conversationUltraWide: state.ultraWide,
-    setConversationUltraWide,
     environmentCollapsed: state.environmentCollapsed,
     setEnvironmentCollapsed,
     imagePreviewRequest: state.imagePreviewRequest,
