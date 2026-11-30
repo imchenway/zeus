@@ -509,7 +509,8 @@ export function createTaskRuntimeOperations(dependencies: TaskRuntimeOperationDe
     const inspectedAttachmentSources = inspectedCurrentAttachments.map((attachment) => ({ option: attachment.option, localPath: attachment.attachment?.localPath ?? null }));
     const currentAttachments = inspectedAttachmentSources.filter((attachment) => attachment.option.field !== 'note');
     const noteAttachments = inspectedAttachmentSources.filter((attachment) => attachment.option.field === 'note');
-    const noteText = includeNote ? (tasks.getById(task.id, { includeNote: true })?.note ?? '') : '';
+    /** 备注修订绑定同一次任务读取中的正文和附件。 */
+    const noteText = includeNote ? (task.note ?? '') : '';
     const currentNote = noteText.trim() || noteAttachments.length > 0 ? { text: noteText, revision: taskPushContextRevision([noteText], noteAttachments), attachments: noteAttachments.map((attachment) => attachment.option) } : undefined;
     // 来源独立于布局；客户端只加载当前选中附件，名称相同也按稳定标识区分。
     const attachmentPreviewSources = [...inspectedCurrentAttachments, ...Array.from(parent.attachmentsByTaskId.values()).flat(), ...Array.from(related.attachmentsByTaskId.values()).flat()].flatMap((entry) =>

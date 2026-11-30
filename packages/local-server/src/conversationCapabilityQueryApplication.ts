@@ -203,7 +203,8 @@ export class ConversationCapabilityQueryApplication {
     const project = this.requireProject(projectId);
     const taskId = rawTaskId?.trim();
     if (!taskId) throw queryError('ZEUS_TASK_ID_REQUIRED', 'taskId is required', 400);
-    const task = this.ports.tasks.getById(taskId);
+    /** 预览使用同一条任务记录中的备注正文及附件引用。 */
+    const task = this.ports.tasks.getById(taskId, { includeNote: true });
     if (!task || task.projectId !== project.id) throw queryError('ZEUS_TASK_NOT_FOUND', 'Task not found', 404);
     /** 同一次能力快照冻结当前设置，避免仓库并发读取时出现多个分支前缀。 */
     const taskBranchPrefix = this.ports.readTaskBranchPrefix();

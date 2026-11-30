@@ -3814,14 +3814,22 @@ export function createConversationApplicationOperations(dependencies: Conversati
         if (activeDirectWrites > 0 && body.workspace.confirmConcurrentWrites !== true) {
           throw nativeApiError('ZEUS_DIRECT_WORKSPACE_CONCURRENCY_CONFIRMATION_REQUIRED', `${activeDirectWrites} writable conversation(s) already use this project directory. Confirm concurrent writes before continuing.`);
         }
-        const taskContextInput = resolveSelectedTaskPushContext(project, task, (body as Record<string, unknown>).taskContext) as {
+        /** 只有显式确认上下文的推送要复验当前任务，数字员工仍使用其冻结的需求。 */
+        const taskContextSelection = (body as Record<string, unknown>).taskContext;
+        /** 模型预检可能等待连接，校验和首发组装统一使用预检后的任务记录。 */
+        const pushTask = taskContextSelection === undefined ? task : tasks.getById(task.id, { includeNote: isNativeApiRecord(taskContextSelection) && taskContextSelection.noteRevision !== undefined });
+        if (!pushTask || pushTask.projectId !== project.id) throw nativeApiError('ZEUS_TASK_PUSH_CONTEXT_CHANGED', '任务已变化，请刷新弹窗后重新确认。');
+        if (taskContextSelection !== undefined && taskManagementStatusIsTerminal(pushTask)) {
+          throw Object.assign(nativeApiError('ZEUS_TASK_REOPEN_REQUIRED', '此任务已完成或取消，请重新打开后再推送。'), { statusCode: 409 });
+        }
+        const taskContextInput = resolveSelectedTaskPushContext(project, pushTask, taskContextSelection) as {
           attachmentInput: { attachments: NativeConversationAttachment[]; allowedRoots: string[] };
           currentConversationHistory: TaskPushConversationHistory[];
           parentContexts: TaskPushPromptParentContext[];
           relatedContexts: TaskPushPromptRelatedContext[];
           note?: string;
         };
-        const currentAttachmentInput = normalizeTaskPushAttachments(task, project.localPath, taskContextInput.note !== undefined);
+        const currentAttachmentInput = normalizeTaskPushAttachments(pushTask, project.localPath, taskContextInput.note !== undefined);
         const supplementalAttachmentInput = normalizeTaskPushSupplementalAttachments(body.supplementalAttachments, project.localPath);
         const attachmentInput = mergeTaskPushAttachmentInputs(currentAttachmentInput, taskContextInput.attachmentInput, supplementalAttachmentInput);
         const includedAttachmentKeys = new Set(attachmentInput.attachments.flatMap((attachment) => (attachment.taskPushAttachmentKey ? [attachment.taskPushAttachmentKey] : [])));
@@ -3829,7 +3837,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
           contexts.map((context) => ({ ...context, attachments: context.attachments?.filter((attachment) => includedAttachmentKeys.has(attachment.key)) ?? [] }));
         const stageSupplementalInfo = taskStage ? [taskStageHandoffText(taskStage), supplementalInfo].filter(Boolean).join('\n\n## 本次补充信息\n\n') : supplementalInfo;
         const taskPushLayout = buildTaskPushLayoutForTask(
-          task,
+          pushTask,
           [stageSupplementalInfo, automationInstruction ? `## 本次自动化指令\n\n${automationInstruction}` : '', reworkReviewHandoff].filter(Boolean).join('\n\n'),
           currentAttachmentInput.promptAttachments.filter((attachment) => includedAttachmentKeys.has(attachment.key)),
           taskContextInput.currentConversationHistory,
@@ -3853,16 +3861,16 @@ export function createConversationApplicationOperations(dependencies: Conversati
         // 先在用户实际选择 Skill 的项目目录复验身份，避免失效选择在创建 Worktree 后才失败；
         // Worktree 就绪后再按相同稳定 ID 解析一次，确保 repo Skill 使用该工作目录中的真实文件。
         const projectSkill = await resolveWorkflowSkill(body.skillId, project.localPath);
-        const taskEnvironment = directWorkspace ? null : await resolveTaskPushEnvironment(project, task, body.workspace, stableOperationId);
+        const taskEnvironment = directWorkspace ? null : await resolveTaskPushEnvironment(project, pushTask, body.workspace, stableOperationId);
         const executionCwd = taskEnvironment?.cwd ?? project.localPath;
         const skill = taskEnvironment && projectSkill ? await resolveWorkflowSkill(projectSkill.id, executionCwd) : projectSkill;
         /** 数字团队权限只读取不可序列化的服务端冻结策略，并再次与任务授权取交集。 */
         const digitalTeamWriteNode = digitalTeamPolicy?.purpose === 'work';
         const digitalTeamVerificationNode = digitalTeamPolicy?.purpose === 'verify';
-        const allowDigitalTeamCodeChanges = Boolean(digitalTeamWriteNode && digitalTeamPolicy.allowCodeChanges && task.allowCodeChanges);
-        const allowDigitalTeamTests = Boolean((digitalTeamWriteNode || digitalTeamVerificationNode) && digitalTeamPolicy?.allowTests && task.allowTests);
-        const allowDigitalTeamGitCommit = Boolean(digitalTeamWriteNode && digitalTeamPolicy.allowGitCommit && task.allowGitCommit);
-        moveTaskToPushedManagementStatus(task.id);
+        const allowDigitalTeamCodeChanges = Boolean(digitalTeamWriteNode && digitalTeamPolicy.allowCodeChanges && pushTask.allowCodeChanges);
+        const allowDigitalTeamTests = Boolean((digitalTeamWriteNode || digitalTeamVerificationNode) && digitalTeamPolicy?.allowTests && pushTask.allowTests);
+        const allowDigitalTeamGitCommit = Boolean(digitalTeamWriteNode && digitalTeamPolicy.allowGitCommit && pushTask.allowGitCommit);
+        moveTaskToPushedManagementStatus(pushTask.id);
         await db.save();
         nativeOperation = await startTaskStageConversation(
           taskStage,
@@ -3872,9 +3880,9 @@ export function createConversationApplicationOperations(dependencies: Conversati
             contextCapacityTokens: reservation.contextCapacityTokens,
             submissionId: reservation.submissionId,
             projectId: project.id,
-            taskId: task.id,
-            taskTitle: task.title,
-            ...(taskStage ? { conversationTitle: `${taskStage.title}：${task.title}` } : {}),
+            taskId: pushTask.id,
+            taskTitle: pushTask.title,
+            ...(taskStage ? { conversationTitle: `${taskStage.title}：${pushTask.title}` } : {}),
             cwd: executionCwd,
             prompt: taskPushPrompt,
             ...(displayText ? { displayText } : {}),
