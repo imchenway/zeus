@@ -438,7 +438,6 @@ export interface SecurityResetResult {
 export interface ReleaseStatusSnapshot {
   signing: { configured: boolean; label: string };
   notarization: { configured: boolean; label: string };
-  homebrewCask: { configured: boolean; label: string };
   releaseWorkflow: { configured: boolean; label: string };
   readiness: ReleaseReadiness;
   autoUpdate: AutoUpdatePolicy;

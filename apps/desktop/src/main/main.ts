@@ -102,8 +102,7 @@ import { cleanupStaleReleaseBackups, createReleaseUpdateService, readDesktopRele
 import { completeWindowsReleaseInstall } from './windowsReleaseInstaller.js';
 import { publishFile, windowsSecurityRequestAsync } from '@zeus/storage/platform-security';
 import { businessProcessEnvironment, codexRemoteControlBootstrapTimeoutMs, normalizeModelConnectionIcon, runWindowsRuntimeHelper } from '@zeus/ai-runtime';
-import { createHomebrewUpdateService } from './homebrewUpdateService.js';
-import { createHomebrewUpdateController, type HomebrewUpdateController, type HomebrewUpdateIndicatorState } from './homebrewUpdateController.js';
+import { createReleaseUpdateController, type ReleaseUpdateController, type ReleaseUpdateIndicatorState } from './releaseUpdateController.js';
 import { type AutomaticUpdateScheduler, createAutomaticUpdateScheduler, isAutomaticCodexUpdateTarget, type ReserveAutomaticCodexUpdate } from './automaticUpdateScheduler.js';
 import { createZeusDataLayout, type ZeusDataLayout } from '@zeus/local-server/zeus-data-layout';
 import { closeNetworkProxyRuntime, createInputSuggestionDiagnosticLog, createPlatformSecretStore, readUnifiedConversationStoreMigrationStatus } from '@zeus/local-server';
@@ -199,9 +198,10 @@ const rendererStartupDisposition = new Promise<void>((resolve, reject) => {
 });
 void rendererStartupDisposition.catch(() => undefined);
 let releaseUpdateService: ReleaseUpdateService | undefined;
-let homebrewUpdateController: HomebrewUpdateController | undefined;
+/** 打包版使用的安装包更新窗口与调度入口。 */
+let releaseUpdateController: ReleaseUpdateController | undefined;
 let automaticUpdateScheduler: AutomaticUpdateScheduler | undefined;
-let automaticUpdateIndicatorState: HomebrewUpdateIndicatorState | undefined;
+let automaticUpdateIndicatorState: ReleaseUpdateIndicatorState | undefined;
 let browserHost: BrowserHost | undefined;
 let computerHost: ComputerHost | undefined;
 let externalBrowserHost: ExternalBrowserHost | undefined;
@@ -368,8 +368,6 @@ let fullRestartRelaunchScheduled = false;
 let pendingUpgradeHandoff: {
   /** 用户确认后才允许准备安装。 */
   activate: () => void | Promise<void>;
-  /** Homebrew 在旧代理可用时完成安装，重启辅助进程稍后激活。 */
-  prepare?: () => Promise<void>;
   /** Windows 安装器完成持久取消并退出后才返回。 */
   cancel?: () => Promise<void>;
   /** 取消未确认时，后续退出只能继续等待取消，不能重新激活安装。 */
@@ -434,7 +432,7 @@ function assertUpdateCanInstall(): void {
 }
 
 /** 升级接力先登记退出意图，等待旧运行环境关闭。 */
-function requestUpgradeHandoffQuit(activate: () => void | Promise<void>, cancel?: () => Promise<void>, prepare?: () => Promise<void>): Promise<boolean> {
+function requestUpgradeHandoffQuit(activate: () => void | Promise<void>, cancel?: () => Promise<void>): Promise<boolean> {
   assertUpdateCanInstall();
   if (pendingUpgradeHandoff) throw new Error('另一次更新退出尚未完成，请等待其结果。');
   if (process.platform === 'win32' && !cancel) throw new Error('Windows 更新缺少安装器取消通道。');
@@ -445,7 +443,7 @@ function requestUpgradeHandoffQuit(activate: () => void | Promise<void>, cancel?
     resolveDecision = resolve;
     rejectDecision = reject;
   });
-  pendingUpgradeHandoff = { activate, cancel, prepare, cancellationRequested: false, cancellationErrorShown: false, result, resolve: resolveDecision, reject: rejectDecision };
+  pendingUpgradeHandoff = { activate, cancel, cancellationRequested: false, cancellationErrorShown: false, result, resolve: resolveDecision, reject: rejectDecision };
   upgradeHandoffRequested = true;
   taskTableLayoutQuitApproved = true;
   setImmediate(() => app.quit());
@@ -532,7 +530,7 @@ function desktopDisplayName(): string {
 }
 
 /** 退出清理时撤下侧栏入口，并忽略在途检查的后续更新。 */
-function broadcastAutomaticUpdateIndicator(state: HomebrewUpdateIndicatorState | null): void {
+function broadcastAutomaticUpdateIndicator(state: ReleaseUpdateIndicatorState | null): void {
   if (state && desktopShutdown.signal.aborted) return;
   automaticUpdateIndicatorState = state ? { ...state } : undefined;
   for (const window of windows) {
@@ -1565,7 +1563,7 @@ function showUpdateOpenFailure(error: unknown): { opened: false } {
   /** 共用错误说明负责脱敏，并保留结果未知时不得自动重试的语义。 */
   const failure = describeUserFacingError(error, appShellSettings.appLanguage);
   console.warn('Zeus 无法打开更新窗口。', failure.details);
-  void homebrewUpdateController?.reportOpenFailure(error).catch((reportError: unknown) => console.warn('Zeus 无法更新检查失败状态。', reportError));
+  void releaseUpdateController?.reportOpenFailure(error).catch((reportError: unknown) => console.warn('Zeus 无法更新检查失败状态。', reportError));
   dialog.showErrorBox(appShellSettings.appLanguage === 'zh-CN' ? '无法检查更新' : 'Unable to Check for Updates', failure.message);
   return { opened: false };
 }
@@ -1583,7 +1581,7 @@ async function openAutomaticUpdateWindow(commandType: 'desktop.automatic_update.
   if (!desktopShutdown.signal.aborted) await auxiliaryServicesReady;
   if (desktopShutdown.signal.aborted) return { opened: false };
   /** 窗口反馈先于账本写入，版本检查仍在命令门禁通过后执行。 */
-  const controller = homebrewUpdateController;
+  const controller = releaseUpdateController;
   if (!controller) throw new Error(nativeText('Zeus 更新控制器尚未就绪。', 'The Zeus update controller is unavailable.'));
   await controller.show();
   if (desktopShutdown.signal.aborted) return { opened: false };
@@ -2915,7 +2913,7 @@ function setupIpc(): void {
     if (!requestingWindow || requestingWindow.isDestroyed() || !windows.has(requestingWindow)) throw new Error('Automatic update status request came from an untrusted window.');
     if (!desktopShutdown.signal.aborted) await auxiliaryServicesReady;
     if (desktopShutdown.signal.aborted) return null;
-    return automaticUpdateIndicatorState ?? homebrewUpdateController?.getIndicatorState() ?? null;
+    return automaticUpdateIndicatorState ?? releaseUpdateController?.getIndicatorState() ?? null;
   });
   ipcMain.handle('zeus:automatic-update-indicator:open', async (event, request: MainCommandRequest) => {
     const requestingWindow = BrowserWindow.fromWebContents(event.sender);
@@ -4650,14 +4648,10 @@ async function initializeApplication(): Promise<void> {
             },
             onInstallReady: requestUpgradeHandoffQuit,
           });
-          homebrewUpdateController = createHomebrewUpdateController({
+          releaseUpdateController = createReleaseUpdateController({
             helperPath: process.platform === 'win32' ? nativeDesktopHelperPath('zeus-windows-security.exe') : nativeUpdateProgressHelperPath(),
             language: () => appShellSettings.appLanguage,
-            loadUpdateStatus: () => {
-              if (!releaseUpdateService) throw new Error('Zeus 发布更新服务尚未就绪。');
-              return releaseUpdateService.check();
-            },
-            direct: releaseUpdateService,
+            service: releaseUpdateService,
             /** 发布清单中的链接也必须属于 Zeus 官方发布目录。 */
             openDownloadPage: async (value) => {
               const url = new URL(value);
@@ -4666,35 +4660,25 @@ async function initializeApplication(): Promise<void> {
               const result = await openExternalHttpsUrl({ url: value, openExternal: (target) => shell.openExternal(target) });
               if (!result.opened) throw new Error('无法打开更新下载页面，请稍后重试。');
             },
-            homebrew:
-              process.platform === 'darwin'
-                ? createHomebrewUpdateService({
-                    currentAppPath: currentAppBundlePath(),
-                    currentAppVersion: app.getVersion(),
-                    bundleId: isTestDistribution() ? 'dev.hypha.zeus.test' : 'dev.hypha.zeus',
-                    testMode: isTestDistribution(),
-                  })
-                : undefined,
             currentVersion: app.getVersion(),
             canInstall: assertUpdateCanInstall,
-            onInstallReady: (_protocolVersion, activate, prepare) => requestUpgradeHandoffQuit(activate, undefined, prepare),
           });
           // Windows 原生窗口冷启动移到后台；预热失败保留菜单点击时的正常重试。
-          if (process.platform === 'win32') void homebrewUpdateController.warmup().catch((error: unknown) => console.warn('Zeus 更新窗口预热失败。', error));
+          if (process.platform === 'win32') void releaseUpdateController.warmup().catch((error: unknown) => console.warn('Zeus 更新窗口预热失败。', error));
         }
       } catch (error) {
         releaseUpdateService = undefined;
-        homebrewUpdateController = undefined;
+        releaseUpdateController = undefined;
         console.warn('Zeus 更新服务初始化失败，继续启动。', error);
       }
       // 自动检查启动失败不能影响本地服务与主界面就绪。
       try {
-        if (homebrewUpdateController && (!isTestDistribution() || allowUntrustedReleaseUpdateTest)) {
+        if (releaseUpdateController && (!isTestDistribution() || allowUntrustedReleaseUpdateTest)) {
           automaticUpdateScheduler = createAutomaticUpdateScheduler({
             statePath: join(dataLayout.releaseUpdates, 'automatic-update-state.json'),
             intervalMs: automaticUpdateTiming(automaticUpdateIntervalMs, 'ZEUS_AUTO_UPDATE_INTERVAL_MS', allowUntrustedReleaseUpdateTest),
             initialDelayMs: automaticUpdateTiming(automaticUpdateInitialDelayMs, 'ZEUS_AUTO_UPDATE_INITIAL_DELAY_MS', allowUntrustedReleaseUpdateTest),
-            controller: homebrewUpdateController,
+            controller: releaseUpdateController,
             updateCodexAutomatically,
             onIndicatorChange: broadcastAutomaticUpdateIndicator,
             notifyReady: (latestVersion, showProgress, manualInstall) => {
@@ -4939,7 +4923,6 @@ async function requestedRestartQuitMode(): Promise<'upgrade_shutdown' | 'final_q
     }
     if (handoff.cancellationRequested) return cancelRequestedRestart();
     try {
-      await handoff.prepare?.();
       if (process.platform === 'win32') await handoff.activate();
     } catch (error) {
       console.error('Zeus 无法在确认后准备升级接力；已取消重启。', error);
@@ -5069,8 +5052,8 @@ app.on(
           '更新控制器',
           async () => {
             if (process.platform !== 'win32' && (mode === 'upgrade_handoff' || mode === 'upgrade_shutdown')) return;
-            await homebrewUpdateController?.closeAndWait();
-            homebrewUpdateController = undefined;
+            await releaseUpdateController?.closeAndWait();
+            releaseUpdateController = undefined;
           },
           15_000,
         );

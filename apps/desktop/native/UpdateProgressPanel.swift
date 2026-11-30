@@ -26,7 +26,6 @@ private final class UpdateProgressPanelController: NSObject, NSApplicationDelega
     private let buttonRow = NSStackView()
     private let contentStack = NSStackView()
     private var language = "zh-CN"
-    private var awaitingRelaunch = false
     private var currentState = "checking"
     private var technicalDetail = ""
     private var detailsExpanded = false
@@ -239,11 +238,7 @@ private final class UpdateProgressPanelController: NSObject, NSApplicationDelega
                     self?.handle(value)
                 }
             }
-            DispatchQueue.main.async { [weak self] in
-                if self?.awaitingRelaunch != true {
-                    NSApp.terminate(nil)
-                }
-            }
+            DispatchQueue.main.async { NSApp.terminate(nil) }
         }
     }
 
@@ -265,14 +260,6 @@ private final class UpdateProgressPanelController: NSObject, NSApplicationDelega
             showPanel(activating: true)
         case "hide":
             panel.orderOut(nil)
-        case "relaunch":
-            guard let pid = command["pid"] as? Int,
-                  let appPath = command["appPath"] as? String,
-                  let bundleId = command["bundleId"] as? String,
-                  let version = command["version"] as? String
-            else { return }
-            awaitingRelaunch = true
-            waitForExitAndRelaunch(pid: Int32(pid), appPath: appPath, bundleId: bundleId, version: version)
         case "quit":
             NSApp.terminate(nil)
         default:
@@ -343,7 +330,7 @@ private final class UpdateProgressPanelController: NSObject, NSApplicationDelega
         case "downloading":
             progressRow.isHidden = false
             progressIndicator.isHidden = false
-            setButtons(secondary: command["canReconnect"] as? Bool == true ? localized("reconnect") : nil, primary: nil)
+            setButtons(secondary: nil, primary: nil)
         case "ready":
             progressRow.isHidden = true
             progressIndicator.isHidden = true
@@ -416,11 +403,6 @@ private final class UpdateProgressPanelController: NSObject, NSApplicationDelega
         // 故障恢复的立即重启不依赖故障主进程或网络上传完成。
         if currentState.hasPrefix("fault-") {
             emit(action: "fault_restart")
-            return
-        }
-        if currentState == "downloading" {
-            secondaryButton.isEnabled = false
-            emit(action: "reconnect")
             return
         }
         panel.orderOut(nil)
@@ -525,7 +507,6 @@ private final class UpdateProgressPanelController: NSObject, NSApplicationDelega
         case "downloadPage": return english ? "Download New Version" : "下载新版"
         case "download": return english ? "Download Update" : "下载更新"
         case "openInstaller": return english ? "Open Installer" : "打开安装包"
-        case "reconnect": return english ? "Reconnect" : "重新连接"
         case "restart": return english ? "Restart Now" : "立即重启"
         case "ok": return english ? "OK" : "好"
         case "close": return english ? "Close" : "关闭"
@@ -534,7 +515,6 @@ private final class UpdateProgressPanelController: NSObject, NSApplicationDelega
         case "hideDetails": return english ? "Hide Details" : "收起详情"
         case "copyDetails": return english ? "Copy Details" : "复制详情"
         case "copied": return english ? "Copied" : "已复制"
-        case "relaunchFailed": return english ? "The Updated Zeus Could Not Be Opened" : "无法打开更新后的 Zeus"
         default: return key
         }
     }
@@ -557,87 +537,6 @@ private final class UpdateProgressPanelController: NSObject, NSApplicationDelega
         if text.length > 4000 {
             reproductionField.string = text.substring(to: 4000)
             reproductionField.setSelectedRange(NSRange(location: (reproductionField.string as NSString).length, length: 0))
-        }
-    }
-
-    private func waitForExitAndRelaunch(pid: Int32, appPath: String, bundleId: String, version: String) {
-        panel.orderOut(nil)
-        DispatchQueue.global(qos: .userInitiated).async {
-            let deadline = Date().addingTimeInterval(120)
-            while Date() < deadline && kill(pid, 0) == 0 {
-                Thread.sleep(forTimeInterval: 0.2)
-            }
-            guard kill(pid, 0) != 0 else {
-                self.showRelaunchFailure(self.language == "en-US" ? "The previous Zeus process did not exit in time." : "原 Zeus 进程未能及时退出。")
-                return
-            }
-            let appURL = URL(fileURLWithPath: appPath).standardizedFileURL
-            guard let validationFailure = self.validateRelaunchTarget(appURL: appURL, bundleId: bundleId, version: version) else {
-                let configuration = NSWorkspace.OpenConfiguration()
-                configuration.activates = true
-                // 禁止 macOS 用另一位置已经运行的同身份应用替代本次精确更新目标。
-                configuration.allowsRunningApplicationSubstitution = false
-                NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { [weak self] application, error in
-                    guard let self else { return }
-                    if let error {
-                        self.showRelaunchFailure(error.localizedDescription)
-                        return
-                    }
-                    guard let runningURL = application?.bundleURL?.standardizedFileURL,
-                          runningURL.resolvingSymlinksInPath().path == appURL.resolvingSymlinksInPath().path,
-                          application?.bundleIdentifier == bundleId,
-                          self.validateRelaunchTarget(appURL: runningURL, bundleId: bundleId, version: version) == nil
-                    else {
-                        self.showRelaunchFailure(self.language == "en-US" ? "macOS did not open the Zeus app that was just updated." : "macOS 未启动刚刚更新的 Zeus App。")
-                        return
-                    }
-                    DispatchQueue.main.async {
-                        NSApp.terminate(nil)
-                    }
-                }
-                return
-            }
-            self.showRelaunchFailure(validationFailure)
-        }
-    }
-
-    /** 旧进程退出后再次读取磁盘身份，禁止路径在安装复验与重启之间发生漂移。 */
-    private func validateRelaunchTarget(appURL: URL, bundleId: String, version: String) -> String? {
-        var isDirectory: ObjCBool = false
-        guard appURL.pathExtension == "app",
-              FileManager.default.fileExists(atPath: appURL.path, isDirectory: &isDirectory),
-              isDirectory.boolValue,
-              let bundle = Bundle(url: appURL)
-        else {
-            return language == "en-US" ? "The updated Zeus app is missing." : "刚刚更新的 Zeus App 不存在。"
-        }
-        let actualBundleId = bundle.bundleIdentifier ?? ""
-        let shortVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        let bundleVersion = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
-        guard actualBundleId == bundleId, shortVersion == version, bundleVersion == version else {
-            return language == "en-US"
-                ? "The updated Zeus app identity or version does not match the completed update."
-                : "刚刚更新的 Zeus App 身份或版本与本次更新不一致。"
-        }
-        return nil
-    }
-
-    private func showRelaunchFailure(_ reason: String) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.currentState = "failed"
-            self.titleLabel.stringValue = self.localized("relaunchFailed")
-            self.detailLabel.stringValue = self.language == "en-US"
-                ? "The update was installed, but the updated Zeus could not be opened."
-                : "更新已经安装，但新版 Zeus 未能打开。"
-            self.updateTechnicalDetail(reason)
-            self.progressIndicator.stopAnimation(nil)
-            self.progressIndicator.isHidden = true
-            self.progressRow.isHidden = true
-            self.setButtons(secondary: nil, primary: self.localized("close"))
-            self.refreshDetailsControls()
-            self.fitPanelToContent(animated: false)
-            self.showPanel(activating: true)
         }
     }
 }

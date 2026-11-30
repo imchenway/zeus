@@ -11,9 +11,9 @@
 - AI Runtime：adapter 检测、AI CLI adapter 发布门禁探针、会话生命周期、Generic shell 高风险确认、Runtime 日志导出、不可用/未登录状态展示；不伪造 AI 回复。
 - Git / Diff：只读 status/diff/snapshot/patch export，确认后白名单 Git 写操作接口；不提供任意 Git 子命令入口。
 - Telegram：Bot Token Keychain 保存、白名单、long polling、命令分发、消息日志、通知设置和脱敏日志导出；未配置 token 时保持未启用。
-- 安全与发布：Keychain、API token、日志脱敏、安全审计、DMG、ZIP、Homebrew cask、GitHub CI/Release workflow、README、CHANGELOG、CONTRIBUTING、Issue/PR 模板与实现报告。
+- 安全与发布：Keychain、API token、日志脱敏、安全审计、DMG、EXE、GitHub CI/Release workflow、README、CHANGELOG、CONTRIBUTING、Issue/PR 模板与实现报告。
 
-## 最新验证基线
+## v0.1.0 验证记录
 
 - `pnpm verify:release`：通过。
 - 自动化测试体系已经退役；当前交付证据来自静态检查、生产构建、正式打包和真实运行验收。
@@ -27,7 +27,6 @@
 - AI CLI 登录：等待用户在本机完成 Codex / Claude / Gemini 等 CLI 安装与登录。
 - Telegram Bot Token 与 whitelist：等待用户提供真实 token 和允许的 Telegram user id。
 - Apple signing / notarization：可选增强；用于改善 Gatekeeper 首次启动体验和启用严格 Apple 分发。
-- Homebrew tap token：Actions 自动同步 Tap 时需要；不再是当前版本人工授权发布的阻塞项。
 
 ## 后续增强边界
 

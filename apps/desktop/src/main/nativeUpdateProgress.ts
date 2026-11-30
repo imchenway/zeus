@@ -4,17 +4,16 @@ import { createInterface } from 'node:readline';
 import { nativeTheme } from 'electron';
 
 /** 打开安装包与自动重启安装使用独立动作。 */
-export type NativeUpdateProgressAction = 'download' | 'check' | 'open_download_page' | 'open_installer' | 'reconnect' | 'restart' | 'retry' | 'later' | 'closed' | 'close';
+export type NativeUpdateProgressAction = 'download' | 'check' | 'open_download_page' | 'open_installer' | 'restart' | 'retry' | 'later' | 'closed' | 'close';
 
 export interface NativeUpdateProgressState {
   /** downloaded 仅表示安装包已下载，ready 才能执行重启安装。 */
-  state: 'checking' | 'available' | 'manual' | 'downloaded' | 'upToDate' | 'updating' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'failed';
+  state: 'checking' | 'available' | 'manual' | 'downloaded' | 'upToDate' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'failed';
   title: string;
   detail: string;
   progressCaption?: string;
   progressText?: string;
   progress?: number;
-  canReconnect?: boolean;
   /** 仅在当前失败支持安全重试时显示重试按钮。 */
   canRetry?: boolean;
   technicalDetail?: string;
@@ -27,7 +26,6 @@ export interface NativeUpdateProgressHost {
   hide(): void;
   /** 只更新内容与可见性，不得把更新窗口重新激活到前台。 */
   update(state: NativeUpdateProgressState): void;
-  relaunchAfterProcessExit(input: { pid: number; appPath: string; bundleId: string; version: string }): void;
   close(): void;
   /** 安装前等待原生助手实际退出，超时必须阻止替换仍被占用的应用。 */
   closeAndWait(): Promise<void>;
@@ -144,7 +142,6 @@ export async function createNativeUpdateProgressHost(options: CreateNativeUpdate
     show: () => send({ type: 'show' }),
     hide: () => send({ type: 'hide' }),
     update: (state) => send({ type: 'state', ...state }),
-    relaunchAfterProcessExit: (input) => send({ type: 'relaunch', ...input }),
     close,
     closeAndWait: async () => {
       if (closed) return;
@@ -188,7 +185,6 @@ function parseAction(line: string): NativeUpdateProgressAction | 'ready' | null 
       action === 'check' ||
       action === 'open_download_page' ||
       action === 'open_installer' ||
-      action === 'reconnect' ||
       action === 'restart' ||
       action === 'retry' ||
       action === 'later' ||

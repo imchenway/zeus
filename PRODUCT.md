@@ -19,7 +19,7 @@ Zeus 是一款 AI 研发工作台，将项目与任务管理、Coding Agent 会�
 ## 当前已验证边界
 
 - Zeus 当前已覆盖 Electron 桌面应用、app-server、SQLite 存储、任务管理、AI Runtime（node-pty + xterm.js）、Git Diff、Telegram long polling、安全与发布打包。当前公开安装包为 Apple Silicon macOS 版本，这是发布边界，不是产品平台定位。
-- 当前发布证据链包含 lint、typecheck、build、package:mac、DMG/ZIP、Homebrew cask、包内 Electron 可执行文件加载及必要的真实运行验收；各阶段证据不得互相替代。
+- 当前发布证据链包含 lint、typecheck、build、macOS DMG 与 Windows EXE 打包、更新清单核对及必要的真实运行验收。各阶段证据不得互相替代。
 - 缺少真实数据时，产品展示空态、失败态、未配置态或外部配置等待项，不用 seed 数据伪造繁荣度。
 
 ## 非目标
@@ -35,7 +35,6 @@ Zeus 是一款 AI 研发工作台，将项目与任务管理、Coding Agent 会�
 - AI CLI 登录状态：等待用户在本机完成 Codex / Claude / Gemini 等 CLI 安装与登录。
 - Telegram Bot Token / whitelist：等待用户提供真实 bot token 和允许的 Telegram user id。
 - Apple signing / notarization：等待用户提供 Apple Developer 证书和 notarization 凭据；当前只验证 unsigned DMG/ZIP。
-- Homebrew tap token：等待用户提供远端 tap 发布凭据；当前只生成本地 cask 文件。
 
 ## 产品原则
 

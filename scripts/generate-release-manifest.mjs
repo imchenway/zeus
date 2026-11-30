@@ -10,8 +10,6 @@ const scriptDir = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(scriptDir, '..');
 /** Zeus 唯一公开发布仓库。 */
 const defaultRepository = 'imchenway/zeus';
-/** 官方 Homebrew 升级来源。 */
-const defaultHomebrewTap = 'imchenway/tap';
 const currentExecutionHostProtocolVersion = 2;
 
 function normalizeVersion(version) {
@@ -29,20 +27,11 @@ function normalizeRepository(repository) {
   return trimmed || defaultRepository;
 }
 
-function normalizeHomebrewTap(homebrewTap) {
-  const trimmed = String(homebrewTap ?? '')
-    .trim()
-    .replace(/^https:\/\/github\.com\//u, '')
-    .replace(/\.git$/u, '');
-  return trimmed || defaultHomebrewTap;
-}
-
 /** 根据候选产物生成官方稳定渠道清单，并拒绝非官方来源。 */
 export function renderReleaseManifest(input) {
   const version = normalizeVersion(input.version);
   const repository = normalizeRepository(input.repository);
-  const homebrewTap = normalizeHomebrewTap(input.homebrewTap);
-  if (repository !== defaultRepository || homebrewTap !== defaultHomebrewTap || (input.channel ?? 'stable') !== 'stable') throw new Error('只允许生成 Zeus 官方稳定渠道的发布清单。');
+  if (repository !== defaultRepository || (input.channel ?? 'stable') !== 'stable') throw new Error('只允许生成 Zeus 官方稳定渠道的发布清单。');
   /** 同一发布生成独立平台清单，避免破坏已安装 macOS 客户端。 */
   const platform = input.platform ?? 'darwin';
   if (!['darwin', 'win32'].includes(platform)) throw new Error('发布清单平台无效。');
@@ -76,13 +65,14 @@ export function renderReleaseManifest(input) {
       sizeBytes: typeof artifact.sizeBytes === 'number' ? artifact.sizeBytes : null,
       downloadUrl: artifact.downloadUrl ?? `${releaseDownloadBaseUrl}/${encodeURIComponent(artifact.fileName)}`,
     })),
+    // 已发行的 macOS 客户端会拒绝缺少这些字段的更新清单。
     homebrew:
       platform === 'darwin'
         ? {
-            tap: homebrewTap,
+            tap: 'imchenway/tap',
             cask: 'zeus',
-            installCommand: `brew install --cask ${homebrewTap}/zeus`,
-            upgradeCommand: `brew upgrade --cask ${homebrewTap}/zeus`,
+            installCommand: 'brew install --cask imchenway/tap/zeus',
+            upgradeCommand: 'brew upgrade --cask imchenway/tap/zeus',
           }
         : null,
   };
@@ -113,7 +103,6 @@ export async function generateReleaseManifest({
   version,
   channel = 'stable',
   repository = defaultRepository,
-  homebrewTap = defaultHomebrewTap,
   outputPath,
   distDir = join(rootDir, 'dist'),
   signed = false,
@@ -122,7 +111,6 @@ export async function generateReleaseManifest({
 }) {
   const normalizedVersion = normalizeVersion(version);
   const normalizedRepository = normalizeRepository(repository);
-  const normalizedHomebrewTap = normalizeHomebrewTap(homebrewTap);
   const artifacts = await discoverArtifacts({
     distDir,
     version: normalizedVersion,
@@ -134,7 +122,6 @@ export async function generateReleaseManifest({
     version: normalizedVersion,
     channel,
     repository: normalizedRepository,
-    homebrewTap: normalizedHomebrewTap,
     platform,
     signed,
     notarized,
@@ -151,15 +138,13 @@ async function main() {
   const channel = process.argv[3] ?? 'stable';
   const repository = process.argv[4] ?? defaultRepository;
   const outputPath = process.argv[5] ?? join(rootDir, 'dist', 'zeus-release-manifest.json');
-  const homebrewTap = process.argv[6] ?? defaultHomebrewTap;
-  const signed = parseBoolean('ZEUS_RELEASE_SIGNED', process.argv[7] ?? process.env.ZEUS_RELEASE_SIGNED, false);
-  const notarized = parseBoolean('ZEUS_RELEASE_NOTARIZED', process.argv[8] ?? process.env.ZEUS_RELEASE_NOTARIZED, false);
+  const signed = parseBoolean('ZEUS_RELEASE_SIGNED', process.argv[6] ?? process.env.ZEUS_RELEASE_SIGNED, false);
+  const notarized = parseBoolean('ZEUS_RELEASE_NOTARIZED', process.argv[7] ?? process.env.ZEUS_RELEASE_NOTARIZED, false);
   const distDir = resolve(rootDir, process.env.ZEUS_RELEASE_OUTPUT_DIR?.trim() || 'dist');
   const result = await generateReleaseManifest({
     version,
     channel,
     repository,
-    homebrewTap,
     outputPath,
     distDir,
     signed,

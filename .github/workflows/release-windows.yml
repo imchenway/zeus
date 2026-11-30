@@ -137,7 +137,7 @@ jobs:
       tag: ${{ inputs.tag }}
       macos_from_release: true
 
-  # 只追加本平台资产；macOS 发布、Release notes 和 Homebrew 均由原有流程维护。
+  # 只追加 Windows 资产，主发布流程维护 macOS 资产和发布说明。
   publish:
     if: ${{ inputs.publish_release }}
     needs: [preflight, verify, package-windows, stage-cdn]

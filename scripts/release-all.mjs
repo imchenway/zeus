@@ -26,7 +26,7 @@ main().catch((error) => {
   process.exitCode = error instanceof ReleasePublicationUnconfirmedError ? releasePublicationUnconfirmedExitCode : 1;
 });
 
-/** 固定发布候选并编排交付，两端资产和 Homebrew 回验通过后才记录完成。 */
+/** 固定发布候选并编排交付，两端安装包和清单回验通过后才记录完成。 */
 async function main() {
   announceReleaseStage('检查本地发布条件');
   const outputDirectory = resolveOutputDirectory();
@@ -88,7 +88,7 @@ async function main() {
         `- 本地 main：${headSha}`,
         `- 公开标签：${stableRelease.tag} → ${publicCommit}`,
         `- GitHub Release：${stableRelease.url}`,
-        `- macOS、Windows 双架构与 Homebrew 回验：${publishResultPath}`,
+        `- macOS DMG 和 Windows 双架构安装包回验：${publishResultPath}`,
         '- 最新公开标签之后没有新的 main 提交，本次没有创建新版本或执行远端写操作。',
         '',
       ].join('\n'),
@@ -296,7 +296,7 @@ function buildIsolationValidationResult(input, isolatedRepository) {
     '- 隔离副本工作区：干净',
     '- 原仓库 HEAD：保持不变',
     '- 原仓库 porcelain 状态：保持不变',
-    '- 版本写入、提交、push、标签、GitHub Release、Homebrew Tap：均未执行',
+    '- 版本写入、提交、push、标签、GitHub Release：均未执行',
     '',
   ].join('\n');
 }
@@ -970,7 +970,7 @@ function buildFinalResult(state) {
     `- GitHub Release：https://github.com/${repository}/releases/tag/${state.tag}`,
     `- 本地快速检查摘要：${state.gateSummaryPath}`,
     `- 公开资产回验：${state.publishResultPath}`,
-    '- 发布范围：macOS DMG、Windows x64 / ARM64 安装器、两端更新清单及 Homebrew。',
+    '- 发布范围：macOS DMG、Windows x64 / ARM64 安装包和两端更新清单。',
     '- 本次允许 ad-hoc、未公证产物；真实签名与公证状态以公开 manifest 和回验结果为准。',
     '- 未自动安装、升级或随 Zeus 分发 Codex CLI。',
     '',
@@ -1242,10 +1242,10 @@ function formatReleaseFailure(error) {
 }
 
 function describeReleaseFailureImpact(state) {
-  if (!state) return '尚未创建或改写发布版本，未执行发布提交、push、GitHub Release 或 Homebrew Tap 写入。';
+  if (!state) return '尚未创建或改写发布版本，未执行发布提交、push 或 GitHub Release。';
   if (['initialized', 'notes_generated'].includes(state.phase)) return `已保留 ${state.tag} 的本地恢复状态，尚未推送 main 或创建公开发布。`;
   if (['release_committed', 'gate_passed'].includes(state.phase)) return `本地 ${state.tag} 发布提交已形成，但未确认 main 已推送，也未确认公开发布完成。`;
-  if (state.phase === 'main_pushed') return `main 已推送到 ${state.releaseCommit?.slice(0, 12) ?? '目标提交'}，公开 Release 与 Homebrew Tap 尚未确认完成。`;
+  if (state.phase === 'main_pushed') return `main 已推送到 ${state.releaseCommit?.slice(0, 12) ?? '目标提交'}，公开 Release 尚未确认完成。`;
   if (['published', 'completed'].includes(state.phase)) return `${state.tag} 已进入公开发布收尾阶段；必须以公开回验结果确认最终状态。`;
   return `已保留 ${state.tag} 的发布恢复状态，未完成阶段不会被冒充为成功。`;
 }

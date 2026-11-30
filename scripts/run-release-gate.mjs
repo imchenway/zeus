@@ -61,10 +61,9 @@ async function main() {
   const architecture = process.arch === 'x64' ? 'x64' : 'arm64';
   const dmgPath = join(releaseOutputDirectory, `Zeus-${expectedVersion}-${architecture}.dmg`);
   const manifestPath = join(releaseOutputDirectory, 'zeus-release-manifest.json');
-  const generatedCaskPath = join(releaseOutputDirectory, 'homebrew', 'zeus.rb');
   const appPath = join(releaseOutputDirectory, architecture === 'arm64' ? 'mac-arm64' : 'mac', 'Zeus.app');
 
-  for (const path of [dmgPath, manifestPath, generatedCaskPath, appPath]) {
+  for (const path of [dmgPath, manifestPath, appPath]) {
     if (!existsSync(path)) throw new Error(`发布门禁缺少必需产物：${path}`);
   }
 
@@ -78,7 +77,6 @@ async function main() {
     throw new Error(`更新清单与 DMG 不一致：manifest=${artifact.sha256}/${artifact.sizeBytes} actual=${dmgSha256}/${dmgSize}`);
   }
 
-  validateGeneratedCask(generatedCaskPath, expectedVersion, dmgSha256, architecture);
   const gatekeeper = capture('/usr/sbin/spctl', ['--assess', '--type', 'execute', '--verbose=4', appPath], true);
   const outputDirectory = resolveOutputDirectory(expectedVersion, headSha.slice(0, 12));
   mkdirSync(outputDirectory, { recursive: true, mode: 0o700 });
@@ -86,10 +84,8 @@ async function main() {
   const summaryPath = join(outputDirectory, `Zeus-${expectedVersion}-release-gate-summary.md`);
   const notesSnapshotPath = join(outputDirectory, basename(releaseNotesPath));
   const manifestSnapshotPath = join(outputDirectory, `Zeus-${expectedVersion}-release-manifest.json`);
-  const caskSnapshotPath = join(outputDirectory, `Zeus-${expectedVersion}-homebrew-cask.rb`);
   copyFileSync(releaseNotesPath, notesSnapshotPath);
   copyFileSync(manifestPath, manifestSnapshotPath);
-  copyFileSync(generatedCaskPath, caskSnapshotPath);
   writeFileSync(
     summaryPath,
     buildSummary({
@@ -110,7 +106,7 @@ async function main() {
     { mode: 0o600 },
   );
 
-  const artifactPaths = [summaryPath, notesSnapshotPath, manifestSnapshotPath, caskSnapshotPath];
+  const artifactPaths = [summaryPath, notesSnapshotPath, manifestSnapshotPath];
   if (registerDmgArtifact) {
     const dmgArtifactPath = join(outputDirectory, basename(dmgPath));
     registerLargeArtifact(dmgPath, dmgArtifactPath);
@@ -152,14 +148,6 @@ function validateManifest(manifest, version, architecture, dmgPath) {
   return artifact;
 }
 
-function validateGeneratedCask(path, version, sha256, architecture) {
-  const content = readFileSync(path, 'utf8');
-  const homebrewArchitecture = architecture === 'x64' ? 'x86_64' : architecture;
-  for (const expected of [`version "${version}"`, `sha256 "${sha256}"`, `depends_on arch: :${homebrewArchitecture}`]) {
-    if (!content.includes(expected)) throw new Error(`Homebrew Cask 与发布产物不一致，缺少：${expected}`);
-  }
-}
-
 function buildSummary(input) {
   const gatekeeperText = input.gatekeeper.output || `退出码 ${input.gatekeeper.status}`;
   return [
@@ -177,7 +165,6 @@ function buildSummary(input) {
     '- `pnpm verify:release`：通过。',
     '- DMG `hdiutil verify`：通过。',
     '- 更新清单的版本、架构、文件名、字节数和 SHA-256 与本地 DMG 一致。',
-    '- 生成的 Homebrew Cask 与同一版本、架构和 DMG SHA-256 一致。',
     '',
     '## 产物事实',
     '',
@@ -198,7 +185,7 @@ function buildSummary(input) {
     '## 发布边界',
     '',
     '- 本摘要只证明本地发布门禁与产物对账通过，不代表真实桌面交互已验收。',
-    '- 本命令没有创建提交、推送分支、创建标签、发布 GitHub Release 或同步 Homebrew Tap。',
+    '- 本命令仅执行本地发布门禁。',
     '- 公开发布前仍需复核 Release notes、真实桌面交互、CI、不可变标签和发布后回下载对账。',
     '',
   ].join('\n');

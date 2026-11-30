@@ -1,13 +1,13 @@
 import { formatZeusDateTime, describeUserFacingError, redactUserFacingErrorDetails } from '@zeus/shared';
-import type { DesktopReleaseUpdateStatus, ReleaseUpdateService } from './releaseUpdateService.js';
-import { type HomebrewInstalledUpdate, type HomebrewPreparedUpdate, type HomebrewUpdateProgress, type HomebrewUpdateService } from './homebrewUpdateService.js';
+import type { DesktopReleaseUpdateStatus, ReleaseDownloadProgress, ReleaseUpdateService } from './releaseUpdateService.js';
 import { createNativeUpdateProgressHost, type NativeUpdateProgressHost, type NativeUpdateProgressState } from './nativeUpdateProgress.js';
 
 /** 已校验等待安装与已确认需要手动安装是两个不同状态。 */
-export type HomebrewUpdateIndicatorPhase = 'idle' | 'available' | 'manual' | 'downloaded' | 'preparing' | 'retrying' | 'ready' | 'failed';
+export type ReleaseUpdateIndicatorPhase = 'idle' | 'available' | 'manual' | 'downloaded' | 'preparing' | 'retrying' | 'ready' | 'failed';
 
-export interface HomebrewUpdateIndicatorState {
-  phase: HomebrewUpdateIndicatorPhase;
+/** 菜单栏和后台调度共享的更新状态。 */
+export interface ReleaseUpdateIndicatorState {
+  phase: ReleaseUpdateIndicatorPhase;
   currentVersion: string;
   latestVersion: string | null;
   detail: string;
@@ -18,7 +18,8 @@ export interface HomebrewUpdateIndicatorState {
   failure?: { step: UpdateFailureStep; title: string; technicalDetail?: string; canRetry: boolean };
 }
 
-export interface HomebrewUpdateController {
+/** 控制原生更新窗口并协调检查、下载和安装。 */
+export interface ReleaseUpdateController {
   /** 提前启动隐藏的原生窗口，不检查版本，也不改变当前可见性。 */
   warmup(): Promise<void>;
   /** 只显示当前状态；首次打开先显示正在检查，不触发网络或安装操作。 */
@@ -28,29 +29,25 @@ export interface HomebrewUpdateController {
   /** 检查开始前的记录失败结束等待状态，不覆盖已运行的下载或安装。 */
   reportOpenFailure(error: unknown): Promise<void>;
   checkAutomatically(input?: { blockedPrepareVersion?: string | null }): Promise<boolean>;
-  getIndicatorState(): HomebrewUpdateIndicatorState;
-  restoreIndicatorState(state: HomebrewUpdateIndicatorState): void;
-  onIndicatorState(listener: (state: HomebrewUpdateIndicatorState) => void): () => void;
+  getIndicatorState(): ReleaseUpdateIndicatorState;
+  restoreIndicatorState(state: ReleaseUpdateIndicatorState): void;
+  onIndicatorState(listener: (state: ReleaseUpdateIndicatorState) => void): () => void;
   onCheckCompleted(listener: (checkedAt: string) => void): () => void;
   close(): void;
   /** Windows 安装需确认原生窗口进程已退出，才能替换其可执行文件。 */
   closeAndWait(): Promise<void>;
 }
 
-interface CreateHomebrewUpdateControllerOptions {
+/** 更新窗口和平台安装包服务所需的运行环境。 */
+interface CreateReleaseUpdateControllerOptions {
   helperPath: string;
   language: () => 'zh-CN' | 'en-US';
-  loadUpdateStatus: () => Promise<DesktopReleaseUpdateStatus>;
-  /** Windows 不提供 Homebrew，直接使用同一状态机的安装包路径。 */
-  homebrew?: HomebrewUpdateService;
   /** 平台安装包复用已有直接更新与安装交接。 */
-  direct: ReleaseUpdateService;
+  service: ReleaseUpdateService;
   /** 仅在用户点击后打开经过 Main 校验的官方发布页。 */
   openDownloadPage: (url: string) => Promise<void>;
   currentVersion: string;
   canInstall: () => void;
-  /** Homebrew 准备仍可借用旧网络出口，只有 activate 会安排重启。 */
-  onInstallReady: (targetExecutionHostProtocolVersion: number, activate: () => void | Promise<void>, prepare: () => Promise<void>) => Promise<boolean>;
   retryDelaysMs?: readonly number[];
 }
 
@@ -60,13 +57,10 @@ type ControllerPhase = 'idle' | 'checking' | 'available' | 'manual' | 'downloade
 /** 失败阶段决定提示与可执行动作，不从失败状态推断下载故障。 */
 type UpdateFailureStep = 'check' | 'prepare' | 'download' | 'install';
 
-/** 两种更新方式共享窗口、状态与调度，安装仍由各自服务完成。 */
-type PreparedUpdate = (HomebrewPreparedUpdate & { method: 'homebrew' }) | { method: 'direct'; update: DesktopReleaseUpdateStatus };
-
 const defaultRetryDelaysMs = [60_000, 5 * 60_000] as const;
 
 /** 原生窗口可以隐藏或重启，但唯一后台更新任务不因窗口生命周期重复执行。 */
-export function createHomebrewUpdateController(options: CreateHomebrewUpdateControllerOptions): HomebrewUpdateController {
+export function createReleaseUpdateController(options: CreateReleaseUpdateControllerOptions): ReleaseUpdateController {
   let host: NativeUpdateProgressHost | null = null;
   /** 并发进度回调共用一次启动，退出也必须等待正在创建的窗口。 */
   let hostCreation: Promise<NativeUpdateProgressHost> | null = null;
@@ -75,13 +69,13 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
   let hidden = true;
   let closed = false;
   let currentUpdate: DesktopReleaseUpdateStatus | null = null;
-  let prepared: PreparedUpdate | null = null;
-  let installed: HomebrewInstalledUpdate | null = null;
+  /** 已下载并校验的更新信息，用于核对后续操作仍针对同一个安装包。 */
+  let prepared: DesktopReleaseUpdateStatus | null = null;
   let lastState: NativeUpdateProgressState | null = null;
   let lastFailureStep: UpdateFailureStep = 'check';
   let operation: Promise<void> | null = null;
   let indicatorState = idleIndicator(options.currentVersion);
-  const indicatorListeners = new Set<(state: HomebrewUpdateIndicatorState) => void>();
+  const indicatorListeners = new Set<(state: ReleaseUpdateIndicatorState) => void>();
   const checkCompletedListeners = new Set<(checkedAt: string) => void>();
   const retryDelaysMs = options.retryDelaysMs ?? defaultRetryDelaysMs;
 
@@ -139,7 +133,7 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
     return running;
   }
 
-  function setIndicator(next: Omit<HomebrewUpdateIndicatorState, 'updatedAt'> & { updatedAt?: string }): void {
+  function setIndicator(next: Omit<ReleaseUpdateIndicatorState, 'updatedAt'> & { updatedAt?: string }): void {
     indicatorState = {
       ...next,
       updatedAt: next.updatedAt ?? new Date().toISOString(),
@@ -164,13 +158,12 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
     await publish(copyFor(options.language(), 'checking', options.currentVersion));
     if (present) (await ensureHost()).show();
     try {
-      const update = await retryOperation(options.loadUpdateStatus, 2);
+      const update = await retryOperation(() => options.service.check(), 2);
       currentUpdate = update;
       const checkedAt = validIsoDate(update.checkedAt) ?? new Date().toISOString();
       for (const listener of checkCompletedListeners) listener(checkedAt);
       if (update.status === 'up_to_date') {
         prepared = null;
-        installed = null;
         phase = 'upToDate';
         if (updateIndicator) setIndicator(idleIndicator(options.currentVersion));
         if (!hidden) await publish(copyFor(options.language(), 'upToDate', options.currentVersion, update));
@@ -182,8 +175,8 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
         return update;
       }
       if (prepared && samePreparedUpdate(prepared, update)) {
-        // Windows 仍复查安装目录是否可写，目录权限可能在两次检查之间恢复。
-        if (prepared.method === 'direct' && (process.platform === 'win32' ? await options.direct.manualInstallReason(update) : update.latestVersion === manualVersion)) {
+        // macOS 复用同版本的手动安装入口。Windows 复查目录权限是否恢复。
+        if ((process.platform === 'darwin' && update.latestVersion === manualVersion) || (await options.service.manualInstallReason(update))) {
           await publishManualUpdate(update);
           return update;
         }
@@ -194,7 +187,6 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
         return update;
       }
       prepared = null;
-      installed = null;
       phase = 'available';
       if (updateIndicator) setIndicator(indicatorForAvailable(options.language(), update));
       if (!hidden) await publish(copyFor(options.language(), 'available', options.currentVersion, update));
@@ -223,25 +215,24 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
     setIndicator(indicatorForPreparing(options.language(), update));
     for (let attempt = 0; ; attempt += 1) {
       try {
-        /** 两个平台共用直接下载，包管理器不可用不能阻断下载。 */
-        const onProgress = (progress: HomebrewUpdateProgress): void => {
-          lastFailureStep = progress.phase === 'downloading' || progress.phase === 'reconnecting' ? 'download' : 'prepare';
+        /** 失败阶段区分网络下载和安装包校验。 */
+        const onProgress = (progress: ReleaseDownloadProgress): void => {
+          lastFailureStep = progress.phase === 'downloading' ? 'download' : 'prepare';
           setIndicator(indicatorFromProgress(options.language(), progress, update));
-          void publish(progressCopy(options.language(), progress, update, true));
+          void publish(progressCopy(options.language(), progress, update));
         };
-        /** 下载结果与安装方式解耦，下载阶段不启动 Homebrew 或 Git。 */
-        const result = await options.direct.download(onProgress);
+        const result = await options.service.download(onProgress);
         if (!result.accepted) throw new Error(result.reason);
-        prepared = { method: 'direct', update: result.update };
+        prepared = result.update;
         currentUpdate = result.update;
-        // macOS 的安装管理方式只在用户发起安装后确认，已校验的下载可独立就绪。
-        if (process.platform === 'win32' && (await options.direct.manualInstallReason(result.update))) {
+        // 下载完成后按签名、协议和目录权限显示对应的安装入口。
+        if (await options.service.manualInstallReason(result.update)) {
           await publishManualUpdate(result.update);
           return;
         }
         phase = 'ready';
-        setIndicator(indicatorForReady(options.language(), prepared.update));
-        await publish(copyFor(options.language(), 'ready', options.currentVersion, prepared.update));
+        setIndicator(indicatorForReady(options.language(), prepared));
+        await publish(copyFor(options.language(), 'ready', options.currentVersion, prepared));
         return;
       } catch (error) {
         const retryDelayMs = retryDelaysMs[attempt];
@@ -262,6 +253,7 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
     }
   }
 
+  /** 安装前再次确认安装条件，用户取消重启后保留已下载的更新。 */
   async function installPreparedUpdate(): Promise<void> {
     if (!prepared) {
       /** 从上次运行恢复时，用户选择的是窗口已显示的版本。 */
@@ -271,61 +263,23 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
     }
     lastFailureStep = 'install';
     try {
-      /** 用户明确发起安装后才读取管理记录；查询失败不能静默接管应用。 */
-      const homebrew = (await options.homebrew?.isManaged()) ? options.homebrew : undefined;
-      if (!homebrew && prepared.method === 'homebrew') throw new Error('Zeus 的安装管理方式已变化，请重新检查更新。');
-      if (homebrew && prepared.method === 'direct') {
-        options.canInstall();
-        phase = 'installing';
-        await publish(copyFor(options.language(), 'installing', options.currentVersion, prepared.update));
-        /** 已下载文件再次复验后交给 Homebrew，安装时不重复下载。 */
-        const artifactPath = await options.direct.downloadedArtifactPath(prepared.update);
-        prepared = { ...(await homebrew.prepare(prepared.update, artifactPath, (progress) => void publish(progressCopy(options.language(), progress, prepared!.update)))), method: 'homebrew' };
-      }
-      if (prepared.method === 'direct' && (await options.direct.manualInstallReason(prepared.update))) {
-        await publishManualUpdate(prepared.update);
+      if (await options.service.manualInstallReason(prepared)) {
+        await publishManualUpdate(prepared);
         return;
       }
       options.canInstall();
       phase = 'installing';
-      await publish(copyFor(options.language(), 'installing', options.currentVersion, prepared.update));
-      /** 用户取消退出时保留下载结果；直接安装由原安装器完成退出后的替换。 */
-      let accepted: boolean;
-      if (prepared.method === 'direct') {
-        const result = await options.direct.install();
-        if (!result.accepted) {
-          prepared = null;
-          await checkForUpdate(true, true);
-          return;
-        }
-        accepted = result.restartAccepted === true;
-      } else {
-        /** 保留本次下载结果，只有用户确认退出后才允许替换正在运行的应用。 */
-        const preparedHomebrew = prepared;
-        /** 安装管理方式已经核验；缺少服务不能退回另一种安装行为。 */
-        const homebrew = options.homebrew;
-        if (!homebrew) throw new Error('当前平台没有 Homebrew 更新服务。');
-        /** 安装使用已校验的制品；Core 退出前完成 Homebrew 自己的检查与命令。 */
-        const prepareInstall = async () => {
-          await ensureHost();
-          installed ??= await homebrew.install(preparedHomebrew, (progress) => {
-            void publish(progressCopy(options.language(), progress, preparedHomebrew.update));
-          });
-        };
-        accepted = await options.onInstallReady(
-          prepared.update.executionHostProtocolVersion,
-          async () => {
-            await prepareInstall();
-            const currentHost = await ensureHost();
-            currentHost.relaunchAfterProcessExit({ pid: process.pid, ...installed! });
-          },
-          prepareInstall,
-        );
+      await publish(copyFor(options.language(), 'installing', options.currentVersion, prepared));
+      const result = await options.service.install();
+      if (!result.accepted) {
+        prepared = null;
+        await checkForUpdate(true, true);
+        return;
       }
-      if (!accepted) {
+      if (!result.restartAccepted) {
         phase = 'ready';
-        setIndicator(indicatorForReady(options.language(), prepared.update));
-        await publish(copyFor(options.language(), 'ready', options.currentVersion, prepared.update));
+        setIndicator(indicatorForReady(options.language(), prepared));
+        await publish(copyFor(options.language(), 'ready', options.currentVersion, prepared));
       }
     } catch (error) {
       await publishFailure(error, 'install');
@@ -335,9 +289,8 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
   /** 手动安装仍可在窗口下载；同一版本已下载时保留打开安装包入口。 */
   async function publishManualUpdate(update: DesktopReleaseUpdateStatus): Promise<void> {
     /** 只复用本次进程中已经完成校验的直接下载。 */
-    const downloaded = update.status === 'available' && prepared?.method === 'direct' && samePreparedUpdate(prepared, update);
+    const downloaded = update.status === 'available' && prepared !== null && samePreparedUpdate(prepared, update);
     if (!downloaded) prepared = null;
-    installed = null;
     phase = downloaded ? 'downloaded' : 'manual';
     const state = manualCopy(options.language(), update, downloaded);
     setIndicator({ phase, currentVersion: options.currentVersion, latestVersion: update.latestVersion, detail: state.detail });
@@ -350,20 +303,20 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
     const manualVersion = phase === 'downloaded' ? indicatorState.latestVersion : null;
     await checkAndPrepareUpdate(false);
     try {
-      // 安装条件已恢复时，旧窗口的“打开安装包”动作也进入同一次安全重启安装。
-      if (process.platform === 'win32' && phase === 'ready' && prepared?.method === 'direct') {
-        await installPreparedUpdate();
-        return;
+      if (phase === 'ready' && prepared && prepared.latestVersion === manualVersion) {
+        // Windows 的安装目录恢复可写后，按用户选中的版本进入正常安装流程。
+        if (process.platform === 'win32') {
+          await installPreparedUpdate();
+          return;
+        }
+        await publishManualUpdate(prepared);
       }
-      if (process.platform === 'darwin' && phase === 'ready' && prepared?.method === 'direct' && prepared.update.latestVersion === manualVersion) {
-        await publishManualUpdate(prepared.update);
-      }
-      if (phase !== 'downloaded' || prepared?.method !== 'direct') {
+      if (phase !== 'downloaded' || !prepared || prepared.latestVersion !== manualVersion) {
         await showCurrent();
         return;
       }
       /** macOS 打开 DMG；Windows 无法原位升级时定位文件，避免退出后丢失安装入口。 */
-      const result = await options.direct.openDownloaded();
+      const result = await options.service.openDownloaded();
       if (!result.accepted) {
         prepared = null;
         await checkForUpdate(true, true);
@@ -500,11 +453,12 @@ export function createHomebrewUpdateController(options: CreateHomebrewUpdateCont
 }
 
 /** 只有安装方式、版本与摘要一致的准备结果才可继续复用。 */
-function samePreparedUpdate(prepared: PreparedUpdate, update: DesktopReleaseUpdateStatus): boolean {
-  return prepared.update.latestVersion === update.latestVersion && prepared.update.artifact?.sha256 === update.artifact?.sha256;
+/** 发布版本或安装包摘要改变后，必须重新核对下载结果。 */
+function samePreparedUpdate(prepared: DesktopReleaseUpdateStatus, update: DesktopReleaseUpdateStatus): boolean {
+  return prepared.latestVersion === update.latestVersion && prepared.artifact?.sha256 === update.artifact?.sha256;
 }
 
-function idleIndicator(currentVersion: string): HomebrewUpdateIndicatorState {
+function idleIndicator(currentVersion: string): ReleaseUpdateIndicatorState {
   return {
     phase: 'idle',
     currentVersion,
@@ -514,7 +468,7 @@ function idleIndicator(currentVersion: string): HomebrewUpdateIndicatorState {
   };
 }
 
-function indicatorForAvailable(language: 'zh-CN' | 'en-US', update: DesktopReleaseUpdateStatus): Omit<HomebrewUpdateIndicatorState, 'updatedAt'> {
+function indicatorForAvailable(language: 'zh-CN' | 'en-US', update: DesktopReleaseUpdateStatus): Omit<ReleaseUpdateIndicatorState, 'updatedAt'> {
   return {
     phase: 'available',
     currentVersion: update.currentVersion,
@@ -523,7 +477,7 @@ function indicatorForAvailable(language: 'zh-CN' | 'en-US', update: DesktopRelea
   };
 }
 
-function indicatorForPreparing(language: 'zh-CN' | 'en-US', update: DesktopReleaseUpdateStatus): Omit<HomebrewUpdateIndicatorState, 'updatedAt'> {
+function indicatorForPreparing(language: 'zh-CN' | 'en-US', update: DesktopReleaseUpdateStatus): Omit<ReleaseUpdateIndicatorState, 'updatedAt'> {
   return {
     phase: 'preparing',
     currentVersion: update.currentVersion,
@@ -532,7 +486,8 @@ function indicatorForPreparing(language: 'zh-CN' | 'en-US', update: DesktopRelea
   };
 }
 
-function indicatorFromProgress(language: 'zh-CN' | 'en-US', progress: HomebrewUpdateProgress, update: DesktopReleaseUpdateStatus): Omit<HomebrewUpdateIndicatorState, 'updatedAt'> {
+/** 根据已收到的字节更新菜单栏下载进度。 */
+function indicatorFromProgress(language: 'zh-CN' | 'en-US', progress: ReleaseDownloadProgress, update: DesktopReleaseUpdateStatus): Omit<ReleaseUpdateIndicatorState, 'updatedAt'> {
   const ratio = progress.downloadedBytes !== undefined && progress.totalBytes !== undefined && progress.totalBytes > 0 ? Math.min(1, progress.downloadedBytes / progress.totalBytes) : undefined;
   return {
     ...indicatorForPreparing(language, update),
@@ -540,7 +495,7 @@ function indicatorFromProgress(language: 'zh-CN' | 'en-US', progress: HomebrewUp
   };
 }
 
-function indicatorForRetry(language: 'zh-CN' | 'en-US', update: DesktopReleaseUpdateStatus, retryAt: string): Omit<HomebrewUpdateIndicatorState, 'updatedAt'> {
+function indicatorForRetry(language: 'zh-CN' | 'en-US', update: DesktopReleaseUpdateStatus, retryAt: string): Omit<ReleaseUpdateIndicatorState, 'updatedAt'> {
   return {
     phase: 'retrying',
     currentVersion: update.currentVersion,
@@ -551,7 +506,7 @@ function indicatorForRetry(language: 'zh-CN' | 'en-US', update: DesktopReleaseUp
 }
 
 /** 已验证安装包可供安装，具体安装方式由用户操作触发。 */
-function indicatorForReady(language: 'zh-CN' | 'en-US', update: DesktopReleaseUpdateStatus): Omit<HomebrewUpdateIndicatorState, 'updatedAt'> {
+function indicatorForReady(language: 'zh-CN' | 'en-US', update: DesktopReleaseUpdateStatus): Omit<ReleaseUpdateIndicatorState, 'updatedAt'> {
   return {
     phase: 'ready',
     currentVersion: update.currentVersion,
@@ -640,16 +595,9 @@ function copyFor(language: 'zh-CN' | 'en-US', state: 'checking' | 'available' | 
   };
 }
 
-function progressCopy(language: 'zh-CN' | 'en-US', progress: HomebrewUpdateProgress, update: DesktopReleaseUpdateStatus, direct = false): NativeUpdateProgressState {
+/** 下载显示实际完成比例，校验阶段显示当前动作。 */
+function progressCopy(language: 'zh-CN' | 'en-US', progress: ReleaseDownloadProgress, update: DesktopReleaseUpdateStatus): NativeUpdateProgressState {
   const zh = language === 'zh-CN';
-  if (progress.phase === 'updating') {
-    return {
-      state: 'updating',
-      title: zh ? '正在更新 Homebrew 信息' : 'Updating Homebrew Information',
-      detail: zh ? '正在更新安装信息，你可以继续使用 Zeus。' : 'Updating installation information. You can keep using Zeus.',
-      progressCaption: zh ? '正在更新 Homebrew 信息' : 'Updating Homebrew information',
-    };
-  }
   if (progress.phase === 'verifying') {
     return {
       state: 'verifying',
@@ -658,33 +606,15 @@ function progressCopy(language: 'zh-CN' | 'en-US', progress: HomebrewUpdateProgr
       progressCaption: zh ? '正在校验下载内容' : 'Verifying downloaded update',
     };
   }
-  if (progress.phase === 'reconnecting') {
-    return {
-      state: 'downloading',
-      title: zh ? '正在重新连接' : 'Reconnecting Download',
-      detail: zh
-        ? `Zeus 正在为 ${update.artifact?.fileName ?? update.latestVersion} 建立新的下载连接，并保留已下载内容。`
-        : `Zeus is opening a new download connection for ${update.artifact?.fileName ?? update.latestVersion} while keeping downloaded data.`,
-      progressCaption: zh ? `第 ${progress.reconnectCount ?? 1} 次重新连接` : `Reconnect ${progress.reconnectCount ?? 1}`,
-    };
-  }
-  if (progress.phase === 'installing') return copyFor(language, 'installing', update.currentVersion, update);
   const totalBytes = progress.totalBytes;
   const downloadedBytes = progress.downloadedBytes;
   const ratio = downloadedBytes !== undefined && totalBytes !== undefined && totalBytes > 0 ? Math.min(1, downloadedBytes / totalBytes) : undefined;
-  const reconnectCount = progress.reconnectCount ?? 0;
-  const speedText = progress.bytesPerSecond === undefined ? null : formatByteRate(progress.bytesPerSecond);
-  const percentText = ratio === undefined ? null : formatPercent(ratio);
   return {
     state: 'downloading',
     title: zh ? '正在下载 Zeus 更新' : 'Downloading Zeus Update',
-    detail: zh
-      ? `正在下载 Zeus ${update.latestVersion}${reconnectCount > 0 ? `；已重新连接 ${reconnectCount} 次` : ''}。你可以继续使用 Zeus。`
-      : `Downloading Zeus ${update.latestVersion}${reconnectCount > 0 ? `; reconnected ${reconnectCount} time${reconnectCount === 1 ? '' : 's'}` : ''}. You can keep using Zeus.`,
+    detail: zh ? `正在下载 Zeus ${update.latestVersion}。你可以继续使用 Zeus。` : `Downloading Zeus ${update.latestVersion}. You can keep using Zeus.`,
     progressCaption: zh ? `正在下载 Zeus ${update.latestVersion}` : `Downloading Zeus ${update.latestVersion}`,
-    canReconnect: !direct,
-    ...(ratio === undefined ? {} : { progress: ratio }),
-    ...(percentText === null ? {} : { progressText: speedText === null ? percentText : `${percentText} · ${speedText}` }),
+    ...(ratio === undefined ? {} : { progress: ratio, progressText: formatPercent(ratio) }),
   };
 }
 
@@ -727,7 +657,7 @@ function failedCopy(language: 'zh-CN' | 'en-US', error: unknown, step: UpdateFai
   };
 }
 
-function nativeStateFromIndicator(language: 'zh-CN' | 'en-US', state: HomebrewUpdateIndicatorState): NativeUpdateProgressState {
+function nativeStateFromIndicator(language: 'zh-CN' | 'en-US', state: ReleaseUpdateIndicatorState): NativeUpdateProgressState {
   const zh = language === 'zh-CN';
   if (state.phase === 'downloaded') return { state: 'downloaded', title: zh ? '安装包已下载' : 'Installer Downloaded', detail: state.detail, present: false };
   if (state.phase === 'ready') {
@@ -756,7 +686,7 @@ function nativeStateFromIndicator(language: 'zh-CN' | 'en-US', state: HomebrewUp
   };
 }
 
-function isIndicatorState(value: HomebrewUpdateIndicatorState): boolean {
+function isIndicatorState(value: ReleaseUpdateIndicatorState): boolean {
   return (
     Boolean(value) &&
     ['idle', 'available', 'manual', 'downloaded', 'preparing', 'retrying', 'ready', 'failed'].includes(value.phase) &&
@@ -781,17 +711,6 @@ function wait(delayMs: number): Promise<void> {
 
 function formatPercent(ratio: number): string {
   return `${Math.min(100, Math.floor(Math.max(0, ratio) * 100))}%`;
-}
-
-function formatByteRate(bytesPerSecond: number): string {
-  const normalized = Math.max(0, bytesPerSecond);
-  if (normalized >= 1024 ** 2) return `${formatRateNumber(normalized / 1024 ** 2)} MiB/s`;
-  if (normalized >= 1024) return `${formatRateNumber(normalized / 1024)} KiB/s`;
-  return `${Math.round(normalized)} B/s`;
-}
-
-function formatRateNumber(value: number): string {
-  return value >= 10 ? String(Math.round(value)) : value.toFixed(1);
 }
 
 function formatLocalTime(value: string, language: 'zh-CN' | 'en-US'): string {

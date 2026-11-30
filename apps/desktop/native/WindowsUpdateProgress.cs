@@ -174,7 +174,6 @@ internal sealed class WindowsUpdateProgress : Form
             case "quit": Quit(); break;
             case "state": ApplyState(command); break;
             // 不接受路径或 PID 启动程序：Windows 安装接力不经过界面助手。
-            case "relaunch": Console.Error.WriteLine("Windows update relaunch requires the installer."); break;
         }
     }
 
@@ -201,7 +200,7 @@ internal sealed class WindowsUpdateProgress : Form
             progress.Value = (int)(Math.Clamp(fraction, 0, 1) * progress.Maximum);
         }
         else progress.Style = ProgressBarStyle.Marquee;
-        progress.Visible = progressRow.Visible = currentState is "checking" or "updating" or "downloading" or "verifying" or "installing" or "fault-restarting" or "fault-capturing" or "fault-uploading";
+        progress.Visible = progressRow.Visible = currentState is "checking" or "downloading" or "verifying" or "installing" or "fault-restarting" or "fault-capturing" or "fault-uploading";
         (primaryAction, secondaryAction) = currentState switch
         {
             "fault-pending" => ("fault_report", "close"),
@@ -216,7 +215,6 @@ internal sealed class WindowsUpdateProgress : Form
             "ready" => ("restart", "later"),
             "upToDate" => ("close", ""),
             "failed" => (IsTrue(command, "canRetry") ? "retry" : "check", "close"),
-            "downloading" => ("", IsTrue(command, "canReconnect") ? "reconnect" : ""),
             _ => ("", ""),
         };
         primary.Visible = primaryAction.Length > 0;
@@ -290,7 +288,6 @@ internal sealed class WindowsUpdateProgress : Form
         "open_installer" => english ? "Show Installer in Folder" : "定位安装包",
         "restart" => english ? "Restart Now" : "立即重启",
         "retry" => english ? "Try Again" : "重试",
-        "reconnect" => english ? "Reconnect" : "重新连接",
         "later" => english ? "Later" : "稍后",
         "close" => english ? "Close" : "关闭",
         _ => "",

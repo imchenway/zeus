@@ -206,7 +206,7 @@ function buildPlan(input) {
     '## 边界',
     '',
     '- 本命令最多只修改 `package.json`、`apps/desktop/package.json` 和目标 Release notes。',
-    '- 本命令不创建分支、提交、PR、标签、GitHub Release 或 Homebrew Tap 变更。',
+    '- 本命令只在本地准备发布候选。',
     '- 写入后必须人工审阅 Git 变更，再进入本地发布门禁。',
     '',
   ].join('\n');

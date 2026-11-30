@@ -38,7 +38,7 @@ Zeus 是用于统一管理项目、任务、Coding Agent 会话、代码理解�
 
 - 本地服务不得暴露公网，API token、Bot Token、API Key、数据库密码和证书不得明文回显。
 - Shell、Git 写操作、删除文件、远程 Runtime 等高风险操作必须保留二次确认和审计。
-- Apple signing / notarization、Telegram Bot Token、AI CLI 登录、Homebrew tap token 等外部配置等待项必须如实标注，不能伪造成已完成。
+- Apple signing / notarization、Telegram Bot Token、AI CLI 登录等外部配置等待项必须如实标注，不能伪造成已完成。
 - 新增依赖、Electron rebuild、构建链路、CI 或发布流程变化属于高风险改动，必须在 PR 中说明原因、影响和回滚方式。
 
 ## 验证要求
@@ -65,7 +65,7 @@ pnpm verify:release
 
 ## 文档与发布
 
-- `CHANGELOG.md` 必须记录版本、真实运行边界、DMG/ZIP/App 产物、Homebrew sha256 和外部配置等待项。
+- `CHANGELOG.md` 必须记录版本、真实运行边界、DMG/ZIP/App 产物、安装包 SHA-256 和外部配置等待项。
 - `docs/Zeus实现报告.md` 必须只包含当前真实验证过的命令和产物。
 - README、Issue 模板、PR 模板、Roadmap 和 release 文档不得包含虚假截图、虚假数据或虚假示例结果。
 

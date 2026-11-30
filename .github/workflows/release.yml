@@ -12,7 +12,7 @@ on:
         required: false
         default: ''
       publish_release:
-        description: 发布 macOS、Windows 双架构安装包并同步 imchenway/homebrew-tap
+        description: 发布 macOS DMG 和 Windows 双架构安装包
         required: true
         type: boolean
         default: false
@@ -59,7 +59,6 @@ jobs:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           # 非密钥分发配置在创建公开标签之前校验。
           ALIYUN_OIDC_PROVIDER_ARN: ${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}
           ALIYUN_ROLE_ARN: ${{ vars.ALIYUN_ROLE_ARN }}
@@ -107,10 +106,6 @@ jobs:
               echo '严格 Apple 分发缺少完整公证凭据。' >&2
               exit 1
             fi
-          fi
-          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
-            echo '公开 Homebrew 发布缺少 HOMEBREW_TAP_TOKEN。' >&2
-            exit 1
           fi
       - name: 固定两端共用的候选身份
         id: candidate
@@ -260,7 +255,6 @@ jobs:
           path: |
             dist/Zeus-*.dmg
             dist/zeus-release-manifest.json
-            dist/homebrew/zeus.rb
             dist/symbols/
       - name: 首次上传失败后安全重试一次
         if: ${{ steps.upload_release_artifact.outcome == 'failure' }}
@@ -270,7 +264,6 @@ jobs:
           path: |
             dist/Zeus-*.dmg
             dist/zeus-release-manifest.json
-            dist/homebrew/zeus.rb
             dist/symbols/
           overwrite: true
 
@@ -302,7 +295,6 @@ jobs:
       id-token: write
     env:
       GH_TOKEN: ${{ github.token }}
-      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       RELEASE_COMMIT: ${{ needs.preflight.outputs.commit_sha }}
       RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
       # 发布目标均为公开配置，长期 AccessKey 不进入仓库或客户端。
@@ -317,12 +309,6 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ needs.preflight.outputs.commit_sha }}
-      - name: 检出 Homebrew Tap
-        uses: actions/checkout@v4
-        with:
-          repository: imchenway/homebrew-tap
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          path: .tmp/homebrew-tap
       - name: 并发下载 macOS 和 Windows 两个架构的正式产物
         uses: actions/download-artifact@v4
         with:
@@ -420,36 +406,20 @@ jobs:
           role-to-assume: ${{ vars.ALIYUN_ROLE_ARN }}
           audience: sts.aliyuncs.com
           role-session-expiration: 1800
-      - name: 并发更新发布正文、CDN 稳定入口和 Homebrew
+      - name: 并发更新发布正文和 CDN 稳定入口
         env:
           # 临时凭据只传入当前步骤的 ossutil 环境。
           OSS_ACCESS_KEY_ID: ${{ steps.oss_activate_identity.outputs.aliyun-access-key-id }}
           OSS_ACCESS_KEY_SECRET: ${{ steps.oss_activate_identity.outputs.aliyun-access-key-secret }}
           OSS_SESSION_TOKEN: ${{ steps.oss_activate_identity.outputs.aliyun-security-token }}
         run: |
-          # 固定版本 CDN 文件和 GitHub 资产均已回验，三个出口可以独立更新。
+          # 固定版本 CDN 文件和 GitHub 资产均已回验，两个出口可以独立更新。
           gh release edit "$RELEASE_TAG" --repo imchenway/zeus --notes-file "releases/$RELEASE_TAG.md" &
           notes_pid=$!
           node scripts/publish-release-cdn.mjs activate dist &
           cdn_pid=$!
-          (
-            mkdir -p .tmp/homebrew-tap/Casks
-            cp dist/homebrew/zeus.rb .tmp/homebrew-tap/Casks/zeus.rb
-            cd .tmp/homebrew-tap
-            if [ -z "$(git status --porcelain -- Casks/zeus.rb)" ]; then
-              echo 'Homebrew Cask 已是当前版本，无需提交。'
-              exit 0
-            fi
-            git diff --check
-            git config user.name 'Zeus Release Bot'
-            git config user.email 'actions@users.noreply.github.com'
-            git add Casks/zeus.rb
-            git commit -m "更新 Zeus $(ruby -ne 'puts $1 if $_ =~ /version \"([^\"]+)\"/' Casks/zeus.rb) Cask"
-            git push origin HEAD:main
-          ) &
-          homebrew_pid=$!
           status=0
-          for pid in "$notes_pid" "$cdn_pid" "$homebrew_pid"; do
+          for pid in "$notes_pid" "$cdn_pid"; do
             wait "$pid" || status=1
           done
           exit "$status"

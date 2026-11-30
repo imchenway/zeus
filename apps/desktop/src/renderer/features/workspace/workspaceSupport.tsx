@@ -1140,11 +1140,10 @@ export function formatRuntimeLogCopyStatus(status: RuntimeLogCopyStatusState, co
   return copy.logCopyIdle;
 }
 
-export function formatReleasePresenceStatus(kind: 'signing' | 'notarization' | 'homebrewCask', status: ReleaseStatusSnapshot[typeof kind], copy: ReturnType<typeof getLanguageCopy>['settingsWorkspace']['release']): string {
-  // 发布状态 label 是本机后端检测结果，渲染层按当前语言重建 UI 文案，避免英文界面漏出中文后端 label。
+/** 按当前界面语言显示本机发布凭据的配置状态。 */
+export function formatReleasePresenceStatus(kind: 'signing' | 'notarization', status: ReleaseStatusSnapshot[typeof kind], copy: ReturnType<typeof getLanguageCopy>['settingsWorkspace']['release']): string {
   if (kind === 'signing') return status.configured ? copy.releaseSigningConfigured : copy.releaseSigningWaiting;
-  if (kind === 'notarization') return status.configured ? copy.releaseNotarizationConfigured : copy.releaseNotarizationWaiting;
-  return status.configured ? copy.releaseCaskDetected : copy.releaseCaskWaiting;
+  return status.configured ? copy.releaseNotarizationConfigured : copy.releaseNotarizationWaiting;
 }
 
 export function formatReleaseAutoUpdateLabel(status: ReleaseStatusSnapshot['autoUpdate'], copy: ReturnType<typeof getLanguageCopy>['settingsWorkspace']['release']): string {

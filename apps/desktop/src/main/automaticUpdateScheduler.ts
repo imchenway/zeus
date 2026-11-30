@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute } from 'node:path';
-import type { HomebrewUpdateController, HomebrewUpdateIndicatorState } from './homebrewUpdateController.js';
+import type { ReleaseUpdateController, ReleaseUpdateIndicatorState } from './releaseUpdateController.js';
 
 export interface AutomaticUpdateScheduler {
   start(): Promise<void>;
   checkIfDue(): void;
   recordCheckCompleted(checkedAt?: string): void;
-  getIndicatorState(): HomebrewUpdateIndicatorState;
+  getIndicatorState(): ReleaseUpdateIndicatorState;
   stop(): void;
 }
 
@@ -27,8 +27,8 @@ interface CreateAutomaticUpdateSchedulerOptions {
   intervalMs: number;
   initialDelayMs: number;
   failedCheckRetryMs?: number;
-  controller: HomebrewUpdateController;
-  onIndicatorChange: (state: HomebrewUpdateIndicatorState) => void;
+  controller: ReleaseUpdateController;
+  onIndicatorChange: (state: ReleaseUpdateIndicatorState) => void;
   /** 下载完成通知区分手动安装与重启安装；点击保留窗口打开结果。 */
   notifyReady: (latestVersion: string, showProgress: () => Promise<void>, manualInstall: boolean) => boolean;
   /** 与 Zeus 检测共用到期触发，受管 Codex 经过持久化门禁后进入既有安全更新链。 */
@@ -42,7 +42,7 @@ interface PersistedAutomaticUpdateState {
   blockedPrepareVersion: string | null;
   /** 已发起的安装目标跨重启保留；null 表示记录不可读，只允许检测和手动更新。 */
   codexUpdateAttempts: AutomaticCodexUpdateTarget[] | null;
-  indicator: HomebrewUpdateIndicatorState;
+  indicator: ReleaseUpdateIndicatorState;
 }
 
 const defaultFailedCheckRetryMs = 5 * 60_000;
@@ -136,7 +136,7 @@ export function createAutomaticUpdateScheduler(options: CreateAutomaticUpdateSch
     scheduleFromLastCheck();
   }
 
-  function handleIndicatorChange(state: HomebrewUpdateIndicatorState): void {
+  function handleIndicatorChange(state: ReleaseUpdateIndicatorState): void {
     const previous = persisted.indicator;
     let blockedPrepareVersion = persisted.blockedPrepareVersion;
     if (state.phase === 'failed' && state.latestVersion && state.failure?.step !== 'check') blockedPrepareVersion = state.latestVersion;
@@ -151,7 +151,7 @@ export function createAutomaticUpdateScheduler(options: CreateAutomaticUpdateSch
     schedulePersistence();
   }
 
-  function broadcastIndicator(state: HomebrewUpdateIndicatorState): void {
+  function broadcastIndicator(state: ReleaseUpdateIndicatorState): void {
     const now = Date.now();
     const phaseChanged = lastBroadcastPhase !== state.phase;
     if (phaseChanged || now - lastBroadcastAt >= indicatorBroadcastIntervalMs) {
@@ -286,7 +286,7 @@ export function isAutomaticCodexUpdateTarget(value: unknown): value is Automatic
   return isRecord(value) && typeof value.commandPath === 'string' && isAbsolute(value.commandPath) && typeof value.targetVersion === 'string' && /^\d+\.\d+\.\d+(?:-(?:alpha|beta)(?:\.\d+)*)?$/u.test(value.targetVersion);
 }
 
-function isIndicatorState(value: unknown, currentVersion: string): value is HomebrewUpdateIndicatorState {
+function isIndicatorState(value: unknown, currentVersion: string): value is ReleaseUpdateIndicatorState {
   if (!isRecord(value)) return false;
   return (
     ['idle', 'available', 'manual', 'downloaded', 'preparing', 'retrying', 'ready', 'failed'].includes(String(value.phase)) &&

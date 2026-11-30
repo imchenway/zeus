@@ -40,8 +40,8 @@ about: Report a Zeus issue with real local evidence
 - macOS 版本：
 - CPU 架构：arm64 / x64
 - Zeus 版本：
-- 启动方式：`pnpm dev` / packaged app / DMG / ZIP / Homebrew cask
-- 是否配置外部能力：AI CLI / Telegram Bot Token / Apple signing / Homebrew tap token
+- 启动方式：`pnpm dev` / packaged app / DMG / EXE / ZIP
+- 是否配置外部能力：AI CLI / Telegram Bot Token / Apple signing
 
 ## 回归验证
 

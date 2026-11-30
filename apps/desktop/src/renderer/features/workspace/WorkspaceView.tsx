@@ -2287,7 +2287,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                                   <small>{formatReleaseUpdateReason(releaseUpdateStatus, settingsWorkspaceCopy.release)}</small>
                                 </span>
                                 <span className="release-update-field">
-                                  {/* 设置页保留发布清单证据；用户升级操作统一由 macOS 原生 Homebrew 窗口承载。 */}
+                                  {/* 设置页显示发布信息，安装操作由原生更新窗口承载。 */}
                                   <span>{formatReleaseUpdateLabel(releaseUpdateStatus, settingsWorkspaceCopy.release)}</span>
                                   <small>{settingsWorkspaceCopy.release.installHelp()}</small>
                                 </span>
@@ -2361,15 +2361,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                                 <span className="settings-row-field">
                                   <span>{formatReleasePresenceStatus('notarization', releaseStatus.notarization, settingsWorkspaceCopy.release)}</span>
                                   <small>{settingsWorkspaceCopy.release.notarizationDescription}</small>
-                                </span>
-                              </section>
-                              <section className="settings-state-row settings-release-cask-state-row" aria-label={settingsWorkspaceCopy.release.caskAria}>
-                                <span className="settings-row-copy">
-                                  <strong>{settingsWorkspaceCopy.release.caskTitle}</strong>
-                                </span>
-                                <span className="settings-row-field">
-                                  <span>{formatReleasePresenceStatus('homebrewCask', releaseStatus.homebrewCask, settingsWorkspaceCopy.release)}</span>
-                                  <small>{releaseStatus.readiness.canBuildUnsignedArtifacts ? settingsWorkspaceCopy.release.unsignedBuildAvailable : settingsWorkspaceCopy.release.unsignedBuildUnavailable}</small>
                                 </span>
                               </section>
                               <section className="settings-log-row release-detail-row" aria-label={settingsWorkspaceCopy.release.detailAria}>

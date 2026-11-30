@@ -11,7 +11,6 @@ import { commandFailureDetail, commandResultSucceeded, githubAuthenticationRecov
 import {
   parseBoolean,
   readReleaseCdnFiles,
-  releaseCdnBaseUrl,
   renderCdnReleaseNotes,
   requiredVersion,
   sha256File,
@@ -37,8 +36,6 @@ import {
 const repositoryRoot = resolve(import.meta.dirname, '..');
 /** 正式发布只写入 Zeus 官方仓库。 */
 const repository = 'imchenway/zeus';
-/** 正式发布同步的官方 Homebrew 仓库。 */
-const homebrewRepository = 'imchenway/homebrew-tap';
 
 // 直接运行才进入发布编排；导入回验函数不会触发远端写入。
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -165,7 +162,7 @@ function writePublishResult(verification, outputDirectory) {
   const resultPath = join(outputDirectory, `Zeus-${verification.releaseVersion}-publish-result.md`);
   writeFileSync(resultPath, buildPublishResult(verification), { mode: 0o600 });
   console.log(`公开发布与${verification.deepVerified ? '完整 DMG' : '轻量资产'}对账通过：${resultPath}`);
-  for (const path of [resultPath, verification.releaseNotesSnapshotPath, verification.manifestSnapshotPath, verification.windowsManifestSnapshotPath, verification.caskSnapshotPath]) {
+  for (const path of [resultPath, verification.releaseNotesSnapshotPath, verification.manifestSnapshotPath, verification.windowsManifestSnapshotPath]) {
     console.log(`ZEUS_ARTIFACT_FILE=${path}`);
   }
 }
@@ -183,7 +180,8 @@ function collectPreflight(input) {
   const release = readRelease(input.tag);
   const ciRun = findSuccessfulCiRun(headSha);
   const workflow = readReleaseWorkflow();
-  const secretsRead = readActionSecretNames();
+  /** 严格 Apple 分发才需要读取签名和公证凭据的配置状态。 */
+  const secretsRead = input.requireAppleDistribution ? readActionSecretNames() : { names: new Set(), error: null };
   const secretNames = secretsRead.names;
   const releaseNotesPath = join(repositoryRoot, 'releases', `${input.tag}.md`);
   let packageVersion = null;
@@ -223,16 +221,13 @@ function collectPreflight(input) {
   if (!workflow.active) blockers.push(`Release Workflow 不可用：${workflow.detail}`);
   if (secretsRead.error) {
     blockers.push(`无法读取 GitHub Actions Secrets：${secretsRead.error}`);
-  } else {
-    if (!secretNames.has('HOMEBREW_TAP_TOKEN')) blockers.push('GitHub Actions 缺少 HOMEBREW_TAP_TOKEN');
-    if (input.requireAppleDistribution) {
-      for (const name of ['MACOS_CERTIFICATE', 'MACOS_CERTIFICATE_PASSWORD']) {
-        if (!secretNames.has(name)) blockers.push(`严格 Apple 分发缺少 ${name}`);
-      }
-      const hasAppleId = ['APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID'].every((name) => secretNames.has(name));
-      const hasApiKey = ['APPLE_API_KEY_P8', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER'].every((name) => secretNames.has(name));
-      if (!hasAppleId && !hasApiKey) blockers.push('严格 Apple 分发缺少一组完整公证凭据');
+  } else if (input.requireAppleDistribution) {
+    for (const name of ['MACOS_CERTIFICATE', 'MACOS_CERTIFICATE_PASSWORD']) {
+      if (!secretNames.has(name)) blockers.push(`严格 Apple 分发缺少 ${name}`);
     }
+    const hasAppleId = ['APPLE_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_TEAM_ID'].every((name) => secretNames.has(name));
+    const hasApiKey = ['APPLE_API_KEY_P8', 'APPLE_API_KEY_ID', 'APPLE_API_ISSUER'].every((name) => secretNames.has(name));
+    if (!hasAppleId && !hasApiKey) blockers.push('严格 Apple 分发缺少一组完整公证凭据');
   }
 
   if (localTagSha && localTagSha !== headSha) blockers.push(`本地标签 ${input.tag} 指向其他提交：${localTagSha}`);
@@ -284,7 +279,7 @@ function buildPlan(preflight, input) {
     `- GitHub Release：${preflight.release.exists ? preflight.release.data.url : '无'}`,
     `- GitHub CLI 登录：${preflight.ghAuthenticated ? '可用' : '不可用'}`,
     `- Release Workflow：${preflight.workflow.active ? '可用' : '不可用'}`,
-    `- Actions Secrets 名称：${preflight.secretNames.join(', ') || '无可见配置'}`,
+    `- Actions Secrets 名称：${input.requireAppleDistribution ? preflight.secretNames.join(', ') || '无可见配置' : '当前分发模式无需读取'}`,
     '',
     '## 执行开关',
     '',
@@ -301,8 +296,8 @@ function buildPlan(preflight, input) {
     '',
     `1. 仅在阻断项为空、APPLY_REMOTE=true 且确认值精确为 PUBLISH_${input.tag} 时继续。`,
     '2. 以精确候选 SHA 触发 Release Workflow；静态检查、macOS 与 Windows 两个原生架构并行执行。',
-    `3. 全部构建和检查通过后，由 Workflow 创建不可变标签 ${input.tag}，上传两端安装包及平台清单，并同步 Homebrew Tap。`,
-    '4. 读取三份安装器和两份平台清单的服务端摘要，下载两端清单并核对候选、Release notes、SHA-256 与 Tap Cask。',
+    `3. 全部构建和检查通过后，由 Workflow 创建不可变标签 ${input.tag}，上传两端安装包及平台清单。`,
+    '4. 读取三份安装包和两份平台清单的服务端摘要，下载两端清单并核对候选、发布说明及 SHA-256。',
     '',
     '## 不在本命令中执行',
     '',
@@ -322,7 +317,7 @@ function buildDispatchedResult(input) {
     `- 提交：${input.headSha}`,
     `- Workflow：${input.workflowRun.url}`,
     '- 标签将在 Workflow 的阻塞检查及 macOS、Windows 两个架构的正式打包通过后创建。',
-    '- WAIT_FOR_COMPLETION=false，本次不声称已完成两端 GitHub Release、Homebrew Tap 或公开产物对账。',
+    '- WAIT_FOR_COMPLETION=false，本次不声称已完成两端 GitHub Release 或公开产物对账。',
     '- Workflow 结束后应使用同一版本重新执行本命令，完成幂等发布后验证。',
     '',
   ].join('\n');
@@ -439,21 +434,13 @@ export async function verifyPublishedRelease(input) {
       }
     }
 
-    const cask = gh(['api', '-H', 'Accept: application/vnd.github.raw+json', `repos/${homebrewRepository}/contents/Casks/zeus.rb?ref=main`], publicVerificationReadOptions(input));
-    /** 正式 Tap 必须指向官方 CDN，版本和摘要相同也不能漏检下载来源。 */
-    for (const expected of [`version "${input.releaseVersion}"`, `sha256 "${dmgSha256}"`, `url "${releaseCdnBaseUrl}/releases/#{version}/Zeus-#{version}-arm64.dmg"`, 'depends_on arch: :arm64']) {
-      if (!cask.includes(expected)) throw new Error(`Homebrew Tap Cask 与公开 DMG 不一致，缺少：${expected}`);
-    }
-
     const releaseNotesSnapshotPath = join(input.outputDirectory, `${input.tag}-release-notes.md`);
     const manifestSnapshotPath = join(input.outputDirectory, `${input.tag}-release-manifest.json`);
     /** Windows 的公开清单与 macOS 分开保留，现有客户端继续读取各自入口。 */
     const windowsManifestSnapshotPath = join(input.outputDirectory, `${input.tag}-release-manifest-win32.json`);
-    const caskSnapshotPath = join(input.outputDirectory, `${input.tag}-homebrew-cask.rb`);
     writeFileSync(releaseNotesSnapshotPath, input.release.data.body ?? '', { mode: 0o600 });
     copyFileSync(manifestPath, manifestSnapshotPath);
     copyFileSync(windowsRelease.manifestPath, windowsManifestSnapshotPath);
-    writeFileSync(caskSnapshotPath, cask, { mode: 0o600 });
 
     return {
       releaseVersion: input.releaseVersion,
@@ -467,7 +454,6 @@ export async function verifyPublishedRelease(input) {
       manifestSize,
       manifestSha256,
       releaseNotesSha256: sha256Text(releaseNotes),
-      caskSha256: sha256Text(cask),
       signed: Boolean(manifest.signed),
       notarized: Boolean(manifest.notarized),
       windowsArtifacts,
@@ -478,7 +464,6 @@ export async function verifyPublishedRelease(input) {
       releaseNotesSnapshotPath,
       manifestSnapshotPath,
       windowsManifestSnapshotPath,
-      caskSnapshotPath,
     };
   } finally {
     rmSync(downloadDirectory, { recursive: true, force: true });
@@ -522,18 +507,17 @@ function buildPublishResult(input) {
     `- 发布提交：${input.headSha}`,
     `- GitHub Release：${input.releaseUrl}`,
     `- Release Workflow：${input.workflowUrl}`,
-    '- 核对范围：macOS、Windows x64 / ARM64、两端更新清单与 Homebrew。',
+    '- 核对范围：macOS DMG、Windows x64 / ARM64 安装包及两端更新清单。',
     `- DMG：${input.dmgName}，${input.dmgSize} 字节，SHA-256 ${input.dmgSha256}`,
     `- manifest：${input.manifestSize} 字节，SHA-256 ${input.manifestSha256}`,
     ...input.windowsArtifacts.map((artifact) => `- Windows ${artifact.arch}：${artifact.fileName}，${artifact.sizeBytes} 字节，SHA-256 ${artifact.sha256}`),
     `- Windows manifest：${input.windowsManifestSize} 字节，SHA-256 ${input.windowsManifestSha256}`,
     `- Release notes SHA-256：${input.releaseNotesSha256}`,
-    `- Homebrew Cask SHA-256：${input.caskSha256}`,
     `- Developer ID 签名：${input.signed ? '是' : '否'}`,
     `- Apple 公证：${input.notarized ? '是' : '否'}`,
     `- Windows 签名：${input.windowsSigned ? '是' : '否'}`,
     input.deepVerified ? '- 公开 DMG 已回下载并通过 `hdiutil verify`。' : '- 默认快速模式未回下载完整 DMG；正式 DMG 已在上传前通过 `hdiutil verify`。',
-    `- GitHub 服务端资产元数据、manifest、Release notes 和 Homebrew Tap Cask 已完成一致性对账${input.deepVerified ? '，并额外完成公开 DMG 回下载复核' : ''}。`,
+    `- GitHub 服务端资产元数据、更新清单和发布说明已完成一致性对账${input.deepVerified ? '，并额外完成公开 DMG 回下载复核' : ''}。`,
     '',
   ].join('\n');
 }
@@ -697,7 +681,7 @@ function publicVerificationReadOptions(input) {
 
 /** 只有正式公开且全部交付证据一致时才返回凭证；不存在的版本继续等待。 */
 async function readVerifiedPublishedRelease(input) {
-  /** 存在 Release 只是前置条件，不能代替安装包和 Homebrew 回验。 */
+  /** 公开 Release 存在后仍需复核安装包和更新清单。 */
   const release = readRelease(input.tag, publicVerificationReadOptions(input));
   if (release.error) throw new Error(`无法读取目标公开版本：${release.error}`);
   if (!release.exists) return null;
@@ -724,7 +708,7 @@ export async function waitForPublishedRelease(workflowRun, input) {
     let beforeRead = readReleaseWorkflowWaitState(waitWindow);
     if (!beforeRead.timedOut && (performance.now() >= nextVerificationAtMs || beforeRead.remainingMs <= releaseRemoteReadTimeoutMs)) {
       try {
-        /** 公开版本、候选、资产和 Cask 全部一致才允许正常结束本地命令。 */
+        /** 公开版本、候选和资产一致后才完成发布。 */
         const verification = await readVerifiedPublishedRelease(verificationInput);
         if (verification) return verification;
       } catch (error) {

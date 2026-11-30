@@ -132,8 +132,6 @@ interface PreparedInstallerHandoff {
 
 export interface ReleaseUpdateService {
   check(): Promise<DesktopReleaseUpdateStatus>;
-  /** 安装阶段取回并复验已下载的文件，不重新读取远端或接管安装管理记录。 */
-  downloadedArtifactPath(update: DesktopReleaseUpdateStatus): Promise<string>;
   /** 查询直接安装条件，正式包始终保留签名、公证和可写位置约束。 */
   manualInstallReason(update: DesktopReleaseUpdateStatus): Promise<ReleaseManualInstallReason | null>;
   download(onProgress?: (progress: ReleaseDownloadProgress) => void): Promise<DesktopReleaseUpdateOperation>;
@@ -186,12 +184,6 @@ export function createReleaseUpdateService(options: CreateReleaseUpdateServiceOp
 
   return {
     check: () => readDesktopReleaseUpdateStatus(options),
-    downloadedArtifactPath: async (update) => {
-      assertDownloadAllowed(update, options);
-      if (!prepared || prepared.update.latestVersion !== update.latestVersion || prepared.update.artifact?.sha256 !== update.artifact!.sha256) throw new Error('未找到当前版本已下载的更新包，请重新下载。');
-      if (!(await verifyExistingArtifact(prepared.artifactPath, update.artifact!.sha256, update.artifact!.sizeBytes))) throw new Error('已下载的更新包已变化或不完整，请重新下载。');
-      return prepared.artifactPath;
-    },
     openRecoveryInstaller: async () => {
       if (operationChain || recoveryRunning) throw new Error('下载或安装操作正在进行，不能同时开始恢复。');
       recoveryRunning = true;
@@ -531,14 +523,14 @@ async function openReleaseDownload(source: URL, testMode: boolean, externalSigna
 /** 同一次下载的两个来源使用同一版本、目标路径和完整性要求。 */
 interface ReleaseArtifactDownloadInput {
   version: string;
-  /** 下载身份使用发布文件名，Homebrew 的目标缓存名可带 URL 哈希前缀。 */
+  /** 发布清单中的文件名用于校验下载地址。 */
   fileName: string;
   url: string;
   targetPath: string;
   expectedSha256: string;
   expectedSizeBytes: number | null;
   testMode: boolean;
-  /** Homebrew 手动重连或持续低速时可结束当前来源。 */
+  /** 外部取消信号可中止正在读取的下载。 */
   signal?: AbortSignal;
   onProgress?: (progress: ReleaseDownloadProgress) => void;
 }

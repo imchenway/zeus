@@ -152,9 +152,9 @@ async function buildPrompt(currentEvidencePath, currentEvidence) {
 5. 当前公开制品若仍是 ad-hoc、未公证，只能描述为手动升级，不得声称应用内自动安装可用。
 6. 必须使用简体中文，标题必须精确为“# Zeus ${releaseVersion} 更新内容”。
 7. 必须包含“## 如何升级”“## 系统要求与已知限制”“## 发布验证”三个二级标题；前面按真实变化生成一至四个用户向主题。
-8. “如何升级”必须包含 Homebrew 命令 \`brew upgrade --cask imchenway/tap/zeus\`、macOS DMG 手动升级方式，以及 Windows 按系统架构选择 EXE、退出 Zeus 后安装的方式；原样包含 \`Zeus-${releaseVersion}-arm64.dmg\`、\`Zeus-${releaseVersion}-win32-x64.exe\`、\`Zeus-${releaseVersion}-win32-arm64.exe\`。系统要求应分别说明两端，签名和系统提示以各平台实际发布清单为准。
+8. “如何升级”只介绍直接下载安装包。macOS 下载 DMG，退出 Zeus 后手动覆盖应用。Windows 按系统架构选择 EXE，退出 Zeus 后运行安装包。原样包含 \`Zeus-${releaseVersion}-arm64.dmg\`、\`Zeus-${releaseVersion}-win32-x64.exe\`、\`Zeus-${releaseVersion}-win32-arm64.exe\`。系统要求应分别说明两端，签名和系统提示以各平台实际发布清单为准。
 9. 不写营销套话，不虚构性能数字，不使用源码行号或内部任务编号充当用户说明。
-10. 这是最终公开正文的候选版本，不要写 GitHub Release 已发布、Tap 已同步或用户已经完成升级，也不要留下只在草稿阶段成立的时态。
+10. 这是最终公开正文的候选版本，不要写 GitHub Release 已发布或用户已经完成升级，也不要留下只在草稿阶段成立的时态。
 ${automatedRelease ? '11. 本次用于无人值守发布。confidence 只评价正文中的用户向变更事实；这些事实均有明确证据时设为 high 且 uncertainties 返回空数组。发布门禁必须先完成才允许创建公开 Release，因此“发布验证”应写成长期有效的公开条件，不写“将执行”“尚未发生”或草稿通过后的步骤。任何用户向变更事实的疑点都必须放入 uncertainties，禁止用“待确认”“待验证”“TODO”“TBD”等占位语掩盖。已有证据支持的限制影响可以如实使用“可能”等概率表达。' : '11. 发布验证没有同一候选提交证据时，保留“待发布门禁确认”。'}
 
 你无法读取本机文件，只能使用下面随请求提供的真实证据。最终只返回一个 JSON 对象，不要使用 Markdown 代码围栏；字段为 markdown、confidence、uncertainties。
@@ -300,8 +300,7 @@ function buildDeterministicFallback() {
       '',
       '## 如何升级',
       '',
-      '- Homebrew 用户可执行 `brew upgrade --cask imchenway/tap/zeus`。',
-      `- 也可以下载 \`Zeus-${releaseVersion}-arm64.dmg\`，退出正在运行的 Zeus 后覆盖安装。`,
+      `- macOS 用户下载 \`Zeus-${releaseVersion}-arm64.dmg\`，退出正在运行的 Zeus 后覆盖安装。`,
       `- Windows 用户根据系统架构下载 \`Zeus-${releaseVersion}-win32-x64.exe\` 或 \`Zeus-${releaseVersion}-win32-arm64.exe\`，退出 Zeus 后运行安装包。`,
       '',
       '## 系统要求与已知限制',
@@ -314,7 +313,7 @@ function buildDeterministicFallback() {
       '## 发布验证',
       '',
       validationLine,
-      '- 公开资产必须与 GitHub 服务端摘要、更新清单和 Homebrew Cask 保持一致。',
+      '- 公开资产必须与 GitHub 服务端摘要和更新清单保持一致。',
       '',
     ].join('\n'),
     confidence: 'high',
@@ -337,9 +336,6 @@ function validateDraft(markdown) {
   if (!markdown.startsWith(`${requiredTitle}\n`)) throw new Error(`发布内容标题必须是：${requiredTitle}`);
   for (const heading of ['## 如何升级', '## 系统要求与已知限制', '## 发布验证']) {
     if (!markdown.includes(`\n${heading}\n`)) throw new Error(`发布内容缺少必要章节：${heading}`);
-  }
-  if (!markdown.includes('brew upgrade --cask imchenway/tap/zeus')) {
-    throw new Error('发布内容缺少 Homebrew 升级命令。');
   }
   if (!markdown.includes(`Zeus-${releaseVersion}-arm64.dmg`)) {
     throw new Error(`发布内容缺少版本化 DMG 名称：Zeus-${releaseVersion}-arm64.dmg。`);

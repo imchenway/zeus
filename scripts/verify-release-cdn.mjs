@@ -7,11 +7,10 @@ import { EventEmitter } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { downloadVerifiedArtifact, fetchDesktopReleaseManifest } from '../apps/desktop/src/main/releaseUpdateService.ts';
-import { caskMatchesRelease, stageHomebrewCachedArtifact } from '../apps/desktop/src/main/homebrewUpdateService.ts';
 import { isTrustedReleaseResponseUrl, parseReleaseUpdateManifest, readReleaseUpdateStatus, releaseArtifactDownloadUrls, releaseDownloadBaseUrl, releaseUpdateManifestUrls } from '../packages/local-server/src/releaseCore.ts';
 import { renderReleaseManifest } from './generate-release-manifest.mjs';
 import { publishReleaseCdn, releaseCdnConfiguration } from './publish-release-cdn.mjs';
@@ -304,23 +303,6 @@ try {
   assert.deepEqual(await readdir(downloadDirectory), [artifact.fileName]);
   assert.deepEqual(await readFile(download.targetPath), bytes);
   assert.throws(() => releaseArtifactDownloadUrls(version, '../outside.exe'));
-
-  /** Homebrew 的 GitHub Cask 与 CDN 清单按同版摘要匹配，预填其带哈希前缀的原生缓存名。 */
-  const brewUpdate = { latestVersion: version, artifact: cdnManifest.artifacts[0] };
-  const cask = { version, sha256: artifact.sha256, url: artifact.downloadUrl };
-  assert.equal(caskMatchesRelease(cask, brewUpdate), true);
-  assert.equal(caskMatchesRelease({ ...cask, version: '1.2.2' }, brewUpdate), false);
-  assert.equal(caskMatchesRelease({ ...cask, sha256: '0'.repeat(64) }, brewUpdate), false);
-  assert.equal(caskMatchesRelease({ ...cask, url: 'https://evil.example/package.dmg' }, brewUpdate), false);
-  const cachePath = join(downloadDirectory, 'homebrew', `url-hash--${artifact.fileName}`);
-  /** Homebrew 安装只接收本地已下载文件，复制和校验失败不能启动新的网络下载。 */
-  await stageHomebrewCachedArtifact(download.targetPath, cachePath, artifact);
-  assert.deepEqual(await readFile(cachePath), bytes);
-  await writeFile(download.targetPath, Buffer.alloc(bytes.length));
-  await assert.rejects(() => stageHomebrewCachedArtifact(download.targetPath, cachePath, artifact), /摘要或大小/u);
-  assert.deepEqual(await readFile(cachePath), bytes);
-  await writeFile(download.targetPath, bytes);
-  assert.deepEqual(await readdir(join(downloadDirectory, 'homebrew')), [basename(cachePath)]);
 
   /** 发布必须先准备全部固定版本文件，不提前改动 latest；重复执行不得覆盖历史制品。 */
   const distribution = isolatedDistribution();

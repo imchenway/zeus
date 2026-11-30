@@ -581,7 +581,6 @@ export function createLocalServerSupportOperations(dependencies: LocalServerSupp
   function buildReleaseStatusSnapshot(): ReleaseStatusSnapshot {
     const signingConfigured = Boolean(releaseEnvironment.CSC_LINK && releaseEnvironment.CSC_KEY_PASSWORD);
     const notarizationConfigured = Boolean(releaseEnvironment.APPLE_ID && releaseEnvironment.APPLE_APP_SPECIFIC_PASSWORD && releaseEnvironment.APPLE_TEAM_ID);
-    const caskPath = `${projectRoot}/Casks/zeus.rb`;
     const workflowPath = `${projectRoot}/.github/workflows/release.yml`;
     const configuredCurrentVersion = typeof options.currentAppVersion === 'function' ? options.currentAppVersion().trim() : options.currentAppVersion?.trim();
     const currentVersion = configuredCurrentVersion || readProjectVersion(projectRoot);
@@ -607,10 +606,6 @@ export function createLocalServerSupportOperations(dependencies: LocalServerSupp
       notarization: {
         configured: notarizationConfigured,
         label: notarizationConfigured ? '公证凭据已配置' : '等待 Apple 公证凭据',
-      },
-      homebrewCask: {
-        configured: existsSync(caskPath),
-        label: existsSync(caskPath) ? '已检测到 Casks/zeus.rb' : '等待 Homebrew cask 文件',
       },
       releaseWorkflow: {
         configured: releaseWorkflowConfigured,

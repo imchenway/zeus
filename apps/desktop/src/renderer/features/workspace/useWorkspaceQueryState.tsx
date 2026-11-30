@@ -643,7 +643,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
       props.initialReleaseStatus ?? {
         signing: { configured: false, label: '等待 Apple 签名证书' },
         notarization: { configured: false, label: '等待 Apple 公证凭据' },
-        homebrewCask: { configured: false, label: '等待 Homebrew cask 文件' },
         releaseWorkflow: {
           configured: false,
           label: '等待 GitHub Release 工作流',

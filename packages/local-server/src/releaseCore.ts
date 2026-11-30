@@ -121,12 +121,6 @@ export interface ReleaseUpdateManifest {
   minimumSystemVersion: string;
   executionHostProtocolVersion: number;
   artifacts: ReleaseUpdateArtifact[];
-  homebrew: {
-    tap: string;
-    cask: 'zeus';
-    installCommand: string;
-    upgradeCommand: string;
-  } | null;
 }
 
 export type ReleaseUpdateStatusKind = 'up_to_date' | 'available' | 'unavailable';
@@ -256,8 +250,8 @@ export function evaluateReleaseUpdateAvailability(input: EvaluateReleaseUpdateAv
       : platform === 'win32'
         ? '发现新版本，但更新清单未声明正式签名，只允许打开 GitHub Release 手动安装。'
         : !protocolCompatible
-          ? '发现新版本，执行宿主协议已变化；通过 Zeus 编排的 Homebrew 升级会先安全关闭旧宿主。'
-          : '发现新版本，但当前产物未同时签名和公证，只允许打开 GitHub Release 手动安装。',
+          ? '发现新版本，执行宿主协议已变化。请下载 DMG，退出 Zeus 后手动替换应用。'
+          : '发现新版本，请下载 DMG，退出 Zeus 后手动替换应用。',
     checkedAt,
   };
 }
@@ -283,8 +277,7 @@ export function parseReleaseUpdateManifest(value: unknown, options: { allowLoopb
     typeof value.minimumSystemVersion !== 'string' ||
     !Number.isInteger(value.executionHostProtocolVersion) ||
     Number(value.executionHostProtocolVersion) <= 0 ||
-    !Array.isArray(value.artifacts) ||
-    (platform === 'darwin' && !isRecord(value.homebrew))
+    !Array.isArray(value.artifacts)
   ) {
     throw new Error('Release update manifest fields are invalid.');
   }
@@ -292,11 +285,7 @@ export function parseReleaseUpdateManifest(value: unknown, options: { allowLoopb
   /** 安装包地址必须绑定清单版本，不能将另一个版本作为备用文件。 */
   const version = normalizeVersion(value.version);
   const artifacts = value.artifacts.map((candidate) => parseReleaseArtifact(candidate, version, Boolean(options.allowLoopbackDownloadUrls), platform));
-  /** Homebrew 只属于 macOS，不能成为 Windows 清单的必填凭据。 */
-  const homebrew = isRecord(value.homebrew) ? value.homebrew : null;
-  const homebrewTap = typeof homebrew?.tap === 'string' ? normalizeRepository(homebrew.tap) : '';
   if (
-    (platform === 'darwin' && (homebrewTap !== 'imchenway/tap' || homebrew?.cask !== 'zeus' || typeof homebrew.installCommand !== 'string' || typeof homebrew.upgradeCommand !== 'string')) ||
     !isTrustedGithubUrl(value.releasePageUrl, repository) ||
     !isTrustedGithubUrl(value.latestReleaseUrl, repository) ||
     !isTrustedGithubUrl(value.releaseNotesUrl, repository)
@@ -319,15 +308,6 @@ export function parseReleaseUpdateManifest(value: unknown, options: { allowLoopb
     minimumSystemVersion: value.minimumSystemVersion,
     executionHostProtocolVersion: Number(value.executionHostProtocolVersion),
     artifacts,
-    homebrew:
-      platform === 'darwin' && homebrew
-        ? {
-            tap: homebrewTap,
-            cask: 'zeus',
-            installCommand: String(homebrew.installCommand),
-            upgradeCommand: String(homebrew.upgradeCommand),
-          }
-        : null,
   };
 }
 

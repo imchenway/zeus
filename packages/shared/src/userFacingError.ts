@@ -703,14 +703,7 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
   [['模型列表必须是数组且不能超过 200 项。'], ['一次最多配置 200 个模型，请检查导入的模型列表格式和数量。', 'Configure up to 200 models at a time. Check the imported model list’s format and size.', 'model_settings']],
   [['模型配置必须是对象。'], ['模型配置格式无法读取，请在模型供应商设置中重新填写。', 'The model configuration format cannot be read. Enter it again in model provider settings.', 'model_settings']],
   [
-    ['未找到 Homebrew。请先安装 Homebrew，再重试 Zeus 更新。'],
-    [
-      '自动更新需要 Homebrew（macOS 软件安装工具），但本机没有找到它。请安装 Homebrew 后再检查更新。',
-      'Automatic updates require Homebrew, a macOS package manager, but it was not found on this Mac. Install Homebrew before checking for updates.',
-    ],
-  ],
-  [
-    ['Homebrew 下载完成，但缓存安装包未通过发布清单校验。', '已预取的更新包已变化或不完整，请重新下载。'],
+    ['已预取的更新包已变化或不完整，请重新下载。'],
     ['下载的更新包不完整或与发布信息不符，Zeus 已停止安装。请重新下载更新。', 'The downloaded update is incomplete or does not match the release information. Zeus stopped installation. Download the update again.', 'retry'],
   ],
   [['当前没有可预取的 Zeus 更新。'], ['目前没有可下载的 Zeus 更新。', 'No Zeus update is currently available to download.']],
@@ -718,28 +711,6 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
   [
     ['更新安装包与当前 Mac 架构不一致。'],
     ['此更新包不支持当前 Mac 的处理器，Zeus 已停止安装。请检查是否选择了适合这台 Mac 的版本。', 'This update does not support this Mac’s processor. Zeus stopped installation. Check that you selected the version for this Mac.'],
-  ],
-  [
-    ['当前 Zeus 没有目标 Homebrew Cask 管理收据，不能自动接管安装。', 'Homebrew Cask 管理的 Zeus App 不是当前正在使用的日常正式应用。', 'Homebrew 安装后的 Zeus App 位置与当前日常正式应用不一致。'],
-    [
-      'Homebrew 管理的安装与当前使用的 Zeus 不一致，无法自动更新这份应用。请检查 Zeus 的安装来源和位置。',
-      'The installation managed by Homebrew does not match this Zeus app. It cannot be updated automatically. Check the app’s installation source and location.',
-    ],
-  ],
-  [
-    ['Homebrew Cask 与 Zeus 发布清单不一致，为避免安装错误版本已停止升级。', 'Zeus 只允许使用 imchenway/tap 中的正式 Cask 升级。'],
-    [
-      'Homebrew 的更新信息与 Zeus 官方发布不一致，安装已停止。请检查安装来源并等待发布信息更新。',
-      'Homebrew’s update information does not match the official Zeus release. Installation stopped. Check the installation source and wait for the release information to update.',
-    ],
-  ],
-  [
-    ['Homebrew 返回的 Zeus Cask 信息不是有效 JSON。', 'Homebrew 没有返回唯一的 Zeus Cask。', 'Homebrew Zeus Cask 缺少必要版本或产物信息。'],
-    ['Homebrew 返回的 Zeus 安装信息不完整或无法读取，暂时不能更新。', 'Homebrew returned incomplete or unreadable Zeus installation information. The app cannot be updated yet.'],
-  ],
-  [
-    ['Homebrew 安装后的 Zeus App 不存在。', 'Homebrew 安装后没有返回 Zeus App 的精确位置。', 'Homebrew 没有返回有效的 Zeus 缓存路径。'],
-    ['Homebrew 未能找到需要的 Zeus 应用或安装包，无法继续更新。请查看安装详情。', 'Homebrew could not locate the required Zeus app or installer and cannot continue the update. See the installation details.'],
   ],
   [
     ['ZEUS_UPDATE_INSTALLED_IDENTITY_MISMATCH'],

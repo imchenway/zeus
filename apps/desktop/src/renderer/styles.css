@@ -8245,7 +8245,6 @@ body[data-surface='project-git-diff'] .macos-ai-app.zeus-shell.project-git-diff-
     .settings-runtime-confirmation-policy-row,
     .settings-release-signing-state-row,
     .settings-release-notarization-state-row,
-    .settings-release-cask-state-row,
     .settings-secret-row,
     .settings-matrix-row,
     .settings-log-row,
@@ -8330,7 +8329,6 @@ body[data-surface='project-git-diff'] .macos-ai-app.zeus-shell.project-git-diff-
     .settings-runtime-confirmation-policy-row,
     .settings-release-signing-state-row,
     .settings-release-notarization-state-row,
-    .settings-release-cask-state-row,
     .settings-secret-row,
     .settings-matrix-row,
     .settings-log-row,
@@ -8350,8 +8348,7 @@ body[data-surface='project-git-diff'] .macos-ai-app.zeus-shell.project-git-diff-
     .settings-runtime-timeout-state-row,
     .settings-runtime-confirmation-policy-row,
     .settings-release-signing-state-row,
-    .settings-release-notarization-state-row,
-    .settings-release-cask-state-row
+    .settings-release-notarization-state-row
   ) {
   grid-template-columns: minmax(0, 1fr) minmax(120px, auto) minmax(0, 1.4fr);
 }
@@ -8600,7 +8597,6 @@ body[data-surface='project-git-diff'] .macos-ai-app.zeus-shell.project-git-diff-
       .settings-runtime-confirmation-policy-row,
       .settings-release-signing-state-row,
       .settings-release-notarization-state-row,
-      .settings-release-cask-state-row,
       .settings-secret-row,
       .settings-matrix-row,
       .settings-log-row,

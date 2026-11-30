@@ -23,7 +23,6 @@ export interface AutoUpdatePolicySnapshot {
 export interface ReleaseStatusSnapshot {
   signing: ConfigurationPresence;
   notarization: ConfigurationPresence;
-  homebrewCask: ConfigurationPresence;
   releaseWorkflow: ConfigurationPresence;
   readiness: ReleaseReadinessSnapshot;
   autoUpdate: AutoUpdatePolicySnapshot;

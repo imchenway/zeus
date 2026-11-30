@@ -25,14 +25,10 @@ case "$arch" in
 esac
 
 dmg="$release_output_dir/Zeus-${version}-${package_arch}.dmg"
-source_cask="Casks/zeus.rb"
-generated_cask="$release_output_dir/homebrew/zeus.rb"
 release_manifest="$release_output_dir/zeus-release-manifest.json"
 source_repository="imchenway/zeus"
-homebrew_tap="imchenway/tap"
-node scripts/generate-homebrew-cask.mjs "$version" "$package_arch" "$dmg" "$generated_cask"
 
-for required in "$dmg" "$app" "$source_cask" "$generated_cask"; do
+for required in "$dmg" "$app"; do
   if [ ! -e "$required" ]; then
     echo "Zeus verify-release: missing required release artifact $required" >&2
     exit 1
@@ -56,11 +52,11 @@ if [ "$signed" = "true" ] && /usr/bin/xcrun stapler validate "$app" >/dev/null 2
 fi
 
 if [ "${ZEUS_REQUIRE_DISTRIBUTABLE_RELEASE:-0}" = "1" ] && { [ "$signed" != "true" ] || [ "$notarized" != "true" ]; }; then
-  echo 'Zeus verify-release: public Homebrew release requires a Developer ID signature and Apple notarization.' >&2
+  echo 'Zeus verify-release: strict Apple distribution requires a Developer ID signature and Apple notarization.' >&2
   exit 1
 fi
 
-ZEUS_RELEASE_OUTPUT_DIR="$release_output_dir" node scripts/generate-release-manifest.mjs "$version" "stable" "$source_repository" "$release_manifest" "$homebrew_tap" "$signed" "$notarized"
+ZEUS_RELEASE_OUTPUT_DIR="$release_output_dir" node scripts/generate-release-manifest.mjs "$version" "stable" "$source_repository" "$release_manifest" "$signed" "$notarized"
 for required in "$release_manifest"; do
   if [ ! -e "$required" ]; then
     echo "Zeus verify-release: missing required release artifact $required" >&2
@@ -81,34 +77,12 @@ if ! ELECTRON_RUN_AS_NODE=1 "$app_executable" scripts/verify-packaged-app-health
   exit 1
 fi
 
-if ! grep -q 'app "Zeus.app"' "$source_cask" || ! grep -q 'app "Zeus.app"' "$generated_cask"; then
-  echo 'Zeus verify-release: Homebrew cask must install Zeus.app' >&2
-  exit 1
-fi
-
-if ! grep -q 'uninstall quit: "dev.hypha.zeus"' "$source_cask" || ! grep -q 'uninstall quit: "dev.hypha.zeus"' "$generated_cask"; then
-  echo 'Zeus verify-release: Homebrew cask must quit the Zeus bundle during uninstall' >&2
-  exit 1
-fi
-
-if ! grep -q "depends_on arch: :${package_arch/x64/x86_64}" "$source_cask" || ! grep -q "depends_on arch: :${package_arch/x64/x86_64}" "$generated_cask"; then
-  echo "Zeus verify-release: Homebrew cask must declare the packaged architecture $package_arch" >&2
-  exit 1
-fi
-
-if ! grep -q 'Application Support/Zeus' "$source_cask" || ! grep -q 'Application Support/Zeus' "$generated_cask"; then
-  echo 'Zeus verify-release: Homebrew cask must zap Zeus user data path' >&2
-  exit 1
-fi
-
 node -e '
   const fs = require("fs");
   const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-  if (manifest.homebrew?.tap !== process.argv[2]) process.exit(1);
-  if (manifest.homebrew?.installCommand !== `brew install --cask ${process.argv[2]}/zeus`) process.exit(1);
-  if (manifest.signed !== (process.argv[3] === "true")) process.exit(1);
-  if (manifest.notarized !== (process.argv[4] === "true")) process.exit(1);
-' "$release_manifest" "$homebrew_tap" "$signed" "$notarized"
+  if (manifest.signed !== (process.argv[2] === "true")) process.exit(1);
+  if (manifest.notarized !== (process.argv[3] === "true")) process.exit(1);
+' "$release_manifest" "$signed" "$notarized"
 
 if [ "$signed" != "true" ]; then
   echo 'Zeus verify-release: Developer ID signing is not configured; local ad-hoc DMG verified only, without Apple notarization.' >&2

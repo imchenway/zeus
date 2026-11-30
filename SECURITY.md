@@ -19,6 +19,6 @@ Zeus is local-first. Security-sensitive areas include:
 - Runtime shell and AI CLI execution;
 - Git write-operation confirmations;
 - Telegram long polling and allowed user IDs;
-- DMG/ZIP, Homebrew cask, install script, checksums, signing, and notarization.
+- installer downloads, install scripts, update manifests, checksums, signing, and notarization.
 
 Unsigned or non-notarized artifacts must be described as unsigned. Do not claim automatic update safety until artifacts are signed and notarized.

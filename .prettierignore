@@ -6,7 +6,6 @@ coverage
 **/dist
 **/*.tsbuildinfo
 pnpm-lock.yaml
-Casks/*.rb
 script/*.sh
 scripts/*.sh
 *.md
