@@ -24,8 +24,10 @@ export interface ReleaseUpdateController {
   warmup(): Promise<void>;
   /** 只显示当前状态；首次打开先显示正在检查，不触发网络或安装操作。 */
   show(): Promise<void>;
-  /** 只有主动检查才刷新已就绪的更新，已提前显示时保留用户的关闭选择。 */
+  /** 菜单主动检查时刷新已发现或已就绪的版本，打开顶栏入口时复用已有结果。 */
   showOrCheck(input?: { present?: boolean; checkWhenReady?: boolean }): Promise<void>;
+  /** 设置页读到的发布结果同步给顶栏，下载和安装各按原有入口触发。 */
+  recordCheckedRelease(update: DesktopReleaseUpdateStatus): void;
   /** 检查开始前的记录失败结束等待状态，不覆盖已运行的下载或安装。 */
   reportOpenFailure(error: unknown): Promise<void>;
   checkAutomatically(input?: { blockedPrepareVersion?: string | null }): Promise<boolean>;
@@ -363,6 +365,29 @@ export function createReleaseUpdateController(options: CreateReleaseUpdateContro
     currentHost.show();
   }
 
+  /** 设置页只检查版本；正在下载、已经备好或安装失败的同一安装包保留原状态。 */
+  function recordCheckedRelease(update: DesktopReleaseUpdateStatus): void {
+    if (closed || operation || ['preparing', 'retrying', 'downloaded', 'ready'].includes(indicatorState.phase)) return;
+    if (update.currentVersion !== options.currentVersion || Date.parse(update.checkedAt) < Date.parse(currentUpdate?.checkedAt ?? indicatorState.updatedAt)) return;
+    if (update.status !== 'up_to_date' && (!update.latestVersion || update.latestVersion === update.currentVersion)) return;
+    if (indicatorState.phase === 'failed' && indicatorState.failure?.step !== 'check' && indicatorState.latestVersion === update.latestVersion && update.status !== 'up_to_date') return;
+    currentUpdate = update;
+    if (update.status === 'up_to_date' && indicatorState.phase === 'idle') return;
+
+    /** 无匹配安装包时，窗口提供官方下载页；有安装包时提供下载操作。 */
+    const nextPhase = update.status === 'up_to_date' ? 'upToDate' : update.status === 'available' && update.artifact ? 'available' : 'manual';
+    phase = nextPhase;
+    /** 设置页的检查可以更新已打开的窗口，但不会唤起窗口。 */
+    const state = nextPhase === 'manual' ? manualCopy(options.language(), update, false) : copyFor(options.language(), nextPhase, options.currentVersion, update);
+    lastState = { ...state, present: false };
+    host?.update(lastState);
+    setIndicator(
+      nextPhase === 'upToDate'
+        ? idleIndicator(options.currentVersion)
+        : { phase: nextPhase, currentVersion: update.currentVersion, latestVersion: update.latestVersion, detail: state.detail, updatedAt: update.checkedAt },
+    );
+  }
+
   /** 自动调度不改变正在执行的手动操作或窗口可见性。 */
   async function checkAutomatically(input?: { blockedPrepareVersion?: string | null }): Promise<boolean> {
     if (operation) return false;
@@ -404,13 +429,15 @@ export function createReleaseUpdateController(options: CreateReleaseUpdateContro
     showOrCheck: (input) => {
       /** 提前显示后仅推进检查，不能重新弹出用户刚关闭的窗口。 */
       const present = input?.present !== false;
-      // 打开窗口时复用正在执行的任务和已就绪的下载结果。
-      if (operation || phase === 'preparing' || phase === 'installing' || (phase === 'available' && currentUpdate) || (phase === 'ready' && !input?.checkWhenReady) || (phase === 'failed' && lastState?.state === 'failed')) {
+      /** 用户点击顶栏可直接查看已知版本，菜单的检查更新仍会重读清单。 */
+      const reuseKnownUpdate = !input?.checkWhenReady && (phase === 'ready' || (phase === 'available' && currentUpdate !== null));
+      if (operation || phase === 'preparing' || phase === 'installing' || reuseKnownUpdate || (phase === 'failed' && lastState?.state === 'failed')) {
         return present ? showCurrent() : Promise.resolve();
       }
       if (present) hidden = false;
       return runExclusive(() => checkAndPrepareUpdate(present));
     },
+    recordCheckedRelease,
     reportOpenFailure: async (error) => {
       // 显示助手未就绪时沿用系统错误框，不自动重启；已有任务保留真实进度。
       if (closed || !host || operation || lastState?.state !== 'checking') return;

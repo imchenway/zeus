@@ -2873,7 +2873,7 @@ function setupIpc(): void {
     await auxiliaryServicesReady;
     /** 本机清单覆盖仅限测试发行且显式启用，正式发行不能改写官方地址。 */
     const allowUntrustedReleaseUpdateTest = isTestDistribution() && process.env.ZEUS_ALLOW_UNTRUSTED_UPDATE_TEST === '1';
-    return readDesktopReleaseUpdateStatus({
+    const update = await readDesktopReleaseUpdateStatus({
       currentAppVersion: app.getVersion(),
       localServerConfig: () => {
         if (!localServerRuntime) throw new Error('Zeus local server is not ready.');
@@ -2883,6 +2883,8 @@ function setupIpc(): void {
       allowUntrustedTestUpdate: allowUntrustedReleaseUpdateTest,
       releaseUpdateManifestUrl: allowUntrustedReleaseUpdateTest ? process.env.ZEUS_RELEASE_UPDATE_MANIFEST_URL : undefined,
     });
+    releaseUpdateController?.recordCheckedRelease(update);
+    return update;
   });
   ipcMain.handle('zeus:release:download-update', async (event, request: MainCommandRequest) => {
     const requestingWindow = BrowserWindow.fromWebContents(event.sender);

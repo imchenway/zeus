@@ -9818,12 +9818,6 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
   justify-content: center;
 }
 
-.macos-ai-app.zeus-shell .project-first-sidebar .codex-source-list-quick-actions .project-quick-action-icon svg {
-  block-size: 17px;
-  inline-size: 17px;
-  stroke-width: 1.45;
-}
-
 .macos-ai-app .project-sidebar-list {
   display: flex;
   flex: 1 1 auto;
@@ -9884,7 +9878,6 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
   min-block-size: 13px;
 }
 
-/* 2026-06-18 Codex 参考整体侧栏密度最终覆盖：侧栏按 macOS source-list 复位，顶部入口、项目列表和底部设置共用更紧凑字号，不再像老年机大按钮。 */
 /* 2026-06-18 Codex source-list 像素缩放最终覆盖：对齐 Codex 参考图的 14px 文本、18px 线性图标、28px 行高，避免左栏继续像老年机大按钮。 */
 .macos-ai-app.zeus-shell .project-first-sidebar {
   background: var(--zeus-source-sidebar);
@@ -9957,12 +9950,6 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
   inline-size: 22px;
 }
 
-.macos-ai-app.zeus-shell .project-first-sidebar .codex-source-list-quick-actions .project-quick-action-icon svg {
-  block-size: 17px;
-  inline-size: 17px;
-  stroke-width: 1.45;
-}
-
 .macos-ai-app.zeus-shell .project-first-sidebar .project-sidebar-list {
   flex: 1 1 auto;
   min-block-size: 0;
@@ -9986,70 +9973,7 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
   min-inline-size: 0;
 }
 
-.macos-ai-app.zeus-shell .project-first-sidebar .project-global-settings {
-  flex: 0 0 auto;
-  padding-block-start: 8px;
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .automatic-update-indicator {
-  flex: 0 0 auto;
-  min-inline-size: 0;
-  padding-block-start: 8px;
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .automatic-update-indicator button {
-  align-items: center;
-  background: color-mix(in oklch, var(--zeus-product-accent) 9%, transparent);
-  border: 1px solid color-mix(in oklch, var(--zeus-product-accent) 24%, transparent);
-  border-radius: 8px;
-  color: var(--zeus-product-text);
-  display: grid;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 560;
-  gap: 8px;
-  grid-template-columns: 22px minmax(0, 1fr);
-  inline-size: 100%;
-  min-block-size: 30px;
-  padding: 3px 6px 3px 0;
-  text-align: start;
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .automatic-update-indicator button:hover:not(:disabled):not([aria-disabled='true']),
-.macos-ai-app.zeus-shell .project-first-sidebar .automatic-update-indicator button:focus-visible {
-  background: var(--zeus-interaction-hover);
-  border-color: color-mix(in oklch, var(--zeus-product-accent) 38%, transparent);
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .automatic-update-indicator button > span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .automatic-update-indicator-icon {
-  align-items: center;
-  color: var(--zeus-brand-text);
-  display: inline-flex;
-  inline-size: 22px;
-  justify-content: center;
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .automatic-update-indicator-icon svg {
-  block-size: 15px;
-  inline-size: 15px;
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .automatic-update-indicator[data-phase='ready'] button {
-  background: color-mix(in oklch, var(--zeus-status-success-text) 9%, transparent);
-  border-color: color-mix(in oklch, var(--zeus-status-success-text) 24%, transparent);
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .automatic-update-indicator[data-phase='ready'] .automatic-update-indicator-icon {
-  color: var(--zeus-status-success-text);
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .automatic-update-indicator-spinner {
+.automatic-update-indicator-spinner {
   animation: zeus-automatic-update-spin 1s linear infinite;
 }
 
@@ -10060,47 +9984,9 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .macos-ai-app.zeus-shell .project-first-sidebar .automatic-update-indicator-spinner {
+  .automatic-update-indicator-spinner {
     animation: none;
   }
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .project-global-settings button {
-  align-items: center;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  color: var(--zeus-product-text);
-  display: grid;
-  font-size: 14px;
-  font-weight: 560;
-  gap: 10px;
-  grid-template-columns: 22px minmax(0, 1fr);
-  inline-size: 100%;
-  justify-content: stretch;
-  justify-items: start;
-  min-block-size: 28px;
-  padding: 0;
-  text-align: left;
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .project-global-settings button:hover:not(:disabled):not([aria-disabled='true']),
-.macos-ai-app.zeus-shell .project-first-sidebar .project-global-settings button:focus-visible,
-.macos-ai-app.zeus-shell .project-first-sidebar .project-global-settings button.active {
-  background: var(--zeus-native-row-hover);
-  border-color: var(--zeus-product-line-soft);
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .project-global-settings button > span {
-  align-items: center;
-  display: inline-flex;
-  inline-size: 22px;
-  justify-content: center;
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .project-global-settings button > span > svg {
-  block-size: 16px;
-  inline-size: 16px;
 }
 
 /* 2026-06-18 项目二级菜单最终覆盖：展开后的任务、代码、会话使用缩进 source-list 子行，不再出现三个松散大按钮。 */
@@ -12186,8 +12072,8 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
 }
 
 .macos-ai-app.zeus-shell .project-first-sidebar .codex-source-list-quick-actions .project-quick-action-icon svg {
-  block-size: 16px;
-  inline-size: 16px;
+  block-size: var(--zeus-workspace-tool-icon-size);
+  inline-size: var(--zeus-workspace-tool-icon-size);
   stroke-width: 1.42;
 }
 
@@ -12208,14 +12094,6 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
 .macos-ai-app.zeus-shell .project-first-sidebar :where(.project-settings-button) {
   inline-size: 22px;
   min-block-size: 22px;
-}
-
-.macos-ai-app.zeus-shell .project-first-sidebar .project-global-settings button {
-  font-size: 13px;
-  font-weight: 520;
-  grid-template-columns: 22px minmax(0, 1fr);
-  min-block-size: 28px;
-  padding: 0;
 }
 
 /* 2026-06-18 侧栏布局最终覆盖：侧栏保留 macOS 隐藏标题栏安全区，左右留白继续压缩；项目行视觉和状态由 SourceListRow 原语统一负责。 */

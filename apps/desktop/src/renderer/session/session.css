@@ -160,8 +160,8 @@
   display: inline-flex;
   flex: 0 0 auto;
   justify-content: center;
-  block-size: 36px;
-  inline-size: 36px;
+  block-size: var(--zeus-workspace-tool-size, 36px);
+  inline-size: var(--zeus-workspace-tool-size, 36px);
   padding: 0;
 }
 
@@ -173,8 +173,8 @@
 }
 
 .session-codex-parity-v1 .session-thread-header-action svg {
-  block-size: 20px;
-  inline-size: 20px;
+  block-size: var(--zeus-workspace-tool-icon-size, 20px);
+  inline-size: var(--zeus-workspace-tool-icon-size, 20px);
 }
 
 /* 外层统一定位环境卡和其下方的屏幕预览，整体高度受视口约束。 */
@@ -591,10 +591,6 @@
 }
 
 @media (max-width: 760px) {
-  .session-codex-parity-v1 .session-quick-actions-trigger {
-    padding-inline: 7px;
-  }
-
   .session-codex-parity-v1 .session-quick-actions-surface[data-presentation='popover'] {
     inset-inline-end: -52px;
   }
@@ -8071,7 +8067,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   app-region: no-drag;
   display: inline-flex;
   flex: 0 0 auto;
-  gap: 10px;
+  gap: var(--zeus-space-1, 10px);
   pointer-events: auto;
   -webkit-app-region: no-drag;
 }
@@ -8090,8 +8086,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   color: var(--session-text-muted);
   display: inline-flex;
   justify-content: center;
-  block-size: 36px;
-  inline-size: 36px;
+  block-size: var(--zeus-workspace-tool-size, 36px);
+  inline-size: var(--zeus-workspace-tool-size, 36px);
   padding: 0;
 }
 
@@ -8111,8 +8107,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .session-browser-toggle svg {
-  block-size: 20px;
-  inline-size: 20px;
+  block-size: var(--zeus-workspace-tool-icon-size, 20px);
+  inline-size: var(--zeus-workspace-tool-icon-size, 20px);
 }
 
 .session-codex-parity-v1 .browser-workspace {
@@ -8186,14 +8182,13 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .browser-new-tab svg {
-  block-size: 12px;
-  inline-size: 12px;
+  block-size: var(--zeus-workspace-tool-icon-size, 12px);
+  inline-size: var(--zeus-workspace-tool-icon-size, 12px);
 }
 
 .session-codex-parity-v1 .browser-new-tab {
-  block-size: 28px;
-  inline-size: 28px;
-  margin-block-end: 2px;
+  block-size: var(--zeus-workspace-tool-size, 28px);
+  inline-size: var(--zeus-workspace-tool-size, 28px);
 }
 
 .session-codex-parity-v1 .browser-toolbar {
@@ -9453,8 +9448,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   display: inline-flex;
   gap: 6px;
   justify-content: center;
-  min-block-size: 30px;
-  min-inline-size: 30px;
+  min-block-size: var(--zeus-workspace-tool-size, 30px);
+  min-inline-size: var(--zeus-workspace-tool-size, 30px);
   padding: 5px;
 }
 
@@ -9463,8 +9458,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .session-context-workspace-header :is(nav, .session-subagent-back) svg {
-  block-size: 17px;
-  inline-size: 17px;
+  block-size: var(--zeus-workspace-tool-icon-size, 17px);
+  inline-size: var(--zeus-workspace-tool-icon-size, 17px);
 }
 
 .session-codex-parity-v1 .session-context-workspace-header .session-context-text-action {
@@ -9904,8 +9899,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   border-radius: 8px;
   color: var(--session-text-muted);
   display: inline-flex;
-  block-size: 30px;
-  inline-size: 30px;
+  block-size: var(--zeus-workspace-tool-size, 30px);
+  inline-size: var(--zeus-workspace-tool-size, 30px);
   justify-content: center;
   padding: 0;
 }
@@ -9916,8 +9911,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .browser-view-actions svg {
-  block-size: 16px;
-  inline-size: 16px;
+  block-size: var(--zeus-workspace-tool-icon-size, 16px);
+  inline-size: var(--zeus-workspace-tool-icon-size, 16px);
 }
 
 .session-codex-parity-v1 .browser-navigation-toolbar {
@@ -10923,17 +10918,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 
   .session-codex-parity-v1 .session-compact-approval-actions {
     flex-wrap: nowrap;
-  }
-}
-
-/* 放在会话页全部细化规则之后，确保窄窗口优先保留任务标题与任务状态。 */
-@media (max-width: 759px) {
-  .session-codex-parity-v1 .session-thread-header-actions {
-    gap: 6px;
-  }
-
-  .session-codex-parity-v1 .session-browser-toggle {
-    padding-inline: 7px;
   }
 }
 
@@ -13577,11 +13561,9 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
 
 /* 会话工具贴在会话侧，右栏标签和正文沿同一分栏宽度开合。 */
 .session-codex-parity-v1 .session-sidecar-layout > .session-thread-header {
-  /* 顶栏使用工具列上方空间，附加宽度随面板最后一段退场收拢。 */
-  --session-context-header-width: calc(var(--session-context-width) + min(var(--session-context-width), var(--session-topbar-extension, 0px)));
   align-items: stretch;
   gap: 0;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, min(var(--session-context-header-width), 100%));
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, min(var(--session-context-width), 100%));
   padding: 0;
 }
 
@@ -13599,7 +13581,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
 
 .session-codex-parity-v1 .session-sidecar-layout > .session-thread-header .session-thread-header-actions {
   grid-area: 1 / 2;
-  padding: 0 8px;
+  padding: 0 var(--zeus-space-1, 8px);
 }
 
 /* 面板覆盖会话时隐藏不可交互的标题，会话工具仍随分栏宽度移动。 */
@@ -13624,7 +13606,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   content: '';
   inline-size: 1px;
   inset-block: 0;
-  inset-inline-end: var(--session-context-header-width);
+  inset-inline-end: var(--session-context-width);
   position: absolute;
 }
 
@@ -14344,9 +14326,14 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   cursor: pointer;
   display: flex;
   justify-content: center;
-  block-size: 28px;
-  inline-size: 28px;
+  block-size: var(--zeus-workspace-tool-size, 28px);
+  inline-size: var(--zeus-workspace-tool-size, 28px);
   padding: 4px;
+}
+
+.session-side-question-header > nav > button > svg {
+  block-size: var(--zeus-workspace-tool-icon-size, 1em);
+  inline-size: var(--zeus-workspace-tool-icon-size, 1em);
 }
 
 .session-side-question-header > nav > button:hover {

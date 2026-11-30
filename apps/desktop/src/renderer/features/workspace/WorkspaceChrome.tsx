@@ -10,7 +10,6 @@ import { createPortal } from 'react-dom';
 import { FolderOpenIcon as FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
 import { FolderPlusIcon as FolderPlus } from '@phosphor-icons/react/dist/csr/FolderPlus';
 import { FunnelIcon as Funnel } from '@phosphor-icons/react/dist/csr/Funnel';
-import { GearSixIcon as GearSix } from '@phosphor-icons/react/dist/csr/GearSix';
 import { PencilSimpleIcon as PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
 import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { PushPinIcon as PushPin } from '@phosphor-icons/react/dist/csr/PushPin';
@@ -18,6 +17,7 @@ import { PushPinSlashIcon as PushPinSlash } from '@phosphor-icons/react/dist/csr
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import { CheckCircleIcon as CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
+import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { DownloadSimpleIcon as DownloadSimple } from '@phosphor-icons/react/dist/csr/DownloadSimple';
 import { SpinnerGapIcon as SpinnerGap } from '@phosphor-icons/react/dist/csr/SpinnerGap';
 import { ListChecksIcon as WorkspaceTasksIcon } from '@phosphor-icons/react/dist/csr/ListChecks';
@@ -588,20 +588,6 @@ export function ProjectWorkspaceNavigation(props: {
           </span>
           <span className="project-workspace-mode-label">{zh ? '数字团队' : 'Digital teams'}</span>
         </Button>
-        <Button
-          unstyled
-          data-icon-tooltip={zh ? '设置' : 'Settings'}
-          type="button"
-          className={props.activeNavTarget === 'settings' ? 'is-active' : ''}
-          aria-label={zh ? '设置' : 'Settings'}
-          aria-current={props.activeNavTarget === 'settings' ? 'page' : undefined}
-          onClick={() => props.onNavigate('settings')}
-        >
-          <span className="project-workspace-mode-icon" aria-hidden="true">
-            <GearSix size={18} weight="regular" />
-          </span>
-          <span className="project-workspace-mode-label">{zh ? '设置' : 'Settings'}</span>
-        </Button>
       </nav>
     </>
   );
@@ -631,7 +617,6 @@ export function SidebarNav(props: {
   conversationGroups: ProjectConversationGroup[];
   selectedConversationId?: string | null;
   conversationStates: Record<string, ConversationTreeRuntimeState>;
-  automaticUpdateIndicator: AutomaticUpdateIndicatorState | null;
   appLanguage: AppLanguage;
   canCreateProject: boolean;
   createProjectBusy: boolean;
@@ -647,7 +632,6 @@ export function SidebarNav(props: {
   /** 只在真实会话客户端就绪时提供重命名能力。 */
   onRenameConversation?: (conversation: NativeConversationChoice, title: string) => Promise<void>;
   onNavigate: (target: WorkspaceViewId) => void;
-  onOpenAutomaticUpdate: () => void;
   onOpenProjectSection: (project: ProjectRecord, section: ProjectWorkspaceSection, codeMode?: ProjectCodeWorkspaceMode) => void;
   onTogglePinnedProject: (projectId: string) => void;
   onToggleProjectCollapsed: (projectId: string) => void;
@@ -1251,10 +1235,9 @@ export function SidebarNav(props: {
         </Collapsible>
       </section>
 
-      <footer className="project-sidebar-footer">
-        <AutomaticUpdateIndicatorButton state={props.automaticUpdateIndicator} language={props.appLanguage} onOpen={props.onOpenAutomaticUpdate} />
-        {/* 上游布局的全局入口已在顶部呈现，只有当前布局需要底部兜底。 */}
-        {!props.activeProjectId && props.mainLayout !== 'upstream' ? (
+      {/* 无项目时，当前布局在底部保留全局导航。 */}
+      {!props.activeProjectId && props.mainLayout !== 'upstream' ? (
+        <footer className="project-sidebar-footer">
           <nav className="project-global-tools" aria-label={copy.quickActionsLabel}>
             <Button unstyled type="button" className={props.activeNavTarget === 'automations' ? 'active' : ''} aria-current={props.activeNavTarget === 'automations' ? 'page' : undefined} onClick={() => props.onNavigate('automations')}>
               <span aria-hidden="true">
@@ -1294,18 +1277,8 @@ export function SidebarNav(props: {
               {zh ? '数字团队' : 'Digital teams'}
             </Button>
           </nav>
-        ) : null}
-        {props.mainLayout === 'upstream' || !props.activeProjectId ? (
-          <section className="project-global-settings" aria-label={copy.globalSettingsLabel}>
-            <Button unstyled type="button" className={props.activeNavTarget === 'settings' ? 'active' : ''} onClick={() => props.onNavigate('settings')}>
-              <span aria-hidden="true">
-                <GearSix weight="regular" />
-              </span>
-              {copy.settings}
-            </Button>
-          </section>
-        ) : null}
-      </footer>
+        </footer>
+      ) : null}
       <MotionPresence>
         {projectRenameTarget ? (
           <ProjectRenameDialog
@@ -1327,38 +1300,41 @@ export function SidebarNav(props: {
   );
 }
 
-/** 侧栏只展示可用更新和处理进度；失败详情留在更新窗口，避免持续打扰工作。 */
+/** 顶栏按更新状态显示入口，安装与重启由原生更新窗口确认。 */
 export function AutomaticUpdateIndicatorButton(props: { state: AutomaticUpdateIndicatorState | null; language: AppLanguage; onOpen: () => void }) {
   if (!props.state || props.state.phase === 'idle' || props.state.phase === 'failed') return null;
   const zh = props.language === 'zh-CN';
-  const version = props.state.latestVersion ?? props.state.currentVersion;
-  const progress = props.state.progress === undefined ? null : `${Math.min(100, Math.floor(Math.max(0, props.state.progress) * 100))}%`;
-  const label =
-    props.state.phase === 'ready'
-      ? zh
-        ? `Zeus ${version} 等待重启`
-        : `Zeus ${version} ready to restart`
-      : props.state.phase === 'downloaded'
-        ? zh
-          ? `Zeus ${version} 等待手动安装`
-          : `Zeus ${version} ready for manual installation`
-        : props.state.phase === 'manual'
-          ? zh
-            ? `Zeus ${version} · 下载新版`
-            : `Zeus ${version} · Download new version`
-          : props.state.phase === 'retrying'
-            ? zh
-              ? `Zeus ${version} 等待重试`
-              : `Zeus ${version} waiting to retry`
-            : props.state.phase === 'preparing'
-              ? zh
-                ? `正在下载 Zeus ${version}${progress ? ` · ${progress}` : ''}`
-                : `Downloading Zeus ${version}${progress ? ` · ${progress}` : ''}`
-              : zh
-                ? `Zeus ${version} 可用`
-                : `Zeus ${version} available`;
+  /** 旧状态缺少目标版本时只显示应用名，避免提示升级到当前版本。 */
+  const version = props.state.latestVersion;
+  const release = version ? `Zeus ${version}` : 'Zeus';
+  /** 只有下载中的已知进度才显示百分比，安装就绪时主进程也可能传入 1。 */
+  const progress = props.state.phase === 'preparing' && props.state.progress !== undefined ? `${Math.min(100, Math.floor(Math.max(0, props.state.progress) * 100))}%` : null;
+  /** 悬停和读屏时说明目标版本及当前操作。 */
+  let label: string;
+  switch (props.state.phase) {
+    case 'available':
+      label = version ? (zh ? `升级到 ${version}` : `Upgrade to ${version}`) : (zh ? '升级' : 'Upgrade');
+      break;
+    case 'manual':
+      label = zh ? `${release} · 下载新版` : `${release} · Download new version`;
+      break;
+    case 'downloaded':
+      label = zh ? `${release} 等待手动安装` : `${release} ready for manual installation`;
+      break;
+    case 'ready':
+      label = zh ? `${release} · 重启升级` : `Restart to install ${release}`;
+      break;
+    case 'preparing':
+      label = zh ? `正在下载 ${release}` : `Downloading ${release}`;
+      break;
+    case 'retrying':
+      label = zh ? `${release} 等待重试` : `${release} waiting to retry`;
+      break;
+  }
   const icon =
-    props.state.phase === 'ready' || props.state.phase === 'downloaded' ? (
+    props.state.phase === 'ready' ? (
+      <ArrowClockwiseIcon aria-hidden="true" />
+    ) : props.state.phase === 'downloaded' ? (
       <CheckCircle aria-hidden="true" weight="fill" />
     ) : props.state.phase === 'preparing' || props.state.phase === 'retrying' ? (
       <SpinnerGap className="automatic-update-indicator-spinner" aria-hidden="true" />
@@ -1366,15 +1342,14 @@ export function AutomaticUpdateIndicatorButton(props: { state: AutomaticUpdateIn
       <DownloadSimple aria-hidden="true" />
     );
   const actionHint = zh ? '点击打开更新窗口' : 'Open the update window';
+  /** 下载时将已知百分比附在状态后。 */
+  const status = progress ? `${label} · ${progress}` : label;
+  const description = zh ? `${status}。${props.state.detail} ${actionHint}` : `${status}. ${props.state.detail} ${actionHint}`;
   return (
-    <section className="automatic-update-indicator" data-phase={props.state.phase} aria-live="polite" aria-atomic="true">
-      <Button unstyled type="button" data-icon-tooltip={`${props.state.detail} ${actionHint}`} aria-label={zh ? `${label}。${props.state.detail} ${actionHint}` : `${label}. ${props.state.detail} ${actionHint}`} onClick={props.onOpen}>
-        <span className="automatic-update-indicator-icon" aria-hidden="true">
-          {icon}
-        </span>
-        <span>{label}</span>
-      </Button>
-    </section>
+    <Button unstyled type="button" className="automatic-update-indicator" data-phase={props.state.phase} data-icon-tooltip={description} aria-haspopup="dialog" onClick={props.onOpen}>
+      {icon}
+      <span className="sr-only" aria-live="polite" aria-atomic="true">{description}</span>
+    </Button>
   );
 }
 

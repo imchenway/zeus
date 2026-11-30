@@ -18,6 +18,7 @@ import { RuntimeXtermPane } from '../runtime/RuntimeXtermPane.js';
 import { handleInlineRailKeyboardNavigation } from './workspaceSupport.js';
 import { useModelSetup, type TaskModelSetupContext } from '../../settings/useModelSetup.js';
 import { MagnifyingGlassIcon as MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { GearSixIcon } from '@phosphor-icons/react/dist/csr/GearSix';
 import type { Icon } from '@phosphor-icons/react';
 import { SlidersHorizontalIcon } from '@phosphor-icons/react/dist/csr/SlidersHorizontal';
 import { ChartBarIcon } from '@phosphor-icons/react/dist/csr/ChartBar';
@@ -54,7 +55,7 @@ import { ModalPortal } from '../../ui/ModalPortal.js';
 import { GitDeliveryCommandRunContext } from '../../git/GitDeliveryProgress.js';
 import { taskAgentRunStatusLabels } from '../../task/TaskRunStatusChip.js';
 import { WorkspaceDrawer } from '../../ui/WorkspaceDrawer.js';
-import { formatRuntimeAdapterDetectionFacts, InlineRecoveryPrompt, ProjectCreateDialog, ProjectStartGuide, ProjectWorkspaceNavigation, SidebarNav } from './WorkspaceChrome.js';
+import { AutomaticUpdateIndicatorButton, formatRuntimeAdapterDetectionFacts, InlineRecoveryPrompt, ProjectCreateDialog, ProjectStartGuide, ProjectWorkspaceNavigation, SidebarNav } from './WorkspaceChrome.js';
 import { GENERIC_SHELL_CRITICAL_CONFIRMATION_PHRASE } from './workspaceFormatters.js';
 import {
   controlBusyProps,
@@ -761,6 +762,25 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   const projectToolsVisible = Boolean(selectedProject && selectedProject.id !== temporaryWorkspaceId);
   /** 搜索入口和平台快捷键共用弹窗状态，项目范围在弹窗内选择。 */
   const [searchOpen, setSearchOpen] = useState(false);
+  /** 搜索提示和读屏名称包含当前平台的快捷键。 */
+  const workspaceSearchLabel = platformShortcutLabel(codeWorkspaceZh ? '搜索（⇧⌘F）' : 'Search (⇧⌘F)');
+  /** 经典会话在来源列表顶栏展示搜索，其他页面在右栏展示。 */
+  const workspaceSearchTrigger = (
+    <Button
+      unstyled
+      type="button"
+      className={`project-workspace-search-trigger${searchOpen ? ' is-active' : ''}`}
+      onClick={() => setSearchOpen(true)}
+      aria-label={workspaceSearchLabel}
+      data-icon-tooltip={workspaceSearchLabel}
+      aria-keyshortcuts={`${isMacOSPlatform() ? 'Meta' : 'Control'}+Shift+F`}
+      data-project-tool="search"
+      aria-haspopup="dialog"
+      aria-expanded={searchOpen}
+    >
+      <HugeiconsIcon name="search" />
+    </Button>
+  );
   /** 所有项目源码搜索结果共用文件导航与未保存保护。 */
   function openSourceMatch(project: ProjectRecord, match: ProjectSourceContentMatch): void {
     if (activeSourceTarget?.project.id === project.id) {
@@ -817,6 +837,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   /** 两种布局共用右侧入口、原有导航与草稿保护，不另存项目身份。 */
   const projectToolRail = (
     <nav className="project-workspace-tool-rail" data-workspace-tool-slot="right" aria-label={codeWorkspaceZh ? '工作区工具' : 'Workspace tools'}>
+      {sessionTopbar ? null : workspaceSearchTrigger}
       {projectToolsVisible && selectedProject ? (
         <>
           <Button
@@ -905,26 +926,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     setPendingGlobalTask({ taskId, projectId });
     openProjectSection(project, 'tasks');
   }
-
-  /** 搜索提示与读屏名称共用平台快捷键。 */
-  const workspaceSearchLabel = platformShortcutLabel(codeWorkspaceZh ? '搜索（⇧⌘F）' : 'Search (⇧⌘F)');
-  /** 会话顶栏与其他页面的右上角共用同一个搜索入口。 */
-  const workspaceSearchTrigger = (
-    <Button
-      unstyled
-      type="button"
-      className={`project-workspace-search-trigger${searchOpen ? ' is-active' : ''}`}
-      onClick={() => setSearchOpen(true)}
-      aria-label={workspaceSearchLabel}
-      data-icon-tooltip={workspaceSearchLabel}
-      aria-keyshortcuts={`${isMacOSPlatform() ? 'Meta' : 'Control'}+Shift+F`}
-      data-project-tool="search"
-      aria-haspopup="dialog"
-      aria-expanded={searchOpen}
-    >
-      <HugeiconsIcon name="search" />
-    </Button>
-  );
 
   /** 会话与停靠侧栏中的命令详情共用工作台弹窗。 */
   const workspace = (
@@ -1172,7 +1173,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           conversationGroups={nativeConversationGroups}
           selectedConversationId={selectedNativeConversationId}
           conversationStates={nativeConversationRuntimeStates}
-          automaticUpdateIndicator={automaticUpdateIndicator}
           appLanguage={appShellSettings.appLanguage}
           canCreateProject={projectCreationReady && !creatingProjectBusy}
           createProjectBusy={creatingProjectBusy}
@@ -1184,7 +1184,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           onCompleteTask={props.onUpdateTaskManagementStatus ? completeSidebarTask : undefined}
           onRenameConversation={props.nativeConversationClient ? renameConversation : undefined}
           onNavigate={handleMainNavigate}
-          onOpenAutomaticUpdate={() => openAutomaticUpdateIndicatorInMain({ zeus: globalThis.window.zeus })}
           onOpenProjectSection={openProjectSection}
           onTogglePinnedProject={togglePinnedProject}
           onToggleProjectCollapsed={(projectId) => toggleCollapsedProject(projectId)}
@@ -2514,12 +2513,23 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           </Suspense>
         </ProjectToolsWorkspace>
       </section>
-      {sessionTopbar ? null : (
-        <nav className="project-workspace-tool-rail project-workspace-search-rail" aria-label={codeWorkspaceZh ? '全局搜索' : 'Global search'}>
-          {workspaceSearchTrigger}
+      <div className="project-workspace-right-rail">
+        <nav className="project-workspace-tool-rail project-workspace-corner" aria-label={codeWorkspaceZh ? '顶栏操作' : 'Title bar actions'}>
+          <AutomaticUpdateIndicatorButton state={automaticUpdateIndicator} language={appShellSettings.appLanguage} onOpen={() => openAutomaticUpdateIndicatorInMain({ zeus: globalThis.window.zeus })} />
+          <Button
+            unstyled
+            type="button"
+            className={activeNavTarget === 'settings' ? 'is-active' : ''}
+            aria-current={activeNavTarget === 'settings' ? 'page' : undefined}
+            aria-label={uiCopy.sidebar.settings}
+            data-icon-tooltip={uiCopy.sidebar.settings}
+            onClick={() => handleMainNavigate('settings')}
+          >
+            <GearSixIcon aria-hidden="true" weight="regular" />
+          </Button>
         </nav>
-      )}
-      {projectToolRail}
+        {projectToolRail}
+      </div>
     </main>
   );
   return <GitDeliveryCommandRunContext.Provider value={props.commandClient ? setCommandRunTarget : null}>{workspace}</GitDeliveryCommandRunContext.Provider>;

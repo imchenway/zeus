@@ -2511,11 +2511,30 @@ body:has(.macos-ai-app.zeus-shell) {
 .macos-ai-app.zeus-shell[data-project-tools-visible='true'] {
   --zeus-project-activity-rail-width: 40px;
   --zeus-workspace-right-rail-width: 40px;
+  /* 顶栏与侧栏的图标和点击区域共用尺寸。 */
+  --zeus-workspace-tool-size: 32px;
+  --zeus-workspace-tool-icon-size: 18px;
+  --zeus-topbar-update-space: 0px;
   --zeus-workspace-status-bar-height: 28px;
   background: var(--zeus-page-background) !important;
 }
 
-/* 四边工具区属于应用外壳，页面内容滚动时不跟随移动。 */
+/* 更新出现时只扩展齿轮左侧的顶栏，右侧工具列保持原宽。 */
+.macos-ai-app.zeus-shell:has(> .project-workspace-right-rail > .project-workspace-corner > .automatic-update-indicator) {
+  --zeus-topbar-update-space: calc(var(--zeus-workspace-tool-size) + var(--zeus-space-1));
+}
+
+.macos-ai-app.zeus-shell > .project-workspace-right-rail {
+  display: grid;
+  grid-column: -2 / -1;
+  grid-row: 1 / -1;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: var(--zeus-session-topbar-height, 44px) minmax(0, 1fr);
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+/* 工具区属于应用外壳，页面内容滚动时不跟随移动。 */
 .macos-ai-app.zeus-shell .project-workspace-tool-rail,
 .macos-ai-app.zeus-shell .project-workspace-status-bar {
   align-items: center;
@@ -2529,22 +2548,35 @@ body:has(.macos-ai-app.zeus-shell) {
 }
 
 .macos-ai-app.zeus-shell .project-workspace-tool-rail {
+  border-inline-start: 1px solid var(--zeus-product-line-soft);
   flex-direction: column;
-  grid-column: -2 / -1;
-  grid-row: 2 / -2;
+  gap: var(--zeus-space-1);
+  overflow-x: hidden;
   overflow-y: auto;
-  padding: 10px 4px;
+  padding: 6px 0;
+  scrollbar-width: none;
 }
 
-/* 会话的两种布局共用右侧工具栏边线，颜色与顶栏分隔线一致。 */
-.macos-ai-app.zeus-shell:is([data-session-topbar='true'], .project-session-source-list-shell)
-  > .project-workspace-tool-rail[data-workspace-tool-slot='right']:not(:empty) {
-  border-inline-start: 1px solid var(--zeus-product-line-soft);
+.macos-ai-app.zeus-shell .project-workspace-corner {
+  border-inline-start: 0;
+  flex-direction: row;
+  inline-size: calc(var(--zeus-workspace-right-rail-width) + var(--zeus-topbar-update-space));
+  justify-content: flex-end;
+  justify-self: end;
+  overflow: visible;
+  /* 下方工具列有 1px 左边线，齿轮与该列的内容中心对齐。 */
+  padding: 0;
+  padding-inline-end: calc((var(--zeus-workspace-right-rail-width) - 1px - var(--zeus-workspace-tool-size)) / 2);
+  z-index: 32;
+}
+
+.macos-ai-app.zeus-shell[data-session-topbar='true'] .project-workspace-corner {
+  border-block-end: 1px solid var(--zeus-product-line-soft);
 }
 
 .macos-ai-app.zeus-shell .project-workspace-status-bar {
   border: 0;
-  grid-column: 1 / -1;
+  grid-column: 1 / -2;
   grid-row: -2 / -1;
   justify-content: space-between;
   padding-inline: 10px;
@@ -2562,7 +2594,7 @@ body:has(.macos-ai-app.zeus-shell) {
   }
 
   .macos-ai-app.zeus-shell.project-navigation-rail-shell > .project-workspace-project-switcher {
-    grid-column: 1 / -1;
+    grid-column: 1 / -2;
     grid-row: 1;
   }
 
@@ -2909,10 +2941,10 @@ body:has(.macos-ai-app.zeus-shell) {
   box-shadow: none;
   color: var(--agentdesk-text-secondary);
   display: inline-flex;
-  flex: 0 0 36px;
-  inline-size: 36px;
+  block-size: var(--zeus-workspace-tool-size);
+  flex: none;
+  inline-size: var(--zeus-workspace-tool-size);
   justify-content: center;
-  min-block-size: 36px;
   padding: 0;
   position: relative;
   transition:
@@ -2937,17 +2969,28 @@ body:has(.macos-ai-app.zeus-shell) {
   outline-offset: -2px;
 }
 
+/* 更新入口使用主题强调色，等待重启时沿用成功状态色。 */
+.macos-ai-app.zeus-shell .project-workspace-corner > .automatic-update-indicator {
+  color: var(--zeus-brand-text);
+  background: color-mix(in oklch, currentColor 9%, transparent);
+}
+
+.macos-ai-app.zeus-shell .project-workspace-corner > .automatic-update-indicator[data-phase='ready'] {
+  color: var(--zeus-status-success-text);
+}
+
 .macos-ai-app.zeus-shell .project-workspace-mode-rail-spacer {
   flex: 1 1 auto;
   min-block-size: 8px;
 }
 
 .macos-ai-app.zeus-shell .project-workspace-mode-icon,
-.macos-ai-app.zeus-shell .project-workspace-mode-icon > svg {
-  block-size: 19px;
+.macos-ai-app.zeus-shell .project-workspace-mode-icon > svg,
+.macos-ai-app.zeus-shell .project-workspace-tool-rail > button > svg {
+  block-size: var(--zeus-workspace-tool-icon-size);
   color: inherit;
   display: block;
-  inline-size: 19px;
+  inline-size: var(--zeus-workspace-tool-icon-size);
 }
 
 /* 仅图标活动栏隐藏文字；上游横向工具栏保留图标与文字。 */
@@ -3021,8 +3064,8 @@ body:has(.macos-ai-app.zeus-shell) {
 }
 
 .macos-ai-app.zeus-shell .project-first-sidebar .project-global-tools svg {
-  block-size: 16px;
-  inline-size: 16px;
+  block-size: var(--zeus-workspace-tool-icon-size);
+  inline-size: var(--zeus-workspace-tool-icon-size);
 }
 
 /* 库内轮廓保持原路径，未迁移的自绘图形沿用原描边。 */
@@ -3122,7 +3165,7 @@ body:has(.macos-ai-app.zeus-shell) {
   }
 
   .macos-ai-app.zeus-shell.project-navigation-rail-shell > .project-workspace-project-switcher {
-    grid-column: 1 / -1;
+    grid-column: 1 / -2;
     grid-row: 1;
     padding-inline-start: 100px;
   }
@@ -3138,7 +3181,7 @@ body:has(.macos-ai-app.zeus-shell) {
 
   .macos-ai-app.zeus-shell.project-navigation-rail-shell > .project-workspace-mode-rail {
     flex-direction: row;
-    grid-column: 1 / -1;
+    grid-column: 1 / -2;
     grid-row: 2;
     justify-content: center;
     margin: 4px 8px;
@@ -3166,10 +3209,6 @@ body:has(.macos-ai-app.zeus-shell) {
   .macos-ai-app.zeus-shell.project-navigation-rail-shell.project-session-source-list-shell > .ai-workspace {
     grid-row: 4;
   }
-
-  .macos-ai-app.zeus-shell.project-navigation-rail-shell > .project-workspace-tool-rail {
-    grid-row: 3 / -2;
-  }
 }
 
 /* Git 导航与右侧工作面独立成卡，工作区外层保持透明。 */
@@ -3193,8 +3232,8 @@ body:has(.macos-ai-app.zeus-shell) {
 .macos-ai-app.zeus-shell.project-navigation-rail-shell > .project-workspace-project-switcher {
   /* 顶栏与工作区共用主题底色，保持连续的平面。 */
   background: var(--zeus-page-background);
-  /* 搜索与主内容卡片共用右边界，避开右侧预留工具轨道。 */
-  padding-inline-end: calc(var(--zeus-workspace-right-rail-width) + 8px);
+  margin-inline-end: var(--zeus-topbar-update-space);
+  padding-inline-end: 8px;
   padding-inline-start: 92px;
 }
 
@@ -3245,76 +3284,39 @@ body:has(.macos-ai-app.zeus-shell) {
   background: var(--zeus-product-accent);
 }
 
-.macos-ai-app.zeus-shell .project-workspace-mode-rail > button {
-  border-radius: 9px;
-  flex-basis: 36px;
-  inline-size: 36px;
-}
-
 .macos-ai-app.zeus-shell :is(.project-workspace-mode-rail, .project-workspace-tool-rail) > button.is-active {
   background: color-mix(in srgb, var(--agentdesk-accent) 12%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--agentdesk-accent) 22%, transparent);
 }
 
-/* 右侧按钮尺寸跟随轨道，窄窗口仍保留独立的键盘焦点与点击区域。 */
-.macos-ai-app.zeus-shell .project-workspace-tool-rail > button {
-  border-radius: 8px;
-  flex-basis: calc(var(--zeus-workspace-right-rail-width) - 8px);
-  inline-size: calc(var(--zeus-workspace-right-rail-width) - 8px);
-  min-block-size: calc(var(--zeus-workspace-right-rail-width) - 8px);
-}
-
-/* 项目工具保持原有线性图标尺寸，不随轨道宽度放大。 */
-.macos-ai-app.zeus-shell .project-workspace-tool-rail > button > svg {
-  block-size: 18px;
-  inline-size: 18px;
-}
-
-/* 经典布局新增真实网格列，避免工具覆盖内容、滚动条或窗口按钮。 */
-.macos-ai-app.zeus-shell.main-layout-upstream[data-project-tools-visible='true'] > .project-workspace-tool-rail:not(.project-workspace-search-rail) {
-  grid-column: -2 / -1;
-  grid-row: 1 / -1;
-  padding-block-start: var(--zeus-workspace-right-rail-top-padding, 44px);
-}
-
-/* 搜索固定在内容区最右上角；Windows 原生标题栏位于页面之外。 */
-.macos-ai-app.zeus-shell > .project-workspace-tool-rail.project-workspace-search-rail {
-  position: fixed;
-  inset: 0 0 auto auto;
-  z-index: 32;
-  inline-size: var(--zeus-workspace-right-rail-width);
-  block-size: 44px;
-  padding: 6px 4px;
-  overflow: visible;
-}
-
+/* 经典布局和无项目页面均为设置、工具留出独立的一列。 */
 @media (min-width: 760px) {
-  .macos-ai-app.zeus-shell.ai-native-shell.main-layout-upstream[data-project-tools-visible='true'] {
+  .macos-ai-app.zeus-shell.ai-native-shell:not(.project-navigation-rail-shell)[data-project-tools-visible='true'] {
     grid-template-columns: var(--zeus-project-sidebar-width) 1px minmax(0, 1fr) var(--zeus-workspace-right-rail-width);
     grid-template-rows: minmax(0, 1fr);
   }
 
-  .macos-ai-app.zeus-shell.ai-native-shell.main-layout-upstream.settings-dedicated-shell[data-project-tools-visible='true'] {
+  .macos-ai-app.zeus-shell.ai-native-shell.settings-dedicated-shell:not(.project-navigation-rail-shell)[data-project-tools-visible='true'] {
     grid-template-columns: minmax(0, 1fr) var(--zeus-workspace-right-rail-width);
   }
 }
 
 @media (max-width: 759px) {
-  .macos-ai-app.zeus-shell.ai-native-shell.main-layout-upstream[data-project-tools-visible='true'] {
+  .macos-ai-app.zeus-shell.ai-native-shell:not(.project-navigation-rail-shell)[data-project-tools-visible='true'] {
     --zeus-workspace-right-rail-width: 36px;
     grid-template-columns: minmax(0, 1fr) var(--zeus-workspace-right-rail-width);
     grid-template-rows: auto minmax(0, 1fr);
   }
 
-  .macos-ai-app.zeus-shell.main-layout-upstream[data-project-tools-visible='true'] > :is(.project-first-sidebar, .ai-workspace) {
+  .macos-ai-app.zeus-shell:not(.project-navigation-rail-shell)[data-project-tools-visible='true'] > :is(.project-first-sidebar, .ai-workspace) {
     grid-column: 1;
   }
 
-  .macos-ai-app.zeus-shell.main-layout-upstream[data-project-tools-visible='true'] > .project-sidebar-resizer {
+  .macos-ai-app.zeus-shell:not(.project-navigation-rail-shell)[data-project-tools-visible='true'] > .project-sidebar-resizer {
     display: none;
   }
 
-  .macos-ai-app.zeus-shell.main-layout-upstream.settings-dedicated-shell[data-project-tools-visible='true'] > .ai-workspace {
+  .macos-ai-app.zeus-shell.settings-dedicated-shell:not(.project-navigation-rail-shell)[data-project-tools-visible='true'] > .ai-workspace {
     grid-row: 1 / -1;
   }
 }
@@ -3357,9 +3359,9 @@ body:has(.macos-ai-app.zeus-shell) {
 }
 
 .macos-ai-app.zeus-shell[data-session-topbar='true'] .project-sidebar-brand-row > :is(.project-workspace-search-trigger, .automation-notification-trigger) {
-  block-size: 28px;
-  flex: 0 0 28px;
-  inline-size: 28px;
+  block-size: var(--zeus-workspace-tool-size);
+  flex: none;
+  inline-size: var(--zeus-workspace-tool-size);
 }
 
 .macos-ai-app.zeus-shell[data-session-topbar='true'] .project-sidebar-brand-row > .project-workspace-search-trigger {
@@ -3377,53 +3379,38 @@ body:has(.macos-ai-app.zeus-shell) {
   color: var(--zeus-product-text);
 }
 
-.macos-ai-app.zeus-shell[data-session-topbar='true'] .project-workspace-search-trigger > svg {
-  block-size: 18px;
-  inline-size: 18px;
+.macos-ai-app.zeus-shell[data-session-topbar='true'] .project-sidebar-brand-row > button > svg {
+  block-size: var(--zeus-workspace-tool-icon-size);
+  inline-size: var(--zeus-workspace-tool-icon-size);
 }
 
-/* 会话跨到右侧工具列时固定在首行，避免网格自动排到窗口下方。 */
-.macos-ai-app.zeus-shell[data-session-topbar='true'] > .ai-workspace.classic-project-workspace {
+/* 会话顶栏、分栏、终端与正文都止于工具列的左边线。 */
+.macos-ai-app.zeus-shell.ai-native-shell[data-session-topbar='true'] > .ai-workspace {
   --project-frame-gap: 0px;
-  grid-column: -3 / -1;
+  grid-column: -3 / -2;
   grid-row: 1;
-}
-
-/* 正文与底部工具避开右侧工具列，顶栏使用同一段空间。 */
-.macos-ai-app.zeus-shell[data-session-topbar='true'] .conversation-detail-pane .session-workspace-root {
-  --session-topbar-extension: var(--zeus-workspace-right-rail-width);
-}
-
-.macos-ai-app.zeus-shell[data-session-topbar='true'] .conversation-detail-pane .session-primary-pane {
-  padding-inline-end: var(--session-topbar-extension);
-}
-
-.macos-ai-app.zeus-shell[data-session-topbar='true'] .conversation-detail-pane .task-digital-team-progress {
-  margin-inline-end: var(--zeus-workspace-right-rail-width);
-}
-
-.macos-ai-app.zeus-shell[data-session-topbar='true'] .conversation-detail-pane .session-terminal-panel:not([data-position='right']) {
-  inline-size: calc(100% - var(--session-topbar-extension, 0px));
-}
-
-/* 团队进展和右停靠终端有独立操作区，会话标题跟随自己的正文列。 */
-.macos-ai-app.zeus-shell[data-session-topbar='true'] .conversation-detail-pane :is(
-    .session-workspace-root:has(> .session-terminal-panel[data-position='right']),
-    .task-conversation-with-team-progress:has(> .task-digital-team-progress) > .session-workspace-root
-  ) {
-  --session-topbar-extension: 0px;
-  padding-inline-end: var(--zeus-workspace-right-rail-width);
-}
-
-.macos-ai-app.zeus-shell[data-session-topbar='true'] > .ai-workspace > .project-tools-layout > :is(.project-tools-panel, .project-terminal-overlay-host) {
-  inset-inline-end: var(--zeus-workspace-right-rail-width);
 }
 
 .macos-ai-app.zeus-shell[data-session-topbar='true'] .workspace-view-project-sessions .session-thread-header {
   border-block-end: 1px solid var(--zeus-product-line-soft);
   box-sizing: border-box;
-  margin-inline-end: calc(-1 * var(--session-topbar-extension, 0px));
   min-block-size: var(--zeus-session-topbar-height);
+}
+
+/* 分栏时只有标签和按钮让位，顶栏与正文之间的分栏线仍然对齐。 */
+.macos-ai-app.zeus-shell[data-session-topbar='true'] :is(
+  .workspace-view-project-sessions .session-thread-header:not([data-context-toolbar='true']),
+  .workspace-view-project-sessions .session-context-toolbar-host,
+  .session-terminal-panel[data-position='right'] > .zeus-terminal-toolbar,
+  .task-digital-team-progress,
+  .project-tools-layout[data-tool-full-width='true'] .project-tools-header
+) {
+  margin-inline-end: var(--zeus-topbar-update-space);
+}
+
+/* 没有项目顶栏或会话顶栏的页面，在更新入口出现时从顶栏下方开始。 */
+.macos-ai-app.zeus-shell:not(.project-navigation-rail-shell, [data-session-topbar]):has(.project-workspace-corner > .automatic-update-indicator) > .ai-workspace {
+  padding-block-start: 44px !important;
 }
 
 /* 旧会话的项目名称保留在顶栏内，长名称只压缩本行。 */
@@ -3451,14 +3438,7 @@ body:has(.macos-ai-app.zeus-shell) {
 
 /* 快捷操作浮层以会话按钮为右缘，留在项目工具列以内。 */
 .macos-ai-app.zeus-shell[data-session-topbar='true'] .session-quick-actions-surface[data-presentation='popover'] {
-  inset-inline-end: var(--session-topbar-extension, 0px);
-}
-
-/* 项目工具从顶栏分隔线下方起排，右侧只保留一列工具。 */
-.macos-ai-app.zeus-shell.main-layout-upstream[data-session-topbar='true'] > .project-workspace-tool-rail {
-  --zeus-workspace-right-rail-top-padding: 6px;
-  margin-block-start: var(--zeus-session-topbar-height);
-  z-index: 1;
+  inset-inline-end: 0;
 }
 
 /* 窄窗保留侧栏与会话的同行关系，右栏按会话的实际宽度决定是否覆盖正文。 */
