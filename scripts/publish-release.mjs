@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { requireReleaseManifestSignature } from '../packages/local-server/src/releaseManifestSignature.ts';
 import { commandFailureDetail, commandResultSucceeded, githubAuthenticationRecoveryHint, isTransientRemoteReadFailure, releaseRemoteReadAttempts, releaseRemoteReadTimeoutMs, runRemoteReadWithRetrySync } from './release-remote-read.mjs';
 import {
   parseBoolean,
@@ -74,8 +75,11 @@ async function main() {
     /** 说明正文从固定候选读取，允许在后续工作树回验既有版本。 */
     const releaseNotes = gh(['api', '-H', 'Accept: application/vnd.github.raw+json', `repos/${repository}/contents/releases/${tag}.md?ref=${headSha}`]);
     validateReleaseNotes(releaseNotes, releaseVersion);
+    /** 已发布版本按固定候选判断当时是否启用清单签名。读取失败不能当成旧版本。 */
+    const signingScript = ghJson(['api', `repos/${repository}/contents/scripts/sign-release-manifest.mjs?ref=${headSha}`], true);
+    if (!signingScript.ok && !/\bHTTP 404\b/u.test(signingScript.error)) throw new Error(`无法核对固定候选的清单签名要求：${signingScript.error}`);
     /** 所有必要公开证据通过后才生成回验凭证。 */
-    const verification = await readVerifiedPublishedRelease({ ...verificationInput, headSha, releaseNotes });
+    const verification = await readVerifiedPublishedRelease({ ...verificationInput, headSha, releaseNotes, requireReleaseSignatures: signingScript.ok });
     if (!verification) throw new Error(`目标版本尚未公开：${tag}；本次只读回验未触发发布。`);
     writePublishResult(verification, outputDirectory);
     return;
@@ -453,6 +457,8 @@ export async function verifyPublishedRelease(input) {
       dmgSha256,
       manifestSize,
       manifestSha256,
+      /** 平台清单已通过发布公钥校验时，凭证记录对应的公开密钥标识。 */
+      macReleaseSigningKeyId: manifest.releaseSignature?.keyId,
       releaseNotesSha256: sha256Text(releaseNotes),
       signed: Boolean(manifest.signed),
       notarized: Boolean(manifest.notarized),
@@ -460,6 +466,7 @@ export async function verifyPublishedRelease(input) {
       windowsSigned: windowsRelease.manifest.signed,
       windowsManifestSize: windowsRelease.manifestSize,
       windowsManifestSha256: windowsRelease.manifestSha256,
+      windowsReleaseSigningKeyId: windowsRelease.manifest.releaseSignature?.keyId,
       deepVerified: input.deepVerifyPublicDmg,
       releaseNotesSnapshotPath,
       manifestSnapshotPath,
@@ -495,6 +502,8 @@ async function readVerifiedPlatformManifest(input, actualAssets, downloadDirecto
     typeof manifest.signed !== 'boolean'
   )
     throw new Error(`公开 ${platform} 清单的来源、平台、版本、签名状态或候选提交不一致。`);
+  /** 只有固定候选早于签发功能的历史版本可以缺少清单签名。 */
+  if (input.requireReleaseSignatures !== false || manifest.releaseSignature !== undefined) requireReleaseManifestSignature(manifest);
   return { manifest, manifestPath, manifestSize, manifestSha256 };
 }
 
@@ -516,6 +525,8 @@ function buildPublishResult(input) {
     `- Developer ID 签名：${input.signed ? '是' : '否'}`,
     `- Apple 公证：${input.notarized ? '是' : '否'}`,
     `- Windows 签名：${input.windowsSigned ? '是' : '否'}`,
+    `- macOS 清单发布签名：${input.macReleaseSigningKeyId ? `已验证，keyId ${input.macReleaseSigningKeyId}` : '历史清单未提供'}`,
+    `- Windows 清单发布签名：${input.windowsReleaseSigningKeyId ? `已验证，keyId ${input.windowsReleaseSigningKeyId}` : '历史清单未提供'}`,
     input.deepVerified ? '- 公开 DMG 已回下载并通过 `hdiutil verify`。' : '- 默认快速模式未回下载完整 DMG；正式 DMG 已在上传前通过 `hdiutil verify`。',
     `- GitHub 服务端资产元数据、更新清单和发布说明已完成一致性对账${input.deepVerified ? '，并额外完成公开 DMG 回下载复核' : ''}。`,
     '',

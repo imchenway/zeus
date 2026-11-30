@@ -69,8 +69,10 @@ export async function verifyWindowsReleaseSignature(installerPath: string, execu
 export async function installWindowsRelease(options: CreateReleaseUpdateServiceOptions, installerPath: string, update: DesktopReleaseUpdateStatus): Promise<boolean> {
   /** 只有隔离验收明确启用的更新可以跳过正式签名策略。 */
   const untrustedTestUpdate = options.testMode && options.allowUntrustedTestUpdate;
+  /** 缺少独立发布签名的旧清单只有在安装器与当前应用的发行者一致时才能从 Zeus 启动。 */
+  const manual = update.releaseSignatureVerified ? { allowUnsignedInstaller: !update.automaticInstallEnabled } : undefined;
   /** 当前应用与新安装包的真实签名状态决定是否必须保留交互界面。 */
-  const signatureMode = untrustedTestUpdate ? 'automatic' : await verifyWindowsReleaseSignature(installerPath, options.currentExecutablePath, { allowUnsignedInstaller: !update.automaticInstallEnabled });
+  const signatureMode = untrustedTestUpdate ? 'automatic' : await verifyWindowsReleaseSignature(installerPath, options.currentExecutablePath, manual);
   /** 发布清单没有启用自动安装时，即使文件已签名也不能静默安装。 */
   const interactive = !untrustedTestUpdate && (!update.automaticInstallEnabled || signatureMode === 'interactive');
   /** 恢复包只能来自 NSIS 记录；旧手动安装缺少缓存时仍允许显式交互升级。 */

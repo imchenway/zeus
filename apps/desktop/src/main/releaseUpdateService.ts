@@ -7,12 +7,12 @@ import { addAbortSignal, Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ensurePrivatePathSync, publishFileSync } from '@zeus/storage/platform-security';
-import { userFacingErrorCause, type UserFacingErrorCause } from '@zeus/shared';
+import { userFacingErrorCause } from '@zeus/shared';
 import { createLegacyFlatZeusDataLayout, createZeusDataLayout } from '@zeus/local-server/zeus-data-layout';
-import { isTrustedReleaseResponseUrl, readReleaseUpdateStatus, releaseArtifactDownloadUrls } from '@zeus/local-server/release-core';
-import { installWindowsRelease, openWindowsRecoveryInstaller, verifyWindowsReleaseSignature } from './windowsReleaseInstaller.js';
+import { isTrustedReleaseResponseUrl, readReleaseUpdateStatus, releaseArtifactDownloadUrls, type ReleaseUpdateStatus } from '@zeus/local-server/release-core';
+import { installWindowsRelease, openWindowsRecoveryInstaller, readWindowsReleaseSignature, verifyWindowsReleaseSignature } from './windowsReleaseInstaller.js';
 import { executionHostProtocolVersion } from './executionHostProtocol.js';
-import { releaseInstallerProtocolVersion, releaseInstallerResultPath, writeReleaseInstallerBootstrap } from './releaseInstallerProtocol.js';
+import { releaseInstallerProtocolVersion, releaseInstallerResultPath, writeReleaseInstallerBootstrap, type ReleaseInstallerAppSignature } from './releaseInstallerProtocol.js';
 
 const execFile = promisify(execFileCallback);
 const maximumUpdateBytes = 2 * 1024 * 1024 * 1024;
@@ -52,31 +52,8 @@ async function requestDirectUpdate(options: Electron.ClientRequestConstructorOpt
   return net.request({ ...options, session: await directUpdateSession, credentials: 'omit' });
 }
 
-export interface DesktopReleaseUpdateStatus {
-  status: 'up_to_date' | 'available' | 'unavailable';
-  currentVersion: string;
-  latestVersion: string;
-  channel: 'stable' | 'preview';
-  releasePageUrl: string;
-  artifact: {
-    arch: 'arm64' | 'x64';
-    /** 安装器类型严格匹配本机平台。 */
-    kind: 'dmg' | 'exe';
-    /** 原有 macOS 清单允许缺省平台。 */
-    platform?: 'darwin' | 'win32';
-    fileName: string;
-    sha256: string;
-    sizeBytes: number | null;
-    downloadUrl: string;
-  } | null;
-  executionHostProtocolVersion: number;
-  automaticInstallEnabled: boolean;
-  recommendedAction: 'none' | 'open_download_page' | 'download_and_install';
-  label: string;
-  reason: string;
-  /** 保留本地服务返回的脱敏错误链，原生更新窗口据此解释原因。 */
-  error?: UserFacingErrorCause;
-  checkedAt: string;
+/** 桌面在共享的发布状态上附带本机执行宿主状态。 */
+export interface DesktopReleaseUpdateStatus extends ReleaseUpdateStatus {
   executionHost?: unknown;
 }
 
@@ -123,6 +100,8 @@ interface PreparedUpdate {
 interface PreparedInstallerHandoff {
   updateVersion: string;
   artifactSha256: string;
+  /** 清单改变安装信任方式时，重新准备未启动的安装交接。 */
+  macInstallTrust: ReleaseUpdateStatus['macInstallTrust'];
   bootstrapPath: string;
   transactionId: string;
   activationStarted: boolean;
@@ -132,7 +111,7 @@ interface PreparedInstallerHandoff {
 
 export interface ReleaseUpdateService {
   check(): Promise<DesktopReleaseUpdateStatus>;
-  /** 查询直接安装条件，正式包始终保留签名、公证和可写位置约束。 */
+  /** 查询当前应用与已验证清单是否允许原位升级。 */
   manualInstallReason(update: DesktopReleaseUpdateStatus): Promise<ReleaseManualInstallReason | null>;
   download(onProgress?: (progress: ReleaseDownloadProgress) => void): Promise<DesktopReleaseUpdateOperation>;
   /** 打开前复验当前发布清单和缓存，不执行应用替换或退出。 */
@@ -247,6 +226,9 @@ export function createReleaseUpdateService(options: CreateReleaseUpdateServiceOp
       exclusive(async () => {
         const update = await readDesktopReleaseUpdateStatus(options);
         assertInstallAllowed(update, options);
+        /** 每次确认重启都重新核对当前安装条件，包括已经准备好的交接。 */
+        const previousAppSignature = process.platform === 'win32' ? await windowsManualInstallReason(update, options) : await macInstallEligibility(update, options);
+        if (typeof previousAppSignature === 'string') throw new Error('当前安装条件已变化，请重新检查更新并打开安装包手动安装。');
         await discardOutdatedHandoff(update);
         if (preparedInstallerHandoff) {
           if (preparedInstallerHandoff.updateVersion !== update.latestVersion || preparedInstallerHandoff.artifactSha256 !== update.artifact!.sha256) {
@@ -263,19 +245,20 @@ export function createReleaseUpdateService(options: CreateReleaseUpdateServiceOp
         if (!prepared || prepared.update.latestVersion !== update.latestVersion || prepared.update.artifact?.sha256 !== update.artifact?.sha256) {
           return { accepted: false, update, reason: '已下载更新与当前发布清单不一致，请重新下载。' };
         }
-        if (await manualInstallReason(update, options)) throw new Error('当前安装条件已变化，请重新检查更新并打开安装包手动安装。');
         // 安装前重新核对缓存，避免下载后被替换的包进入挂载与复制流程。
         if (!(await verifyExistingArtifact(prepared.artifactPath, update.artifact!.sha256, update.artifact!.sizeBytes))) throw new Error('已预取的更新包已变化或不完整，请重新下载。');
-        if (process.platform === 'win32') {
-          return requestWindowsInstall(update, prepared.artifactPath);
-        }
+        if (!previousAppSignature) return requestWindowsInstall(update, prepared.artifactPath);
+        /** 仅隔离验收可以使用测试 App 身份。 */
+        const testMode = options.testMode && options.allowUntrustedTestUpdate;
         const transactionId = randomUUID();
         const staged = await stageUpdateApp({
           dmgPath: prepared.artifactPath,
           transactionId,
           targetAppPath: options.currentAppPath,
           expectedVersion: update.latestVersion,
-          testMode: options.testMode && options.allowUntrustedTestUpdate,
+          previousAppSignature,
+          macInstallTrust: update.macInstallTrust,
+          testMode,
         });
         const executableRelativePath = relative(options.currentAppPath, options.currentExecutablePath);
         const backupAppPath = join(dirname(options.currentAppPath), `.${basename(options.currentAppPath, '.app')}.backup-${transactionId}.app`);
@@ -289,13 +272,19 @@ export function createReleaseUpdateService(options: CreateReleaseUpdateServiceOp
           executableRelativePath,
           userDataPath: options.userDataPath,
           previousAppVersion: options.currentAppVersion,
-          expectedAppVersion: staged.appVersion,
-          testMode: options.testMode && options.allowUntrustedTestUpdate,
+          expectedAppVersion: update.latestVersion,
+          previousAppSignature,
+          expectedAppSignature: staged.signature,
+          testMode,
           createdAt: new Date().toISOString(),
+        }).catch(async (error: unknown) => {
+          await rm(staged.appPath, { recursive: true, force: true }).catch(() => undefined);
+          throw error;
         });
         preparedInstallerHandoff = {
           updateVersion: update.latestVersion,
           artifactSha256: update.artifact!.sha256,
+          macInstallTrust: update.macInstallTrust,
           bootstrapPath,
           transactionId,
           activationStarted: false,
@@ -320,7 +309,11 @@ export function createReleaseUpdateService(options: CreateReleaseUpdateServiceOp
 
   /** 取消重启后可以选择更新的发布包，但已经启动的安装交接不能被替换。 */
   async function discardOutdatedHandoff(update: DesktopReleaseUpdateStatus): Promise<void> {
-    if (!preparedInstallerHandoff || (preparedInstallerHandoff.updateVersion === update.latestVersion && preparedInstallerHandoff.artifactSha256 === update.artifact?.sha256)) return;
+    if (
+      !preparedInstallerHandoff ||
+      (preparedInstallerHandoff.updateVersion === update.latestVersion && preparedInstallerHandoff.artifactSha256 === update.artifact?.sha256 && preparedInstallerHandoff.macInstallTrust === update.macInstallTrust)
+    )
+      return;
     if (preparedInstallerHandoff.activationStarted) throw new Error('安装交接已经开始，请等待完成后再检查更新。');
     await rm(preparedInstallerHandoff.stagedAppPath, { recursive: true, force: true });
     await rm(preparedInstallerHandoff.bootstrapPath, { force: true });
@@ -349,20 +342,34 @@ export function createReleaseUpdateService(options: CreateReleaseUpdateServiceOp
   }
 }
 
-/** Windows 的签名策略决定静默或交互安装；只有无法原位升级的位置才需要外部手动安装。 */
+/** 更新窗口与安装入口共用同一套原位升级条件。 */
 async function manualInstallReason(update: DesktopReleaseUpdateStatus, options: CreateReleaseUpdateServiceOptions): Promise<ReleaseManualInstallReason | null> {
-  if (process.platform !== 'win32' && update.executionHostProtocolVersion !== executionHostProtocolVersion) return 'protocol';
-  if (process.platform === 'win32') {
-    try {
-      await access(dirname(options.currentExecutablePath), fsConstants.W_OK);
-    } catch (error) {
-      // 安装目录不可写时交给用户手动安装；其他磁盘错误保留原始失败。
-      if (isNodeError(error, 'EACCES') || isNodeError(error, 'EPERM') || isNodeError(error, 'EROFS')) return 'location';
-      throw error;
-    }
-    return null;
+  if (process.platform === 'win32') return windowsManualInstallReason(update, options);
+  /** 允许原位升级时，当前应用的签名会随安装交接传递给独立安装器。 */
+  const eligibility = await macInstallEligibility(update, options);
+  return typeof eligibility === 'string' ? eligibility : null;
+}
+
+/** 只有经过发布验签或具备同发行者验证条件的 Windows 更新才可从 Zeus 启动安装器。 */
+async function windowsManualInstallReason(update: DesktopReleaseUpdateStatus, options: CreateReleaseUpdateServiceOptions): Promise<ReleaseManualInstallReason | null> {
+  if (!(options.testMode && options.allowUntrustedTestUpdate) && !update.releaseSignatureVerified) {
+    if (!update.automaticInstallEnabled || !(await readWindowsReleaseSignature(options.currentExecutablePath)).valid) return 'release';
   }
-  if (!update.automaticInstallEnabled && !(options.testMode && options.allowUntrustedTestUpdate)) return 'release';
+  try {
+    await access(dirname(options.currentExecutablePath), fsConstants.W_OK);
+  } catch (error) {
+    if (isNodeError(error, 'EACCES') || isNodeError(error, 'EPERM') || isNodeError(error, 'EROFS')) return 'location';
+    throw error;
+  }
+  return null;
+}
+
+/** 原位升级检查协议和目录，并确定当前应用可用于安装交接的签名身份。 */
+async function macInstallEligibility(update: DesktopReleaseUpdateStatus, options: CreateReleaseUpdateServiceOptions): Promise<ReleaseManualInstallReason | ReleaseInstallerAppSignature> {
+  if (update.executionHostProtocolVersion !== executionHostProtocolVersion) return 'protocol';
+  /** 测试分发仅在显式允许隔离更新时使用测试签名策略。 */
+  const testMode = options.testMode && options.allowUntrustedTestUpdate;
+  if (!update.macInstallTrust && !testMode) return 'release';
   const appPath = resolve(options.currentAppPath);
   const appStat = await lstat(appPath);
   if (!options.isPackaged || !appStat.isDirectory() || appStat.isSymbolicLink() || appPath.startsWith('/Volumes/') || appPath.includes('/AppTranslocation/')) return 'location';
@@ -372,8 +379,12 @@ async function manualInstallReason(update: DesktopReleaseUpdateStatus, options: 
     if (isNodeError(error, 'EACCES') || isNodeError(error, 'EPERM') || isNodeError(error, 'EROFS')) return 'location';
     throw error;
   }
-  if (!(options.testMode && options.allowUntrustedTestUpdate) && !(await readSigningTeam(appPath))) return 'signature';
-  return null;
+  /** 缺少有效签名信息的现有 App 只能从安装包手动升级。 */
+  const currentSignature = await readReleaseAppSignature(appPath).catch(() => null);
+  if (!currentSignature) return 'signature';
+  if (testMode) return currentSignature;
+  if (update.macInstallTrust === 'release_signature') return currentSignature.teamId === null ? currentSignature : 'signature';
+  return currentSignature.teamId || update.releaseSignatureVerified ? currentSignature : 'signature';
 }
 
 /** 清单与安装包共用专属直连网络，不依赖模型代理或包管理器同步。 */
@@ -454,12 +465,12 @@ function assertDownloadAllowed(update: DesktopReleaseUpdateStatus, options: Crea
   trustedReleaseDownloadUrl(update.artifact.downloadUrl, options.testMode && options.allowUntrustedTestUpdate, update.latestVersion, update.artifact.fileName);
 }
 
-/** macOS 自动替换保留签名、公证与协议门禁；Windows 在独立安装器准备时核验签名并选择安装方式。 */
+/** 自动替换必须使用本机匹配的更新，macOS 还需要兼容的宿主协议和可信发布身份。 */
 function assertInstallAllowed(update: DesktopReleaseUpdateStatus, options: CreateReleaseUpdateServiceOptions): void {
   assertDownloadAllowed(update, options);
   if (process.platform !== 'win32' && update.executionHostProtocolVersion !== executionHostProtocolVersion) throw new Error('更新包与当前执行宿主协议不兼容，必须等待任务排空后手动升级。');
   if (process.platform !== 'win32' && !update.automaticInstallEnabled && !(options.testMode && options.allowUntrustedTestUpdate)) {
-    throw new Error('更新包未同时通过签名、公证和协议兼容门禁。');
+    throw new Error('更新包当前不满足自动安装条件。');
   }
 }
 
@@ -631,7 +642,16 @@ async function verifyExistingArtifact(path: string, expectedSha256: string, expe
   }
 }
 
-async function stageUpdateApp(input: { dmgPath: string; transactionId: string; targetAppPath: string; expectedVersion: string; testMode: boolean }): Promise<{ appPath: string; appVersion: string }> {
+/** 从只读 DMG 取得代码目录哈希，核对复制后的 App 仍是同一份产物。 */
+async function stageUpdateApp(input: {
+  dmgPath: string;
+  transactionId: string;
+  targetAppPath: string;
+  expectedVersion: string;
+  previousAppSignature: ReleaseInstallerAppSignature;
+  macInstallTrust: ReleaseUpdateStatus['macInstallTrust'];
+  testMode: boolean;
+}): Promise<{ appPath: string; signature: ReleaseInstallerAppSignature }> {
   const targetStat = await lstat(input.targetAppPath);
   if (!targetStat.isDirectory() || targetStat.isSymbolicLink()) throw new Error('当前 Zeus App 不是可安全替换的普通目录。');
   const targetParent = dirname(input.targetAppPath);
@@ -643,10 +663,18 @@ async function stageUpdateApp(input: { dmgPath: string; transactionId: string; t
     const sourceAppPath = join(mount, appName);
     const sourceStat = await lstat(sourceAppPath);
     if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) throw new Error(`更新 DMG 缺少 ${appName}。`);
+    /** 摘要取自已核对 SHA-256 的 DMG，避免把暂存目录中的任意 App 当作可信来源。 */
+    const signature = await readReleaseAppSignature(sourceAppPath);
+    if (!input.testMode) {
+      /** 已有 Apple 团队 ID 时必须匹配，无团队 ID 的升级由发布签名确认身份。 */
+      const currentTeam = input.previousAppSignature.teamId;
+      const trusted =
+        input.macInstallTrust === 'apple' ? signature.teamId !== null && (currentTeam === null || signature.teamId === currentTeam) : input.macInstallTrust === 'release_signature' && currentTeam === null && signature.teamId === null;
+      if (!trusted) throw new Error('更新 App 的签名类型或签发团队与升级条件不一致。');
+    }
     await execFile('/usr/bin/ditto', [sourceAppPath, stagedAppPath], { maxBuffer: 8 * 1024 * 1024 });
-    await verifyReleaseApp(stagedAppPath, input.expectedVersion, input.testMode, input.targetAppPath);
-    const appVersion = await readAppVersion(stagedAppPath);
-    return { appPath: stagedAppPath, appVersion };
+    await verifyReleaseApp(stagedAppPath, input.expectedVersion, input.testMode, signature);
+    return { appPath: stagedAppPath, signature };
   } catch (error) {
     await rm(stagedAppPath, { recursive: true, force: true }).catch(() => undefined);
     throw error;
@@ -666,8 +694,11 @@ async function mountDmg(dmgPath: string): Promise<string> {
   return mount;
 }
 
-/** 安装前后复验同一 Zeus 身份及签发团队；正式运行不依赖用户安装 Xcode 工具。 */
-export async function verifyReleaseApp(appPath: string, expectedVersion: string, testMode: boolean, currentAppPath: string): Promise<void> {
+/** 复验应用签名、身份、版本和代码目录哈希。带 Apple 团队 ID 的生产包还需通过公证和系统评估。 */
+export async function verifyReleaseApp(appPath: string, expectedVersion: string, testMode: boolean, expectedSignature: ReleaseInstallerAppSignature): Promise<void> {
+  /** 应用本体不能是可被重定向的符号链接。 */
+  const appStat = await lstat(appPath);
+  if (!appStat.isDirectory() || appStat.isSymbolicLink()) throw new Error('更新 App 必须是普通目录。');
   await execFile('/usr/bin/codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath], { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
   const expectedBundleId = testMode ? 'dev.hypha.zeus.test' : 'dev.hypha.zeus';
   const fields = await Promise.all(
@@ -677,9 +708,10 @@ export async function verifyReleaseApp(appPath: string, expectedVersion: string,
     }),
   );
   if (fields[0] !== expectedBundleId || fields[1] !== expectedVersion || fields[2] !== expectedVersion) throw new Error('更新 App 的身份或版本与发布信息不一致。');
-  if (testMode) return;
-  const teamId = await readSigningTeam(currentAppPath);
-  if (!teamId) throw new Error('当前 Zeus 缺少可信的正式签发团队，请先手动安装正式签名版本。');
+  /** 安装前后须和准备更新时记录的代码目录一致。 */
+  const { teamId, cdHash } = await readReleaseAppSignature(appPath);
+  if (teamId !== expectedSignature.teamId || cdHash !== expectedSignature.cdHash) throw new Error('更新 App 的签发团队或 CDHash 已变化。');
+  if (testMode || !teamId) return;
   await execFile('/usr/bin/codesign', ['--verify', '--strict', '-R', `=anchor apple generic and notarized and identifier "${expectedBundleId}" and certificate leaf[subject.OU] = "${teamId}"`, appPath], {
     timeout: 60_000,
     maxBuffer: 8 * 1024 * 1024,
@@ -687,17 +719,13 @@ export async function verifyReleaseApp(appPath: string, expectedVersion: string,
   await execFile('/usr/sbin/spctl', ['--assess', '--type', 'execute', '--verbose=2', appPath], { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
 }
 
-/** 从已安装应用的代码签名读取信任团队，不从下载内容或环境变量建立信任。 */
-async function readSigningTeam(appPath: string): Promise<string | null> {
+/** 从 codesign 输出读取代码目录哈希，只有明确的临时签名可缺省团队 ID。 */
+async function readReleaseAppSignature(appPath: string): Promise<ReleaseInstallerAppSignature> {
   const { stderr } = await execFile('/usr/bin/codesign', ['-dv', '--verbose=4', appPath], { timeout: 10_000, maxBuffer: 1024 * 1024 });
-  return /^TeamIdentifier=([A-Z0-9]{10})$/mu.exec(stderr)?.[1] ?? null;
-}
-
-async function readAppVersion(appPath: string): Promise<string> {
-  const { stdout } = await execFile('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', join(appPath, 'Contents', 'Info.plist')], { maxBuffer: 1024 * 1024 });
-  const version = stdout.trim();
-  if (!version) throw new Error('更新 App 缺少版本号。');
-  return version;
+  const teamId = /^TeamIdentifier=([A-Z0-9]{10})$/mu.exec(stderr)?.[1] ?? null;
+  const cdHash = /^CDHash=([a-f0-9]{40})$/mu.exec(stderr)?.[1];
+  if (!cdHash || (!teamId && !/^Signature=adhoc$/mu.test(stderr))) throw new Error('无法识别 Zeus App 的代码签名。');
+  return { cdHash, teamId };
 }
 
 async function launchInstallerAndWaitUntilReady(bootstrapPath: string, userDataPath: string, transactionId: string): Promise<void> {

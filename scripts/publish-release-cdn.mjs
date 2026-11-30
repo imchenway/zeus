@@ -9,6 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { requireReleaseManifestSignature } from '../packages/local-server/src/releaseManifestSignature.ts';
 import {
   cdnReleaseManifest,
   releaseCdnBaseUrl,
@@ -52,7 +53,11 @@ export function releaseCdnConfiguration(env = process.env) {
 }
 
 /** stage 可逐包准备版本目录，完整 stage 才核验平台清单；activate 更新固定下载入口和稳定清单。 */
-export async function publishReleaseCdn({ directory, configuration, version, sourceCommit, activate = false, artifactFileName, requireStagedInstallers = false }, execute = executeReleaseCommand, request = fetch) {
+export async function publishReleaseCdn(
+  { directory, configuration, version, sourceCommit, activate = false, artifactFileName, requireStagedInstallers = false, requireSignedManifests = false },
+  execute = executeReleaseCommand,
+  request = fetch,
+) {
   requiredVersion(version);
   if (!/^[a-f0-9]{40}$/u.test(sourceCommit)) throw new Error('OSS 发布缺少固定候选提交。');
   if (artifactFileName !== undefined && (activate || requireStagedInstallers || typeof artifactFileName !== 'string' || !artifactFileName)) throw new Error('单制品上传只允许 stage 指定候选安装包。');
@@ -90,6 +95,8 @@ export async function publishReleaseCdn({ directory, configuration, version, sou
             (manifest.platform ?? 'darwin') !== currentPlatform
           )
             throw new Error(`OSS 发布清单身份不符：${fileName}`);
+          /** 逐包暂存可早于签发，公开版本清单及稳定入口必须使用已验签清单。 */
+          if (requireSignedManifests || manifest.releaseSignature !== undefined) requireReleaseManifestSignature(manifest);
           /** 平台必须包含正式支持的全部架构，不接受选择性上传。 */
           if (!Array.isArray(manifest.artifacts) || manifest.artifacts.length !== architectures.length) throw new Error(`OSS 安装包数量不符：${fileName}`);
           /** 三个安装包的读盘和摘要计算互不依赖。 */
@@ -421,6 +428,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       activate: mode === 'activate',
       artifactFileName,
       requireStagedInstallers: mode === 'prepare-manifests',
+      requireSignedManifests: mode !== 'stage',
     });
     console.log(`CDN ${mode} 完成：${JSON.stringify(result)}`);
   })().catch((error) => {

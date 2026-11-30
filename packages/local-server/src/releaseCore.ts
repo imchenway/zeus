@@ -3,6 +3,7 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 import { Readable } from 'node:stream';
 import { networkProxyEnvironment } from '@zeus/shared';
+import { requireReleaseManifestSignature } from './releaseManifestSignature.js';
 
 /** 独立 Core 的更新请求显式直连，不继承全局模型代理或进程代理环境。 */
 function requestDirectReleaseManifest(address: string, init: RequestInit): Promise<Response> {
@@ -121,6 +122,8 @@ export interface ReleaseUpdateManifest {
   minimumSystemVersion: string;
   executionHostProtocolVersion: number;
   artifacts: ReleaseUpdateArtifact[];
+  /** 仅由共享清单解析器在内置公钥验签通过后设置。 */
+  releaseSignatureVerified?: true;
 }
 
 export type ReleaseUpdateStatusKind = 'up_to_date' | 'available' | 'unavailable';
@@ -135,6 +138,10 @@ export interface ReleaseUpdateStatus {
   artifact: ReleaseUpdateArtifact | null;
   executionHostProtocolVersion: number;
   automaticInstallEnabled: boolean;
+  /** 已验签的清单可为本机没有发行证书的更新提供发布身份。 */
+  releaseSignatureVerified?: true;
+  /** macOS 自动安装使用的产物校验方式，实际包体和已安装应用还需由 Main 核对。 */
+  macInstallTrust?: 'apple' | 'release_signature';
   recommendedAction: ReleaseUpdateRecommendedAction;
   label: string;
   reason: string;
@@ -190,7 +197,7 @@ export function buildAutoUpdatePolicy(input: AutoUpdatePolicyInput): AutoUpdateP
   };
 }
 
-/** 判断本机版本与 Release manifest 的关系；未签名/未公证时只给手动安装路径。 */
+/** 选择高于本机版本且匹配平台、架构的更新，再判定可以使用的安装方式。 */
 export function evaluateReleaseUpdateAvailability(input: EvaluateReleaseUpdateAvailabilityInput): ReleaseUpdateStatus {
   const currentVersion = normalizeVersion(input.currentVersion);
   const latestVersion = normalizeVersion(input.manifest.version);
@@ -230,8 +237,18 @@ export function evaluateReleaseUpdateAvailability(input: EvaluateReleaseUpdateAv
       checkedAt,
     };
   }
+  /** macOS 复用当前宿主，只有协议相同才允许原位升级。 */
   const protocolCompatible = input.manifest.executionHostProtocolVersion === (input.executionHostProtocolVersion ?? currentExecutionHostProtocolVersion);
-  const automaticInstallEnabled = input.manifest.signed && (platform === 'win32' || input.manifest.notarized) && (platform === 'win32' || protocolCompatible);
+  /** 正式 Apple 包仍需公证，临时签名包由内置发布公钥提供独立身份。 */
+  let macInstallTrust: ReleaseUpdateStatus['macInstallTrust'];
+  if (platform === 'darwin' && protocolCompatible) {
+    if (input.manifest.signed && input.manifest.notarized) macInstallTrust = 'apple';
+    else if (!input.manifest.signed && !input.manifest.notarized && input.manifest.releaseSignatureVerified) macInstallTrust = 'release_signature';
+  }
+  /** Windows 的标记仍控制是否允许静默运行安装器。 */
+  const automaticInstallEnabled = platform === 'win32' ? input.manifest.signed : Boolean(macInstallTrust);
+  /** 已验签的未签名 Windows 包依旧使用交互安装器。 */
+  const interactiveWindowsInstall = platform === 'win32' && input.manifest.releaseSignatureVerified;
   return {
     status: 'available',
     currentVersion,
@@ -241,14 +258,20 @@ export function evaluateReleaseUpdateAvailability(input: EvaluateReleaseUpdateAv
     artifact,
     executionHostProtocolVersion: input.manifest.executionHostProtocolVersion,
     automaticInstallEnabled,
-    recommendedAction: automaticInstallEnabled ? 'download_and_install' : 'open_download_page',
+    releaseSignatureVerified: input.manifest.releaseSignatureVerified,
+    macInstallTrust,
+    recommendedAction: automaticInstallEnabled || interactiveWindowsInstall ? 'download_and_install' : 'open_download_page',
     label: `发现新版本 · ${latestVersion}`,
     reason: automaticInstallEnabled
       ? platform === 'win32'
         ? '发现已签名 Windows 更新，确认停止活动工作并完整退出后安装。'
-        : '发现新版本，产物已签名、公证且执行宿主协议兼容，可下载后安装。'
+        : macInstallTrust === 'apple'
+          ? '发现新版本，产物已签名、公证且执行宿主协议兼容，可下载后安装。'
+          : '发现新版本，发布签名已验证且执行宿主协议兼容，可下载后安装。'
       : platform === 'win32'
-        ? '发现新版本，但更新清单未声明正式签名，只允许打开 GitHub Release 手动安装。'
+        ? interactiveWindowsInstall
+          ? '发现已验证发布签名的 Windows 更新，确认退出后通过交互安装器升级。'
+          : '发现新版本，但更新清单未声明正式签名，请手动安装。'
         : !protocolCompatible
           ? '发现新版本，执行宿主协议已变化。请下载 DMG，退出 Zeus 后手动替换应用。'
           : '发现新版本，请下载 DMG，退出 Zeus 后手动替换应用。',
@@ -256,7 +279,7 @@ export function evaluateReleaseUpdateAvailability(input: EvaluateReleaseUpdateAv
   };
 }
 
-/** 校验远程更新清单；签名、公证布尔值只能开启后续复验，不能替代本机产物校验。 */
+/** 校验远程更新清单。旧清单允许没有签名，有签名的清单必须通过内置公钥验证。 */
 export function parseReleaseUpdateManifest(value: unknown, options: { allowLoopbackDownloadUrls?: boolean } = {}): ReleaseUpdateManifest {
   if (!isRecord(value)) throw new Error('Release update manifest must be an object.');
   if (value.app !== 'Zeus' || value.schemaVersion !== 1) throw new Error('Release update manifest identity or schema is incompatible.');
@@ -288,7 +311,8 @@ export function parseReleaseUpdateManifest(value: unknown, options: { allowLoopb
   if (!isTrustedGithubUrl(value.releasePageUrl, repository) || !isTrustedGithubUrl(value.latestReleaseUrl, repository) || !isTrustedGithubUrl(value.releaseNotesUrl, repository)) {
     throw new Error('Release update manifest links are invalid.');
   }
-  return {
+  /** 验签使用与后续安装相同的字段，远端不能直接声明已经验签。 */
+  const manifest: ReleaseUpdateManifest = {
     app: 'Zeus',
     platform,
     schemaVersion: 1,
@@ -305,6 +329,11 @@ export function parseReleaseUpdateManifest(value: unknown, options: { allowLoopb
     executionHostProtocolVersion: Number(value.executionHostProtocolVersion),
     artifacts,
   };
+  if (value.releaseSignature !== undefined) {
+    requireReleaseManifestSignature({ ...manifest, sourceCommit: typeof value.sourceCommit === 'string' ? value.sourceCommit : undefined, releaseSignature: value.releaseSignature });
+    manifest.releaseSignatureVerified = true;
+  }
+  return manifest;
 }
 
 function normalizeRepository(repository: string): string {

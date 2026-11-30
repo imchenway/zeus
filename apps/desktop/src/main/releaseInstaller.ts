@@ -34,39 +34,44 @@ async function runReleaseInstaller(): Promise<void> {
   await updateResult(bootstrap, 'installing', '正在原子替换 Zeus App。');
   let movedOriginal = false;
   let installedNewApp = false;
-  let failedNewUiLeaseId: string | null = null;
+  /** 复验通过的旧 App 才可在安装失败时重新打开。 */
+  let verifiedOriginal = false;
   /** 新进程未安全退出时不得替换其正在运行的应用。 */
   let newProcessPid: number | null = null;
   try {
-    await verifyReleaseApp(bootstrap.targetAppPath, bootstrap.previousAppVersion, bootstrap.testMode, bootstrap.targetAppPath);
-    await verifyReleaseApp(bootstrap.stagedAppPath, bootstrap.expectedAppVersion, bootstrap.testMode, bootstrap.targetAppPath);
+    await verifyReleaseApp(bootstrap.targetAppPath, bootstrap.previousAppVersion, bootstrap.testMode, bootstrap.previousAppSignature);
+    verifiedOriginal = true;
+    await verifyReleaseApp(bootstrap.stagedAppPath, bootstrap.expectedAppVersion, bootstrap.testMode, bootstrap.expectedAppSignature);
     await rename(bootstrap.targetAppPath, bootstrap.backupAppPath);
     movedOriginal = true;
     await rename(bootstrap.stagedAppPath, bootstrap.targetAppPath);
     installedNewApp = true;
-    await verifyReleaseApp(bootstrap.targetAppPath, bootstrap.expectedAppVersion, bootstrap.testMode, bootstrap.backupAppPath);
+    await verifyReleaseApp(bootstrap.targetAppPath, bootstrap.expectedAppVersion, bootstrap.testMode, bootstrap.expectedAppSignature);
     const previousUiLeaseId = await readCurrentUiLeaseId(bootstrap.userDataPath);
     newProcessPid = await launchApp(bootstrap.targetAppPath, bootstrap.executableRelativePath);
     const reconnected = await waitForExpectedUi(bootstrap.userDataPath, bootstrap.expectedAppVersion, bootstrap.testMode ? reopenedUiTestTimeoutMs : reopenedUiTimeoutMs, previousUiLeaseId);
-    if (!reconnected) {
-      failedNewUiLeaseId = await readCurrentUiLeaseId(bootstrap.userDataPath);
-      throw new Error('新版界面未在允许时间内重新连接执行宿主。');
-    }
+    if (!reconnected) throw new Error('新版界面未在允许时间内重新连接执行宿主。');
     await updateResult(bootstrap, 'completed', '升级完成，新版 Zeus 已重新连接执行宿主；旧 App 备份将在该宿主停止后清理。');
   } catch (error) {
     const failure = error instanceof Error ? error : new Error(String(error));
+    if (!verifiedOriginal) {
+      await updateResult(bootstrap, 'failed', `旧 App 校验失败，已停止更新：${failure.message}`);
+      process.exitCode = 1;
+      return;
+    }
     try {
+      /** 恢复必须等到新连接，启动旧版前已有的宿主租约不能证明恢复成功。 */
+      const excludedUiLeaseId = await readCurrentUiLeaseId(bootstrap.userDataPath);
       if (newProcessPid !== null && !(await terminateProcess(newProcessPid))) throw new Error('新版进程无法安全退出，已保留当前应用及旧版备份，停止自动回滚。');
       if (installedNewApp) {
         const failedPath = `${bootstrap.stagedAppPath}.failed`;
         await rename(bootstrap.targetAppPath, failedPath);
       }
       if (movedOriginal) await rename(bootstrap.backupAppPath, bootstrap.targetAppPath);
-      if (movedOriginal) {
-        await launchApp(bootstrap.targetAppPath, bootstrap.executableRelativePath);
-        const rollbackReconnected = await waitForExpectedUi(bootstrap.userDataPath, bootstrap.previousAppVersion, bootstrap.testMode ? reopenedUiTestTimeoutMs : reopenedUiTimeoutMs, failedNewUiLeaseId);
-        if (!rollbackReconnected) throw new Error('旧 App 已恢复，但旧界面未能重新连接执行宿主。');
-      }
+      await verifyReleaseApp(bootstrap.targetAppPath, bootstrap.previousAppVersion, bootstrap.testMode, bootstrap.previousAppSignature);
+      await launchApp(bootstrap.targetAppPath, bootstrap.executableRelativePath);
+      const rollbackReconnected = await waitForExpectedUi(bootstrap.userDataPath, bootstrap.previousAppVersion, bootstrap.testMode ? reopenedUiTestTimeoutMs : reopenedUiTimeoutMs, excludedUiLeaseId);
+      if (!rollbackReconnected) throw new Error('旧 App 已恢复，但旧界面未能重新连接执行宿主。');
       await updateResult(bootstrap, 'rolled_back', `升级失败，已恢复旧 App：${failure.message}`);
     } catch (rollbackError) {
       await updateResult(bootstrap, 'failed', `升级失败且自动回滚未完成：${failure.message}；${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`);

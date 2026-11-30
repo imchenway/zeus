@@ -38,11 +38,17 @@ jobs:
     # 只允许官方仓库使用发行凭据。
     if: ${{ github.repository == 'imchenway/zeus' }}
     runs-on: ubuntu-latest
+    outputs:
+      release_signatures: ${{ steps.candidate.outputs.release_signatures }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           ref: ${{ inputs.commit_sha }}
+      - uses: actions/setup-node@v4
+        if: ${{ inputs.publish_release }}
+        with:
+          node-version: 24
       - name: 校验正式分发身份和 OSS 配置
         if: ${{ inputs.publish_release }}
         env:
@@ -60,6 +66,7 @@ jobs:
           fi
           node scripts/publish-release-cdn.mjs validate
       - name: 核对固定候选与版本
+        id: candidate
         env:
           RELEASE_COMMIT: ${{ inputs.commit_sha }}
           RELEASE_TAG: ${{ inputs.tag }}
@@ -71,6 +78,10 @@ jobs:
           if [ "$RELEASE_TAG" != "v$(node -p "require('./package.json').version")" ]; then
             echo 'Windows 目标标签与候选版本不一致。' >&2
             exit 1
+          fi
+          # 已有标签沿用该提交的发布能力，新候选启用清单签发。
+          if [ -f scripts/sign-release-manifest.mjs ]; then
+            echo 'release_signatures=true' >> "$GITHUB_OUTPUT"
           fi
       - name: 核对已有稳定发行
         if: ${{ inputs.publish_release }}
@@ -87,8 +98,18 @@ jobs:
             echo 'Windows 发布要求已有标签精确指向本次候选。' >&2
             exit 1
           fi
+          if ! git merge-base --is-ancestor "$RELEASE_COMMIT" origin/main; then
+            echo '正式补发候选必须来自官方 main 历史。' >&2
+            exit 1
+          fi
           gh release view "$RELEASE_TAG" --json tagName,isDraft,isPrerelease |
             jq -e --arg tag "$RELEASE_TAG" '.tagName == $tag and .isDraft == false and .isPrerelease == false'
+      - name: 核对发布私钥与候选内置公钥
+        if: ${{ inputs.publish_release && github.ref == 'refs/heads/main' && steps.candidate.outputs.release_signatures == 'true' }}
+        env:
+          # 只有确认标签与候选源自官方 main 后才读取发布私钥。
+          ZEUS_RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.ZEUS_RELEASE_SIGNING_PRIVATE_KEY }}
+        run: node scripts/sign-release-manifest.mjs check-key
 
   # Windows 静态检查独立执行，不能依赖另一条发行流程的状态。
   verify:
@@ -198,6 +219,12 @@ jobs:
           fi
           gh release view "$RELEASE_TAG" --json tagName,isDraft,isPrerelease |
             jq -e --arg tag "$RELEASE_TAG" '.tagName == $tag and .isDraft == false and .isPrerelease == false'
+      - name: 签发 Windows 更新清单
+        if: ${{ inputs.publish_release && github.ref == 'refs/heads/main' && needs.preflight.outputs.release_signatures == 'true' }}
+        env:
+          # macOS 清单使用已有公开签名，Windows 补发只签自己的清单。
+          ZEUS_RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.ZEUS_RELEASE_SIGNING_PRIVATE_KEY }}
+        run: node scripts/sign-release-manifest.mjs sign dist win32
       - name: 安装固定版本 OSS 上传工具
         uses: ./.github/actions/setup-release-oss
       - name: 申请清单准备身份

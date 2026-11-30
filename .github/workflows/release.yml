@@ -34,6 +34,8 @@ jobs:
     # 正式发布只允许 Zeus 官方仓库。
     if: ${{ github.repository == 'imchenway/zeus' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     # 两个平台的构建和最终发布始终使用同一个已检出的候选身份。
     outputs:
       commit_sha: ${{ steps.candidate.outputs.commit_sha }}
@@ -44,6 +46,10 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ inputs.commit_sha != '' && inputs.commit_sha || github.ref }}
+      - uses: actions/setup-node@v4
+        if: ${{ inputs.publish_release }}
+        with:
+          node-version: 24
       - name: 校验公开发布输入、目标占用与必要凭据
         if: ${{ inputs.publish_release }}
         env:
@@ -107,6 +113,12 @@ jobs:
               exit 1
             fi
           fi
+      - name: 核对发布私钥与候选内置公钥
+        if: ${{ inputs.publish_release && github.ref == 'refs/heads/main' }}
+        env:
+          # 只有通过固定候选校验的正式发布预检读取此 Secret。
+          ZEUS_RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.ZEUS_RELEASE_SIGNING_PRIVATE_KEY }}
+        run: node scripts/sign-release-manifest.mjs check-key
       - name: 固定两端共用的候选身份
         id: candidate
         run: |
@@ -334,6 +346,12 @@ jobs:
             echo '构建期间 main 已变化，请重新选择发布候选。' >&2
             exit 1
           fi
+      - name: 签发 macOS 与 Windows 更新清单
+        if: ${{ inputs.publish_release && github.ref == 'refs/heads/main' }}
+        env:
+          # 构建和 OSS 上传步骤只使用签发后的公开清单。
+          ZEUS_RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.ZEUS_RELEASE_SIGNING_PRIVATE_KEY }}
+        run: node scripts/sign-release-manifest.mjs sign dist
       - name: 检查或创建不可变标签
         run: |
           remote_tag_commit="$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG^{}" | awk '{print $1}')"

@@ -12,7 +12,7 @@ export function registerReleaseUpdateApi(options: { server: FastifyInstance; bui
     return {
       accepted: false,
       update,
-      reason: update.automaticInstallEnabled ? '下载能力已预留，当前版本仍要求用户通过 GitHub Release 或安装脚本完成安装。' : '当前 Release 产物未同时签名和公证，不允许静默下载或自动安装。',
+      reason: '请在 Zeus 桌面端的更新窗口下载安装包。',
     };
   });
   options.server.post('/api/release/install-update', async () => {
@@ -20,7 +20,7 @@ export function registerReleaseUpdateApi(options: { server: FastifyInstance; bui
     return {
       accepted: false,
       update,
-      reason: update.automaticInstallEnabled ? '安装能力已预留，正式启用前仍需用户确认安装包来源。' : '当前 Release 产物未同时签名和公证，不允许自动替换本机 App。',
+      reason: '请在 Zeus 桌面端的更新窗口选择安装操作。',
     };
   });
 }

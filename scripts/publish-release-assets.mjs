@@ -4,6 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { requireReleaseManifestSignature } from '../packages/local-server/src/releaseManifestSignature.ts';
 import { requiredVersion, sha256File, waitForReleaseOperations } from './release-script-utils.mjs';
 
 /** 各资产独立上传到同一官方 Release，不覆盖已存在的同名文件。 */
@@ -32,6 +33,7 @@ async function publishReleaseAssets(directory, windowsOnly) {
         manifest.sourceCommit !== sourceCommit
       )
         throw new Error(`GitHub 资产清单身份不符：${name}`);
+      requireReleaseManifestSignature(manifest);
       /** 架构集合固定，不能用任意清单文件扩大上传范围。 */
       const architectures = platform === 'win32' ? ['x64', 'arm64'] : ['arm64'];
       if (!Array.isArray(manifest.artifacts) || manifest.artifacts.length !== architectures.length) throw new Error(`GitHub 安装包数量不符：${name}`);
