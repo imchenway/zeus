@@ -54,12 +54,6 @@ Zeus 将项目任务、AI 会话、源码编辑、Git 和自动化协作整合�
 
 Windows 可在「设置 → 系统 → 关于」中确认系统类型。双击 EXE 安装包即可安装，无需 WSL。
 
-**macOS 也可以通过 Homebrew 安装：**
-
-```bash
-brew install --cask imchenway/tap/zeus
-```
-
 <details>
 <summary><strong>macOS 首次打开出现安全提示</strong></summary>
 
@@ -76,13 +70,7 @@ brew install --cask imchenway/tap/zeus
 <details>
 <summary><strong>如何升级</strong></summary>
 
-Homebrew 用户：
-
-```bash
-brew upgrade --cask imchenway/tap/zeus
-```
-
-手动安装用户：先退出 Zeus，再从[下载与安装](#下载与安装)获取对应系统与架构的安装包，完成升级。更新内容与签名状态请查看[最新发布](https://github.com/imchenway/zeus/releases/latest)中的发布说明和清单。
+先退出 Zeus，再从[下载与安装](#下载与安装)获取对应系统与架构的安装包，完成升级。更新内容与签名状态请查看[最新发布](https://github.com/imchenway/zeus/releases/latest)中的发布说明和清单。
 
 </details>
 
