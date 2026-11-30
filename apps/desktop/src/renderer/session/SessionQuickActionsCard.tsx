@@ -4,7 +4,7 @@ import { HugeiconsIcon, type HugeiconsIconName } from '../ui/HugeiconsIcon.js';
 import { Collapsible } from '../ui/Collapsible.js';
 import { MotionPresence } from '../ui/MotionPresence.js';
 import { useMotionPresence } from '../ui/useMotionPresence.js';
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FileTypeIcon } from '../code/FileTypeIcon.js';
 import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
@@ -40,6 +40,10 @@ interface SessionQuickActionsCardProps {
   dockHost?: HTMLElement | null;
   /** 审阅中把现有开窗入口显示在审阅顶栏。 */
   deliveryActionHost?: HTMLElement | null;
+  /** 正文列足够宽时，仍可按当前会话的选择收起卡片。 */
+  environmentCollapsed: boolean;
+  /** 常驻布局使用会话状态，窄窗口的临时浮层独立开合。 */
+  onEnvironmentCollapsedChange: (collapsed: boolean) => void;
   forceCollapsed?: boolean;
   suppressed?: boolean;
   capabilities?: CodexConversationCapabilities | null;
@@ -110,6 +114,8 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   const zh = props.language === 'zh-CN';
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  /** 环境入口引用同一张卡片，位置切换时继续指向当前面板。 */
+  const cardId = useId();
   const [open, setOpen] = useState(false);
   const [showAllSources, setShowAllSources] = useState(false);
   const [reviewDialogOpen, setReviewDialogOpen] = useState(false);
@@ -218,8 +224,12 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   /** 常驻只看正文列真实可用宽度：右侧终端或浏览器变宽都会让这里重新判定。 */
   const hasPersistentSpace = props.conversationColumnWidth >= PERSISTENT_CARD_MIN_COLUMN_WIDTH;
   const persistent = hasPersistentSpace && !props.forceCollapsed;
-  const cardVisible = !props.suppressed && (persistent || open);
-  const cardMounted = cardVisible || Boolean(props.suppressed && persistent);
+  /** 保留常驻布局的位置语义，收起时直接释放占位。 */
+  const cardMounted = persistent ? !props.environmentCollapsed : !props.suppressed && open;
+  /** 卡片离开后停止读取环境状态和交付进度。 */
+  const cardVisible = !props.suppressed && cardMounted;
+  /** 工具栏入口的提示随开合变化。 */
+  const toggleLabel = cardVisible ? (zh ? '收起环境卡片' : 'Collapse environment card') : zh ? '展开环境卡片' : 'Expand environment card';
   /** 进度沿用点击交付时的真实范围，冲突会话继续指向来源交付。 */
   const deliveryTarget = conversationGitDeliveryTarget({ ...props.conversation, taskId }, props.conversation.workspaceId ?? workspace?.id ?? null);
   /** 稳定身份避免流式消息更新重复预热同一交付窗口。 */
@@ -259,14 +269,9 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   }, [popoverOpen, props.onPopoverOpenChange]);
 
   useEffect(() => {
-    if (!props.forceCollapsed) return;
-    setOpen(false);
-  }, [props.forceCollapsed]);
-
-  useEffect(() => {
-    if (!props.suppressed) return;
-    setOpen(false);
-  }, [props.suppressed]);
+    // 回到常驻布局后，缩窄窗口时不恢复此前的临时浮层。
+    if (persistent || props.forceCollapsed || props.suppressed) setOpen(false);
+  }, [persistent, props.forceCollapsed, props.suppressed]);
 
   useEffect(() => {
     setOpen(false);
@@ -335,7 +340,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   }, [cardVisible, gitClient, summaryKey, props.conversation.id, props.conversation.projectId, props.conversation.workspaceId, props.state.activeTurnId, useTaskWorkspaces, directWorkspace, taskId]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!popoverOpen) return;
     const closeFromOutside = (event: PointerEvent): void => {
       if (rootRef.current?.contains(event.target as Node) || cardRef.current?.contains(event.target as Node)) return;
       // 应用选择器浮层挂在应用壳上，选中应用前保留环境卡。
@@ -358,7 +363,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
       window.removeEventListener('pointerdown', closeFromOutside, true);
       window.removeEventListener('keydown', closeFromKeyboard, true);
     };
-  }, [open, docked]);
+  }, [popoverOpen, docked]);
 
   useLayoutEffect(() => {
     if (!cardVisible) return;
@@ -450,8 +455,8 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   /** 浮层关闭后使用环境入口恢复焦点，避免引用已经卸载的工具行。 */
   function toggleTool(trigger: HTMLButtonElement, action: ((trigger: HTMLButtonElement) => void) | undefined): void {
     if (!action) return;
-    /** 常驻卡没有折叠按钮，保留当前工具行作为返回目标。 */
-    const returnTarget = triggerRef.current ?? trigger;
+    /** 常驻卡优先回到原工具行，浮层回到顶栏入口。 */
+    const returnTarget = persistent ? trigger : (triggerRef.current ?? trigger);
     setOpen(false);
     action(returnTarget);
   }
@@ -468,23 +473,29 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   }
 
   return (
-    <div className="session-quick-actions-anchor" ref={rootRef} data-presentation={persistent ? 'persistent' : 'collapsed'}>
+    <div className="session-quick-actions-anchor" ref={rootRef}>
       {workspaceError ? (
         <span role="alert">
           <VisibleApplicationError error={workspaceError} language={zh ? 'zh-CN' : 'en'} />
         </span>
       ) : null}
-      {persistent || props.suppressed ? null : (
+      {props.suppressed ? null : (
         <Button
           unstyled
           ref={triggerRef}
           type="button"
-          className={`session-quick-actions-trigger ${open ? 'selected' : ''}`}
-          aria-expanded={open}
-          aria-haspopup="dialog"
+          className="session-thread-header-action session-quick-actions-trigger"
+          aria-expanded={cardVisible}
+          aria-controls={cardPresent ? cardId : undefined}
+          aria-haspopup={!persistent && !docked ? 'dialog' : undefined}
           aria-label={zh ? '环境与快捷操作' : 'Environment and quick actions'}
-          data-icon-tooltip={zh ? '环境与快捷操作' : 'Environment and quick actions'}
-          onClick={() => setOpen((current) => !current)}
+          data-icon-tooltip={toggleLabel}
+          onClick={(event) => {
+            // 收起卡片前将卡片内的键盘焦点交回入口。
+            if (cardVisible && cardRef.current?.contains(document.activeElement)) event.currentTarget.focus({ preventScroll: true });
+            if (persistent) props.onEnvironmentCollapsedChange(!props.environmentCollapsed);
+            else setOpen((current) => !current);
+          }}
         >
           <HugeiconsIcon name="computer" />
         </Button>
@@ -503,6 +514,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
       {cardPresent ? (
         <SessionQuickActionsCardMount persistent={persistent || docked} host={docked ? props.dockHost : props.persistentHost}>
           <div
+            id={cardId}
             ref={cardRef}
             className="session-quick-actions-surface"
             data-motion-surface={persistent ? undefined : 'popover'}
@@ -510,7 +522,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
             inert={!cardVisible}
             aria-hidden={!cardVisible}
             data-presentation={persistent ? 'persistent' : docked ? 'docked' : 'popover'}
-            hidden={props.suppressed || undefined}
+            hidden={props.suppressed || (persistent && props.environmentCollapsed) || undefined}
           >
             <section
               className="session-quick-actions-card"

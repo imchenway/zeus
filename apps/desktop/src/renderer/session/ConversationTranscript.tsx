@@ -73,6 +73,8 @@ export interface ConversationTranscriptProps {
   language: SessionUiLanguage;
   /** 创建期与持久会话交接共用导航身份，只有真正切换会话才重建正文。 */
   navigationId?: string;
+  /** 同一正文列切换宽度时，按新排版更新缓存行高。 */
+  ultraWide?: boolean;
   assistantLabel?: string;
   historyOnly?: boolean;
   /** 输入框排队区实际挂载时才允许它接管正文中的同一用户消息。 */
@@ -801,7 +803,9 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     (key: string): string => {
       const row = turnRowsByKey.get(key);
       if (!row) return 'absent';
-      if (row.kind === 'system_message') return `${row.message.id}:${row.message.recoveredAt ?? ''}`;
+      /** 正文切换模式时视口宽度可能相同，行宽和折行仍会变化。 */
+      const widthMode = props.ultraWide ? 'wide' : 'standard';
+      if (row.kind === 'system_message') return `${widthMode}:${row.message.id}:${row.message.recoveredAt ?? ''}`;
       const rows = row.kind === 'turn_work' ? row.segments.flatMap((segment) => [...(segment.summary ? [segment.summary] : []), ...segment.rows]) : [row];
       let revision = 0;
       let length = 0;
@@ -812,9 +816,9 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
           for (const source of item.transcript?.sources ?? []) revision = Math.max(revision, source.contentRevision);
         }
       }
-      return `${revision}:${length}:${rows.length}:${expandedRowKeys.has(turnProcessExpansionKey(row.kind === 'turn_work' ? row.key : row.kind === 'item' ? row.item.turnId : key))}`;
+      return `${widthMode}:${revision}:${length}:${rows.length}:${expandedRowKeys.has(turnProcessExpansionKey(row.kind === 'turn_work' ? row.key : row.kind === 'item' ? row.item.turnId : key))}`;
     },
-    [turnRowsByKey, expandedRowKeys],
+    [turnRowsByKey, expandedRowKeys, props.ultraWide],
   );
   const viewportVirtualizer = useTranscriptViewportVirtualizer({
     scopeKey: props.navigationId ?? props.state.conversationId,

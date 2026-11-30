@@ -151,27 +151,28 @@
   position: relative;
 }
 
-.session-codex-parity-v1 .session-quick-actions-trigger {
+.session-codex-parity-v1 .session-thread-header-action {
   align-items: center;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 8px;
   color: var(--session-text-muted);
   display: inline-flex;
+  flex: 0 0 auto;
   justify-content: center;
   block-size: 36px;
   inline-size: 36px;
   padding: 0;
 }
 
-.session-codex-parity-v1 .session-quick-actions-trigger:hover:not(:disabled):not([aria-disabled='true']),
-.session-codex-parity-v1 .session-quick-actions-trigger.selected {
+.session-codex-parity-v1 .session-thread-header-action:hover:not(:disabled):not([aria-disabled='true']),
+.session-codex-parity-v1 .session-thread-header-action:is([aria-expanded='true'], [aria-pressed='true']) {
   background: var(--session-control-hover);
   border-color: var(--session-line);
   color: var(--session-text);
 }
 
-.session-codex-parity-v1 .session-quick-actions-trigger svg {
+.session-codex-parity-v1 .session-thread-header-action svg {
   block-size: 20px;
   inline-size: 20px;
 }
@@ -223,11 +224,6 @@
   max-block-size: var(--session-quick-actions-available-height, calc(100vh - 90px));
   pointer-events: auto;
   position: absolute;
-}
-
-.session-codex-parity-v1 .session-quick-actions-anchor[data-presentation='persistent'] {
-  block-size: 0;
-  inline-size: 0;
 }
 
 /* 常驻卡片的占位与分栏同步调整，卡片从左边缘进入并裁切多出的部分。 */
@@ -8123,7 +8119,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .session-browser-toggle:focus-visible,
-.session-codex-parity-v1 .session-quick-actions-trigger:focus-visible,
+.session-codex-parity-v1 .session-thread-header-action:focus-visible,
 .session-codex-parity-v1 .browser-tab-strip button:focus-visible,
 .session-codex-parity-v1 .browser-workspace button:focus-visible {
   box-shadow: var(--zeus-control-focus);
@@ -8558,6 +8554,13 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   min-inline-size: 0;
   overflow: hidden;
   position: relative;
+}
+
+/* 超宽上限只作用于阅读区，底部交互沿用标准布局。 */
+.session-codex-parity-v1 .session-conversation-pane[data-ultra-wide='true'] > .session-transcript-shell,
+.session-codex-parity-v1 .session-primary-pane[data-ultra-wide='true'] > .session-legacy-transcript {
+  --session-thread-max: 100cqw;
+  --session-markdown-max: 100%;
 }
 
 .session-codex-parity-v1 .session-browser-sidecar {

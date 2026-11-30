@@ -2536,6 +2536,12 @@ body:has(.macos-ai-app.zeus-shell) {
   padding: 10px 4px;
 }
 
+/* 会话的两种布局共用右侧工具栏边线，颜色与顶栏分隔线一致。 */
+.macos-ai-app.zeus-shell:is([data-session-topbar='true'], .project-session-source-list-shell)
+  > .project-workspace-tool-rail[data-workspace-tool-slot='right']:not(:empty) {
+  border-inline-start: 1px solid var(--zeus-product-line-soft);
+}
+
 .macos-ai-app.zeus-shell .project-workspace-status-bar {
   border: 0;
   grid-column: 1 / -1;

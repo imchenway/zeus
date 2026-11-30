@@ -31,6 +31,8 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { ArrowsInLineHorizontalIcon as ArrowsInLineHorizontal } from '@phosphor-icons/react/dist/csr/ArrowsInLineHorizontal';
+import { ArrowsOutLineHorizontalIcon as ArrowsOutLineHorizontal } from '@phosphor-icons/react/dist/csr/ArrowsOutLineHorizontal';
 import { ArrowUpIcon as ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
 import { ModelBrainIcon } from './ModelBrainIcon.js';
 import { GlobeSimpleIcon as GlobeSimple } from '@phosphor-icons/react/dist/csr/GlobeSimple';
@@ -2003,6 +2005,10 @@ function SessionQueueProjection(props: Omit<QueuedConversationMessagesProps, 'st
 const labels = {
   'zh-CN': {
     workspace: '会话工作区',
+    /** 横向宽度按钮的名称。 */
+    ultraWide: '超宽模式',
+    /** 超宽模式开启时，提示可恢复标准宽度。 */
+    standardWidth: '恢复标准宽度',
     loading: '正在加载会话',
     refreshing: '正在刷新会话',
     reconnecting: '正在重新连接',
@@ -2056,6 +2062,10 @@ const labels = {
   },
   'en-US': {
     workspace: 'Conversation workspace',
+    /** 横向宽度按钮的名称。 */
+    ultraWide: 'Extra-wide mode',
+    /** 超宽模式开启时，提示可恢复标准宽度。 */
+    standardWidth: 'Restore standard width',
     loading: 'Loading conversation',
     refreshing: 'Refreshing conversation',
     reconnecting: 'Reconnecting',
@@ -2177,6 +2187,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     setContextWorkspace,
     contextFullWidth: requestedContextFullWidth,
     setContextFullWidth,
+    conversationUltraWide,
+    setConversationUltraWide,
+    environmentCollapsed,
+    setEnvironmentCollapsed,
     imagePreviewRequest,
     setImagePreviewRequest,
     sourceWorkspaceState,
@@ -3358,6 +3372,19 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
           <div className="session-context-header-tools">
             <div className="session-thread-header-actions">
               {props.embeddedInTask ? conversationInformation : null}
+              {!props.quickActionsSuppressed && !contextCoversConversation && (legacy || sessionReady) ? (
+                <Button
+                  unstyled
+                  type="button"
+                  className="session-thread-header-action"
+                  aria-label={copy.ultraWide}
+                  aria-pressed={conversationUltraWide}
+                  data-icon-tooltip={conversationUltraWide ? copy.standardWidth : copy.ultraWide}
+                  onClick={() => setConversationUltraWide(!conversationUltraWide)}
+                >
+                  {conversationUltraWide ? <ArrowsInLineHorizontal aria-hidden="true" /> : <ArrowsOutLineHorizontal aria-hidden="true" />}
+                </Button>
+              ) : null}
               {!legacy && props.conversation && props.state ? (
                 <SessionQuickActionsCard
                   gitContext={props.gitContext}
@@ -3369,6 +3396,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                   dockHost={browserPresent ? browserEnvironmentHost : null}
                   deliveryActionHost={contextPresent && contextWorkspace.kind === 'turn_diff' ? turnDiffDeliveryHost : null}
                   conversationColumnWidth={conversationColumnWidth}
+                  environmentCollapsed={environmentCollapsed}
+                  onEnvironmentCollapsedChange={setEnvironmentCollapsed}
                   suppressed={props.quickActionsSuppressed}
                   capabilities={props.capabilities}
                   onLoadCapabilities={actions.onLoadCapabilities}
@@ -3531,12 +3560,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                 data-context-kind={contextWorkspace.kind}
                 data-browser-resizing={browserResizing || undefined}
               >
-                <div className="session-conversation-pane" inert={contextCoversConversation}>
+                <div className="session-conversation-pane" data-ultra-wide={conversationUltraWide || undefined} inert={contextCoversConversation}>
                   <SessionTranscriptProjection
                     state={props.state}
                     controller={props.stateController}
                     navigationId={navigationId}
                     language={props.language}
+                    ultraWide={conversationUltraWide}
                     assistantLabel={assistantLabel}
                     historyOnly={props.historyOnly}
                     composerQueueVisible={!props.historyOnly && !props.suppressComposer}
@@ -3895,6 +3925,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       <div
         ref={contextMotionRef}
         className={`session-primary-pane${!legacy && props.state ? ' session-sidecar-layout' : ''}`}
+        data-ultra-wide={(legacy && conversationUltraWide) || undefined}
         data-context-resizing={browserResizing || undefined}
         style={{ '--session-context-width': `${contextOpen ? resolvedBrowserTargetWidth : 0}px` } as CSSProperties}
       >
