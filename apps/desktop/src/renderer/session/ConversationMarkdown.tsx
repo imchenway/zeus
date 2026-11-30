@@ -577,19 +577,11 @@ function handDrawnHighlightCorrections(diagram: SVGSVGElement, context: CanvasRe
     /** 透明色不作为节点的强调色。 */
     const color = accent ? readMermaidColor(context, accent) : null;
     /** OKLCH 保留色相，独立控制亮度和色度上限以保证阅读对比度。 */
-    const tone = color?.[3]
-      ? (lightness: number, chroma: number) => `oklch(from rgb(${color[0]} ${color[1]} ${color[2]}) ${lightness} min(c, ${chroma}) h)`
-      : undefined;
+    const tone = color?.[3] ? (lightness: number, chroma: number) => `oklch(from rgb(${color[0]} ${color[1]} ${color[2]}) ${lightness} min(c, ${chroma}) h)` : undefined;
     for (const path of paths) {
       /** classDef 会同时覆盖两种笔触，即使色值等于默认色板也要恢复各自的绘制属性。 */
-      const stroke = tone
-        ? path === hatch ? tone(isDark ? 0.29 : 0.96, 0.04) : tone(isDark ? 0.78 : 0.49, 0.14)
-        : path.getAttribute('stroke')!;
-      corrections.push(
-        { element: path, property: 'fill', replacement: 'none' },
-        { element: path, property: 'stroke', replacement: stroke },
-        { element: path, property: 'stroke-width', replacement: path.getAttribute('stroke-width')! },
-      );
+      const stroke = tone ? (path === hatch ? tone(isDark ? 0.29 : 0.96, 0.04) : tone(isDark ? 0.78 : 0.49, 0.14)) : path.getAttribute('stroke')!;
+      corrections.push({ element: path, property: 'fill', replacement: 'none' }, { element: path, property: 'stroke', replacement: stroke }, { element: path, property: 'stroke-width', replacement: path.getAttribute('stroke-width')! });
     }
     if (!tone) continue;
     /** 文字与斜纹、纹理间隙都保留明暗差。 */
@@ -719,9 +711,7 @@ function sketchMermaidGeometry(diagram: SVGSVGElement, isDark: boolean): (() => 
   const type = diagram.getAttribute('aria-roledescription') ?? '';
   if (!diagram.id || type === 'venn' || type === 'ishikawa' || diagram.querySelector('g.rough-node')) return undefined;
   /** 滤镜只接收图形，文本、公式、箭头定义和裁剪路径不参与。 */
-  const shapes = diagram.querySelectorAll<SVGGraphicsElement>(
-    ':is(path, rect, circle, ellipse, line, polygon, polyline):not(:is(defs, marker, symbol, clipPath, mask, pattern, foreignObject, text) *)',
-  );
+  const shapes = diagram.querySelectorAll<SVGGraphicsElement>(':is(path, rect, circle, ellipse, line, polygon, polyline):not(:is(defs, marker, symbol, clipPath, mask, pattern, foreignObject, text) *)');
   if (!shapes.length) return undefined;
   /** 有面积的形状按各自的边界绘制，避免用整图大小的滤镜处理小图形。 */
   const defs = diagram.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'defs');
