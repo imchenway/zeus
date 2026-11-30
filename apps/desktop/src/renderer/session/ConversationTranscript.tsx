@@ -63,6 +63,8 @@ import { Button } from '../ui/Button.js';
 export interface ConversationTranscriptProps {
   /** 创建前使用原草稿身份读取系统消息，不借用尚未生成的会话或任务身份。 */
   draftSystemMessageScope?: string;
+  /** 首发失败时正文会恢复为空，草稿保留实际发送时间来显示该次失败。 */
+  draftFirstSubmittedAt?: string;
   /** 系统消息保存只写会话历史，不触发模型请求。 */
   onSaveSystemMessage?: (message: ConversationSystemMessageInput) => Promise<ConversationSystemMessage>;
   /** 主会话读取完整目录，独立子线程不传此入口。 */
@@ -680,8 +682,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   const showNavigation = Boolean(props.onLoadNavigation && navigation.snapshot && navigationEntries.length > 1);
   /** 失败记录与历史占位一同进入时间线，后续发言不能越过已发生的错误。 */
   const turnRows = useMemo(
-    () => projectSystemMessageRows(projectTranscriptFailureRows(props.onLoadNavigation ? projectNavigationRows(baseTurnRows, navigationEntries) : baseTurnRows, props.state.turnsByProviderId), systemMessages),
-    [baseTurnRows, navigationEntries, props.onLoadNavigation, props.state.turnsByProviderId, systemMessages],
+    () => projectSystemMessageRows(projectTranscriptFailureRows(props.onLoadNavigation ? projectNavigationRows(baseTurnRows, navigationEntries) : baseTurnRows, props.state.turnsByProviderId), systemMessages, props.draftFirstSubmittedAt),
+    [baseTurnRows, navigationEntries, props.onLoadNavigation, props.state.turnsByProviderId, systemMessages, props.draftFirstSubmittedAt],
   );
   /** 回执以本轮结果为准。失败或没有正文的轮次使用实际可见的过程结果。 */
   const attentionTurnId = props.onLatestContentVisibilityChange ? (props.attentionTurnId ?? latestTurn?.providerTurnId ?? latestTurn?.id ?? null) : null;
@@ -2205,15 +2207,29 @@ function systemMessageRowPlacement(row: TranscriptViewportRow): { entryId: strin
   return (row.kind === 'item' ? row.item : row.items[0])?.transcript?.placement;
 }
 
-/** 系统消息作为虚拟列表中的普通行插入，后续消息不能将它推到尾部。 */
-export function projectSystemMessageRows(rows: readonly TranscriptViewportRow[], messages: readonly (ConversationSystemMessageInput & { transcript?: ConversationTranscriptEnvelope })[]): TranscriptViewportRow[] {
+/** 系统消息从首条用户发言之后按原位置插入，首发前的诊断不进入正文。 */
+export function projectSystemMessageRows(
+  rows: readonly TranscriptViewportRow[],
+  messages: readonly (ConversationSystemMessageInput & { transcript?: ConversationTranscriptEnvelope })[],
+  draftFirstSubmittedAt?: string,
+): TranscriptViewportRow[] {
   /** 保持原正文顺序，只插入系统消息。 */
   const result = [...rows];
+  if (!messages.length) return result;
+  /** 未加载的历史发言也有目录占位，草稿、系统操作和答题卡都不能替代用户首发。 */
+  const firstInput = rows.find((row) => (row.kind === 'item' && !row.questionAnswer && itemRole(row.item) === 'user') || (row.kind === 'navigation_placeholder' && !row.entry.requestId));
+  /** 创建失败后仍以实际发送时间为界，已保存的会话使用首条用户消息。 */
+  const firstSentAt = draftFirstSubmittedAt ?? (firstInput ? transcriptViewportRowTime(firstInput) : undefined);
+  if (firstSentAt === undefined) return result;
+  /** 已保存的首条发言还可按持久位置判断。 */
+  const firstOrder = firstInput && systemMessageRowPlacement(firstInput)?.order;
   for (const message of [...messages].sort((left, right) => left.occurredAt.localeCompare(right.occurredAt) || left.id.localeCompare(right.id))) {
     /** 旧的后台目录错误保留诊断记录，不再占用聊天正文。 */
     if (message.operation === 'navigation') continue;
-    /** 权威位置优先，尚未落库时使用首次记录的消息锚点。 */
+    /** 草稿错误即使在首发后才补写，也不能重新进入正文。 */
     const order = message.transcript?.placement.order;
+    if (order != null && firstOrder != null && order < firstOrder) continue;
+    if ((!message.relatedEntryId || order == null || firstOrder == null) && message.occurredAt < firstSentAt) continue;
     /** 折叠的过程也不能吞掉消息边界；后续工具流式追加留在提示之后。 */
     for (let rowIndex = 0; rowIndex < result.length; rowIndex += 1) {
       const row = result[rowIndex]!;

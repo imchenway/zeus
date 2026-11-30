@@ -74,8 +74,8 @@ try {
   assert.doesNotThrow(() => snapshot.readNavigation(conversation.id));
   const input: ConversationSystemMessageInput = {
     id: 'zeus-system-first',
-    operation: 'navigation',
-    summary: '会话目录读取失败。',
+    operation: 'navigation_body',
+    summary: '会话正文读取失败。',
     detail: 'no such column: process.protocol_family',
     occurredAt: '2026-10-14T06:00:30.000Z',
     recoveredAt: null,
@@ -215,7 +215,7 @@ try {
   );
   assert.deepEqual(
     projectSystemMessageRows(rows, [recovered, draft]).map((entry) => entry.key),
-    [`system-message:${draft.id}`, 'before', `system-message:${saved.id}`, 'after'],
+    ['before', `system-message:${saved.id}`, 'after'],
   );
   /** 过程跨过系统消息时切开，后续流式工具不能把提示移到组尾。 */
   const processItem = (key: string, envelope: typeof saved.transcript) => ({
@@ -241,8 +241,8 @@ try {
   });
   const work = { kind: 'turn_work' as const, key: 'qa-work', turnId: 'qa', segments: [{ key: 'qa-work', summary: null, rows: [processItem('first-tool', anchor), processItem('next-tool', later)] }], live: true, loadMore: true };
   assert.deepEqual(
-    projectSystemMessageRows([work], [recovered]).map((entry) => entry.key),
-    ['qa-work', `system-message:${saved.id}`, `qa-work:after-system:${saved.id}`],
+    projectSystemMessageRows([rows[0]!, work], [recovered]).map((entry) => entry.key),
+    ['before', 'qa-work', `system-message:${saved.id}`, `qa-work:after-system:${saved.id}`],
   );
   /** 本地账本只属于此进程，覆盖草稿隔离与原子迁移。 */
   const local = new Map<string, string>();

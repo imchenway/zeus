@@ -1870,6 +1870,8 @@ export function isDurableNativeConversationAcceptance(
 }
 
 export interface NewConversationDraft {
+  /** 同一草稿首次发送的时间，恢复失败草稿时沿用原消息边界。 */
+  firstSubmission?: { scope: string; at: string };
   /** 浏览器身份、显示状态和批注随输入草稿一起恢复。 */
   browserDraft?: NewConversationBrowserDraft;
   /** 返回创建界面时恢复浏览器工作面。 */
@@ -1992,6 +1994,15 @@ function SessionTranscriptProjection(props: Omit<ConversationTranscriptProps, 's
   const { controller, state: fallbackState, ...transcriptProps } = props;
   const state = useOptionalSessionStateSlice(controller, fallbackState, createConversationTranscriptStateSelector);
   return <ConversationTranscript {...transcriptProps} state={state} onLoadNavigation={controller?.loadNavigation} onLoadNavigationTurn={controller?.loadNavigationTurn} onSaveSystemMessage={controller?.saveSystemMessage} />;
+}
+
+/** 任务会话和新对话共用配置模型按钮，由当前会话处理配置完成后的刷新。 */
+function ConfigureModelButton(props: { language: SessionUiLanguage; onClick: () => void; disabled?: boolean }) {
+  return (
+    <Button unstyled type="button" className="session-configure-model-button" aria-haspopup="dialog" disabled={props.disabled} onClick={props.onClick}>
+      {props.language === 'zh-CN' ? '配置模型' : 'Set up models'}
+    </Button>
+  );
 }
 
 function SessionComposerProjection(props: Omit<ConversationComposerProps, 'state'> & { state: NativeSessionState; controller?: SessionController }) {
@@ -2379,7 +2390,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   // 空闲历史会话只读本地快照，不存在“连接失败”；只有真实轮次、排队或待处理请求需要实时连接时才报告连接错误。
   const transportError = !transcriptPreparationError && realtimeExpected && props.state?.transportState === 'failed' && props.state.error?.retryable === false ? (props.state.error ?? props.loadError ?? copy.failed) : null;
   /** 会话自身可恢复的失败留在会话工作面，不阻断用户操作其他会话。 */
-  const conversationSurfaceError = props.historyOnly ? null : props.loadState === 'error' ? (props.loadError ?? copy.failed) : (transportError ?? contextWorkspaceError);
+  const conversationSurfaceError = !props.conversation || props.historyOnly ? null : props.loadState === 'error' ? (props.loadError ?? copy.failed) : (transportError ?? contextWorkspaceError);
   const pendingRequests = props.historyOnly ? [] : (props.state?.pendingRequests.filter((request) => request.status === 'pending' && hasPendingRequestDetails(request)) ?? []);
   const pendingPlanImplementationRequests = props.historyOnly ? [] : (props.state?.planImplementationRequests.filter((request) => request.status === 'pending').slice(-1) ?? []);
   const blockingPendingRequest = pendingRequests[0] ?? null;
@@ -3166,11 +3177,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       return (
         <section className="session-composer-unavailable" role="status">
           <span>{props.language === 'zh-CN' ? '配置可运行模型后即可在这里继续沟通。' : 'Set up a runnable model to continue this conversation.'}</span>
-          {actions.onOpenAiSettings ? (
-            <Button unstyled type="button" onClick={() => actions.onOpenAiSettings?.('models')}>
-              {props.language === 'zh-CN' ? '配置模型' : 'Set up models'}
-            </Button>
-          ) : null}
+          {actions.onOpenAiSettings ? <ConfigureModelButton language={props.language} onClick={() => actions.onOpenAiSettings?.('models')} /> : null}
         </section>
       );
     }
@@ -4194,7 +4201,7 @@ export function NewConversationComposer(props: {
   const [startingTranscript, setStartingTranscript] = useState<NativeSessionState | null>(null);
   /** 正文出现首发消息时，输入框同步消费同一发送状态中的正文、附件和网页批注。 */
   const composerState = startingTranscript ?? { draft: content, attachments, browserSubmission: browserDraft.submission };
-  /** 草稿错误与首发消息共用正文组件，未发送时没有用户消息。 */
+  /** 发送失败回到输入框后，原正文组件仍可显示这次发送的错误。 */
   const [emptyDraftTranscript] = useState(createInitialSessionState);
   /** 创建方式按项目持久化，发送后清理草稿不会清理偏好。 */
   const [creationPreferences, setCreationPreferences] = useState(() => readProjectConversationCreationPreferences(browserConversationStorage(), props.owner?.projectId ?? ''));
@@ -4215,6 +4222,10 @@ export function NewConversationComposer(props: {
   const [executionContextBusy, setExecutionContextBusy] = useState(false);
   /** 恢复同一草稿时保留错误，新草稿使用独立身份，不读取项目或任务遗留记录。 */
   const systemScope = systemMessageScope(props.owner?.projectId ?? '', null, browserDraft.conversationId);
+  /** 首次主动发送才允许在该草稿的会话正文显示错误。 */
+  const [firstSubmission, setFirstSubmission] = useState(restoredDraft?.firstSubmission);
+  /** 其他项目或草稿的发送记录不能打开当前会话的错误显示。 */
+  const firstSubmittedAt = firstSubmission?.scope === systemScope ? firstSubmission.at : undefined;
   const draftSystemMessages = useConversationSystemMessages(systemScope);
   /** 空值只清理调用方的临时状态，不能删除已发生的系统消息。 */
   const setLocalError = useCallback(
@@ -4259,6 +4270,7 @@ export function NewConversationComposer(props: {
     if (startingTranscript) return;
     if (restoredSubmission) props.drafts?.failed.delete(restoredSubmission);
     props.drafts?.active.set(draftKey, {
+      firstSubmission,
       browserDraft,
       browserOpen,
       runtimeProjectId: runtimeProjectId ?? undefined,
@@ -4279,6 +4291,7 @@ export function NewConversationComposer(props: {
     draftKey,
     restoredSubmission,
     startingTranscript,
+    firstSubmission,
     browserDraft,
     browserOpen,
     runtimeProjectId,
@@ -4528,8 +4541,8 @@ export function NewConversationComposer(props: {
     requestAnimationFrame(() => textareaRef.current?.focus());
   }
 
-  /** 从新对话标题连接模型，刷新当前项目的草稿后把焦点还给输入框。 */
-  function connectDraftModel(): void {
+  /** 通过模型配置窗口刷新当前项目的可用模型，再把焦点还给输入框。 */
+  function configureDraftModel(): void {
     if (!props.owner || !needsModelSetup) return;
     setLocalError(null);
     modelSetupRequestRef.current?.abort();
@@ -4582,6 +4595,11 @@ export function NewConversationComposer(props: {
       (goalDraft !== undefined && (!submittedGoal || [...submittedGoal].length > 4_000))
     )
       return;
+    /** 用户本次发送的时间也用于首条消息的本地投影。 */
+    const startedAt = new Date().toISOString();
+    /** 重试沿用该草稿第一次发送的时间。 */
+    const submission = firstSubmission?.scope === systemScope ? firstSubmission : { scope: systemScope, at: startedAt };
+    setFirstSubmission(submission);
     /** Codex 和 Copilot 依赖远端服务；自定义模型仍可通过本机端点运行。 */
     if (window.navigator.onLine === false && (selectedModel?.sourceId === 'codex' || selectedModel?.sourceId === 'copilot' || selectedModel?.sourceId === 'antigravity')) {
       setOfflineSubmission('blocked');
@@ -4625,10 +4643,11 @@ export function NewConversationComposer(props: {
           browserComments: browserDraft.submission?.comments ?? [],
           delivery: 'queue',
           previousConversationState: initialState.conversationState,
-          startedAt: new Date().toISOString(),
+          startedAt,
         }),
       );
       submittedDraft = props.drafts?.active.get(draftKey);
+      if (submittedDraft) submittedDraft = { ...submittedDraft, firstSubmission: submission };
       // 直接提交 /goal 时，保存去掉命令后的目标草稿以供失败恢复。
       if (submittedDraft && goalDraft !== undefined && !goalInputActive) submittedDraft = { ...submittedDraft, content: goalDraft, goalInputOpen: true };
       props.drafts?.active.delete(draftKey);
@@ -4710,6 +4729,7 @@ export function NewConversationComposer(props: {
         setAttachments([]);
         /** 原浏览器已迁移到受理会话，后续空草稿使用独立归属。 */
         setBrowserDraft({ conversationId: `browser-draft-${crypto.randomUUID()}`, submission: null });
+        setFirstSubmission(undefined);
         setGoalInputOpen(false);
         tokenDraft.current = [];
       }
@@ -4965,7 +4985,9 @@ export function NewConversationComposer(props: {
             ) : null}
           </span>
           <span className="session-composer-trailing-actions">
-            {selectedModel || modelPresentation.options.length > 0 ? (
+            {needsModelSetup ? (
+              <ConfigureModelButton language={props.language} disabled={submitting || !props.owner} onClick={configureDraftModel} />
+            ) : selectedModel || modelPresentation.options.length > 0 ? (
               <span className="session-composer-runtime-settings">
                 <ContextUsageIndicator contextCapacityTokens={contextCapacityTokens} unifiedUsage={null} language={props.language} />
                 {selectedModel && (selectedModel.serviceTiers.length || serviceTierSelection.type === 'catalog') ? (
@@ -5058,16 +5080,8 @@ export function NewConversationComposer(props: {
       }}
     >
       <header className="session-thread-header" data-context-toolbar={browserPresent || undefined}>
-        <div className="session-thread-title-copy session-new-conversation-title" inert={browserCoversConversation}>
+        <div className="session-thread-title-copy" inert={browserCoversConversation}>
           <strong>{props.language === 'zh-CN' ? '新对话' : 'New conversation'}</strong>
-          {needsModelSetup ? (
-            <>
-              <span role="status">{props.language === 'zh-CN' ? '模型未连接' : 'No model connected'}</span>
-              <Button type="button" variant="primary" size="compact" onClick={connectDraftModel}>
-                {props.language === 'zh-CN' ? '连接模型' : 'Connect model'}
-              </Button>
-            </>
-          ) : null}
         </div>
         <div className="session-context-header-tools">
           <div className="session-thread-header-actions">
@@ -5089,10 +5103,11 @@ export function NewConversationComposer(props: {
       </header>
       <div ref={browserLayoutRef} className="session-conversation-browser-layout" data-browser-open={browserVisible || undefined} data-browser-expanded={(browserVisible && browserExpanded) || undefined}>
         <div className="session-conversation-pane" inert={browserCoversConversation}>
-          {startingTranscript || draftSystemMessages.length ? (
+          {startingTranscript || (firstSubmittedAt && draftSystemMessages.some((message) => message.occurredAt >= firstSubmittedAt)) ? (
             <ConversationTranscript
               state={startingTranscript ?? emptyDraftTranscript}
               draftSystemMessageScope={systemScope}
+              draftFirstSubmittedAt={firstSubmittedAt}
               language={props.language}
               transcriptHydrated
               creationStatus={startingTranscript ? { state: 'creating', message: props.language === 'zh-CN' ? '正在创建会话' : 'Creating conversation' } : undefined}

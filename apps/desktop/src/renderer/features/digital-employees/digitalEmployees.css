@@ -2565,13 +2565,20 @@
   justify-content: space-between;
   gap: 12px;
 }
-.macos-ai-app .session-composer-unavailable button {
+.macos-ai-app .session-composer-unavailable button,
+.macos-ai-app .session-composer-command-row .session-configure-model-button {
   background: transparent;
   border: 0;
   color: var(--zeus-product-accent);
   font: inherit;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+/* 工具栏里的配置入口与相邻按钮等高，窄窗口保留完整动作名称。 */
+.session-composer-command-row .session-configure-model-button {
+  min-block-size: 32px;
+  white-space: nowrap;
 }
 
 /* 没有原始入口的历史记录是可读内容，不呈现按钮反馈。 */
