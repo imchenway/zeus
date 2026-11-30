@@ -8527,8 +8527,50 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .session-sidecar-layout[data-context-resizing='true'],
+.session-codex-parity-v1 .session-sidecar-layout[data-source-open],
 .session-codex-parity-v1 .session-sidecar-layout[data-context-resizing='true'] .session-quick-actions-persistent-host {
   transition: none;
+}
+
+/* 文件入场只排一次分栏；标签和正文用相同的位移与透明度，长会话无需逐帧换行。 */
+.session-codex-parity-v1 :is(.session-context-sidecar, .session-context-toolbar-host)[data-source-open] {
+  transition: translate var(--zeus-motion-duration-layer-enter) var(--zeus-motion-ease-out), opacity var(--zeus-motion-duration-layer-enter) var(--zeus-motion-ease-out);
+}
+
+@starting-style {
+  .session-codex-parity-v1 :is(.session-context-sidecar, .session-context-toolbar-host)[data-source-open='true'] {
+    translate: 12px 0;
+    opacity: 0;
+  }
+}
+
+/* 关闭时会话恢复宽度，文件和标签以原宽度在上方退场；减少动态效果时共享时长为零。 */
+.session-codex-parity-v1 :is(.session-context-sidecar, .session-context-toolbar-host)[data-source-open='false'] {
+  translate: 12px 0;
+  opacity: 0;
+  transition-duration: var(--zeus-motion-duration-layer-exit);
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+}
+
+.session-codex-parity-v1 .session-sidecar-layout[data-source-open='false'] > .session-thread-header {
+  grid-template-columns: minmax(0, 1fr) auto 0;
+}
+
+/* 分隔线随文件标签淡出，避免在恢复的会话顶栏上留下竖线。 */
+.session-codex-parity-v1 .session-sidecar-layout[data-source-open] > .session-thread-header[data-context-toolbar='true']::after {
+  content: none;
+}
+.session-codex-parity-v1 .session-context-toolbar-host[data-source-open] {
+  box-shadow: inset 1px 0 var(--session-line);
+}
+
+.session-codex-parity-v1 .session-sidecar-layout > .session-thread-header .session-context-toolbar-host[data-source-open='false'] {
+  background: var(--zeus-card-background, var(--session-header));
+  grid-area: auto;
+  inline-size: min(var(--session-context-header-width), 100%);
+  z-index: 1;
 }
 
 .session-codex-parity-v1 .session-thread-body {

@@ -2519,29 +2519,34 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     return toConversationResourceOpenIntent(record);
   });
 
-  server.get('/api/projects/:projectId/conversations/:conversationId/resources/:resourceId/preview', async (request: FastifyRequest<{ Params: { projectId: string; conversationId: string; resourceId: string } }>, reply) => {
-    const record = conversationResources.getById(request.params.resourceId);
-    if (!record || record.projectId !== request.params.projectId || record.conversationId !== request.params.conversationId) {
-      return reply.code(404).send({ error: 'ZEUS_CONVERSATION_RESOURCE_NOT_FOUND', message: 'Conversation resource not found' });
-    }
-    const resource = toConversationResource(record);
-    if (!resource || resource.kind === 'website') {
-      return reply.code(400).send({ error: 'ZEUS_CONVERSATION_RESOURCE_NOT_PREVIEWABLE', message: 'This resource is not a local previewable file' });
-    }
-    try {
-      /** 源码与通用文件审阅使用相同的授权和 Git 比较口径。 */
-      const intent = toConversationResourceOpenIntent(record);
-      const preview = await readConversationResourcePreview(resource, intent);
-      return { ...preview, review: await readConversationFileReview(resource, intent) };
-    } catch (error) {
-      const code = error instanceof Error && 'code' in error ? String((error as Error & { code?: unknown }).code ?? '') : '';
-      const status = code === 'ZEUS_CONVERSATION_RESOURCE_FORBIDDEN' ? 403 : code === 'ZEUS_CONVERSATION_RESOURCE_TOO_LARGE' ? 413 : 409;
-      return reply.code(status).send({
-        error: code || 'ZEUS_CONVERSATION_RESOURCE_PREVIEW_FAILED',
-        message: error instanceof Error ? error.message : 'Conversation resource preview failed',
-      });
-    }
-  });
+  server.get(
+    '/api/projects/:projectId/conversations/:conversationId/resources/:resourceId/preview',
+    async (request: FastifyRequest<{ Params: { projectId: string; conversationId: string; resourceId: string }; Querystring: { part?: 'content' | 'review' } }>, reply) => {
+      const record = conversationResources.getById(request.params.resourceId);
+      if (!record || record.projectId !== request.params.projectId || record.conversationId !== request.params.conversationId) {
+        return reply.code(404).send({ error: 'ZEUS_CONVERSATION_RESOURCE_NOT_FOUND', message: 'Conversation resource not found' });
+      }
+      const resource = toConversationResource(record);
+      if (!resource || resource.kind === 'website') {
+        return reply.code(400).send({ error: 'ZEUS_CONVERSATION_RESOURCE_NOT_PREVIEWABLE', message: 'This resource is not a local previewable file' });
+      }
+      try {
+        /** 源码与通用文件审阅使用相同的授权和 Git 比较口径。 */
+        const intent = toConversationResourceOpenIntent(record);
+        if (request.query.part === 'review') return (await readConversationFileReview(resource, intent)) ?? null;
+        const preview = await readConversationResourcePreview(resource, intent, request.query.part === 'content');
+        if (request.query.part === 'content') return preview;
+        return { ...preview, review: await readConversationFileReview(resource, intent) };
+      } catch (error) {
+        const code = error instanceof Error && 'code' in error ? String((error as Error & { code?: unknown }).code ?? '') : '';
+        const status = code === 'ZEUS_CONVERSATION_RESOURCE_FORBIDDEN' ? 403 : code === 'ZEUS_CONVERSATION_RESOURCE_TOO_LARGE' ? 413 : 409;
+        return reply.code(status).send({
+          error: code || 'ZEUS_CONVERSATION_RESOURCE_PREVIEW_FAILED',
+          message: error instanceof Error ? error.message : 'Conversation resource preview failed',
+        });
+      }
+    },
+  );
 
   type TurnChangeFileOpenParams = { projectId: string; conversationId: string; turnId: string; changeSetId: string; fileId: string };
 

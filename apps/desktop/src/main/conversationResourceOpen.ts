@@ -348,8 +348,13 @@ async function openResourceIntent(
   request: { target: ConversationOpenTarget; location?: ConversationFileLocation },
   services: ConversationResourceOpenServices,
 ): Promise<OpenConversationResourceResult> {
-  const available = await listOpenTargetsForIntent(intent, services);
   const preferredTarget = request.target === 'preferred' ? preferredOpenTarget(intent, services.getSettings()) : request.target;
+  // 已明确使用 Zeus 的文件只核对当前授权与格式，不枚举系统应用。
+  if (preferredTarget === 'zeus_source' && intent.kind !== 'website' && !intent.authority.systemOpenOnly) {
+    const file = await authorizedFile(intent);
+    if (isConversationSourcePreviewable(file.absolutePath) || isImagePreviewable(file.absolutePath)) return { opened: true, resourceId: intent.id, target: preferredTarget, mode: 'zeus_source' };
+  }
+  const available = await listOpenTargetsForIntent(intent, services);
   const preferredAvailable = available.targets.some((candidate) => candidate.id === preferredTarget && candidate.available);
   const target = request.target === 'preferred' && !preferredAvailable ? fallbackOpenTarget(intent, available.targets) : preferredAvailable ? preferredTarget : null;
   if (!target) {

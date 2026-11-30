@@ -2,8 +2,8 @@ import type { SideQuestionState } from './SideQuestionWorkspace.js';
 import { ProjectToolContext } from '../features/workspace/projectToolContext.js';
 import { useCallback, useContext, useSyncExternalStore, type SetStateAction } from 'react';
 import type { ConversationFileLocation, FilePreviewRequest } from '@zeus/shared';
-import type { ConversationResourcePreview, NativeConversationChoice, NativeSessionItemBuffer, NativeSessionState } from './sessionTypes.js';
-import type { SourceWorkspaceState, SourceWorkspaceViewMode } from './SourceWorkspace.js';
+import type { NativeConversationChoice, NativeSessionItemBuffer, NativeSessionState } from './sessionTypes.js';
+import type { SourceWorkspacePreview, SourceWorkspaceState, SourceWorkspaceViewMode } from './SourceWorkspace.js';
 
 /** 会话右侧工作区保存当前内容和随页面恢复的展示状态。 */
 export type SessionContextWorkspace =
@@ -14,7 +14,7 @@ export type SessionContextWorkspace =
   | { kind: 'subagents'; threadRequest?: { threadId: string } }
   | { kind: 'plan'; item: NativeSessionItemBuffer }
   | { kind: 'file'; request: FilePreviewRequest; location?: ConversationFileLocation; commentPath?: string }
-  | { kind: 'source'; preview: ConversationResourcePreview; viewMode: SourceWorkspaceViewMode }
+  | { kind: 'source'; preview: SourceWorkspacePreview; viewMode: SourceWorkspaceViewMode }
   | { kind: 'turn_diff'; turnId: string; filesOpen: boolean };
 
 /** 保存右侧工作区和环境卡片的会话展示状态。 */
@@ -144,7 +144,14 @@ export function useSessionContextWorkspace(projectId: string | undefined, conver
     [setState, revealSessionContext],
   );
   /** 全宽选择跟随会话，不被导航重置。 */
-  const setContextFullWidth = useCallback((update: SetStateAction<boolean>) => setState((current) => ({ ...current, fullWidth: typeof update === 'function' ? update(current.fullWidth) : update })), [setState]);
+  const setContextFullWidth = useCallback(
+    (update: SetStateAction<boolean>) =>
+      setState((current) => {
+        const fullWidth = typeof update === 'function' ? update(current.fullWidth) : update;
+        return fullWidth === current.fullWidth ? current : { ...current, fullWidth };
+      }),
+    [setState],
+  );
   /** 常驻卡片的手动收起选择随会话恢复。 */
   const setEnvironmentCollapsed = useCallback((environmentCollapsed: boolean) => setState((current) => ({ ...current, environmentCollapsed })), [setState]);
   /** 图片关闭只改变图片预览，不改变右侧内容。 */

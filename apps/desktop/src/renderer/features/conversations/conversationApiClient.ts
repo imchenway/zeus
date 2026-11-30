@@ -1,4 +1,4 @@
-import type { ConversationSystemMessage, ConversationSystemMessageInput, ConversationSystemMessagePage } from '@zeus/shared';
+import type { ConversationSystemMessage, ConversationSystemMessageInput, ConversationSystemMessagePage, FileReview } from '@zeus/shared';
 import type { SendConversationMessageResult } from './conversationContracts.js';
 import type { ConversationNavigationSnapshot } from '@zeus/shared';
 import type { ConversationHistoryItem } from '../conversations/conversationContracts.js';
@@ -127,7 +127,9 @@ export interface ConversationApiClient {
   loadNativeConversationChoice: (projectId: string, conversationId: string) => Promise<NativeConversationChoice>;
   archiveNativeConversation: (projectId: string, conversationId: string, options?: { confirmWorktreeCleanup?: boolean }) => Promise<ConversationHistoryItem>;
   restoreConversationArchive: (projectId: string, conversationId: string) => Promise<ConversationHistoryItem>;
-  loadConversationResourcePreview: (projectId: string, conversationId: string, resourceId: string) => Promise<ConversationResourcePreview>;
+  loadConversationResourcePreview: (projectId: string, conversationId: string, resourceId: string, part?: 'content') => Promise<ConversationResourcePreview>;
+  /** 正文显示后读取同一已登记文件的 Git 状态与差异。 */
+  loadConversationResourceReview: (projectId: string, conversationId: string, resourceId: string) => Promise<FileReview | null>;
   loadTurnChangeFilePreview: (projectId: string, conversationId: string, turnId: string, changeSetId: string, fileId: string) => Promise<ConversationResourcePreview>;
   loadTurnChangeSet: (projectId: string, conversationId: string, turnId: string) => Promise<TurnChangeSet>;
   operateTurnChangeSet: (
@@ -287,7 +289,9 @@ export function createConversationApiClient(transport: LocalApiTransport): Conve
       const body = await buildConversationCommandRequest({ commandType: conversationClientCommandTypes.restore, conversationId, value: {} });
       return transport.request<ConversationHistoryItem>(`${conversationPath(projectId, conversationId)}/restore`, jsonRequest('POST', body));
     },
-    loadConversationResourcePreview: (projectId, conversationId, resourceId) => transport.request<ConversationResourcePreview>(`${conversationPath(projectId, conversationId)}/resources/${encodeURIComponent(resourceId)}/preview`),
+    loadConversationResourcePreview: (projectId, conversationId, resourceId, part) =>
+      transport.request<ConversationResourcePreview>(`${conversationPath(projectId, conversationId)}/resources/${encodeURIComponent(resourceId)}/preview${part ? '?part=content' : ''}`),
+    loadConversationResourceReview: (projectId, conversationId, resourceId) => transport.request<FileReview | null>(`${conversationPath(projectId, conversationId)}/resources/${encodeURIComponent(resourceId)}/preview?part=review`),
     loadTurnChangeFilePreview: (projectId, conversationId, turnId, changeSetId, fileId) =>
       transport.request<ConversationResourcePreview>(`${conversationPath(projectId, conversationId)}/turns/${encodeURIComponent(turnId)}/change-set/${encodeURIComponent(changeSetId)}/files/${encodeURIComponent(fileId)}/preview`),
     loadTurnChangeSet: (projectId, conversationId, turnId) => transport.request<TurnChangeSet>(`${conversationPath(projectId, conversationId)}/turns/${encodeURIComponent(turnId)}/change-set`),

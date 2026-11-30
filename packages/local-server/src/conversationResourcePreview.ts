@@ -1,7 +1,7 @@
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { filePreviewMime, filePreviewKind, filePreviewLimits, filePreviewRevision, detectSourceLanguage, type ConversationResource, type ConversationResourcePreview, type FileReview } from '@zeus/shared';
+import { filePreviewMime, filePreviewKind, filePreviewLimits, filePreviewRevision, detectSourceLanguage, isConversationSourcePreviewable, type ConversationResource, type ConversationResourcePreview, type FileReview } from '@zeus/shared';
 import { getFileReview } from '@zeus/git-core';
 import { toConversationResourceOpenIntent } from './conversationResources.js';
 
@@ -49,8 +49,8 @@ function readPreviewBytes(path: string, size: number, revision: string): Promise
   return entry.read;
 }
 
-/** 异步读取当前授权文件；缓存仅复用正文，不能跳过路径和大小校验。 */
-export async function readConversationResourcePreview(resource: Exclude<ConversationResource, { kind: 'website' }>, intent: ReturnType<typeof toConversationResourceOpenIntent>): Promise<ConversationResourcePreview> {
+/** 正文和独立的 Git 读取都只接受授权目录内、符合预览大小限制的普通文件。 */
+async function resolveConversationPreviewFile(intent: ReturnType<typeof toConversationResourceOpenIntent>) {
   const absolutePath = typeof intent.target.absolutePath === 'string' ? resolve(intent.target.absolutePath) : '';
   const allowedRoot = typeof intent.authority.allowedRoot === 'string' ? resolve(intent.authority.allowedRoot) : '';
   if (!absolutePath || !allowedRoot || !isPathInsideRoot(absolutePath, allowedRoot) || absolutePath === allowedRoot) {
@@ -64,13 +64,27 @@ export async function readConversationResourcePreview(resource: Exclude<Conversa
   if (!fileStat.isFile()) {
     throw Object.assign(new Error('Conversation resource is not a regular file.'), { code: 'ZEUS_CONVERSATION_RESOURCE_NOT_FILE' });
   }
-  /** 以授权后的真实路径识别文件，跨消息复用标签，同时区分工作目录与附件副本。 */
-  const fileIdentity = createHash('sha256').update(fileRealPath).digest('hex');
   const imageMimeType = conversationImageMimeType(fileRealPath);
   const maximumPreviewBytes = imageMimeType ? filePreviewLimits.image : filePreviewLimits.text;
   if (fileStat.size > maximumPreviewBytes) {
     throw Object.assign(new Error('Conversation resource is too large for the Zeus preview.'), { code: 'ZEUS_CONVERSATION_RESOURCE_TOO_LARGE' });
   }
+  return { rootRealPath, fileRealPath, fileStat, imageMimeType };
+}
+
+/** 异步读取当前授权文件；缓存仅复用正文，不能跳过路径和大小校验。 */
+export async function readConversationResourcePreview(
+  resource: Exclude<ConversationResource, { kind: 'website' }>,
+  intent: ReturnType<typeof toConversationResourceOpenIntent>,
+  requirePreviewableFormat = false,
+): Promise<ConversationResourcePreview> {
+  const { fileRealPath, fileStat, imageMimeType } = await resolveConversationPreviewFile(intent);
+  // 从会话直接打开仍按真实目标判断格式，软链接的显示后缀不决定预览能力。
+  if (requirePreviewableFormat && !imageMimeType && !isConversationSourcePreviewable(fileRealPath)) {
+    throw Object.assign(new Error('This file format is unavailable in the source preview.'), { code: 'ZEUS_CONVERSATION_RESOURCE_NOT_PREVIEWABLE' });
+  }
+  /** 已授权的真实文件身份用于跨消息复用标签。 */
+  const fileIdentity = createHash('sha256').update(fileRealPath).digest('hex');
   /** 缓存和监听核对的是同一批字节所对应的文件属性。 */
   const fileRevision = filePreviewRevision(fileStat);
   const bytes = await readPreviewBytes(fileRealPath, fileStat.size, fileRevision);
@@ -110,13 +124,13 @@ export function sourcePreviewLineCount(content: string): number {
 
 /** 两类审阅在授权根内读取同一份 Git 状态，失败不阻断源码阅读。 */
 export async function readConversationFileReview(resource: Exclude<ConversationResource, { kind: 'website' }>, intent: ReturnType<typeof toConversationResourceOpenIntent>): Promise<FileReview | undefined> {
-  if (resource.kind !== 'file') return undefined;
+  if (resource.kind !== 'file' || resource.externalReference) return undefined;
   /** 行号来自登记资源，点击时可由渲染层覆盖本次定位。 */
   const review: FileReview = { location: resource.location };
   try {
     /** Git 读取前再次校验真实文件路径，拒绝符号链接逃逸。 */
-    const [root, path] = await Promise.all([realpath(String(intent.authority.allowedRoot || '')), realpath(String(intent.target.absolutePath || ''))]);
-    if (path === root || !isPathInsideRoot(path, root) || relative(root, path).split(sep).includes('.git')) throw new Error('文件不在允许审阅的目录内。');
+    const { rootRealPath: root, fileRealPath: path } = await resolveConversationPreviewFile(intent);
+    if (relative(root, path).split(sep).includes('.git')) throw new Error('文件不在允许审阅的目录内。');
     Object.assign(review, await getFileReview(path));
   } catch (error) {
     review.error = error instanceof Error ? error.message : 'Git 差异读取失败。';

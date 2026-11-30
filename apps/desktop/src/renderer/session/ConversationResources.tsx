@@ -698,7 +698,7 @@ export function OpenWithMenu(props: {
   label?: string;
   applicationsOnly?: boolean;
   /** 文件工具栏优先向下展开，空间不足时仍避开窗口边界。 */ preferBelow?: boolean;
-  /** 已检测的真实应用供工具栏与菜单共用，避免重复检测。 */ targets?: ConversationResourceOpenTarget[];
+  /** 工具栏与菜单在首次操作时共用真实应用检测。 */ loadTargets?: () => Promise<ConversationResourceOpenTarget[]>;
   /** 文件操作与应用列表分隔，仍处于同一个键盘菜单。 */ footer?: ReactNode;
   resource: ConversationResource;
   language: SessionUiLanguage;
@@ -771,8 +771,8 @@ export function OpenWithMenu(props: {
     setLoading(true);
     setError(null);
     try {
-      const result = props.targets
-        ? { targets: props.targets }
+      const result = props.loadTargets
+        ? { targets: await props.loadTargets() }
         : await listConversationResourceOpenTargetsInMain({
             zeus: window.zeus,
             projectId: props.resource.projectId,

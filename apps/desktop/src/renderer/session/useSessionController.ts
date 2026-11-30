@@ -337,7 +337,9 @@ export interface SessionControllerClient {
   loadNativePendingRequests(projectId: string, conversationId: string): Promise<NativePendingInteractionsSnapshot>;
   loadNativeSubagents?(projectId: string, conversationId: string): Promise<NativeSubagentListSnapshot>;
   loadNativeSubagentThread?(projectId: string, conversationId: string, threadId: string): Promise<NativeSubagentThreadSnapshot>;
-  loadConversationResourcePreview?(projectId: string, conversationId: string, resourceId: string): Promise<ConversationResourcePreview>;
+  loadConversationResourcePreview?(projectId: string, conversationId: string, resourceId: string, part?: 'content'): Promise<ConversationResourcePreview>;
+  /** 源码工具栏按资源身份补读 Git 信息。 */
+  loadConversationResourceReview?(projectId: string, conversationId: string, resourceId: string): Promise<import('@zeus/shared').FileReview | null>;
   invokePluginAppTool?(conversationId: string, pluginId: string, serverId: string, toolName: string, argumentsValue: Record<string, unknown>): Promise<{ text?: string; structuredContent?: unknown; isError?: boolean }>;
   loadTurnChangeFilePreview?(projectId: string, conversationId: string, turnId: string, changeSetId: string, fileId: string): Promise<ConversationResourcePreview>;
   loadTurnChangeSet?(projectId: string, conversationId: string, turnId: string): Promise<TurnChangeSet>;

@@ -24,6 +24,7 @@ import {
   type SetStateAction,
   useCallback,
   useContext,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -75,7 +76,7 @@ import { ComposerDropdown } from './ComposerDropdown.js';
 import { PlanImplementationRequestSurface } from './PlanImplementationRequestSurface.js';
 import { PlanWorkspace } from './PlanWorkspace.js';
 import { BrowserWorkspace } from './BrowserWorkspace.js';
-import { defaultSourceWorkspaceViewMode, FilePreviewWorkspace, SourceWorkspace } from './SourceWorkspace.js';
+import { defaultSourceWorkspaceViewMode, FilePreviewWorkspace, SourceWorkspace, type SourceWorkspacePreview } from './SourceWorkspace.js';
 import { TurnDiffWorkspace } from './TurnChanges.js';
 import { SubagentWorkspace } from './SubagentWorkspace.js';
 import { RuntimeDetails } from './RuntimeDetails.js';
@@ -302,6 +303,8 @@ export interface SessionWorkspaceActions {
   onOpenResource?: (resource: ConversationResource, target: ConversationOpenTarget, location?: ConversationFileLocation) => Promise<ConversationResourceOpenActionResult>;
   onOpenTurnChangeFile?: (changeSet: TurnChangeSet, file: TurnChangeFile, target: ConversationOpenTarget, location?: ConversationFileLocation) => Promise<ConversationResourceOpenActionResult>;
   onLoadResourcePreview?: (resource: ConversationResource) => Promise<ConversationResourcePreview>;
+  /** 源码标签可读后单独取得 Git 信息。 */
+  onLoadResourceReview?: (resource: ConversationResource) => Promise<import('@zeus/shared').FileReview | null>;
   /** 审核页直接读取当前文件全文，无需执行打开文件操作。 */
   onLoadTurnChangeFilePreview?: (changeSet: TurnChangeSet, file: TurnChangeFile) => Promise<ConversationResourcePreview>;
   onCallMcpAppTool?: (input: import('./McpAppFrame.js').McpAppToolCall) => Promise<import('./McpAppFrame.js').McpAppToolResult>;
@@ -780,8 +783,9 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
       },
       onLoadResourcePreview: async (resource) => {
         if (!props.client.loadConversationResourcePreview) throw new Error('conversation_resource_preview_unavailable');
-        return props.client.loadConversationResourcePreview(projectId, conversationId, resource.id);
+        return props.client.loadConversationResourcePreview(projectId, conversationId, resource.id, props.client.loadConversationResourceReview ? 'content' : undefined);
       },
+      onLoadResourceReview: props.client.loadConversationResourceReview ? (resource) => props.client.loadConversationResourceReview!(projectId, conversationId, resource.id) : undefined,
       onOpenTurnChangeFile: async (changeSet, file, target, location) => {
         const result = await openTurnChangeFileInMain({
           zeus: window.zeus,
@@ -2249,8 +2253,27 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const contextClosing = contextExit !== null;
   /** 交互在收拢开始时关闭，画面在收拢结束时移除。 */
   const contextOpen = contextWorkspace.kind !== 'none' && !contextClosing;
-  /** 顶栏和正文由同一个元素上的宽度过渡驱动。 */
-  const { ref: contextMotionRef, present: contextPresent } = useMotionPresence<HTMLDivElement>(contextOpen);
+  /** 加号菜单可以晚一帧填充，点击文件无需先遍历整段会话。 */
+  const showSourceMenu = useDeferredValue(contextWorkspace.kind === 'source', false);
+  const sourceItems = showSourceMenu && contextWorkspace.kind === 'source' ? props.state?.items : undefined;
+  const sourceFiles = useMemo(() => {
+    const files = new Map<string, ConversationResource>();
+    for (const item of Object.values(sourceItems ?? {})) {
+      for (const resource of item.resources) if (resource.kind === 'file' && isConversationSourcePreviewable(resource.projectRelativePath)) files.set(resource.id, resource);
+    }
+    return [...files.values()];
+  }, [sourceItems]);
+  /** 源码使用固定分栏和位移动画；原生浏览器沿用实际视区的宽度过渡。 */
+  const sourceMotion = contextWorkspace.kind === 'source' || (contextWorkspace.kind === 'file' && isConversationSourcePreviewable(contextWorkspace.commentPath ?? ''));
+  /** 退场结束后才卸载对应的可见工作面。 */
+  const { ref: contextMotionRef, present: contextPresent } = useMotionPresence<HTMLElement>(contextOpen);
+  /** 只等待当前工作面自身的动画，文件正文中的加载指示可以独立循环。 */
+  const observeContextMotion = useCallback(
+    (node: HTMLElement | null) => {
+      contextMotionRef.current = node;
+    },
+    [contextMotionRef],
+  );
   /** 关闭全宽面板时立即恢复正文的交互。 */
   const contextCoversConversation = contextOpen && (contextFullWidth || browserLayoutWidth <= 840);
   /** 支持顶栏挂载的工作面在退出期间继续显示标签及标题。 */
@@ -2277,6 +2300,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const sessionReady = props.state != null;
   const resolvedBrowserTargetWidth = resolveBrowserTargetWidth(browserLayoutWidth, browserPaneShare, contextFullWidth);
   /** 环境卡随会话分栏归还空间。原生网页退出后才切换环境卡的位置，避免中途挤压网页。 */
+  /** 文件退场时悬在已展开的会话上方，保留文件自身的排版宽度。 */
+  const keepContextWidth = contextOpen || (sourceMotion && contextPresent);
   const conversationColumnWidth = Math.max(0, browserLayoutWidth - (contextOpen || browserPresent ? resolvedBrowserTargetWidth : 0));
   const currentHeader = useMemo(() => createSessionHeaderSnapshot(props.conversation, props.task, owner, props.language), [owner, props.conversation, props.task, props.language]);
   const displayedHeader = currentHeader;
@@ -2896,6 +2921,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         openFilePreview({ kind: 'resource', projectId: resource.projectId, conversationId: resource.conversationId, resourceId: resource.id }, image, fileLocation, path);
         return;
       }
+      if (actions.onLoadResourcePreview) {
+        /** 标签只携带消息中的展示信息，正文由当前会话的预览接口授权读取。 */
+        const preview: SourceWorkspacePreview = { kind: 'loading', resource, location: fileLocation ? { ...fileLocation } : undefined };
+        contextReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setContextFullWidth(false);
+        setContextWorkspace({ kind: 'source', preview, viewMode: defaultSourceWorkspaceViewMode(preview) });
+        return;
+      }
     }
     if (!actions.onOpenResource) throw new Error('conversation_resource_open_unavailable');
     const conversationId = workspaceIdentityRef.current;
@@ -3000,8 +3033,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     if (contextClosing || workspace.kind === 'none') return;
     /** 动画开始前量取实际宽度，包含尚在进行的全宽或分栏过渡。 */
     const pane = browserSplitRef.current?.querySelector(':scope > .session-context-sidecar > .session-browser-pane');
-    const paneWidth = pane?.getBoundingClientRect().width;
-    const toolbarWidth = sessionContextToolbarWidth(contextMotionRef.current);
+    const paneWidth = sourceMotion ? undefined : pane?.getBoundingClientRect().width;
+    const toolbarWidth = sourceMotion ? undefined : sessionContextToolbarWidth(contextMotionRef.current);
     setClosingContext((current) => (current?.workspace === workspace ? current : { workspace, paneWidth, toolbarWidth }));
     setContextWorkspaceError(null);
     window.zeus?.notifySessionContextActivity?.({ active: false, kind: 'none' });
@@ -3493,7 +3526,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                 />
               ) : null}
             </div>
-            <div ref={setContextToolbarHost} className="session-context-toolbar-host" inert={!contextOpen} style={sessionContextToolbarExitStyle(contextExit?.toolbarWidth)} />
+            <div ref={setContextToolbarHost} className="session-context-toolbar-host" inert={!contextOpen} data-source-open={sourceMotion ? contextOpen : undefined} style={sessionContextToolbarExitStyle(contextExit?.toolbarWidth)} />
           </div>
           {/* 运行详情归左侧正文；旧会话或未就绪会话仅在标题下保留项目名称。 */}
           {(legacy || !props.state) && displayedHeader.contextLabel ? (
@@ -3690,7 +3723,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                 <div ref={setQuickActionsPersistentHost} className="session-quick-actions-persistent-host" />
                 {props.conversation && contextPresent && contextWorkspace.kind !== 'none' ? (
                   <aside
+                    ref={sourceMotion ? observeContextMotion : undefined}
                     className="session-browser-sidecar session-context-sidecar"
+                    data-source-open={sourceMotion ? contextOpen : undefined}
                     data-context-owner={props.conversation.id}
                     aria-label={contextWorkspaceLabel(contextWorkspace, props.language)}
                     aria-hidden={!contextOpen}
@@ -3800,19 +3835,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                           <SourceWorkspace
                             state={sourceWorkspaceState}
                             onStateChange={setSourceWorkspaceState}
-                            onLoadPreview={transcriptReadActionsEnabled ? actions.onLoadResourcePreview : undefined}
+                            onLoadPreview={contextOpen && transcriptReadActionsEnabled ? actions.onLoadResourcePreview : undefined}
+                            onLoadReview={contextOpen && transcriptReadActionsEnabled ? actions.onLoadResourceReview : undefined}
                             canSplit={browserLayoutWidth > 840}
                             toolbarHost={contextToolbarHost}
                             preview={contextWorkspace.preview}
                             onOpen={transcriptReadActionsEnabled ? (target, resource) => openConversationResource(resource ?? contextWorkspace.preview.resource, target) : undefined}
-                            resources={[
-                              ...new Map(
-                                Object.values(props.state?.items ?? {})
-                                  .flatMap((item) => item.resources)
-                                  .filter((resource) => resource.kind === 'file' && isConversationSourcePreviewable(resource.projectRelativePath))
-                                  .map((resource) => [resource.id, resource]),
-                              ).values(),
-                            ]}
+                            resources={sourceFiles}
                             onOpenFile={transcriptReadActionsEnabled ? (resource) => openConversationResource(resource, 'zeus_source') : undefined}
                             viewMode={contextWorkspace.viewMode}
                             onViewModeChange={(viewMode) => setContextWorkspace((current) => (current.kind === 'source' ? { ...current, viewMode } : current))}
@@ -3926,11 +3955,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       }}
     >
       <div
-        ref={contextMotionRef}
+        ref={sourceMotion ? undefined : observeContextMotion}
         className={`session-primary-pane${!legacy && props.state ? ' session-sidecar-layout' : ''}`}
         data-ultra-wide={(legacy && conversationUltraWide) || undefined}
         data-context-resizing={browserResizing || undefined}
-        style={{ '--session-context-width': `${contextOpen ? resolvedBrowserTargetWidth : 0}px` } as CSSProperties}
+        data-source-open={sourceMotion ? contextOpen : undefined}
+        style={{ '--session-context-width': `${keepContextWidth ? resolvedBrowserTargetWidth : 0}px` } as CSSProperties}
       >
         {primaryPane}
       </div>
