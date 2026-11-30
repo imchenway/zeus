@@ -3238,7 +3238,8 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       }
       return conversations
         .listRecordsByTask(taskId, { archived: true })
-        .filter((conversation) => archivedVersions.get(conversation.id) === conversation.updatedAt)
+        /** 已结束的冲突会话只保留归档历史，不能参与任务重开的自动恢复。 */
+        .filter((conversation) => archivedVersions.get(conversation.id) === conversation.updatedAt && !conversations.getDeliveryConflictOrigin(conversation.id)?.executionClosed)
         .map((conversation) => conversation.id);
     },
     restoreTaskConversation: async (conversation, beforeRestoreWrite) => {
