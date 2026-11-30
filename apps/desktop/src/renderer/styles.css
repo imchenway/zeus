@@ -19845,10 +19845,6 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   z-index: 1;
 }
 
-.macos-ai-app textarea.task-inline-edit-control + .task-save-spinner {
-  inset-block-start: 10px;
-}
-
 .macos-ai-app .task-immediate-select.is-saving .zeus-select-chevron {
   opacity: 0;
 }
@@ -19863,11 +19859,6 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   to {
     transform: rotate(360deg);
   }
-}
-
-.macos-ai-app textarea.task-inline-edit-control {
-  min-block-size: 104px;
-  resize: vertical;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -23000,19 +22991,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .native-switch-input {
   .macos-ai-app .model-setup-dialog {
     animation: none;
   }
-}
-
-/* 长任务说明提供明确保存与取消，键盘焦点留在同一编辑区时不抢先提交。 */
-.macos-ai-app .task-inline-edit-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-block-start: 8px;
-}
-.macos-ai-app .task-detail-request-block textarea {
-  min-block-size: 180px;
-  resize: vertical;
-  line-height: 1.65;
 }
 
 /* 员工身份与指派在可用宽度内同行，成员增多时再自然换行。 */

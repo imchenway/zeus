@@ -219,6 +219,16 @@
 .macos-ai-app .task-detail-body {
   min-inline-size: 0;
   padding: 28px;
+  scrollbar-gutter: stable;
+}
+
+/* 编辑操作贴住正文区底边，浏览器滚动光标时为按钮预留空间。 */
+.macos-ai-app .task-detail-body:has(.task-inline-edit-actions) {
+  padding-block-end: 0;
+}
+
+.macos-ai-app :is(.task-detail-body, .task-detail-layout):has(.task-inline-edit-actions) {
+  scroll-padding-block-end: 56px;
 }
 
 /* 正文的加载占位独占一行，光扫以占位本身为边界。 */
@@ -247,11 +257,55 @@
   line-height: 1.5;
 }
 
-.macos-ai-app .task-detail-requirements .task-detail-request-text {
-  color: var(--zeus-product-text-subtle);
+/* 查看和编辑正文的文字共用字号和行距，切换后保持相同的行位置。 */
+.macos-ai-app .task-detail-requirements :is(
+  .task-detail-request-text,
+  .task-detail-request-block .task-inline-edit-trigger,
+  .task-detail-request-block textarea.task-inline-edit-control
+) {
   font-size: 14px;
   font-weight: 400;
   line-height: 1.85;
+}
+
+.macos-ai-app .task-detail-requirements .task-detail-request-text {
+  color: var(--zeus-product-text-subtle);
+}
+
+/* 两种状态使用相同的文字起点和换行宽度。 */
+.macos-ai-app .task-detail-request-block :is(.task-inline-edit-trigger, textarea.task-inline-edit-control) {
+  box-sizing: border-box;
+  margin: 0;
+  overflow-wrap: anywhere;
+  padding: 7px 9px;
+  white-space: break-spaces;
+}
+
+/* 正文撑开输入框，空值也保留一行及上下边框和内边距。 */
+.macos-ai-app .task-detail-request-block textarea.task-inline-edit-control {
+  field-sizing: content;
+  min-block-size: calc(1lh + 16px);
+  resize: none;
+}
+
+/* 短文的操作紧跟输入框，长文的操作停在当前滚动区域底部。 */
+.macos-ai-app .task-detail-request-block .task-inline-edit-actions {
+  align-items: center;
+  background: var(--zeus-product-panel);
+  border-block-start: 1px solid var(--zeus-product-line-soft);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  inset-block-end: 0;
+  justify-content: flex-end;
+  padding-block: 8px;
+  position: sticky;
+  z-index: 1;
+}
+
+/* 保存反馈独占一行，窄窗也能完整显示操作按钮。 */
+.macos-ai-app .task-inline-edit-actions > .task-inline-edit-feedback {
+  flex-basis: 100%;
 }
 
 /* 长正文和代码在备注本身换行或滚动，窄抽屉不被内容撑开。 */
@@ -502,6 +556,7 @@
     align-content: start;
     overflow-y: auto;
     overscroll-behavior: contain;
+    scrollbar-gutter: stable;
   }
   .macos-ai-app .task-detail-body,
   .macos-ai-app .task-detail-activity {

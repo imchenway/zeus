@@ -11,7 +11,7 @@ import { GitBranchIcon } from '@phosphor-icons/react/dist/csr/GitBranch';
 import { TrashIcon } from '@phosphor-icons/react/dist/csr/Trash';
 import { PaperclipIcon } from '@phosphor-icons/react/dist/csr/Paperclip';
 import { retainInputFocus } from '../ui/retainInputFocus.js';
-import { type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { isTaskPriority, taskAttachmentLimit, taskNoteMaxLength, type TaskAttachmentField, type TaskAttachmentReference, type TaskManagementStatusDefinition } from '@zeus/shared';
 import { type ProjectRecord, type TaskEventRecord, type TaskManagementStatus, type TaskPriority, type TaskRecord, type TaskType, type UpdateTaskRelationshipsRequest, type UpdateTaskRequest, ZeusApiError } from '../apiClient.js';
 import { Button } from '../ui/Button.js';
@@ -570,6 +570,11 @@ function InlineTaskTextField(props: {
   const deferredBlurSave = useRef(false);
   /** 延迟保存读取当前草稿和回填后的任务版本。 */
   const commitLatest = useRef(() => undefined);
+  /** 正文切换前的纵向滚动位置和鼠标点中的文字位置，仅用于首次聚焦。 */
+  const editStartRef = useRef<{
+    scrollPositions: { container: HTMLElement; top: number }[];
+    caret: number | null;
+  } | null>(null);
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(props.value);
@@ -581,10 +586,17 @@ function InlineTaskTextField(props: {
     baseUpdatedAtRef.current = props.task.updatedAt ?? '';
   }, [editing, props.task.id, props.task.updatedAt, props.value]);
 
-  useEffect(() => {
-    if (!editing) return;
-    inputRef.current?.focus();
-    if (inputRef.current instanceof HTMLInputElement) inputRef.current.select();
+  /** 编辑控件挂载后在绘制前恢复正文位置，避免聚焦时先跳到控件开头。 */
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!editing || !input) return;
+    const start = editStartRef.current;
+    input.focus({ preventScroll: start !== null });
+    if (input instanceof HTMLInputElement) input.select();
+    if (!start) return;
+    if (start.caret !== null) input.setSelectionRange(start.caret, start.caret);
+    for (const { container, top } of start.scrollPositions) container.scrollTop = top;
+    editStartRef.current = null;
   }, [editing]);
 
   useEffect(
@@ -594,8 +606,23 @@ function InlineTaskTextField(props: {
     [],
   );
 
-  function beginEditing(): void {
+  /** 点击正文时保留当前阅读位置，并在对应文字处放置光标。 */
+  function beginEditing(event: ReactMouseEvent<HTMLButtonElement>): void {
     if (props.disabled) return;
+    if (props.multiline) {
+      const trigger = event.currentTarget;
+      /** 宽窗口由正文列滚动，窄窗口由详情布局滚动。 */
+      const containers = [trigger.closest<HTMLElement>('.task-detail-body'), trigger.closest<HTMLElement>('.task-detail-layout')];
+      /** 使用查看态的文字偏移映射到输入框已规范化的换行。 */
+      const hit = event.detail > 0 ? trigger.ownerDocument.caretPositionFromPoint?.(event.clientX, event.clientY) : null;
+      const caret = hit?.offsetNode.nodeType === Node.TEXT_NODE && trigger.contains(hit.offsetNode)
+        ? props.value.slice(0, hit.offset).replace(/\r\n?/g, '\n').length
+        : null;
+      editStartRef.current = {
+        scrollPositions: containers.flatMap((container) => container ? [{ container, top: container.scrollTop }] : []),
+        caret,
+      };
+    }
     setDraft(props.value);
     baseUpdatedAtRef.current = props.task.updatedAt ?? '';
     setSaveState({ kind: 'idle' });
@@ -790,6 +817,9 @@ function InlineTaskTextField(props: {
     onPaste: handlePaste,
   };
 
+  /** 多行正文的错误和冲突提示随保存操作停在可见区。 */
+  const feedback = <TaskEditFeedback state={saveState} copy={props.copy} statusId={statusId} onRetry={retrySave} onLoadLatest={loadLatestValue} />;
+
   return (
     <span className={['task-inline-edit', props.className].filter(Boolean).join(' ')} data-state={saveState.kind}>
       {editing ? (
@@ -800,7 +830,7 @@ function InlineTaskTextField(props: {
               ref={(node) => {
                 inputRef.current = node;
               }}
-              rows={4}
+              rows={1}
             />
           ) : (
             <input
@@ -810,9 +840,10 @@ function InlineTaskTextField(props: {
               }}
             />
           )}
-          {saveState.kind === 'saving' ? <TaskSaveSpinner /> : null}
+          {!props.multiline && saveState.kind === 'saving' ? <TaskSaveSpinner /> : null}
           {props.multiline ? (
             <span className="task-inline-edit-actions">
+              {feedback}
               <Button variant="secondary" size="compact" disabled={saveState.kind === 'saving' || props.resourcesProcessing} onPointerDown={(event) => event.preventDefault()} onClick={cancelEditing}>
                 {props.copy === taskEditCopies['zh-CN'] ? '取消' : 'Cancel'}
               </Button>
@@ -827,7 +858,7 @@ function InlineTaskTextField(props: {
           {props.display}
         </Button>
       )}
-      <TaskEditFeedback state={saveState} copy={props.copy} statusId={statusId} onRetry={retrySave} onLoadLatest={loadLatestValue} />
+      {props.multiline ? null : feedback}
     </span>
   );
 }
