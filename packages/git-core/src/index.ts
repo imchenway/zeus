@@ -255,6 +255,12 @@ export interface TaskWorkspaceReview {
 
 export interface CommitTaskWorkspaceInput {
   cwd: string;
+  /** 已登记的任务分支，在暂存及格式化前核对。 */
+  expectedBranch?: string;
+  /** 原仓须与提交目录共用 Git 数据。 */
+  repositoryPath?: string;
+  /** 独立子仓的未跟踪目录占位由子仓提交，父仓保留其已跟踪引用。 */
+  nestedPaths?: string[];
   message: string;
   selectedPaths: string[];
   ignoredPaths?: string[];
@@ -1022,6 +1028,14 @@ export async function recordGitBranchSource(cwd: string, branchName: string, sou
   if (sourceHeadSha) await recordGitBranchSourceHead(cwd, branch, sourceHeadSha);
 }
 
+/** 创建日志同时记录固定起点和 Git 收到的引用。HEAD 与提交号只证明起点。 */
+export async function readGitBranchCreation(cwd: string, branchName: string): Promise<{ headSha: string; sourceRef: string } | null> {
+  const branch = await assertGitBranchFormat(cwd, branchName, 'branch');
+  const reflog = await requireGitStdout(cwd, ['reflog', 'show', '--format=%H%x09%gs', localBranchRef(branch)]);
+  const creation = splitLines(reflog).map((line) => /^([a-f0-9]+)\tbranch: Created from (.+)$/u.exec(line)).find(Boolean);
+  return creation ? { headSha: creation[1]!, sourceRef: creation[2]! } : null;
+}
+
 /** 读取固定分支起点；历史分支只采用明确的创建记录，不以移动的上游推测。 */
 export async function readGitBranchSourceHead(cwd: string, branchName: string): Promise<string | null> {
   /** 分支名先经 Git 校验，再用于配置键和完整引用。 */
@@ -1033,10 +1047,8 @@ export async function readGitBranchSourceHead(cwd: string, branchName: string): 
   } catch (error) {
     if ((error as { code?: number }).code !== 1) throw error;
   }
-  /** reflog 中只有创建事件能证明原始起点；最旧的普通提交不能代替创建事件。 */
-  const reflog = await requireGitStdout(cwd, ['reflog', 'show', '--format=%H%x09%gs', localBranchRef(branch)]);
-  const creation = splitLines(reflog).find((line) => line.split('\t')[1]?.startsWith('branch: Created from '));
-  return creation ? resolveCommit(cwd, creation.split('\t')[0]!) : null;
+  const creation = await readGitBranchCreation(cwd, branch);
+  return creation ? resolveCommit(cwd, creation.headSha) : null;
 }
 
 /** 创建分支时保存固定提交，后续推送和合入不会移动成果比较起点。 */
@@ -1290,7 +1302,7 @@ export async function cleanupPreparedTaskWorktree(input: { repositoryPath: strin
 }
 
 /** 汇总 IDEA 式提交窗口所需的 staged、unstaged、untracked 与冲突状态。 */
-export async function getTaskWorkspaceReview(cwd: string, ignoredPaths: string[] = [], repositoryContext?: GitRepositoryContext): Promise<TaskWorkspaceReview> {
+export async function getTaskWorkspaceReview(cwd: string, ignoredPaths: string[] = [], repositoryContext?: GitRepositoryContext, nestedPaths: string[] = []): Promise<TaskWorkspaceReview> {
   /** 工作区摘要只需当前分支和 HEAD，不枚举所有分支、远端和工作树。 */
   const context: Pick<GitRepositoryContext, 'isRepository' | 'branch' | 'headSha'> =
     repositoryContext ??
@@ -1311,6 +1323,7 @@ export async function getTaskWorkspaceReview(cwd: string, ignoredPaths: string[]
   const submodulePaths = new Set([...gitRawSubmodulePaths(stagedStat), ...gitRawSubmodulePaths(unstagedStat)]);
   const fileStatuses = parseGitPorcelainEntries(porcelain)
     .filter((file) => !isIgnored(file.path) && (!file.originalPath || !isIgnored(file.originalPath)))
+    .filter((file) => !isNestedRepositoryPlaceholder(file, nestedPaths))
     .map((file) => ({ ...file, isSubmodule: submodulePaths.has(file.path) }));
   const counts = upstream ? parseAheadBehind(await readGitStdout(cwd, ['rev-list', '--left-right', '--count', `${upstream}...HEAD`])) : { ahead: 0, behind: 0 };
   const stagedFiles = fileStatuses.filter((file) => file.indexStatus !== ' ' && file.indexStatus !== '?');
@@ -1356,7 +1369,12 @@ export async function getGitWorktreeClean(cwd: string, ignoredPaths: string[] = 
   const porcelain = (await runGit(cwd, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uall', '--', ...pathspec])).stdout;
   if (!nestedPaths.length) return porcelain.length === 0;
   // 嵌套仓库自身单独检查，只忽略父仓的未跟踪目录占位，保留父仓已跟踪文件。
-  return !parseGitPorcelainEntries(porcelain).some((file) => !(file.indexStatus === '?' && file.path.endsWith('/') && nestedPaths.includes(file.path.slice(0, -1))));
+  return !parseGitPorcelainEntries(porcelain).some((file) => !isNestedRepositoryPlaceholder(file, nestedPaths));
+}
+
+/** 只过滤嵌套 Git 仓库的未跟踪占位，父仓已跟踪的子模块引用仍可提交。 */
+function isNestedRepositoryPlaceholder(file: GitFileStatus, nestedPaths: string[]): boolean {
+  return file.indexStatus === '?' && file.path.endsWith('/') && nestedPaths.includes(file.path.slice(0, -1));
 }
 
 function gitDiffStatSummary(stdout: string, statuses: GitFileStatus[]): GitDiffSummary {
@@ -1450,7 +1468,11 @@ async function resolveTaskBranchComparisonRefs(repositoryPath: string, sourceBra
     }),
   };
   if (!context.isRepository) throw gitCoreError('ZEUS_GIT_REPOSITORY_REQUIRED', 'The selected project is not a Git repository.');
-  const [safeSourceBranch, safeTaskBranch] = await Promise.all([assertGitBranchFormat(context.topLevel, sourceBranch, 'source branch'), assertNamedBranchExists(context.topLevel, taskBranch, 'task branch')]);
+  /** 已知创建提交即可审阅任务成果，即使合入来源分支尚未确认。 */
+  const [safeSourceBranch, safeTaskBranch] = await Promise.all([
+    !sourceBranch && frozenSourceHeadSha ? '' : assertGitBranchFormat(context.topLevel, sourceBranch, 'source branch'),
+    assertNamedBranchExists(context.topLevel, taskBranch, 'task branch'),
+  ]);
   /** 显式空字符串表示任务从 unborn 来源开始；undefined 才表示读取当前来源分支。 */
   const sourceUnborn = frozenSourceHeadSha !== undefined && frozenSourceHeadSha.trim() === '';
   const sourceBranchRef = sourceUnborn
@@ -1658,8 +1680,14 @@ export async function getRemoteTrackingBranchHead(cwd: string, remoteName: strin
  */
 export async function commitTaskWorkspace(input: CommitTaskWorkspaceInput): Promise<CommitTaskWorkspaceResult> {
   /** 提交前重新读取文件状态，不把页面打开时的路径当作当前事实。 */
-  const review = await getTaskWorkspaceReview(input.cwd, input.ignoredPaths);
+  const review = await getTaskWorkspaceReview(input.cwd, input.ignoredPaths, undefined, input.nestedPaths);
   if (review.branch === 'detached') throw gitCoreError('ZEUS_TASK_WORKSPACE_DETACHED', 'Task workspace is detached and cannot be committed.');
+  if (input.expectedBranch && review.branch !== input.expectedBranch)
+    throw gitCoreError('ZEUS_TASK_COMMIT_SELECTION_CHANGED', '任务工作树已切换分支，请重新读取后提交。');
+  if (input.repositoryPath && resolve(input.repositoryPath) !== resolve(input.cwd)) {
+    const [taskGit, sourceGit] = await Promise.all([getGitCommonDirectory(input.cwd), getGitCommonDirectory(input.repositoryPath)]);
+    if (taskGit !== sourceGit) throw gitCoreError('ZEUS_TASK_COMMIT_SELECTION_CHANGED', '任务工作树已指向其他 Git 仓库，请重新读取后提交。');
+  }
   if (review.conflictFiles.length > 0) throw gitCoreError('ZEUS_TASK_WORKSPACE_CONFLICTED', `提交尚未开始，请先处理并确认以下冲突文件：${review.conflictFiles.join('、')}`);
   /** 共享目录和子仓库仍由各自的工作区负责提交。 */
   const ignored = (input.ignoredPaths ?? []).map((path) => requireSafeWorkspacePath(path));

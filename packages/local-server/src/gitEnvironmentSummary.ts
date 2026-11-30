@@ -87,6 +87,8 @@ export class GitEnvironmentSummaryService {
       submissions: ConversationSubmissionRepository;
       /** 复用任务交付既有的嵌套仓库和共享路径排除规则。 */
       ignoredPaths(workspace: ZeusTaskWorkspaceRecord): string[];
+      /** 父仓仅隐去自动发现的子仓目录占位。 */
+      nestedPaths?(workspace: ZeusTaskWorkspaceRecord): string[];
       /** 只接受当前宿主的有效认证令牌。 */
       authorized(request: FastifyRequest): boolean;
     },
@@ -194,7 +196,7 @@ export class GitEnvironmentSummaryService {
         // 正常完成或回收的仓库没有待交付工作树，不应把空 review 当作读取失败。
         if (['merged', 'reclaimed', 'discarded'].includes(item.state)) return [];
         if (!item.worktreePath) throw new Error('任务工作目录丢失，请在代码交付页检查。');
-        return [{ id: item.id, path: item.worktreePath, ignoredPaths: this.options.ignoredPaths(item) }];
+        return [{ id: item.id, path: item.worktreePath, ignoredPaths: this.options.ignoredPaths(item), nestedPaths: this.options.nestedPaths?.(item) }];
       });
       /** 工作目录沿用执行上下文的环境根；冲突工作区保留自身隔离目录。 */
       const environment = workspace.environmentId ? this.options.environments.getById(workspace.environmentId) : undefined;
@@ -268,6 +270,8 @@ export class GitEnvironmentSummaryService {
     const repositories = new Map<string, SummaryEntry>();
     /** 普通项目的仓库目录在结构变化时重新发现。 */
     let discovered: DiscoveredGitRepository[] | undefined;
+    /** 未登记仓库不会出现在摘要中，目录修订变化也要通知交付页重读索引。 */
+    let directoryRevision = 0;
     /** 项目容器监听仅负责新增和移除仓库。 */
     let directoryWatcher: FSWatcher | undefined;
     /** 项目结构监听不可用时才启用低频仓库发现，单位毫秒。 */
@@ -329,6 +333,7 @@ export class GitEnvironmentSummaryService {
       const used = new Set<string>();
       /** 失效快照只发送缓存事件，不触发交付窗口重复读取完整状态。 */
       let cachedPreview = false;
+      const observedDirectoryRevision = directoryRevision;
       try {
         const resolved = await this.resolveScope(projectId, scope, discovered);
         const { sources } = resolved;
@@ -336,44 +341,32 @@ export class GitEnvironmentSummaryService {
         const summary: GitEnvironmentSummary = { ...resolved.summary, files: 0, additions: 0, deletions: 0 };
         const cwd = summary.cwd;
         discovered = resolved.discovered;
-        if (!scope.taskId) {
+        if (!scope.taskId || summary.workspace?.environmentId) {
           if (!active) return;
           if (!directoryWatcher) {
             /** 监听故障不阻止已有仓库摘要显示，恢复后自动停止兜底发现。 */
             const recoverDirectoryWatcher = (): void => {
               directoryWatcher?.close();
               directoryWatcher = undefined;
-              directoryFallback ??= setInterval(() => {
-                discovered = undefined;
-                schedule();
-              }, 30_000);
+              directoryFallback ??= setInterval(invalidateDirectory, 30_000);
               directoryFallback.unref();
             };
             try {
               directoryWatcher = watch(cwd, { recursive: true }, (_event, file) => {
-                if (!file) {
-                  discovered = undefined;
-                  schedule();
-                  return;
-                }
+                if (!file) return invalidateDirectory();
                 const parts = file.split(sep);
                 if (parts.at(-1) === '.git') {
-                  discovered = undefined;
-                  schedule();
+                  invalidateDirectory();
                 } else if (_event === 'rename' && !parts.includes('.git')) {
                   void stat(resolve(cwd, file))
                     .then((entry) => {
-                      if (entry.isDirectory()) {
-                        discovered = undefined;
-                        schedule();
-                      }
+                      if (entry.isDirectory()) invalidateDirectory();
                     })
                     .catch(() => {
                       /** 删除普通文件不需要重新发现全部仓库，只有仓库或其父目录消失才重扫。 */
                       const removed = parts.join('/');
                       if (discovered?.some((repository) => repository.relativePath === removed || repository.relativePath.startsWith(`${removed}/`))) {
-                        discovered = undefined;
-                        schedule();
+                        invalidateDirectory();
                       }
                     });
                 }
@@ -414,7 +407,11 @@ export class GitEnvironmentSummaryService {
           }
         }
         /** 文件内容或路径变化也要通知交付页，不能只按文件数及增删行数去重。 */
-        send(cachedPreview ? 'git.summary.cached' : 'git.summary.updated', { summary, revisions: sources.map((source) => [source.id, repositories.get(source.id)?.loadedRevision]) });
+        send(cachedPreview ? 'git.summary.cached' : 'git.summary.updated', {
+          summary,
+          revisions: sources.map((source) => [source.id, repositories.get(source.id)?.loadedRevision]),
+          ...(scope.taskId ? { directoryRevision: observedDirectoryRevision } : {}),
+        });
         initialSnapshot = false;
         failureCount = 0;
       } catch (error) {
@@ -435,6 +432,13 @@ export class GitEnvironmentSummaryService {
         if (pending) schedule();
       }
     };
+    /** 目录订阅通知交付页重读索引，工作区登记由索引入口处理。 */
+    function invalidateDirectory(): void {
+      discovered = undefined;
+      if (scope.taskId) directoryRevision += 1;
+      schedule();
+    }
+
     /** 业务变化保留已显示结果，后台重新核对当前目录集合。 */
     const subscription = {
       projectId,

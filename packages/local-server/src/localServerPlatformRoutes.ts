@@ -696,6 +696,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     setImRealtimeObserver,
     subscribeRealtimeEvents,
     taskWorkspaceIgnoredPaths,
+    taskWorkspaceNestedPaths,
     executeConversationDispatchMessage,
     executeConversationDispatchRequestResponse,
     executeProjectConversationIdempotent,
@@ -765,7 +766,9 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     readProjectConfig,
     readProjectDatabaseSecretSnapshot,
     readProjectVersion,
+    readTaskWorkspaceReview,
     readTaskWorkspaceSnapshot,
+    reconcileTaskRepositories,
     readTelegramToken,
     recordTaskEvent,
     redactSensitiveText,
@@ -2903,6 +2906,11 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     if (!task) return reply.code(404).send({ error: 'ZEUS_TASK_NOT_FOUND', message: 'Task not found' });
     const project = projects.getById(task.projectId);
     if (!project) return reply.code(404).send({ error: 'ZEUS_PROJECT_NOT_FOUND', message: 'Project not found' });
+    try {
+      if (!readOnlyValidation) await reconcileTaskRepositories(project, task.id);
+    } catch (error) {
+      return sendTaskGitApiError(reply, error);
+    }
     const items = taskWorkspaces.listByTask(task.id).map((workspace) => ({
       ...workspace,
       activeConversationCount: countTaskWorkspaceActiveConversations(workspace),
@@ -3884,6 +3892,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     projectRepositories,
     tasks,
     taskWorkspaces,
+    readTaskWorkspaceReview,
     taskIntegrations,
     taskIntegrationAttempts,
     conversations,
@@ -3938,6 +3947,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     conversations,
     submissions: conversationSubmissions,
     ignoredPaths: taskWorkspaceIgnoredPaths,
+    nestedPaths: taskWorkspaceNestedPaths,
     authorized: isAuthorizedRealtimeRequest,
   });
   gitSummaries.register();

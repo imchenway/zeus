@@ -303,7 +303,7 @@ export function GitDeliveryRunControl(props: {
 
   /** 立即隐藏窗口，将固定快照交给后台；接纳失败时恢复原窗口。 */
   async function start(): Promise<void> {
-    if (pending.current) return;
+    if (pending.current || (executionSettings.merge && !canMerge)) return;
     pending.current = true;
     setBusy(true);
     setError(null);
@@ -439,14 +439,16 @@ export function GitDeliveryRunControl(props: {
     .map((action) => actionLabel(action, props.zh, props.input.mode))
     .concat(commandCount ? [props.zh ? `命令（${commandCount}）` : `Commands (${commandCount})`] : [])
     .join(' → ');
+  /** 包含任务合入的组合覆盖目录内的所有仓库。 */
+  const runLabel = props.input.scope.kind === 'task' && executionSettings.merge ? `${summary} · ${props.zh ? '全目录' : 'All repositories'}` : summary;
   /** 提交、合入与推送复用同一勾选规则，合入额外要求有效目标分支。 */
   function combinationOption(action: 'commit' | 'merge' | 'push', label: string): ReactNode {
     return (
-      <label className="git-delivery-checkbox" aria-disabled={action === 'merge' && !canMerge ? true : undefined}>
+      <label className="git-delivery-checkbox" aria-disabled={action === 'merge' && !canMerge && !settings.merge ? true : undefined}>
         <input
           type="checkbox"
           checked={settings[action]}
-          disabled={stepsLocked || (action === 'merge' && !canMerge)}
+          disabled={stepsLocked || (action === 'merge' && !canMerge && !settings.merge)}
           aria-label={props.zh ? `组合包含${label}` : `Include ${label} in combination`}
           onChange={(event) => setSettings((current) => ({ ...current, [action]: event.target.checked }))}
         />
@@ -459,7 +461,7 @@ export function GitDeliveryRunControl(props: {
     <>
       {combinationHost
         ? createPortal(
-            <GitDeliveryCombinationPopover zh={props.zh} summary={summary} runDisabled={controlsDisabled || !props.input.repositories.length || !summary || (commandCount > 0 && !commandsLoaded)} onStart={start}>
+            <GitDeliveryCombinationPopover zh={props.zh} summary={runLabel} runDisabled={controlsDisabled || (executionSettings.merge && !canMerge) || !props.input.repositories.length || !summary || (commandCount > 0 && !commandsLoaded)} onStart={start}>
               <div className="git-delivery-workflow-steps">
                 {combinationOption('commit', actionLabel('commit', props.zh))}
                 {combinationOption('merge', actionLabel('merge', props.zh, props.input.mode))}

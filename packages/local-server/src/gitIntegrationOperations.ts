@@ -22,11 +22,15 @@ import {
   getProjectGitRepositorySnapshot,
   getRemoteTrackingBranchHead,
   getTaskBranchComparison,
+  getTaskBranchDiffRange,
   getTaskWorkspaceReview,
   type GitRepositoryContext,
   prepareTaskWorktree,
   pushLocalBranch,
   pushTaskWorkspace,
+  readGitBranchCreation,
+  readGitBranchSource,
+  readGitBranchSourceHead,
   readTaskIntegrationConflict,
   readTaskIntegrationConflictPaths,
   reclaimDeliveredTaskWorktree,
@@ -67,7 +71,7 @@ import { type FastifyReply } from 'fastify';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { lstat, realpath, readlink, unlink, symlink } from 'node:fs/promises';
-import { missingTaskRepositories } from './taskRepositoryMembership.js';
+import { discoverTaskRepositoryRoots, missingTaskRepositories } from './taskRepositoryMembership.js';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseJsonObject } from './localServerPlatformSupport.js';
 import { createCodexNativeConversationCoordinator } from './codexNativeConversationCoordinator.js';
@@ -605,7 +609,7 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       reconcileTaskEnvironmentState(workspace.environmentId);
       return false;
     }
-    if (taskWorkspaceHasOpenConversation(workspace)) {
+    if (workspace.worktreePath === workspace.repositoryPath || taskWorkspaceHasOpenConversation(workspace)) {
       taskWorkspaces.update(workspace.id, { state: 'merged', lastError: null });
       return false;
     }
@@ -650,7 +654,7 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       .filter((workspace) => workspace.state === 'merged' && workspace.worktreePath)
       .sort((left, right) => right.repositoryRelativePath.split('/').length - left.repositoryRelativePath.split('/').length);
     for (const candidate of candidates) {
-      if (!candidate.worktreePath || taskWorkspaceHasOpenConversation(candidate) || nestedTaskWorkspacesWithWorktree(candidate).length > 0) continue;
+      if (!candidate.worktreePath || candidate.worktreePath === candidate.repositoryPath || taskWorkspaceHasOpenConversation(candidate) || nestedTaskWorkspacesWithWorktree(candidate).length > 0) continue;
       try {
         const reclaimed = await reclaimDeliveredTaskWorktree({
           repositoryPath: candidate.repositoryPath || projects.getById(candidate.projectId)?.localPath || '',
@@ -698,6 +702,13 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     return projectRepositoryIgnoredPaths(workspace.projectId, workspace.repositoryId, repositoryPath);
   }
 
+  /** 只排除自动发现的子仓在父仓产生的目录占位，保留父仓的已跟踪引用。 */
+  function taskWorkspaceNestedPaths(workspace: ZeusTaskWorkspaceRecord): string[] {
+    return workspace.worktreePath
+      ? nestedTaskWorkspacesWithWorktree(workspace).map((nested) => relative(workspace.worktreePath!, nested.worktreePath!).split(sep).join('/'))
+      : [];
+  }
+
   function projectRepositoryIgnoredPaths(projectId: string, repositoryId: string | null, repositoryPath: string): string[] {
     const nestedRepositories = projectRepositories
       .listByProject(projectId)
@@ -712,7 +723,7 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
 
   function readTaskWorkspaceReview(workspace: ZeusTaskWorkspaceRecord, repositoryContext?: GitRepositoryContext) {
     if (!workspace.worktreePath) throw nativeApiError('ZEUS_TASK_WORKTREE_UNAVAILABLE', 'Task worktree is not available.');
-    return getTaskWorkspaceReview(workspace.worktreePath, taskWorkspaceIgnoredPaths(workspace), repositoryContext);
+    return getTaskWorkspaceReview(workspace.worktreePath, taskWorkspaceIgnoredPaths(workspace), repositoryContext, taskWorkspaceNestedPaths(workspace));
   }
 
   function summarizeBatchTaskWorkspaceResults(items: BatchTaskWorkspaceResult[]): { succeeded: number; skipped: number; failed: number } {
@@ -787,11 +798,13 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     };
     const closed = !workspace.worktreePath || workspace.state === 'reclaimed' || workspace.state === 'merged' || workspace.state === 'discarded';
     const [comparison, review, remoteHeadSha, sourceLocalHeadSha, sourceRemoteHeadSha] = await Promise.all([
-      capture(getTaskBranchComparison(repositoryPath, workspace.sourceBranch, workspace.branchName, workspace.sourceHeadSha, repository)),
+      workspace.sourceBranch || workspace.sourceHeadSha
+        ? capture(getTaskBranchComparison(repositoryPath, workspace.sourceBranch, workspace.branchName, workspace.sourceHeadSha, repository))
+        : capture(Promise.resolve(null)),
       closed ? capture(Promise.resolve(null)) : capture(readTaskWorkspaceReview(workspace)),
       workspace.remoteName ? getRemoteTrackingBranchHead(repositoryPath, workspace.remoteName, workspace.remoteBranch) : Promise.resolve(null),
-      getGitBranchHead(repositoryPath, workspace.sourceBranch, repository).catch(() => null),
-      workspace.remoteName ? getRemoteTrackingBranchHead(repositoryPath, workspace.remoteName, workspace.sourceBranch) : Promise.resolve(null),
+      workspace.sourceBranch ? getGitBranchHead(repositoryPath, workspace.sourceBranch, repository).catch(() => null) : Promise.resolve(null),
+      workspace.remoteName && workspace.sourceBranch ? getRemoteTrackingBranchHead(repositoryPath, workspace.remoteName, workspace.sourceBranch) : Promise.resolve(null),
     ]);
     const expectedHeadSha = comparison.value?.taskHeadSha ?? workspace.headSha;
     return {
@@ -937,7 +950,8 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
         missingPaths.add(path);
         continue;
       }
-      if (!repositoryAvailability.get(repositoryPath)) orphanedPaths.add(path);
+      /** 普通仓库的任务目录也持有原始 Git 数据，终态清理必须保留它及父目录。 */
+      if (path === resolve(repositoryPath) || !repositoryAvailability.get(repositoryPath)) orphanedPaths.add(path);
     }
     /** 同时保留相关父子目录，防止清理父工作区时连带删除已保留的代码。 */
     // ponytail: 任务内路径逐项比较；资源规模增大时可改为目录树索引。
@@ -1436,7 +1450,15 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       if (review.clean) return { publicResult: { ...base, status: 'skipped' as const, message: '工作区没有可提交的变化。' } };
       const selectedPaths = [...new Set([...review.stagedFiles, ...review.unstagedFiles, ...review.untrackedFiles].map((file) => file.path))];
       /** 逐仓保留明确拒绝，不能让一个冲突仓库掩盖其他仓库已成功的提交。 */
-      const result = await commitTaskWorkspace({ cwd: workspace.worktreePath, ignoredPaths: taskWorkspaceIgnoredPaths(workspace), message: commitMessage, selectedPaths }).catch((error: unknown) => {
+      const result = await commitTaskWorkspace({
+        cwd: workspace.worktreePath,
+        repositoryPath: workspace.repositoryPath,
+        expectedBranch: workspace.branchName,
+        nestedPaths: taskWorkspaceNestedPaths(workspace),
+        ignoredPaths: taskWorkspaceIgnoredPaths(workspace),
+        message: commitMessage,
+        selectedPaths,
+      }).catch((error: unknown) => {
         if (isTaskCommitPreflightRejection(error)) return { rejection: error instanceof Error ? error.message : '提交前检查未通过。' };
         throw error;
       });
@@ -1509,6 +1531,9 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     const selectedPaths = (value.selectedPaths as string[] | undefined) ?? [];
     const result = await commitTaskWorkspace({
       cwd: workspace.worktreePath,
+      repositoryPath: workspace.repositoryPath,
+      expectedBranch: workspace.branchName,
+      nestedPaths: taskWorkspaceNestedPaths(workspace),
       ignoredPaths: taskWorkspaceIgnoredPaths(workspace),
       message: (typeof value.message === 'string' ? value.message.trim() : '') || buildTaskCommitMessageSuggestion({ taskType: task.taskType, taskCode: task.taskCode, taskTitle: task.title }),
       selectedPaths,
@@ -1575,6 +1600,108 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
 
   /** 同一环境补入期间拒绝另一次挂接；结果不明时保留锁直到重启核对。 */
   const attachingEnvironments = new Set<string>();
+
+  /** 同一环境的并发 Git 查询共用一次磁盘发现。 */
+  const discoveringTaskRepositories = new Map<string, Promise<void>>();
+
+  /** 只登记 Git 已识别的任务工作树，目录和索引继续由原 checkout 持有。 */
+  async function reconcileTaskRepositories(project: ZeusProjectRecord, taskId: string): Promise<void> {
+    await mapTaskRepositoriesWithConcurrency(taskEnvironments.listByTask(taskId), async (environment) => {
+      if (environment.projectId !== project.id || environment.state !== 'ready' || !environment.rootPath || attachingEnvironments.has(environment.id)) return;
+      /** 手动创建与并发读到的同一批仓库最终共用一份工作区记录。 */
+      const previous = discoveringTaskRepositories.get(environment.id);
+      if (previous) return previous;
+      const pending = discoverExistingTaskRepositories(project, environment, environment.rootPath).finally(() => discoveringTaskRepositories.delete(environment.id));
+      discoveringTaskRepositories.set(environment.id, pending);
+      return pending;
+    });
+  }
+
+  /** 磁盘证据准备完毕后一次写入任务成员，不修改项目仓库清单。 */
+  async function discoverExistingTaskRepositories(project: ZeusProjectRecord, environment: ZeusTaskEnvironmentRecord, rootPath: string): Promise<void> {
+    if (!existsSync(rootPath)) return;
+    const root = await realpath(rootPath);
+    /** 任务根来自持久记录，并沿用手动补入的隔离目录边界。 */
+    const container = join(dirname(project.localPath), '.zeus-worktrees');
+    if (!existsSync(container)) return;
+    const containerRoot = await realpath(container);
+    if (root === containerRoot || !isPathInsideRoot(root, containerRoot)) return;
+    const members = taskWorkspaces.listByEnvironment(environment.id);
+    if (!members.some((member) => member.kind === 'task' && member.state === 'ready' && member.worktreePath)) return;
+    const knownPaths = new Set(
+      await Promise.all(members.flatMap((member) => {
+        const path = member.worktreePath;
+        return path ? [realpath(path).catch(() => resolve(path))] : [];
+      })),
+    );
+    const roots = (await discoverTaskRepositoryRoots(root)).filter((entry) => !knownPaths.has(entry.localPath));
+    if (!roots.length) return;
+    const projectMembers = projectRepositories.listByProject(project.id);
+    const candidates = await mapTaskRepositoriesWithConcurrency(roots, async (entry) => {
+      const context = await getGitRepositoryContext(entry.localPath);
+      /** 工作树必须检出可关联的本地分支，Git 根也必须是发现的目录自身。 */
+      if (!context.isRepository || context.detached || (await realpath(context.topLevel)) !== entry.localPath)
+        throw nativeApiError('ZEUS_TASK_WORKTREE_UNAVAILABLE', `无法登记 ${entry.relativePath}，请检查该 Git 工作树及当前分支。`);
+      const registeredCheckout = context.worktrees.find((worktree) => worktree.branch === context.branch && !worktree.prunable);
+      if (!registeredCheckout || (await realpath(registeredCheckout.path).catch(() => '')) !== entry.localPath)
+        throw nativeApiError('ZEUS_TASK_WORKTREE_UNAVAILABLE', `${entry.relativePath} 未关联到 Git 记录的工作树。`);
+      const primary = context.worktrees[0];
+      /** 普通 Git 仓库以自己为原仓；只有同一 Git 公共目录中的工作树才允许指向外部原仓。 */
+      const repositoryPath = primary && !primary.bare ? await realpath(primary.path).catch(() => entry.localPath) : entry.localPath;
+      const commonDirectory = await getGitCommonDirectory(entry.localPath);
+      if (repositoryPath !== entry.localPath && (await getGitCommonDirectory(repositoryPath)) !== commonDirectory)
+        throw nativeApiError('ZEUS_TASK_WORKTREE_UNAVAILABLE', `${entry.relativePath} 的工作树与原仓身份不一致。`);
+      const [recordedSource, creation] = await Promise.all([
+        readGitBranchSource(entry.localPath, context.branch),
+        context.headSha ? readGitBranchCreation(entry.localPath, context.branch) : Promise.resolve(null),
+      ]);
+      /** 明确的本地分支引用可以复用；HEAD 和提交号只证明创建起点。 */
+      const sourceRef = recordedSource ?? creation?.sourceRef ?? '';
+      const localSource = sourceRef.replace(/^refs\/heads\//u, '');
+      const sourceIsCommit = !recordedSource && /^[a-f0-9]{4,64}$/iu.test(sourceRef);
+      const sourceBranch = !sourceIsCommit && localSource !== 'HEAD' && localSource !== context.branch && context.localBranches.includes(localSource) ? localSource : '';
+      const recordedBase = recordedSource && context.headSha ? await readGitBranchSourceHead(entry.localPath, context.branch) : creation?.headSha;
+      const sourceHeadSha = recordedBase ?? (sourceBranch && context.headSha ? (await getTaskBranchDiffRange(entry.localPath, sourceBranch, context.branch)).mergeBaseSha : '');
+      const repositoryId = projectMembers.find((repository) => resolve(repository.localPath) === repositoryPath)?.id;
+      return {
+        id: `task_workspace_${createHash('sha256').update(`${environment.id}\0${commonDirectory}`).digest('hex').slice(0, 24)}`,
+        projectId: project.id,
+        taskId: environment.taskId,
+        environmentId: environment.id,
+        repositoryId,
+        repositoryPath,
+        repositoryRelativePath: entry.relativePath,
+        repositoryName: entry.name,
+        worktreePath: entry.localPath,
+        branchName: context.branch,
+        sourceBranch,
+        sourceHeadSha,
+        headSha: context.headSha,
+        remoteName: context.remotes.includes('origin') ? 'origin' : (context.remotes[0] ?? ''),
+      };
+    });
+    db.commitCriticalFactSync(() => {
+      /** 读取期间环境关闭或手动补入开始时，下一次查询再核对。 */
+      const current = taskEnvironments.getById(environment.id);
+      if (current?.state !== 'ready' || current.rootPath !== rootPath || attachingEnvironments.has(environment.id)) return;
+      const registered = taskWorkspaces.listByEnvironment(environment.id);
+      /** 只有新增成员需要通知摘要订阅重新绑定工作树。 */
+      let added = false;
+      for (const candidate of candidates) {
+        if (registered.some((member) => member.id === candidate.id || member.repositoryPath === candidate.repositoryPath || member.worktreePath === candidate.worktreePath)) continue;
+        if (candidate.repositoryId && taskWorkspaces.getByRepositoryBranch(candidate.repositoryId, candidate.branchName)) continue;
+        const workspace = taskWorkspaces.create(candidate);
+        added = true;
+        recordTaskEvent({
+          taskId: workspace.taskId,
+          eventType: 'task.git_workspace.repository_attached',
+          title: `已发现任务仓库：${workspace.repositoryName}`,
+          payload: { workspaceId: workspace.id, environmentId: environment.id, repositoryId: workspace.repositoryId, worktreePath: workspace.worktreePath, sourceBranch: workspace.sourceBranch },
+        });
+      }
+      if (added) db.afterCommit(() => publishRealtimeEvent('task.git_delivery.changed', { taskId: environment.taskId, projectId: project.id }));
+    });
+  }
 
   /** 使用既有耐久 Git 命令边界补入仓库，原目录与任务目录各自保留真实内容。 */
   async function executeTaskRepositoryAttach(opaque: WorkspaceGitPreparedOpaque, value: Record<string, unknown>): Promise<WorkspaceGitRouteExecution> {
@@ -1852,6 +1979,12 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     if (!repository.localBranches.includes(targetBranch) && !targetUnborn) workspaceGitReject(409, 'ZEUS_TARGET_BRANCH_UNAVAILABLE', '所选目标分支在本地不存在，请刷新后重新选择。');
     if (workspace.worktreePath) {
       const taskReview = await readTaskWorkspaceReview(workspace);
+      if (taskReview.branch !== workspace.branchName)
+        workspaceGitReject(409, 'ZEUS_TASK_HEAD_CHANGED', '任务工作树已切换分支，请重新读取后合入。');
+      if (resolve(repositoryPath) !== resolve(workspace.worktreePath)) {
+        const [taskGit, sourceGit] = await Promise.all([getGitCommonDirectory(workspace.worktreePath), getGitCommonDirectory(repositoryPath)]);
+        if (taskGit !== sourceGit) workspaceGitReject(409, 'ZEUS_TASK_WORKTREE_UNAVAILABLE', '任务工作树已指向其他 Git 仓库，请重新读取。');
+      }
       if (taskReview.conflictFiles.length > 0) {
         if (workspace.kind === 'conflict') return workspaceGitResponse({ conflictRecovery: await readTaskWorkspaceConflictRecovery(workspace, taskReview) }, 202);
         workspaceGitReject(409, 'ZEUS_TASK_WORKSPACE_CONFLICTED', 'Resolve task workspace conflicts before merging.');
@@ -1898,7 +2031,13 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       await db.save();
     }
     const integrationId = `task_integration_${createHash('sha256').update(`workspace_git_integration\0${workspace.id}\0${targetBranch}\0${operationIdentity}`).digest('hex').slice(0, 24)}`;
-    const integration = taskIntegrations.create({ id: integrationId, projectId: project.id, taskId: task.id, workspaceId: workspace.id, targetBranch, targetHeadSha, taskHeadSha, mode, state: 'preparing' });
+    /** 独立合入入口第一次收到明确目标时，也固定同一来源供后续交付复用。 */
+    const confirmedSourceHead = workspace.sourceBranch ? null : workspace.sourceHeadSha || (await getTaskBranchDiffRange(repositoryPath, targetBranch, workspace.branchName)).mergeBaseSha;
+    const integration = db.transaction(() => {
+      if (confirmedSourceHead !== null && !taskWorkspaces.confirmSource(workspace.id, { sourceBranch: targetBranch, sourceHeadSha: confirmedSourceHead }))
+        workspaceGitReject(409, 'ZEUS_TASK_HEAD_CHANGED', '任务仓库来源已变化，请重新读取。');
+      return taskIntegrations.create({ id: integrationId, projectId: project.id, taskId: task.id, workspaceId: workspace.id, targetBranch, targetHeadSha, taskHeadSha, mode, state: 'preparing' });
+    });
     await db.save();
     try {
       const started = await startTaskBranchIntegration({
@@ -2687,6 +2826,8 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     reconcileTaskEnvironmentState,
     countTaskWorkspaceActiveConversations,
     taskWorkspaceIgnoredPaths,
+    taskWorkspaceNestedPaths,
+    reconcileTaskRepositories,
     projectRepositoryIgnoredPaths,
     readTaskWorkspaceReview,
     summarizeBatchTaskWorkspaceResults,

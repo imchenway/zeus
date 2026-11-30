@@ -52,8 +52,20 @@ export interface GitDeliverySelection {
   expectedBranch: string;
   /** 用户审阅时的提交身份；首次提交可以为空。 */
   expectedHeadSha: string;
-  /** 用户选择的本地合入目标；界面默认使用创建时的来源分支。 */
+  /** 本地合入目标；空值用于非合入操作，或已核实没有成果需要合入的任务仓库。 */
   mergeBranch: string;
+}
+
+/** 未确认来源的仓库只有在分支、工作区和创建起点都无变化时才可跳过合入。 */
+export function canSkipTaskMergeWithoutSource(
+  workspace: { sourceBranch: string; sourceHeadSha: string; branchName: string; state: string; worktreePath: string | null },
+  review: { clean: boolean; branch: string; headSha: string; mergeHeadSha?: string | null } | null | undefined,
+  reclaimedHead?: string,
+): boolean {
+  if (workspace.sourceBranch) return false;
+  if (review) return review.clean && !review.mergeHeadSha && review.branch === workspace.branchName && review.headSha === workspace.sourceHeadSha;
+  /** 干净回收后仍可用保留的分支引用证明它停在创建起点。 */
+  return workspace.state === 'reclaimed' && !workspace.worktreePath && reclaimedHead !== undefined && reclaimedHead === workspace.sourceHeadSha;
 }
 
 /** 接纳请求冻结本次全部输入，不随页面刷新改变。 */

@@ -832,8 +832,8 @@ export function GitDeliveryActions(props: {
   const [followUps, setFollowUps] = useState(() => readGitDeliveryFollowUps(props.projectId, preferences));
   /** 每个仓库都选择有效本地目标后才允许整次合入。 */
   const canMerge = props.mergeTargets.length > 0 && props.mergeTargets.every((target) => target.value && target.branches.includes(target.value)) && !props.mergeDisabled;
-  /** 表单显示当前选择，并限制无法执行的合入。 */
-  const settings = { ...preferences, merge: preferences.merge && canMerge };
+  /** 全目录入口保留用户的合入勾选，目标完整性由 canMerge 决定。 */
+  const settings = { ...preferences, merge: preferences.merge && (props.mergeAll === true || canMerge) };
   /** 单步合入和组合交付只携带本入口允许且已勾选的收尾选项。 */
   const executionSettings: GitDeliverySettings = {
     ...settings,
@@ -873,9 +873,9 @@ export function GitDeliveryActions(props: {
   /** 单步按钮和组合选项共用 Git 操作名称。 */
   const commitLabel = gitDeliveryActionLabel('commit', props.zh);
   const mergeLabel = gitDeliveryActionLabel('merge', props.zh, props.mode);
-  const pushLabel = gitDeliveryActionLabel('push', props.zh);
+  const pushLabel = props.mergeAll ? (props.zh ? '推送已合入成果' : 'Push merged results') : gitDeliveryActionLabel('push', props.zh);
   /** 任务交付的单步合入覆盖整个工作目录。 */
-  const mergeButtonLabel = props.mergeAll ? `${mergeLabel} all` : mergeLabel;
+  const mergeButtonLabel = props.mergeAll ? `${mergeLabel} ${props.zh ? '全目录' : 'all'}` : mergeLabel;
   /** 选定方式或按 Escape 时关闭菜单并返回触发器。 */
   function closeMergeModeMenu(): void {
     mergeModeMenu.current?.hidePopover();
@@ -1015,30 +1015,36 @@ export function GitDeliveryActions(props: {
               </div>
             </div>
             <div className="task-git-delivery-targets">
-              {props.mergeTargets.map((target) => (
-                <div className="task-git-delivery-source-branch" key={target.repositoryId}>
-                  <BranchPicker
-                    zh={props.zh}
-                    ariaLabel={`${target.label} · ${props.zh ? '合入目标分支' : 'Merge target branch'}`}
-                    triggerLabel={`${props.mergeTargets.length > 1 ? `${target.label} · ` : ''}${target.value || (props.zh ? '选择合入目标分支' : 'Choose merge target branch')}`}
-                    value={target.value ? { ref: target.value, kind: 'local' } : undefined}
-                    localBranches={target.branches}
-                    onChange={(branch) => props.onMergeTargetChange(target.repositoryId, branch)}
-                    disabled={busy || !target.branches.length}
-                  />
-                  {target.value && props.onCopyBranch ? (
-                    <Button
-                      variant="secondary"
-                      size="compact"
-                      aria-label={copiedTargetBranch === target.value ? (props.zh ? '已复制目标分支名' : 'Target branch name copied') : props.zh ? '复制目标分支名' : 'Copy target branch name'}
-                      data-icon-tooltip={props.zh ? '复制目标分支名' : 'Copy target branch name'}
-                      onClick={async () => setCopiedTargetBranch((await props.onCopyBranch?.(target.value)) ? target.value : null)}
-                    >
-                      {copiedTargetBranch === target.value ? <CheckIcon aria-hidden="true" /> : <CopySimpleIcon aria-hidden="true" />}
-                    </Button>
-                  ) : null}
-                </div>
-              ))}
+              {props.mergeTargets.map((target) => {
+                /** 任务没有已确认来源时，选择的本地分支即本次合入目标。 */
+                const branchLabel = props.mergeAll && !target.value
+                  ? (props.zh ? '选择来源分支' : 'Choose source branch')
+                  : (props.zh ? '选择合入目标分支' : 'Choose merge target branch');
+                return (
+                  <div className="task-git-delivery-source-branch" key={target.repositoryId}>
+                    <BranchPicker
+                      zh={props.zh}
+                      ariaLabel={`${target.label} · ${branchLabel}`}
+                      triggerLabel={`${props.mergeTargets.length > 1 ? `${target.label} · ` : ''}${target.value || branchLabel}`}
+                      value={target.value ? { ref: target.value, kind: 'local' } : undefined}
+                      localBranches={target.branches}
+                      onChange={(branch) => props.onMergeTargetChange(target.repositoryId, branch)}
+                      disabled={busy || !target.branches.length}
+                    />
+                    {target.value && props.onCopyBranch ? (
+                      <Button
+                        variant="secondary"
+                        size="compact"
+                        aria-label={copiedTargetBranch === target.value ? (props.zh ? '已复制目标分支名' : 'Target branch name copied') : props.zh ? '复制目标分支名' : 'Copy target branch name'}
+                        data-icon-tooltip={props.zh ? '复制目标分支名' : 'Copy target branch name'}
+                        onClick={async () => setCopiedTargetBranch((await props.onCopyBranch?.(target.value)) ? target.value : null)}
+                      >
+                        {copiedTargetBranch === target.value ? <CheckIcon aria-hidden="true" /> : <CopySimpleIcon aria-hidden="true" />}
+                      </Button>
+                    ) : null}
+                  </div>
+                );
+              })}
             </div>
             {props.mergeIssues}
             {props.mergeFeedback}

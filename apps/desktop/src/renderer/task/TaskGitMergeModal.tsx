@@ -5,7 +5,7 @@ import { GitDeliveryRunControl, readGitDeliverySettings, type GitDeliveryClient 
 import { usePresenceOpen } from '../ui/MotionPresence.js';
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useGitDiffReadAhead, useGitDeliveryFileDiff, type GitDiffRead, type GitDiffReadTarget } from '../git/gitDiffReadAhead.js';
-import { buildTaskCommitMessageSuggestion, defaultGitDeliveryMergeMode, gitConflictPreservationInstructions, type GitDeliveryInput, type GitDeliverySettings, type TaskWorkspaceConflictRecovery } from '@zeus/shared';
+import { buildTaskCommitMessageSuggestion, canSkipTaskMergeWithoutSource, defaultGitDeliveryMergeMode, gitConflictPreservationInstructions, type GitDeliveryInput, type GitDeliverySettings, type TaskWorkspaceConflictRecovery } from '@zeus/shared';
 import { type DashboardClient, type TaskRecord, ZeusApiError } from '../apiClient.js';
 import type {
   TaskBranchFileChange,
@@ -241,6 +241,11 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
   );
   /** 整次交付覆盖当前目录全部仓库，文件勾选仅控制单独提交操作。 */
   const directoryWorkspaceIds = visibleWorkspaceItems.filter((workspace) => workspace.state !== 'discarded').map((workspace) => workspace.id);
+  /** 已证明无改动的仓库仍纳入范围，它无需选择合入来源。 */
+  const mergeWorkspaceIds = directoryWorkspaceIds.filter((id) => {
+    const workspace = workspaceDetails[id];
+    return !workspace || !canSkipTaskMergeWithoutSource(workspace, workspace.review, workspace.branchComparison?.taskHeadSha);
+  });
   /** 缺失仓库详情不能从请求中被 flatMap 静默排除。 */
   const directoryUnavailable = !directoryWorkspaceIds.length || directoryWorkspaceIds.some((id) => !workspaceDetails[id] || workspaceDetails[id].reviewError || workspaceDetails[id].comparisonError);
   /** 全目录交付冻结全部文件和各仓库当前选择的目标分支。 */
@@ -256,7 +261,7 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
         paths: collectWorkingFiles(workspace).map((file) => file.path),
         expectedBranch: workspace?.branchName ?? '',
         expectedHeadSha: workspace?.review?.headSha ?? workspace?.branchComparison?.taskHeadSha ?? workspace?.headSha ?? '',
-        mergeBranch: targetBranchesByWorkspace[id],
+        mergeBranch: mergeWorkspaceIds.includes(id) ? (targetBranchesByWorkspace[id] ?? '') : '',
       };
     }),
   };
@@ -265,12 +270,14 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
   /** 提前列出目标分支不可用或仍有其他目标待办的仓库，不能静默跳过。 */
   const targetIssues = useMemo<BatchDeliveryResult[]>(
     () =>
-      directoryWorkspaceIds.flatMap((selectedId) => {
+      mergeWorkspaceIds.flatMap((selectedId) => {
         /** 详情未读取时沿用既有加载和逐仓跳过提示。 */
         const workspace = workspaceDetails[selectedId];
         if (!workspace) return [];
         /** 校验显式目标，禁止续办另一个目标的旧合入。 */
         const targetBranch = targetBranchesByWorkspace[selectedId];
+        /** 可选择的未知来源由现有分支选择器提示。 */
+        if (!targetBranch && !workspace.sourceBranch && workspace.targetBranches.some((branch) => branch !== workspace.branchName)) return [];
         /** 未完成合入继续保留其真实目标，与当前统一选择分别展示。 */
         const recovery = findRecoverableIntegration(integrations, selectedId);
         /** 用户可见原因也作为批量结果，避免按钮计数和执行反馈采用不同口径。 */
@@ -279,6 +286,10 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
             ? zh
               ? `任务分支不能合入自身：${targetBranch}。`
               : `The task branch cannot merge into itself: ${targetBranch}.`
+            : !targetBranch
+              ? zh
+                ? '没有可合入的本地来源分支。'
+                : 'No local source branch is available.'
             : !workspace.targetBranches.includes(targetBranch)
               ? zh
                 ? `本地没有目标分支 ${targetBranch}。`
@@ -290,7 +301,7 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
                 : '';
         return message ? [{ workspaceId: selectedId, repositoryName: repositoryLabel(workspace, zh), status: 'skipped' as const, message }] : [];
       }),
-    [directoryWorkspaceIds, workspaceDetails, targetBranchesByWorkspace, integrations, zh],
+    [mergeWorkspaceIds, workspaceDetails, targetBranchesByWorkspace, integrations, zh],
   );
   const workingFiles = useMemo(() => collectWorkingFiles(selectedWorkspace), [selectedWorkspace]);
   const committedFiles = useMemo(() => (selectedWorkspace?.branchComparison?.files ?? []).map(toCommittedDeliveryFile), [selectedWorkspace?.branchComparison?.files]);
@@ -536,6 +547,10 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
     const [workspaceSnapshot, integrationSnapshot] = await Promise.all([props.client.loadTaskGitWorkspaceIndex(props.task.id), props.client.loadTaskIntegrations(props.task.id)]);
     const { details, states } = await loadWorkspaceDetailCollection(props.client, props.task.id, workspaceSnapshot.items);
     if (revision !== reloadRevision.current) return;
+    /** 同分支内刷新保留用户审阅焦点，失效时才选择首个修改仓库。 */
+    const visibleWorkspaces = deliveryWorkspacesForConversationBranch(workspaceSnapshot.items, initialConversationWorkspaceIdRef.current);
+    /** 新发现的仓库加入文件树时保留用户眼前的提交范围。 */
+    if (background && visibleWorkspaces.some((workspace) => !visibleWorkspaceItems.some((previous) => previous.id === workspace.id))) selectionEdited.current = true;
     setWorkspaceIndex(workspaceSnapshot);
     setWorkspaceDetails(details);
     setDetailStates(states);
@@ -544,8 +559,6 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
     const recoverable = integrationSnapshot.items.find((candidate) => candidate.workspaceId === preferredWorkspaceId && (candidate.state === 'conflicted' || candidate.state === 'pending_local_sync'));
     setIntegration(recoverable ?? null);
     setSnapshotRevision((current) => current + 1);
-    /** 同分支内刷新保留用户审阅焦点，失效时才选择首个修改仓库。 */
-    const visibleWorkspaces = deliveryWorkspacesForConversationBranch(workspaceSnapshot.items, initialConversationWorkspaceIdRef.current);
     setWorkspaceId((current) => {
       /** 等待读取时用户可能已选择另一个仓库，后台结果不抢回焦点。 */
       const preferred = background ? current : preferredWorkspaceId;
@@ -1230,10 +1243,10 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
                       ))}
                     </>
                   }
-                  mergeTargets={directoryWorkspaceIds.map((id) => ({
+                  mergeTargets={mergeWorkspaceIds.map((id) => ({
                     repositoryId: id,
                     label: workspaceDetails[id]?.repositoryName || id,
-                    value: targetBranchesByWorkspace[id],
+                    value: targetBranchesByWorkspace[id] ?? '',
                     branches: (workspaceDetails[id]?.targetBranches ?? []).filter((branch) => branch !== workspaceDetails[id]?.branchName),
                   }))}
                   onMergeTargetChange={(id, branch) => setSelectedTargetBranches((current) => ({ ...current, [id]: branch }))}
@@ -1241,7 +1254,7 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
                   mergeDisabled={directoryUnavailable}
                   mode={mode}
                   onModeChange={setMode}
-                  mergeCount={directoryUnavailable ? 0 : directoryWorkspaceIds.length}
+                  mergeCount={directoryUnavailable ? 0 : mergeWorkspaceIds.length}
                   mergeAll
                   onMerge={(settings) => mergeSelected(settings)}
                   mergeIssues={

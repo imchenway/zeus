@@ -9,6 +9,7 @@ import {
   commandEnvelopeSchemaGeneration,
   conversationDispatchWireCommandTypes,
   canonicalCommandInputJson,
+  canSkipTaskMergeWithoutSource,
   normalizeCommandRunParameters,
   type CommandDefinition,
   type CommandRun,
@@ -42,6 +43,7 @@ import {
   type ConversationSubmissionRepository,
   type ConversationTurnRepository,
   type ZeusConversationRecord,
+  type ZeusTaskWorkspaceRecord,
 } from '@zeus/storage';
 import {
   discoverGitRepositories,
@@ -50,6 +52,7 @@ import {
   getGitBranchHead,
   getGitRepositoryContext,
   getGitCommonDirectory,
+  getTaskBranchDiffRange,
   startTaskBranchIntegration,
   completeTaskIntegrationCommit,
   finalizeTaskBranchIntegration,
@@ -60,12 +63,14 @@ import {
   withGitRepositoryOperation,
   withGitOperationSignal,
   type ProjectGitAction,
+  type TaskWorkspaceReview,
 } from '@zeus/git-core';
 import { commandCenterCommandTypes } from './commandCenterCommandApplication.js';
 import { AutomationMutationApplication } from './automationMutationApplication.js';
 import { matchesConversationRepositoryId, resolveConversationGitWorkspace } from './conversationGitWorkspace.js';
 import { readCommitFingerprint } from './gitCommitContext.js';
 import { buildGitConflictIntentContext } from './taskConflictAi.js';
+import { discoverTaskRepositoryRoots } from './taskRepositoryMembership.js';
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import { workspaceGitCommandTypes, type WorkspaceGitCommandApplication } from './workspaceGitCommandApplication.js';
 
@@ -90,6 +95,8 @@ interface DeliveryExecutionDependencies {
   tasks: TaskRepository;
   /** 原有任务工作区。 */
   taskWorkspaces: TaskWorkspaceRepository;
+  /** 交付预检复用工作区差异读取的父子仓边界。 */
+  readTaskWorkspaceReview(workspace: ZeusTaskWorkspaceRecord): Promise<TaskWorkspaceReview>;
   /** 原有合入记录。 */
   taskIntegrations: TaskIntegrationRepository;
   /** AI 冲突会话的当前隔离现场，人工处理不回写旧候选。 */
@@ -223,7 +230,6 @@ export function parseGitDeliveryInput(value: unknown): GitDeliveryInput {
       typeof repository.mergeBranch !== 'string'
     )
       throw deliveryError('仓库分支快照无效。', undefined, 400);
-    if (input.settings.merge && !repository.mergeBranch) throw deliveryError('请选择要合入的分支。', undefined, 400);
     if (input.settings.merge && repository.mergeBranch === repository.expectedBranch) throw deliveryError('当前分支与目标分支相同，没有可执行的合入。', undefined, 400);
     if (
       !Array.isArray(repository.paths) ||
@@ -231,6 +237,7 @@ export function parseGitDeliveryInput(value: unknown): GitDeliveryInput {
       repository.paths.some((path) => typeof path !== 'string' || !path || path.includes('\0') || isAbsolute(path) || path.split(/[\\/]/u).some((part) => part === '..' || part === '.git'))
     )
       throw deliveryError('提交文件必须属于选中仓库。', undefined, 400);
+    if (input.settings.merge && !repository.mergeBranch && (input.scope.kind !== 'task' || repository.paths.length > 0)) throw deliveryError('请选择要合入的分支。', undefined, 400);
   }
   if (input.settings.commit && input.repositories.some((repository) => repository.paths.length > 0)) {
     if (input.settings.generateCommitMessage) {
@@ -361,14 +368,33 @@ export class GitDeliveryExecution {
           return reply.code(202).send(this.view(previous));
         }
         const names: Record<string, string> = {};
+        /** 只随已接纳的合入请求保存明确选择的来源。 */
+        const confirmedSources = new Map<string, { sourceBranch: string; sourceHeadSha: string }>();
         for (const selection of input.repositories) {
           /** 接纳前校验目标属于该仓库，避免提交完成后才发现目标选错。 */
           const context = await this.resolve(request.params.projectId, input, selection);
           names[selection.repositoryId] = context.name;
           if (input.settings.merge) {
+            const workspace = input.scope.kind === 'task' ? this.options.taskWorkspaces.getById(selection.repositoryId) : undefined;
+            if (!selection.mergeBranch || (workspace && !workspace.sourceBranch)) {
+              if (!workspace || !['ready', 'reclaimed'].includes(workspace.state) || (!workspace.worktreePath && workspace.state !== 'reclaimed'))
+                throw deliveryError(`${context.name} 的任务分支不可用，请重新读取。`);
+              const review = workspace.worktreePath ? await this.options.readTaskWorkspaceReview(workspace) : null;
+              const taskHead = review ? review.headSha : await getGitBranchHead(context.repositoryPath ?? context.path, workspace.branchName);
+              if ((review?.branch ?? workspace.branchName) !== workspace.branchName || workspace.branchName !== selection.expectedBranch || taskHead !== selection.expectedHeadSha)
+                throw deliveryError(`${context.name} 的分支或 HEAD 已变化，请重新审阅。`);
+              if (!selection.mergeBranch) {
+                if (!canSkipTaskMergeWithoutSource(workspace, review, taskHead)) throw deliveryError(`请先确认 ${context.name} 的来源分支。`);
+                continue;
+              }
+            }
             const repository = await getGitRepositoryContext(context.repositoryPath ?? context.path);
             const unborn = !repository.detached && !repository.headSha && repository.branch === selection.mergeBranch;
             if (!repository.localBranches.includes(selection.mergeBranch) && !unborn) throw deliveryError('所选目标分支在本地不存在，请刷新后重新选择。');
+            if (workspace && !workspace.sourceBranch) {
+              const sourceHeadSha = workspace.sourceHeadSha || (selection.expectedHeadSha ? (await getTaskBranchDiffRange(repository.topLevel, selection.mergeBranch, workspace.branchName)).mergeBaseSha : '');
+              confirmedSources.set(workspace.id, { sourceBranch: selection.mergeBranch, sourceHeadSha });
+            }
           }
         }
         await this.assertDirectoryCoverage(input);
@@ -378,10 +404,12 @@ export class GitDeliveryExecution {
         if (input.settings.finalTaskStatus && (!task || task.projectId !== request.params.projectId)) throw deliveryError('当前会话未关联本项目任务，不能变更任务状态。', undefined, 400);
         if (input.settings.archiveConversation && taskId) throw deliveryError('关联任务的会话应使用任务状态收尾。', undefined, 400);
         if (input.settings.finalTaskStatus && !this.options.statusOptions(request.params.projectId).some((status) => status.id === input.settings.finalTaskStatus)) throw deliveryError('所选任务状态已不存在，请重新设置。');
-        const result = mutations.execute({ method: 'POST', url: request.url, body: input, key }, () => ({
-          statusCode: 202,
-          body: this.repository.view(this.repository.create(stableId, request.params.projectId, input, names, task?.managementStatus ?? null, taskId)),
-        }));
+        const result = mutations.execute({ method: 'POST', url: request.url, body: input, key }, () => {
+          for (const [id, source] of confirmedSources) {
+            if (!this.options.taskWorkspaces.confirmSource(id, source)) throw deliveryError('任务仓库来源已变化，请重新读取。');
+          }
+          return { statusCode: 202, body: this.repository.view(this.repository.create(stableId, request.params.projectId, input, names, task?.managementStatus ?? null, taskId)) };
+        });
         const run = result.body as GitDeliveryRun;
         this.authorized.add(run.id);
         setImmediate(() => this.kick(run.id));
@@ -998,10 +1026,12 @@ export class GitDeliveryExecution {
       scope.kind === 'task'
         ? ((await this.http('GET', `/api/tasks/${scope.taskId}/git-workspaces/${selection.repositoryId}/snapshot`)).workspace as {
             branchName: string;
+            sourceBranch: string;
+            sourceHeadSha: string;
             headSha: string | null;
             worktreePath: string | null;
             state: string;
-            review: { clean: boolean; headSha: string; conflictFiles: string[] } | null;
+            review: Pick<TaskWorkspaceReview, 'clean' | 'branch' | 'headSha' | 'mergeHeadSha' | 'conflictFiles'> | null;
             branchComparison: { taskHeadSha: string } | null;
           })
         : null;
@@ -1029,6 +1059,13 @@ export class GitDeliveryExecution {
     const expectedHead = mergedHead ?? (typeof committedHead === 'string' ? committedHead : selection.expectedHeadSha);
     if (snapshot.headSha !== expectedHead) throw deliveryError('运行范围之外出现了新提交，请重新审阅后运行。');
     if (step.state === 'unknown') throw deliveryError('上次写入结果尚未确定，请核对原命令回执和仓库状态；不会重复执行。', 'ZEUS_GIT_DELIVERY_OUTCOME_UNKNOWN');
+    /** 无成果的仓库仍在交付范围内，执行前复核后省略它的合入和推送。 */
+    if (taskSnapshot && run.input.settings.merge && !selection.mergeBranch && step.action !== 'commit') {
+      if (!canSkipTaskMergeWithoutSource(taskSnapshot, taskSnapshot.review, taskSnapshot.branchComparison?.taskHeadSha))
+        throw deliveryError(`${step.repositoryName} 已有新改动，请重新核对来源分支。`);
+      this.succeed(step);
+      return true;
+    }
     this.repository.updateStep(step, { state: 'running', message: null });
     if (step.action === 'commit') {
       if (!selection.paths.length) {
@@ -1440,10 +1477,10 @@ export class GitDeliveryExecution {
     }
     for (const directory of directories) {
       /** 新建但未登记的嵌套仓库也不能从整次交付中静默消失。 */
-      const repositories = await discoverGitRepositories(directory, Number.MAX_SAFE_INTEGER);
+      const repositories = await discoverTaskRepositoryRoots(directory);
       for (const repository of repositories) {
         if (!commonDirectories.has(await getGitCommonDirectory(repository.localPath))) {
-          throw deliveryError(`当前工作目录还有未纳入交付的仓库：${repository.name}。请先登记其任务工作区和来源分支后继续。`);
+          throw deliveryError(`当前工作目录还有未纳入交付的仓库：${repository.name}。请重新读取代码交付页以核对仓库范围。`);
         }
       }
     }
