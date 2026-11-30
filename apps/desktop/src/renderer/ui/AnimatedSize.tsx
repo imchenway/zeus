@@ -12,23 +12,29 @@ export function AnimatedSize({ changeKey, children }: { changeKey: unknown; chil
     const element = ref.current;
     if (!element) return;
     /** 内容自然增长只更新测量，不触发额外入场。 */
-    const observer = new ResizeObserver(() => {
-      previousHeight.current = element.getBoundingClientRect().height;
+    const observer = new ResizeObserver(([entry]) => {
+      previousHeight.current = entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height;
     });
-    observer.observe(element);
+    observer.observe(element, { box: 'border-box' });
     return () => {
       observer.disconnect();
       animationRef.current?.cancel();
+      animationRef.current = null;
+      previousHeight.current = null;
     };
   }, []);
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
     const from = previousHeight.current;
+    // 首次显示和从缓存恢复时直接使用自然高度，由浏览器在排版后提供起点。
+    if (from === null) return;
     animationRef.current?.cancel();
+    animationRef.current = null;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const to = element.getBoundingClientRect().height;
     previousHeight.current = to;
-    if (from === null || Math.abs(from - to) < 1 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (Math.abs(from - to) < 1) return;
     /** 时长和缓动来自同一品牌动效配置。 */
     const style = getComputedStyle(element);
     const duration = Number.parseFloat(style.getPropertyValue('--zeus-motion-duration-layer-enter')) || 220;

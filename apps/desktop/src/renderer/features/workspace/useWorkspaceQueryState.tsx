@@ -943,16 +943,16 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   useEffect(() => {
     activeProjectIdRef.current = activeProjectId;
   }, [activeProjectId]);
+  /** 任务列表、侧栏和会话页共享同一份全局状态定义。 */
+  const activeTaskManagementStatusConfig = useMemo(() => resolveTaskManagementStatusConfig(appShellSettings), [appShellSettings]);
   const projectTaskModelPushManagementStatus = useCallback(
     (task: TaskRecord): TaskRecord => {
       const pending = taskModelPushPendingByTask[task.id];
       if (!pending || pending.status === 'failed') return task;
-      const statusConfig = resolveTaskManagementStatusConfig(appShellSettings);
-      return resolveTaskManagementStatus(task) === statusConfig.roles.defaultStatusId ? { ...task, managementStatus: statusConfig.roles.pushedStatusId } : task;
+      return resolveTaskManagementStatus(task) === activeTaskManagementStatusConfig.roles.defaultStatusId ? { ...task, managementStatus: activeTaskManagementStatusConfig.roles.pushedStatusId } : task;
     },
-    [appShellSettings, taskModelPushPendingByTask],
+    [activeTaskManagementStatusConfig, taskModelPushPendingByTask],
   );
-  const activeTaskManagementStatusConfig = resolveTaskManagementStatusConfig(appShellSettings);
   const currentProjectTasks = useMemo(
     () =>
       (activeProjectId ? snapshot.tasks.filter((task) => task.projectId === activeProjectId) : snapshot.tasks)
@@ -1073,13 +1073,12 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
       new Set(
         snapshot.tasks
           .filter((task) => {
-            const config = resolveTaskManagementStatusConfig(appShellSettings);
             const status = resolveTaskManagementStatus(task);
-            return status === config.roles.completedStatusId || status === config.roles.cancelledStatusId;
+            return status === activeTaskManagementStatusConfig.roles.completedStatusId || status === activeTaskManagementStatusConfig.roles.cancelledStatusId;
           })
           .map((task) => task.id),
       ),
-    [appShellSettings, snapshot.tasks],
+    [activeTaskManagementStatusConfig, snapshot.tasks],
   );
   /** 任务状态不能隐藏仍未归档的会话；正在结束任务的本次操作仍保持界面锁定。 */
   const conversationTreeHiddenTaskIds = useMemo(
@@ -1221,14 +1220,13 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   const nativeConversationGroups = useMemo<ProjectConversationGroup[]>(
     () =>
       orderedProjects.map((project) => {
-        const statusConfig = resolveTaskManagementStatusConfig(appShellSettings);
         return {
           projectId: project.id,
           projectName: project.name,
           conversations: [...(nativeConversationChoicesByProject[project.id]?.choices ?? [])].filter((conversation) => !conversation.archived).sort(compareConversationWorkStartedDesc),
-          taskStatuses: statusConfig.statuses.map((status) => ({
+          taskStatuses: activeTaskManagementStatusConfig.statuses.map((status) => ({
             id: status.id,
-            label: formatConfiguredTaskManagementStatus(status, statusConfig, appShellSettings.appLanguage),
+            label: formatConfiguredTaskManagementStatus(status, activeTaskManagementStatusConfig, appShellSettings.appLanguage),
           })),
           tasks: snapshot.tasks
             .filter((task) => task.projectId === project.id)
@@ -1245,7 +1243,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
       }),
     [
       appShellSettings.appLanguage,
-      appShellSettings.taskManagementStatusTemplate,
+      activeTaskManagementStatusConfig,
       conversationTreeHiddenTaskIds,
       nativeConversationChoicesByProject,
       orderedProjects,
@@ -1474,7 +1472,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   const nativeSessionTaskRecord = nativeSessionTaskRecordSource ? projectTaskModelPushManagementStatus(nativeSessionTaskRecordSource) : undefined;
   const optimisticNativeSessionTaskStatus = nativeSessionTaskRecord ? optimisticTerminalTaskStatuses[nativeSessionTaskRecord.id] : undefined;
   const effectiveNativeSessionTaskRecord = nativeSessionTaskRecord && optimisticNativeSessionTaskStatus ? { ...nativeSessionTaskRecord, managementStatus: optimisticNativeSessionTaskStatus } : nativeSessionTaskRecord;
-  const nativeSessionTaskStatusConfig = effectiveNativeSessionTaskRecord ? resolveTaskManagementStatusConfig(appShellSettings) : null;
+  const nativeSessionTaskStatusConfig = effectiveNativeSessionTaskRecord ? activeTaskManagementStatusConfig : null;
   /** 已归档会话、新建会话和任务结束中的操作沿用重新打开入口；未归档原会话可以继续。 */
   const nativeSessionTaskReadOnly = Boolean(
     (selectedNativeConversation?.archived !== false || optimisticNativeSessionTaskStatus) &&
@@ -1535,11 +1533,20 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     selectedTaskConversationRef.current = selectedTaskConversation;
   }, [selectedTaskConversation]);
 
+  /** 选择已有会话会复用目录里的任务。只有任务本身更新时才重算项目和侧栏。 */
   const mergeTaskRecord = useCallback((task: TaskRecord): void => {
-    setSnapshot((current) => ({
-      ...current,
-      tasks: current.tasks.some((candidate) => candidate.id === task.id) ? current.tasks.map((candidate) => (candidate.id === task.id ? mergeTaskProjection(candidate, task) : candidate)) : [...current.tasks, task],
-    }));
+    setSnapshot((current) => {
+      /** 同一任务的详情与列表共用修订顺序。 */
+      const index = current.tasks.findIndex((candidate) => candidate.id === task.id);
+      if (index < 0) return { ...current, tasks: [...current.tasks, task] };
+      /** 同一对象或过期修订沿用原记录，侧栏可以继续使用已计算的列表。 */
+      const merged = mergeTaskProjection(current.tasks[index], task);
+      if (merged === current.tasks[index]) return current;
+      /** 更新一行时保留任务的原有顺序。 */
+      const tasks = [...current.tasks];
+      tasks[index] = merged;
+      return { ...current, tasks };
+    });
     setTaskDetail((current) => (current?.id === task.id ? mergeTaskProjection(current, task) : current));
   }, []);
   return {

@@ -1026,10 +1026,31 @@ export function createSessionController(options: CreateSessionControllerOptions)
     const missingInputPlacement =
       (action.type === 'snapshot_hydrated' || action.type === 'snapshot_v2_page_merged') &&
       Object.values(state.items).some((item) => (!item.transcript || item.transcript.placement.order === null) && sessionTranscriptEntryId(item) !== null);
+    /** 本次动作携带的持久位置同时用于判断缺项和代次。 */
+    const transcripts = actionTranscripts(action);
     /** 冷加载时旧状态还没有本次快照条目，需直接核对入站条目是否缺整数位置。 */
-    const incomingMissingPlacement = (action.type === 'snapshot_hydrated' || action.type === 'snapshot_v2_page_merged') && actionTranscripts(action).some((envelope) => envelope.placement.order === null);
+    const incomingMissingPlacement = (action.type === 'snapshot_hydrated' || action.type === 'snapshot_v2_page_merged') && transcripts.some((envelope) => envelope.placement.order === null);
     const incomingEpoch =
-      action.type === 'event_received' && action.event.type === 'conversation.transcript.placement.changed' ? action.event.payload.orderEpoch : Math.max(0, ...actionTranscripts(action).map((envelope) => envelope.placement.orderEpoch));
+      action.type === 'event_received' && action.event.type === 'conversation.transcript.placement.changed' ? action.event.payload.orderEpoch : Math.max(0, ...transcripts.map((envelope) => envelope.placement.orderEpoch));
+    /** 只有完整首屏可以建立初始顺序，分页和实时事件仍需与已有消息核对。 */
+    const snapshot = action.type === 'snapshot_hydrated' ? action.snapshot : undefined;
+    /** 快照头带有代次，空正文也能确定后来消息应沿用的顺序。 */
+    const snapshotEpoch = snapshot?.snapshotV2?.orderEpoch;
+    // 空白会话没有旧顺序需要换代。首份权威快照已为全部条目提供同代位置时，直接接管该代次。
+    if (
+      snapshot &&
+      snapshotEpoch !== undefined &&
+      snapshotEpoch > placementEpoch &&
+      !placementRecovery &&
+      !state.snapshot &&
+      !Object.keys(state.items).length &&
+      !state.pendingRequests.length &&
+      !Object.keys(state.systemMessages ?? {}).length &&
+      transcripts.length === snapshot.items.length + snapshot.requests.length + (snapshot.systemMessages?.items.length ?? 0) &&
+      transcripts.every(({ placement }) => placement.orderEpoch === snapshotEpoch && Number.isSafeInteger(placement.order))
+    ) {
+      placementEpoch = snapshotEpoch;
+    }
     if (
       !immediateAction &&
       action.type !== 'transcript_placements_hydrated' &&

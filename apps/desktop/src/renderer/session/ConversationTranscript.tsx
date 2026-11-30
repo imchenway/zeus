@@ -311,13 +311,11 @@ interface TranscriptReadingPosition {
   latestItem: string;
   /** 深历史锚点所属轮次，空值表示没有可补读轮次。 */
   turnId: string | null;
-  /** 是否仍由最新内容跟随器控制滚动。 */
-  following: boolean;
 }
 
 /** 渲染会话正文、渐进资源、完整目录和历史定位。 */
 function ConversationTranscriptContent(props: ConversationTranscriptProps) {
-  /** 导航身份在临时会话接管后仍保持稳定。 */
+  /** 只保存手动翻阅的历史位置；没有记录时直接跟随最新消息。 */
   const savedReading = useReadingSnapshot<TranscriptReadingPosition>('viewport');
   /** 首次恢复的目标不随本次阅读过程中的保存而变化。 */
   const initialReading = useRef(savedReading.current).current;
@@ -375,7 +373,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   const pendingProcessAnchorRef = useRef<{ trigger: HTMLButtonElement; top: number } | null>(null);
   const previousTurnIdRef = useRef<string | null>(null);
   const activeTurnTrackingInitializedRef = useRef(false);
-  const scrollController = useThreadScrollController(initialReading?.following === false ? 'static' : 'user_follow');
+  const scrollController = useThreadScrollController(initialReading ? 'static' : 'user_follow');
   const [returnToLatestVisible, setReturnToLatestVisible] = useState(false);
   const [historyPagingGate, setHistoryPagingGate] = useState<{ conversationId: string | null; positioned: boolean; userIntent: boolean }>({ conversationId: null, positioned: false, userIntent: false });
   const [historyPagingRequestedConversationId, setHistoryPagingRequestedConversationId] = useState<string | null>(null);
@@ -401,7 +399,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   const [focusedRowKey, setFocusedRowKey] = useState<string | null>(null);
   const [historyAnchorRowKey, setHistoryAnchorRowKey] = useState<string | null>(null);
   /** 保留当前阅读行的 DOM，让浏览器在虚拟窗口重算后仍能找到正文。 */
-  const [readingRowKey, setReadingRowKey] = useState<string | null>(initialReading?.following === false ? initialReading.anchor.rowKey : null);
+  const [readingRowKey, setReadingRowKey] = useState<string | null>(initialReading?.anchor.rowKey ?? null);
   const historyPagingArmed = historyPagingGate.conversationId === props.state.conversationId && historyPagingGate.positioned && historyPagingGate.userIntent;
   const historyPagingRequested = historyPagingRequestedConversationId === props.state.conversationId;
   const historySentinelIntersecting = historySentinelIntersection.conversationId === props.state.conversationId && historySentinelIntersection.intersecting;
@@ -744,13 +742,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   const loadReadingTurn = useStableOptionalCallback(props.onLoadNavigationTurn);
   /** 只为静态历史阅读补回缺失锚点；跟随最新消息时无需恢复旧位置。 */
   const readingTurnMissing = Boolean(
-    historyHydrated &&
-    initialReading?.following === false &&
-    initialReading.turnId &&
-    initialReading.latestItem === latestReadingSignature &&
-    initialReading.anchor.rowKey &&
-    !turnRowsByKey.has(initialReading.anchor.rowKey) &&
-    !readingTurnLoaded,
+    historyHydrated && initialReading?.turnId && initialReading.latestItem === latestReadingSignature && initialReading.anchor.rowKey && !turnRowsByKey.has(initialReading.anchor.rowKey) && !readingTurnLoaded,
   );
   // 原锚点补读完成前不展示错误的默认位置。
   if (readingTurnMissing && loadReadingTurn) canRevealHistoryRef.current = false;
@@ -780,11 +772,16 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     const container = containerRef.current;
     return () => {
       if (!container || !readingCaptureRef.current.historyPositioned) return;
+      // 跟随最新消息时会按新正文高度贴底，离开前无需逐条读取旧正文的屏内坐标。
+      if (scrollController.getState().mode !== 'static') {
+        savedReading.current = undefined;
+        return;
+      }
       /** 锚点同时记录内部条目和外层虚拟行。 */
       const anchor = captureTranscriptViewportAnchor(container);
       /** 轮次身份用于缓存失效后的按需补读。 */
       const row = anchor.rowKey ? readingCaptureRef.current.turnRowsByKey.get(anchor.rowKey) : undefined;
-      savedReading.current = { anchor, latestItem: readingCaptureRef.current.latestReadingSignature, turnId: row ? transcriptTurnRowTurnId(row) : null, following: scrollController.getState().mode !== 'static' };
+      savedReading.current = { anchor, latestItem: readingCaptureRef.current.latestReadingSignature, turnId: row ? transcriptTurnRowTurnId(row) : null };
     };
   }, [savedReading, scrollController]);
   const activeTurnRowKeys = useMemo(() => new Set(turnRows.filter((row) => activeTurnId && transcriptTurnRowTurnId(row) === activeTurnId).map((row) => row.key)), [activeTurnId, turnRows]);
@@ -1252,7 +1249,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     const conversationId = props.state.conversationId;
     if (!container || !historyHydrated || !conversationId || positionedConversationIdRef.current === conversationId) return;
     /** 没有新消息时恢复阅读点；首次打开和新消息仍沿用最新内容入口。 */
-    const restore = initialReading && initialReading.latestItem === latestReadingSignature && !initialReading.following;
+    const restore = initialReading && initialReading.latestItem === latestReadingSignature;
     if (restore && initialReading.anchor.rowKey && !turnRowsByKey.has(initialReading.anchor.rowKey) && initialReading.turnId && props.onLoadNavigationTurn && !readingTurnLoaded) return;
     positionedConversationIdRef.current = conversationId;
     clearUserScrollIntent();
