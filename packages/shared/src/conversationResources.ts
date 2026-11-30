@@ -54,7 +54,7 @@ export interface ConversationFileResource extends ConversationResourceBase {
   projectRelativePath: string;
   /** 已授权文件在正文中的完整引用，用于精确匹配链接。 */
   sourceReference?: string;
-  /** 工作区外的 Markdown 文件目标，以完整引用匹配并交给系统打开。 */
+  /** 工作区外的文件链接，以完整引用匹配单文件只读预览。 */
   externalReference?: string;
   location?: ConversationFileLocation;
   mimeType?: string;

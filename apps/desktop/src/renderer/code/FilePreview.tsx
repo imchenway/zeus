@@ -795,7 +795,7 @@ function FilePreviewContent(props: {
   /** 当前已授权的文件描述。 */
   const [loadedReview, setLoadedReview] = useState<{ id: string; review: FileReview } | null>(null);
   /** 审阅结果绑定预览令牌，切换文件后不会把旧 Git 信息贴到新正文。 */
-  const item = loadedReview?.id === props.item.id ? { ...props.item, review: loadedReview.review } : props.item;
+  const item = loadedReview?.id === props.item.id ? { ...props.item, review: { ...loadedReview.review, location: props.item.review?.location ?? loadedReview.review.location } } : props.item;
   useEffect(() => {
     if (props.request.kind !== 'resource' || props.request.comparison || props.item.kind !== 'text' || !props.item.id || !window.zeus?.loadFilePreviewReview) return;
     let active = true;

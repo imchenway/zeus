@@ -8,9 +8,10 @@
   overflow: auto;
   color: inherit;
 }
-/* 带行号引用在全文预览中持续标出目标行，不依赖输入焦点。 */
+/* 浅紫色标出引用的整行或行范围，透明底色保留深浅主题的语法对比度。 */
+.session-source-code-preview .cm-line[data-selected='true'],
 .file-preview-text .cm-line[data-selected='true'] {
-  background: var(--zeus-source-list-selected, var(--zeus-code-editor-active-line));
+  background-color: rgb(167 139 250 / 25%);
 }
 .file-preview-toolbar {
   display: flex;

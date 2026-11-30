@@ -9508,11 +9508,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   padding-inline: 0 24px;
 }
 
-/* 源码选中行与其他列表共用中性底色。 */
-.session-codex-parity-v1 .session-source-code-preview .cm-line[data-selected='true'] {
-  background: var(--zeus-source-list-selected);
-}
-
 /* 已保存的文件文字评论保持轻量高亮，焦点离开代码后仍能看出评论范围。 */
 .session-codex-parity-v1 .session-source-code-preview .session-source-comment-range {
   background: color-mix(in srgb, var(--zeus-brand-primary) 14%, transparent);

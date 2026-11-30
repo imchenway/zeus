@@ -42,6 +42,7 @@ import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import {
   faultReportContext,
   isConversationSourcePreviewable,
+  filePreviewMime,
   mergeBrowserSubmissions,
   readCommandDeliveryDiagnostic,
   type CommandDeliveryDiagnostic,
@@ -2874,7 +2875,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       }
       contextReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setContextFullWidth(false);
-      setContextWorkspace({ kind: 'file', request, location, commentPath });
+      setContextWorkspace({ kind: 'file', request, location: location ? { ...location } : undefined, commentPath });
     },
     [setContextFullWidth, setContextWorkspace, setImagePreviewRequest],
   );
@@ -2882,16 +2883,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   /** 会话图片使用弹窗，其余资源进入右侧；显式的系统和编辑器操作按用户选择执行。 */
   async function openConversationResource(resource: ConversationResource, target: ConversationOpenTarget, location?: ConversationFileLocation): Promise<void> {
     if (target === 'preferred') target = defaultOpenTarget(resource);
+    /** 行号属于本次点击的链接，同一文件可以有多个引用位置。 */
+    const fileLocation = location ?? (resource.kind === 'file' ? resource.location : undefined);
     if (resource.kind !== 'website' && target === 'zeus_source') {
-      /** 代码和文本保留行评论，其他格式交给通用文件预览。 */
+      /** 工作区外只申请单文件预览；项目内源码沿用源码工作区。 */
       const path = resource.kind === 'file' ? resource.projectRelativePath : resource.displayName;
-      if (isImageResource(resource) || !isConversationSourcePreviewable(path)) {
-        openFilePreview(
-          { kind: 'resource', projectId: resource.projectId, conversationId: resource.conversationId, resourceId: resource.id },
-          isImageResource(resource),
-          location ?? (resource.kind === 'file' ? resource.location : undefined),
-          path,
-        );
+      /** 外部文件的预览权限只覆盖已登记的目标。 */
+      const externalFile = resource.kind === 'file' && Boolean(resource.externalReference);
+      /** 外部图片只在单击后进入图片弹窗，不从消息正文自动读取。 */
+      const image = isImageResource(resource) || (externalFile && filePreviewMime(path).startsWith('image/'));
+      if (externalFile || image || !isConversationSourcePreviewable(path)) {
+        openFilePreview({ kind: 'resource', projectId: resource.projectId, conversationId: resource.conversationId, resourceId: resource.id }, image, fileLocation, path);
         return;
       }
     }
@@ -2904,7 +2906,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     if (result.mode === 'zeus_source' && result.preview) {
       setContextFullWidth(false);
       /** 点击位置优先于资源首次登记的位置，重新打开同文件也产生新定位。 */
-      const preview = result.preview.kind === 'source' ? { ...result.preview, location: location ?? (resource.kind === 'file' ? resource.location : undefined) ?? result.preview.location } : result.preview;
+      const clickedLocation = fileLocation ?? (result.preview.kind === 'source' ? result.preview.location : undefined);
+      const preview = result.preview.kind === 'source' && clickedLocation ? { ...result.preview, location: { ...clickedLocation } } : result.preview;
       setContextWorkspace({ kind: 'source', preview, viewMode: defaultSourceWorkspaceViewMode(preview) });
       return;
     }

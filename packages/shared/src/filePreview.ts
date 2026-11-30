@@ -111,6 +111,8 @@ export interface FilePreviewSource {
   root?: string;
   /** 根下文件或已验证的快照路径。 */
   path?: string;
+  /** 会话外部链接只授权 path 指向的单个普通文件。 */
+  exactFile?: true;
   /** 历史 Git 内容只使用解析后的对象哈希。 */
   blob?: string;
   /** 轮次快照的内容摘要，读取时再次验证。 */

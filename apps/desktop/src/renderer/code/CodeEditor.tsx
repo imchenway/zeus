@@ -96,10 +96,10 @@ export const CodeEditor = memo(function CodeEditor(props: CodeEditorProps) {
   const readingKey = `editor:${props.path}`;
   /** 重开保留阅读位置，新点击仍执行行号跳转。 */
   const savedScroll = useReadingSnapshot(readingKey);
-  /** 不同的显式定位优先于上次阅读位置。 */
-  const savedLocation = useReadingSnapshot<string>(`${readingKey}:location`);
-  /** 定位签名只用于恢复判定，不参与编辑器生命周期。 */
-  const requestedLocation = JSON.stringify([props.location, props.revealLine]);
+  /** 文件链接按本次点击定位，差异视图沿用数值行号。 */
+  const savedLocation = useReadingSnapshot<ConversationFileLocation | number | null>(`${readingKey}:location`);
+  /** 显式文件位置优先于差异视图提供的行号。 */
+  const requestedLocation = props.location ?? props.revealLine;
   /** 首次定位用于区分恢复与用户后续的跳转请求。 */
   const initialLocation = useRef({ location: props.location, revealLine: props.revealLine }).current;
   /** 滚动容器由 CodeMirror 建立，销毁前保存位置。 */

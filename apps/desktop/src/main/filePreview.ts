@@ -114,9 +114,9 @@ interface PreviewGrant {
 async function authorizedPath(source: FilePreviewSource, watchMissingFile = false): Promise<string> {
   /** 业务授权提供的文件路径，监听和读取使用同一身份。 */
   const sourcePath = source.path;
-  if (!source.root || !sourcePath) throw new Error('文件授权路径缺失。');
+  if (!sourcePath || (source.exactFile ? !isAbsolute(sourcePath) : !source.root)) throw new Error('文件授权路径缺失。');
   /** 授权根的真实路径。 */
-  const root = await realpath(source.root);
+  const root = await realpath(source.root ?? dirname(sourcePath));
   /** 本次读取的准确文件路径。 */
   const path = await realpath(sourcePath).catch(async (error: NodeJS.ErrnoException) => {
     if (!watchMissingFile || error.code !== 'ENOENT') throw error;
@@ -124,6 +124,8 @@ async function authorizedPath(source: FilePreviewSource, watchMissingFile = fals
   });
   /** 当前子进程或授权根相对位置。 */
   const child = relative(root, path);
+  // 单文件授权只接受登记的文件名，拒绝符号链接指向其他文件。
+  if (source.exactFile && (relative(join(root, basename(sourcePath)), path) !== '' || path.split(sep).includes('.git'))) throw new Error('文件不在此会话链接的预览范围内。');
   if (!child || isAbsolute(child) || child === '..' || child.startsWith(`..${sep}`) || resolve(root, child) !== path || child.split(sep).includes('.git')) throw new Error('文件超出授权目录。');
   /** 监听注册前文件可能被删除；实际读取仍要求文件存在。 */
   const info = await stat(path).catch((error: NodeJS.ErrnoException) => {
@@ -837,7 +839,7 @@ export function registerFilePreview(services: {
     /** 正文刷新可能已释放旧令牌，此时没有可补充的审阅信息。 */
     const grant = grants.get(id);
     if (!grant || grant.owner !== window.id) return undefined;
-    if (grant.request.kind !== 'resource' || grant.request.comparison || grant.item.kind !== 'text') return grant.item.review;
+    if (grant.request.kind !== 'resource' || !grant.source.git || grant.request.comparison || grant.item.kind !== 'text') return grant.item.review;
     const path = await currentPath(grant);
     if (!grant.reviewRead) {
       grant.reviewRead = getFileReview(path).then(async (review) => {

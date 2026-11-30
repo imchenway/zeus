@@ -3023,7 +3023,6 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         if (!record || record.projectId !== input.projectId || record.conversationId !== input.conversationId) throw new Error('会话资源不属于当前会话。');
         const grant = toConversationResourceOpenIntent(record);
         if (grant.kind === 'website') throw new Error('网站不是文件预览资源。');
-        if (typeof grant.authority.allowedRoot !== 'string') throw new Error('此文件由会话链接交给系统打开。');
         /** 已登记位置随通用预览返回，不依赖标题中的行号文字。 */
         const resource = toConversationResource(record);
         const review = resource?.kind === 'file' ? { location: resource.location } : undefined;
@@ -3032,6 +3031,11 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         const root = grant.authority.allowedRoot;
         /** 工作树文件与资源展示名称分别保存。 */
         const path = String(grant.target.absolutePath || '');
+        // 外部链接沿用会话中已登记的目标，预览不授予目录、Git 或写入权限。
+        if (grant.authority.systemOpenOnly === true && resource?.kind === 'file' && resource.externalReference && isAbsolute(path) && input.comparison === undefined) {
+          return { sides: [{ name: basename(path), label: '会话文件', path, exactFile: true, review }] } satisfies FilePreviewIntent;
+        }
+        if (typeof root !== 'string') throw new Error('此文件没有工作区读取权限。');
         if (input.comparison !== undefined && input.comparison !== 'head') throw new Error('会话文件比较范围无效。');
         if (input.comparison === 'head') {
           /** 子仓库比较必须使用文件所属仓库，仍先核对原资源授权边界。 */
