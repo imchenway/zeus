@@ -615,11 +615,9 @@ function InlineTaskTextField(props: {
       const containers = [trigger.closest<HTMLElement>('.task-detail-body'), trigger.closest<HTMLElement>('.task-detail-layout')];
       /** 使用查看态的文字偏移映射到输入框已规范化的换行。 */
       const hit = event.detail > 0 ? trigger.ownerDocument.caretPositionFromPoint?.(event.clientX, event.clientY) : null;
-      const caret = hit?.offsetNode.nodeType === Node.TEXT_NODE && trigger.contains(hit.offsetNode)
-        ? props.value.slice(0, hit.offset).replace(/\r\n?/g, '\n').length
-        : null;
+      const caret = hit?.offsetNode.nodeType === Node.TEXT_NODE && trigger.contains(hit.offsetNode) ? props.value.slice(0, hit.offset).replace(/\r\n?/g, '\n').length : null;
       editStartRef.current = {
-        scrollPositions: containers.flatMap((container) => container ? [{ container, top: container.scrollTop }] : []),
+        scrollPositions: containers.flatMap((container) => (container ? [{ container, top: container.scrollTop }] : [])),
         caret,
       };
     }
