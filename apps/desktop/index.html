@@ -59,23 +59,8 @@
       }
 
       .zeus-startup-stage {
-        display: flex;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 4px 12px;
         font-size: 14px;
         margin: 0 0 10px;
-      }
-
-      .zeus-startup-stage [data-startup-step],
-      [data-startup-elapsed] {
-        color: light-dark(#565966, #b6b4c0);
-        font-size: 12px;
-      }
-
-      [data-startup-elapsed] {
-        margin: 10px 0 0;
-        font-variant-numeric: tabular-nums;
       }
 
       /* 启动耗时未知，使用贯穿整条轨道的光带表示仍在处理。 */
@@ -120,9 +105,8 @@
       <div class="zeus-startup-loader">
         <section class="zeus-startup-content" aria-labelledby="zeus-startup-title">
           <h1 id="zeus-startup-title">正在启动 Zeus</h1>
-          <p class="zeus-startup-stage" role="status"><span id="zeus-startup-stage">正在检查本机数据</span><span data-startup-step>第 1 步，共 3 步</span></p>
+          <p id="zeus-startup-stage" class="zeus-startup-stage" role="status">正在加载界面资源</p>
           <div class="zeus-startup-progress" role="progressbar" aria-labelledby="zeus-startup-stage"></div>
-          <p data-startup-elapsed>已等待 0 秒</p>
         </section>
       </div>
     </div>

@@ -515,13 +515,11 @@ function RendererBootstrapReady(): null {
   return null;
 }
 
-/** 显示当前启动阶段和步数，光带在整个启动期间持续播放。 */
-function showStartupStep(step: 1 | 2 | 3, label: string): void {
-  const loader = document.querySelector('.zeus-startup-loader');
-  const stage = loader?.querySelector('#zeus-startup-stage');
-  const stepLabel = loader?.querySelector('[data-startup-step]');
-  if (stage) stage.textContent = label;
-  if (stepLabel) stepLabel.textContent = startupLanguage === 'zh-CN' ? `第 ${step} 步，共 3 步` : `Step ${step} of 3`;
+/** 只在当前启动状态改变时更新读屏播报。 */
+function showStartupStatus(zh: string, en: string): void {
+  const stage = document.getElementById('zeus-startup-stage');
+  const label = startupLanguage === 'zh-CN' ? zh : en;
+  if (stage && stage.textContent !== label) stage.textContent = label;
 }
 
 function gitOperationReason(operation: string): string {
@@ -544,11 +542,10 @@ async function hydrateRenderer(): Promise<void> {
   const surface = parameters.get('surface');
   /** 明细窗口不依赖本地服务或数据库迁移，避免无关启动状态阻塞短时悬浮展示。 */
   if (surface === 'menu-bar-usage-cost-detail') {
+    showStartupStatus('正在加载用量明细', 'Loading usage details');
     await renderMenuBarUsageCostDetail();
     return;
   }
-  await waitForConversationStoreMigration();
-  showStartupStep(2, startupLanguage === 'zh-CN' ? '正在准备项目和会话' : 'Preparing projects and chats');
   // App 模块与宿主就绪检查并行；会话缓存只在选择会话后读取。
   const appModuleStartedAt = performance.now();
   const mainWindowBootstrap = surface
@@ -559,14 +556,16 @@ async function hydrateRenderer(): Promise<void> {
           return module;
         }),
       };
-  const executionHostMaintenance = await window.zeus.getExecutionHostMaintenanceStatus?.();
+  // 等待本地服务期间的模块错误由后续工作区加载处理。
+  void mainWindowBootstrap?.appModule.catch(() => undefined);
+  const executionHostMaintenance = await waitForExecutionHostStartup(window.zeus);
+  if (executionHostMaintenance === false) return;
   if (executionHostMaintenance) {
     renderExecutionHostMaintenance(executionHostMaintenance);
     window.zeus.reportRendererBootstrapReady?.();
     return;
   }
   const config = await window.zeus.getLocalServerConfig();
-  showStartupStep(3, startupLanguage === 'zh-CN' ? (surface ? '正在打开窗口' : '正在打开工作区') : surface ? 'Opening the window' : 'Opening your workspace');
   const client = createDashboardClient({
     ...config,
     onPerformanceSpan: (span) => {
@@ -591,28 +590,31 @@ async function hydrateRenderer(): Promise<void> {
       : {}),
   });
   if (surface === 'menu-bar-usage') {
+    showStartupStatus('正在加载用量窗口', 'Loading the usage window');
     await renderMenuBarUsageWithClient(client);
     return;
   }
   if (surface === 'task-git-delivery') {
+    showStartupStatus('正在加载代码交付', 'Loading code delivery');
     await renderTaskGitDeliveryWithClient(client, parameters);
     return;
   }
   if (surface === 'project-git-diff') {
+    showStartupStatus('正在加载代码差异', 'Loading the code diff');
     await renderProjectGitDiffWithClient(client, parameters);
     return;
   }
+  showStartupStatus('正在加载工作区', 'Loading your workspace');
   await renderWithClient(client, config.executionHostTransition, config.readOnlyValidation, mainWindowBootstrap);
 }
 
 function renderExecutionHostMaintenance(status: NonNullable<Awaited<ReturnType<NonNullable<Window['zeus']>['getExecutionHostMaintenanceStatus']>>>): void {
-  const summary = status.code === 'ZEUS_EXECUTION_HOST_STARTUP_TIMEOUT' ? (startupLanguage === 'zh-CN' ? '准备项目和会话超时。' : 'Preparing projects and chats took too long.') : undefined;
+  const summary = status.code === 'ZEUS_EXECUTION_HOST_STARTUP_TIMEOUT' ? (startupLanguage === 'zh-CN' ? '等待本地服务就绪超时。' : 'The local service took too long to start.') : undefined;
   renderStartupFailure(status, summary);
 }
 
 /** 首屏只显示简述，诊断信息经独立入口展开；原生折叠保留键盘操作。 */
 function renderStartupFailure(error: unknown, summary?: string): void {
-  window.clearInterval(startupElapsedTimer);
   const zh = startupLanguage === 'zh-CN';
   const failure = describeUserFacingError(error, startupLanguage, zh ? '启动未能完成，请查看错误详情。' : 'Startup could not finish. See the error details.');
   reportApplicationError(error, { language: zh ? 'zh-CN' : 'en' });
@@ -723,21 +725,50 @@ function startupFailureButton(label: string, primary: boolean): HTMLButtonElemen
   return button;
 }
 
-async function waitForConversationStoreMigration(): Promise<void> {
-  const bridge = window.zeus;
-  if (!bridge?.getConversationStoreMigrationStatus) return;
-  await new Promise((resolve) => setTimeout(resolve, 180));
-  let status = await bridge.getConversationStoreMigrationStatus();
-  if (!status || status.phase === 'completed' || status.phase === 'not_required') return;
-  bridge.reportRendererBootstrapReady?.();
-  while (status && status.phase !== 'completed' && status.phase !== 'not_required') {
-    if (status.phase === 'failed' || status.phase === 'promoted_but_validation_failed') {
-      renderStartupFailure(status.error ?? status);
-      await new Promise<void>(() => undefined);
+/** 对话数据迁移状态由实际执行迁移的本地服务提供。 */
+const migrationStartupLabels = {
+  preflight: ['正在检查对话数据', 'Checking conversation data'],
+  candidate_build: ['正在升级对话数据', 'Updating conversation data'],
+  candidate_validation: ['正在校验对话数据', 'Verifying conversation data'],
+  promotion: ['正在应用对话数据升级', 'Applying the conversation data update'],
+} as const;
+
+/** 等待本地服务启动结果，同时显示这段时间实际发生的迁移。迁移失败页已显示时返回 false。 */
+async function waitForExecutionHostStartup(bridge: NonNullable<Window['zeus']>) {
+  /** 迁移完成或无需迁移时，窗口仍在等待本地服务。 */
+  const waitingForService = ['正在等待本地服务就绪', 'Waiting for the local service'] as const;
+  showStartupStatus(...waitingForService);
+  const startup = bridge.getExecutionHostMaintenanceStatus?.() ?? Promise.resolve(null);
+  if (!bridge.getConversationStoreMigrationStatus) return startup;
+
+  /** 本地服务给出启动结果后，忽略已发出但尚未返回的状态查询。 */
+  let finished = false;
+  /** 每 250 毫秒读取一次，覆盖窗口出现后才开始的迁移。 */
+  async function observeMigration() {
+    while (!finished) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (finished) break;
+      const status = await bridge.getConversationStoreMigrationStatus();
+      if (finished) break;
+      if (!status || status.phase === 'completed' || status.phase === 'not_required') {
+        showStartupStatus(...waitingForService);
+        continue;
+      }
+      bridge.reportRendererBootstrapReady?.();
+      if (status.phase === 'failed' || status.phase === 'promoted_but_validation_failed') {
+        renderStartupFailure(status.error ?? status);
+        return false as const;
+      }
+      const [zh, en] = migrationStartupLabels[status.phase];
+      showStartupStatus(zh, en);
     }
-    showStartupStep(1, startupLanguage === 'zh-CN' ? '正在升级对话数据' : 'Updating conversation data');
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    status = await bridge.getConversationStoreMigrationStatus();
+    return startup;
+  }
+
+  try {
+    return await Promise.race([startup, observeMigration()]);
+  } finally {
+    finished = true;
   }
 }
 
@@ -753,37 +784,28 @@ async function hydrateRendererWithExecutionHostRecovery(): Promise<void> {
       // 跨版本持久化交接会暂时拒绝普通 API。它不是 Renderer 模块、React 或本地数据库启动失败，
       // 不能上报给 Main 的 fatal startup 路径（该路径会用同步系统弹窗阻塞心跳，反过来拖死交接）。
       if (!(error instanceof ZeusApiError) || error.error !== 'ZEUS_EXECUTION_HOST_DRAINING' || Date.now() >= deadline) throw error;
+      showStartupStatus('正在等待本地服务交接', 'Waiting for the local service to switch over');
       await new Promise((resolve) => globalThis.setTimeout(resolve, 500));
     }
   }
 }
 
-/** 秒表只在首屏仍可见时更新，避免逐秒触发阶段的读屏播报。 */
-const startupElapsedTimer = window.setInterval(() => {
-  const elapsed = document.querySelector<HTMLElement>('[data-startup-elapsed]');
-  if (!elapsed) return;
-  const seconds = Math.floor(performance.now() / 1_000);
-  elapsed.textContent = startupLanguage === 'zh-CN' ? `已等待 ${seconds} 秒` : `${seconds} s elapsed`;
-}, 1_000);
-
-hydrateRendererWithExecutionHostRecovery()
-  .catch((error: unknown) => {
-    const surface = new URLSearchParams(window.location.search).get('surface');
-    const auxiliarySurface = surface === 'menu-bar-usage' || surface === 'menu-bar-usage-cost-detail' || surface === 'task-git-delivery' || surface === 'project-git-diff';
-    console.error(
-      surface === 'menu-bar-usage'
-        ? 'Zeus menu bar usage hydration failed'
-        : surface === 'menu-bar-usage-cost-detail'
-          ? 'Zeus menu bar usage cost detail hydration failed'
-          : surface === 'task-git-delivery'
-            ? 'Zeus task Git delivery hydration failed'
-            : 'Zeus dashboard hydration failed',
-      error,
-    );
-    renderStartupFailure(error);
-    if (!auxiliarySurface) window.zeus?.reportRendererBootstrapReady?.();
-  })
-  .finally(() => window.clearInterval(startupElapsedTimer));
+hydrateRendererWithExecutionHostRecovery().catch((error: unknown) => {
+  const surface = new URLSearchParams(window.location.search).get('surface');
+  const auxiliarySurface = surface === 'menu-bar-usage' || surface === 'menu-bar-usage-cost-detail' || surface === 'task-git-delivery' || surface === 'project-git-diff';
+  console.error(
+    surface === 'menu-bar-usage'
+      ? 'Zeus menu bar usage hydration failed'
+      : surface === 'menu-bar-usage-cost-detail'
+        ? 'Zeus menu bar usage cost detail hydration failed'
+        : surface === 'task-git-delivery'
+          ? 'Zeus task Git delivery hydration failed'
+          : 'Zeus dashboard hydration failed',
+    error,
+  );
+  renderStartupFailure(error);
+  if (!auxiliarySurface) window.zeus?.reportRendererBootstrapReady?.();
+});
 
 function reportSurfaceFatalError(error: Error, language: 'zh-CN' | 'en', source: string): void {
   console.error(`Zeus ${source} render failed`, error);
