@@ -544,48 +544,57 @@ function mermaidFillLuminance(fill: Uint8ClampedArray, background = fill): numbe
   return 0.2126 * linear(0) + 0.7152 * linear(1) + 0.0722 * linear(2);
 }
 
-/** 默认手绘色板同时用于绘制流程图和识别作者着色的节点。 */
-const handDrawnFlowchartColors = {
+/** Mermaid 图表共用的深浅手绘色板，也用于识别作者强调色。 */
+const handDrawnMermaidColors = {
   light: { canvas: '#ffffff', node: '#e7f0fa', group: '#f3f6fa', border: '#6382a0', groupBorder: '#7898b8', line: '#65798e', text: '#233e5a' },
   dark: { canvas: '#181818', node: '#23354a', group: '#202b38', border: '#6f8da8', groupBorder: '#6f8da8', line: '#8b9cb1', text: '#e1eeff' },
 };
 
-/** SVG 预览中可独立修正的轮廓、纹理或文字颜色。 */
-type MermaidPaintCorrection = { element: SVGElement; property: 'fill' | 'stroke'; replacement: string };
+/** 西文优先用系统手写字体，中文优先用楷体，缺字时回退到系统界面字体。 */
+const handDrawnMermaidFont = '"Chalkboard SE", "Segoe Print", "Kaiti SC", KaiTi, STKaiti, system-ui, sans-serif';
 
-/** 将作者强调色用于手绘轮廓、低反差斜纹和高对比文字。 */
+/** SVG 预览中可独立恢复的着色和笔触属性。 */
+type MermaidPaintCorrection = { element: SVGElement; property: 'fill' | 'stroke' | 'stroke-width' | 'filter'; replacement: string };
+
+/** 分离手绘轮廓与斜纹的着色，让作者强调色保留可读的文字。 */
 function handDrawnHighlightCorrections(diagram: SVGSVGElement, context: CanvasRenderingContext2D, isDark: boolean): MermaidPaintCorrection[] {
   /** 原始路径若使用默认色板，该节点没有自定义强调色。 */
-  const defaults = handDrawnFlowchartColors[isDark ? 'dark' : 'light'];
+  const defaults = handDrawnMermaidColors[isDark ? 'dark' : 'light'];
   /** 批量收集改色项，避免读取文字颜色时触发重复样式计算。 */
   const corrections: MermaidPaintCorrection[] = [];
-  for (const node of diagram.querySelectorAll('g.rough-node')) {
-    /** ponytail: 简单手绘形状按顺序输出斜纹和轮廓。复合形状需要分别识别装饰路径。 */
-    const paths = node.querySelectorAll<SVGPathElement>(':scope > g:first-child > path[fill="none"][stroke]');
-    if (paths.length !== 2) continue;
-    /** 直接读取路径属性，避免 classDef 让斜纹继承外轮廓色。 */
-    const [hatch, outline] = paths;
+  for (const group of diagram.querySelectorAll('g.rough-node > g:not(.label)')) {
+    /** RoughJS 在各形状组内单独输出斜纹和轮廓路径。 */
+    const paths = group.querySelectorAll<SVGPathElement>(':scope > path[fill="none"][stroke][stroke-width]');
+    if (!paths.length) continue;
+    /** 简单形状的斜纹先于轮廓，其他路径保留各自的绘制属性。 */
+    const [hatch, outline] = paths.length === 2 ? paths : [];
     /** 外轮廓的原始描边色。 */
-    const outlineStroke = outline.getAttribute('stroke');
+    const outlineStroke = outline?.getAttribute('stroke');
     /** Mermaid 用斜纹的描边记录原节点填充色。 */
-    const hatchStroke = hatch.getAttribute('stroke');
+    const hatchStroke = hatch?.getAttribute('stroke');
     /** 作者设置的描边优先，只有自定义填充时从斜纹取强调色。 */
     const accent = (outlineStroke?.toLowerCase() !== defaults.border && outlineStroke) || (hatchStroke?.toLowerCase() !== defaults.node && hatchStroke);
-    if (!accent) continue;
     /** 透明色不作为节点的强调色。 */
-    const color = readMermaidColor(context, accent);
-    if (!color?.[3]) continue;
+    const color = accent ? readMermaidColor(context, accent) : null;
     /** OKLCH 保留色相，独立控制亮度和色度上限以保证阅读对比度。 */
-    const tone = (lightness: number, chroma: number) => `oklch(from rgb(${color[0]} ${color[1]} ${color[2]}) ${lightness} min(c, ${chroma}) h)`;
-    corrections.push(
-      { element: hatch, property: 'fill', replacement: 'none' },
-      { element: outline, property: 'fill', replacement: 'none' },
-      { element: hatch, property: 'stroke', replacement: tone(isDark ? 0.29 : 0.96, 0.04) },
-      { element: outline, property: 'stroke', replacement: tone(isDark ? 0.78 : 0.49, 0.14) },
-    );
+    const tone = color?.[3]
+      ? (lightness: number, chroma: number) => `oklch(from rgb(${color[0]} ${color[1]} ${color[2]}) ${lightness} min(c, ${chroma}) h)`
+      : undefined;
+    for (const path of paths) {
+      /** classDef 会同时覆盖两种笔触，即使色值等于默认色板也要恢复各自的绘制属性。 */
+      const stroke = tone
+        ? path === hatch ? tone(isDark ? 0.29 : 0.96, 0.04) : tone(isDark ? 0.78 : 0.49, 0.14)
+        : path.getAttribute('stroke')!;
+      corrections.push(
+        { element: path, property: 'fill', replacement: 'none' },
+        { element: path, property: 'stroke', replacement: stroke },
+        { element: path, property: 'stroke-width', replacement: path.getAttribute('stroke-width')! },
+      );
+    }
+    if (!tone) continue;
     /** 文字与斜纹、纹理间隙都保留明暗差。 */
     const textColor = isDark ? tone(0.94, 0.055) : tone(0.3, 0.07);
-    for (const label of node.querySelectorAll<SVGTextContentElement>('text, tspan')) {
+    for (const label of group.parentElement!.querySelectorAll<SVGTextContentElement>('text, tspan')) {
       if (readMermaidFill(context, label)?.[3]) corrections.push({ element: label, property: 'fill', replacement: textColor });
     }
   }
@@ -625,7 +634,11 @@ function improveMermaidPreviewContrast(diagram: SVGSVGElement, isDark: boolean, 
       });
     }
   }
-  /** 保存改色前的内联属性，供图表替换或主题切换时恢复。 */
+  return applyMermaidPaintCorrections(corrections);
+}
+
+/** 保存绘制前的内联属性，供图表替换或主题切换时恢复。 */
+function applyMermaidPaintCorrections(corrections: MermaidPaintCorrection[]): () => void {
   const originals = corrections.map(({ element, property, replacement }) => {
     /** 原有的颜色和优先级分别属于 SVG 的一个绘制属性。 */
     const value = element.style.getPropertyValue(property);
@@ -635,7 +648,7 @@ function improveMermaidPreviewContrast(diagram: SVGSVGElement, isDark: boolean, 
     return { element, property, value, priority };
   });
   return () => {
-    for (const { element, property, value, priority } of originals) element.style.setProperty(property, value, priority);
+    for (const { element, property, value, priority } of originals.reverse()) element.style.setProperty(property, value, priority);
   };
 }
 
@@ -655,21 +668,23 @@ function horizontalFlowchartDirectionOffset(source: string): number | undefined 
   return header?.[1] === 'LR' || header?.[1] === 'RL' ? header.index + header[0].length - 2 : undefined;
 }
 
-/** 为流程图预览选择手绘色板和布局，固定笔触种子保持切换主题前后的轮廓一致。 */
-function handDrawnFlowchartSource(source: string, isDark: boolean, layout?: keyof typeof handDrawnFlowchartLayouts): string {
+/** 为图表预览设置共享字体和色板，流程图的绘制参数由当前布局决定。 */
+function handDrawnMermaidSource(source: string, isDark: boolean, layout?: keyof typeof handDrawnFlowchartLayouts): string {
   /** 背景、节点、分组和标签均使用与当前会话深浅色匹配的色组。 */
-  const colors = handDrawnFlowchartColors[isDark ? 'dark' : 'light'];
+  const colors = handDrawnMermaidColors[isDark ? 'dark' : 'light'];
   /** Markstream 使用开头的 init 指令作为本图配置，并在渲染前交给 Mermaid。 */
   const config = {
     look: 'handDrawn',
     handDrawnSeed: 1,
     theme: 'base',
-    /** 西文优先用系统手写字体，中文优先用楷体，缺字时回退到系统界面字体。 */
-    fontFamily: '"Chalkboard SE", "Segoe Print", "Kaiti SC", KaiTi, STKaiti, system-ui, sans-serif',
+    fontFamily: handDrawnMermaidFont,
+    /** 部分渲染器给标签单独设字体，绘制前覆盖其字体族以保持测量与显示一致。 */
+    themeCSS: `text, tspan, .nodeLabel, .edgeLabel { font-family: ${handDrawnMermaidFont} !important; }`,
     /** 原生纵图沿用 Mermaid 的默认布局参数。 */
     flowchart: layout ? handDrawnFlowchartLayouts[layout] : undefined,
     themeVariables: {
       darkMode: isDark,
+      fontFamily: handDrawnMermaidFont,
       radius: 12,
       background: colors.canvas,
       primaryColor: colors.node,
@@ -683,9 +698,94 @@ function handDrawnFlowchartSource(source: string, isDark: boolean, layout?: keyo
       lineColor: colors.line,
       arrowheadColor: colors.line,
       edgeLabelBackground: colors.canvas,
+      /** 时序线条、注释和分组标签沿用同一色板。 */
+      actorLineColor: colors.line,
+      signalColor: colors.line,
+      labelBoxBkgColor: colors.group,
+      labelBoxBorderColor: colors.groupBorder,
+      noteBkgColor: colors.group,
+      noteBorderColor: colors.groupBorder,
+      noteTextColor: colors.text,
+      activationBorderColor: colors.border,
+      sequenceNumberColor: colors.canvas,
     },
   };
   return `%%{init: ${JSON.stringify(config)}}%%\n${source}`;
+}
+
+/** 为独立渲染器的 SVG 图形补手绘笔触，保留文本和图表的几何坐标。 */
+function sketchMermaidGeometry(diagram: SVGSVGElement, isDark: boolean): (() => void) | undefined {
+  /** 韦恩图、鱼骨图和已生成手绘节点的图表已有原生笔触。 */
+  const type = diagram.getAttribute('aria-roledescription') ?? '';
+  if (!diagram.id || type === 'venn' || type === 'ishikawa' || diagram.querySelector('g.rough-node')) return undefined;
+  /** 滤镜只接收图形，文本、公式、箭头定义和裁剪路径不参与。 */
+  const shapes = diagram.querySelectorAll<SVGGraphicsElement>(
+    ':is(path, rect, circle, ellipse, line, polygon, polyline):not(:is(defs, marker, symbol, clipPath, mask, pattern, foreignObject, text) *)',
+  );
+  if (!shapes.length) return undefined;
+  /** 有面积的形状按各自的边界绘制，避免用整图大小的滤镜处理小图形。 */
+  const defs = diagram.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'defs');
+  defs.innerHTML = `
+    <filter x="-35%" y="-35%" width="170%" height="170%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.045" numOctaves="2" seed="1" result="ink"/>
+      <feDisplacementMap in="SourceGraphic" in2="ink" scale="${type === 'sequence' ? 4 : 3}" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+  `;
+  /** 笔触与细线分别使用当前图表唯一的滤镜 ID。 */
+  const areaFilter = defs.querySelector('filter')!;
+  areaFilter.id = `${diagram.id}-zeus-ink`;
+  /** 细线的包围盒可能没有宽度或高度，因此使用图形自身坐标内的滤镜范围。 */
+  const lineFilter = areaFilter.cloneNode(true) as SVGFilterElement;
+  lineFilter.id = `${diagram.id}-zeus-line-ink`;
+  /** 共享细线范围取各线条局部坐标的并集，避免裁掉平移后的线条。 */
+  const lineBounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  /** 先读取几何范围，再集中应用滤镜，避免反复触发布局。 */
+  const corrections: MermaidPaintCorrection[] = [];
+  for (const shape of shapes) {
+    /** 不含描边的几何包围盒使用 SVG 用户单位。 */
+    const { x, y, width, height } = shape.getBBox();
+    /** 小于 8 个用户单位时，按比例计算的滤镜边距可能裁掉端头。 */
+    const thin = width < 8 || height < 8;
+    if (thin) {
+      lineBounds.left = Math.min(lineBounds.left, x);
+      lineBounds.top = Math.min(lineBounds.top, y);
+      lineBounds.right = Math.max(lineBounds.right, x + width);
+      lineBounds.bottom = Math.max(lineBounds.bottom, y + height);
+    }
+    corrections.push({ element: shape, property: 'filter', replacement: `url("#${CSS.escape(thin ? lineFilter.id : areaFilter.id)}")` });
+  }
+  if (Number.isFinite(lineBounds.left)) {
+    /** 为线帽和箭头留出绘制余量，单位为 SVG 用户单位。 */
+    const margin = 16;
+    lineFilter.setAttribute('filterUnits', 'userSpaceOnUse');
+    lineFilter.setAttribute('x', String(lineBounds.left - margin));
+    lineFilter.setAttribute('y', String(lineBounds.top - margin));
+    lineFilter.setAttribute('width', String(lineBounds.right - lineBounds.left + 2 * margin));
+    lineFilter.setAttribute('height', String(lineBounds.bottom - lineBounds.top + 2 * margin));
+    defs.append(lineFilter);
+  }
+  if (type === 'sequence') {
+    /** 参与者框的斜纹使用节点底色，和深色描边独立取色。 */
+    const hatch = diagram.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'pattern');
+    hatch.id = `${diagram.id}-zeus-hatch`;
+    hatch.setAttribute('patternUnits', 'userSpaceOnUse');
+    hatch.setAttribute('width', '5');
+    hatch.setAttribute('height', '5');
+    hatch.setAttribute('patternTransform', 'rotate(41)');
+    hatch.setAttribute('stroke', handDrawnMermaidColors[isDark ? 'dark' : 'light'].node);
+    hatch.innerHTML = '<path d="M 2.5 0 V 5" stroke-width="3"/>';
+    /** 圆角和底纹只覆盖本图的参与者矩形。 */
+    const style = diagram.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'style');
+    style.textContent = `#${CSS.escape(diagram.id)} rect.actor { fill: url("#${CSS.escape(hatch.id)}"); stroke-width: 1.6px; rx: 12px; ry: 12px; }`;
+    defs.append(hatch, style);
+  }
+  diagram.append(defs);
+  /** 撤销滤镜时恢复 Mermaid 原有样式，供主题切换或 SVG 替换复用。 */
+  const restore = applyMermaidPaintCorrections(corrections);
+  return () => {
+    restore();
+    defs.remove();
+  };
 }
 
 /** 自定义节点不会收到默认 loading=false，须显式结束已闭合图表的生成状态。 */
@@ -708,7 +808,7 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
   const [narrowLayout, setNarrowLayout] = useState<{ source: string; minimumWidth: number } | null>(null);
   /** 只有当前源码的解析结果能控制预览。 */
   const diagramStyle = parsedStyle?.source === props.node.code ? parsedStyle : null;
-  /** 同一个手绘判定控制预览源码配色和绘制后的颜色修正。 */
+  /** 手绘样式控制预览配置和相应图表的 SVG 绘制效果。 */
   const handDrawn = diagramStyle?.handDrawn ?? false;
   /** 默认手绘横图才需要对视口宽度切换方向。 */
   const directionOffset = diagramStyle?.horizontalDirectionOffset;
@@ -734,7 +834,7 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
     const source = flowchartLayout === 'vertical' && directionOffset !== undefined ? `${props.node.code.slice(0, directionOffset)}TB${props.node.code.slice(directionOffset + 2)}` : props.node.code;
     return {
       ...props.node,
-      code: handDrawn ? handDrawnFlowchartSource(source, isDark, flowchartLayout) : source,
+      code: handDrawn ? handDrawnMermaidSource(source, isDark, flowchartLayout) : source,
       loading: streaming,
     };
   }, [props.node, directionOffset, flowchartLayout, handDrawn, isDark, streaming]);
@@ -757,7 +857,7 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
     };
   }, []);
   useLayoutEffect(() => {
-    /** 手绘强调色使用深浅两套规则，常规流程图在深色主题下修正文字。 */
+    /** 手绘图按类别补齐绘制效果，常规流程图在深色主题下修正文字。 */
     const preview = previewRef.current;
     if (!preview || (!isDark && !handDrawn)) return;
     /** 上游异步替换 SVG，已有图形在主题规则变更时重新评估。 */
@@ -777,15 +877,24 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
       if (needsVertical === (verticalWidth !== undefined)) return;
       setNarrowLayout(needsVertical ? { source: responsiveSource, minimumWidth } : null);
     };
-    /** 只处理新增的流程图 SVG，手动缩放不改变其布局阈值。 */
+    /** 只处理新增的图表 SVG，手动缩放不改变流程图布局阈值。 */
     const applyDiagram = () => {
       /** Mermaid 用无障碍描述标识图表类型。 */
-      const next = preview.querySelector<SVGSVGElement>('svg[aria-roledescription^="flowchart"]');
+      const next = preview.querySelector<SVGSVGElement>(handDrawn ? 'svg[aria-roledescription]' : 'svg[aria-roledescription^="flowchart"]');
       if (next === diagram) return;
       restore?.();
       diagram = next;
-      restore = diagram ? improveMermaidPreviewContrast(diagram, isDark, handDrawn) : undefined;
-      if (diagram && responsiveSource !== undefined && verticalWidth === undefined) {
+      restore = undefined;
+      if (!diagram) return;
+      /** 先分离斜纹与轮廓，再为使用独立渲染器的图形补笔触。 */
+      const restorePaint = improveMermaidPreviewContrast(diagram, isDark, handDrawn);
+      /** 手绘效果与 SVG 实例同寿命。 */
+      const restoreSketch = handDrawn ? sketchMermaidGeometry(diagram, isDark) : undefined;
+      restore = () => {
+        restoreSketch?.();
+        restorePaint?.();
+      };
+      if (responsiveSource !== undefined && verticalWidth === undefined) {
         /** Mermaid 的基础字号在根 SVG 上，viewBox 宽度不受预览缩放影响。 */
         const naturalFontSize = Number.parseFloat(getComputedStyle(diagram).fontSize);
         /** 显示字号按可用宽度等比缩放，反推达到保底字号所需的宽度。 */
@@ -839,13 +948,15 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
         }
         /** 显式主题由作者决定。带 YAML 头的图保留其元数据位置和原有渲染入口。 */
         const authoredTheme = Boolean(parsed.config.theme) || Object.keys(parsed.config.themeVariables ?? {}).length > 0;
-        /** 只有使用 Zeus 默认手绘主题的流程图参与自适应布局。 */
-        const useHandDrawn = !authoredTheme && !parsed.config.themeCSS && /^flowchart(?:-|$)/.test(parsed.diagramType) && (!parsed.config.look || parsed.config.look === 'handDrawn') && !props.node.code.trimStart().startsWith('---');
+        /** 所有 Mermaid 图型共用默认外观规则，作者提供的视图样式继续生效。 */
+        const useHandDrawn = !authoredTheme && !parsed.config.themeCSS && (!parsed.config.look || parsed.config.look === 'handDrawn') && !props.node.code.trimStart().startsWith('---');
+        /** 流程图会随可用宽度改变布局方向。 */
+        const responsiveFlowchart = useHandDrawn && /^flowchart(?:-|$)/.test(parsed.diagramType);
         setParsedStyle({
           source: props.node.code,
           useDefaultTheme: !authoredTheme,
           handDrawn: useHandDrawn,
-          horizontalDirectionOffset: useHandDrawn ? horizontalFlowchartDirectionOffset(props.node.code) : undefined,
+          horizontalDirectionOffset: responsiveFlowchart ? horizontalFlowchartDirectionOffset(props.node.code) : undefined,
         });
       } catch (error) {
         if (active) onRenderError(error);
