@@ -30,6 +30,8 @@ export interface ConversationSegmentLifecycle {
   readonly portableContext: PortableConversationContext | null;
   readonly codexBootstrapAdditionalContext: CodexBootstrapAdditionalContext | null;
   readonly contextCompactionPlan: PortableContextCompactionPlan | null;
+  /** 按已解析的 Skill、插件指令与本轮正文复核交接预算。 */
+  planPreparedHistory(currentInputUtf8Bytes: number): void;
   prepare(submission: ZeusConversationSubmissionRecord): Promise<void>;
   beginDispatch(): Promise<void>;
   nativeSessionReady(input: {
@@ -99,7 +101,8 @@ export class ConversationExecutionCoordinator {
     const requiresNewSegment = !current || routeChanged;
     const newSegmentReason = !current ? 'initial' : routeChanged ? 'route_changed' : null;
     const portableContext = requiresNewSegment ? this.portableContext.build(input.conversationId, input.targetCapabilities) : null;
-    const contextCompactionPlan = portableContext ? planPortableContextCompaction(portableContext, input.targetCapabilities) : null;
+    /** ACP 在本轮插件指令与 Skill 解析完成后，按实际输入大小规划一次。 */
+    let contextCompactionPlan = portableContext && input.route.runtimeKind !== 'antigravity' ? planPortableContextCompaction(portableContext, input.targetCapabilities, input.route.runtimeKind) : null;
     let executionSnapshotId: string | null = null;
     let switchOperationId: string | null = null;
     let segmentId: string | null = current?.id ?? null;
@@ -127,7 +130,12 @@ export class ConversationExecutionCoordinator {
       get codexBootstrapAdditionalContext() {
         return codexAdditionalContext();
       },
-      contextCompactionPlan,
+      get contextCompactionPlan() {
+        return contextCompactionPlan;
+      },
+      planPreparedHistory(currentInputUtf8Bytes) {
+        if (portableContext) contextCompactionPlan = planPortableContextCompaction(portableContext, { ...input.targetCapabilities, currentInputUtf8Bytes }, input.route.runtimeKind);
+      },
       prepare: async (submission) => {
         if (!this.options.execution.isDispatchEnabled()) throw executionError('ZEUS_CONVERSATION_DISPATCH_DISABLED', '统一会话存储仍在启动检查中，暂不允许派发。');
         if (submission.conversationId !== input.conversationId) throw executionError('ZEUS_CONVERSATION_SUBMISSION_SCOPE_MISMATCH', '提交不属于当前产品会话。');
@@ -189,6 +197,9 @@ export class ConversationExecutionCoordinator {
       },
       beginDispatch: async () => {
         if (!submissionId || !executionSnapshotId) throw executionError('ZEUS_CONVERSATION_SEGMENT_NOT_PREPARED', '提交尚未冻结执行快照。');
+        if (portableContext?.entries.length && input.route.runtimeKind === 'codex' && !input.targetCapabilities.contextWindow) {
+          throw executionError('ZEUS_CONTEXT_MODEL_WINDOW_UNAVAILABLE', '无法确认目标 Codex 模型窗口，历史尚未发送。');
+        }
         const activeLease = this.leases.get(input.conversationId);
         if (activeLease && activeLease !== submissionId) throw executionError('ZEUS_CONVERSATION_EXECUTION_LEASE_HELD', '产品会话已有一个活动切换操作。');
         this.leases.set(input.conversationId, submissionId);
@@ -276,7 +287,7 @@ export class ConversationExecutionCoordinator {
         await this.options.db.save();
       },
       completeContextCompaction: async (completed) => {
-        if (!contextCompactionPlan || !portableContext || !portableContextId || !submissionId || !segmentId || compactionCompleted || input.route.runtimeKind === 'antigravity') return;
+        if (!contextCompactionPlan || !portableContext || !portableContextId || !submissionId || !segmentId || compactionCompleted) return;
         applyPortableContextCompaction(portableContext, contextCompactionPlan, completed.summary, input.route.runtimeKind);
         const turnId = stableCompactionTurnId(input.conversationId, segmentId, submissionId);
         const request = this.options.execution.observeModelRequest({

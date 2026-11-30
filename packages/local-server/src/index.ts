@@ -3,7 +3,7 @@ import { CopilotRuntimeManager, piSdkBinaryVersion, codexInstallationCommand, co
 import { isManagedCodexStandalone } from './runtimeQueryApplication.js';
 /** 桌面动态价格读取复用受限公网访问边界。 */
 export { readPricingDocument } from './modelPricingDocument.js';
-import { resolveContextCapacityPolicy } from './contextCapacitySupport.js';
+import { resolveContextCapacityPolicy, resolvePortableHistoryWindow } from './contextCapacitySupport.js';
 import { assertContextCapacitySupported, asyncMessageQuestions } from '@zeus/shared';
 import type { ConversationWorktreeOptions } from '@zeus/shared';
 
@@ -162,7 +162,7 @@ import { ConversationQueueDispatchScheduler, mustWaitForInProcessRuntimeTurn, sh
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import { isObjectLike } from './conversationResourcePreview.js';
 import { syncConversationResources } from './conversationResources.js';
-import { readNativeSubmissionSkills } from './nativeConversationSubmissionInputs.js';
+import { appendConversationResourceContext, readNativeSubmissionSkills } from './nativeConversationSubmissionInputs.js';
 import { ConversationSyncProtocol } from './conversationSyncProtocol.js';
 import { type ConversationRealtimeSocket } from './conversationSyncRoutes.js';
 import { classifyConversationEventDurability, conversationEventFlowBudgets, ConversationEventFlowControl } from './eventFlowControl.js';
@@ -2562,6 +2562,21 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         providerProtocolVersion: frozen.runtimeKind === 'antigravity' ? 'acp' : frozen.runtimeKind === 'copilot' ? 'copilot-sdk' : frozen.runtimeKind === 'codex' ? 'app-server' : piRuntimeWorkerProtocolVersion,
         providerBinaryVersion: frozen.runtimeKind === 'pi' ? piSdkBinaryVersion : null,
       };
+      /** 重启后的队列按同一模型目录和本次冻结容量重建交接预算。 */
+      const native =
+        frozen.runtimeKind === 'codex'
+          ? await codexAppServerManager.ensureReady({
+              commandPath: currentCodexRuntimeCommandPath(),
+              ...(codexExternalAgentHome ? { externalAgentHome: codexExternalAgentHome } : {}),
+            })
+          : null;
+      const catalogWindow =
+        configuredModel?.contextWindow ??
+        (frozen.runtimeKind === 'antigravity'
+          ? antigravityNativeCoordinator.antigravityDriver?.readAvailableModels().find((model) => model.id === frozen.modelId)?.contextWindow
+          : frozen.runtimeKind === 'copilot'
+            ? copilotRuntimeManager.readModels().find((model) => model.id === frozen.modelId)?.capabilities.limits.max_context_window_tokens
+            : null);
       const lifecycle = conversationExecutionCoordinator.createLifecycle({
         conversationId,
         route,
@@ -2569,8 +2584,8 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
           readableReasoningSummary: true,
           // 跨会话延续时保留媒体，由模型接口返回实际支持结果。
           media: true,
-          contextWindow: configuredModel?.contextWindow ?? (frozen.runtimeKind === 'copilot' ? (copilotRuntimeManager.readModels().find((model) => model.id === frozen.modelId)?.capabilities.limits.max_context_window_tokens ?? null) : null),
-          currentInputUtf8Bytes: Buffer.byteLength(content, 'utf8'),
+          contextWindow: resolvePortableHistoryWindow(frozen.runtimeKind, frozen.modelId, parseJsonObject(frozen.contextCapacityJson).contextCapacityTokens, catalogWindow, native),
+          currentInputUtf8Bytes: Buffer.byteLength(appendConversationResourceContext(content, browserCommentContent, browserComments, conversationContext), 'utf8') + Buffer.byteLength(JSON.stringify(attachments)),
         },
         userHistoryContent: {
           text: content,

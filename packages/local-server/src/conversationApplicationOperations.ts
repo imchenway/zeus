@@ -5,7 +5,7 @@ import type { BrowserAutomationPort, BrowserAutomationToolCall, BrowserAutomatio
 import { automationAgentContextFromRelation, type AutomationAgentContext } from './automationAgentDynamicTools.js';
 import { resolveGitDeliveryConflictWorkspace } from './gitDeliveryExecution.js';
 import { piSdkBinaryVersion } from '@zeus/ai-runtime';
-import { resolveContextCapacityPolicy } from './contextCapacitySupport.js';
+import { resolveContextCapacityPolicy, resolvePortableHistoryWindow } from './contextCapacitySupport.js';
 import { assertContextCapacity, assertContextCapacitySupported, contextCapacityUnavailableReason } from '@zeus/shared';
 import { resolveConversationGitWorkspace } from './conversationGitWorkspace.js';
 import { prepareProjectConversationWorkspace } from './projectConversationWorkspace.js';
@@ -2096,9 +2096,10 @@ export function createConversationApplicationOperations(dependencies: Conversati
             })();
     const browserCommentContent = normalizeNativeBrowserCommentContent(body.browserCommentContent);
     const conversationContext = conversationSources.enrich(normalizeNativeConversationContext(body.conversationContext) ?? undefined, conversation);
+    let pluginReferences: Array<{ kind: 'plugin' | 'skill'; id: string }> | undefined;
     if (body.pluginReferences !== undefined) {
       if (!zeusPluginService) throw nativeApiError('ZEUS_PLUGINS_UNAVAILABLE', 'Zeus Plugin Host 当前不可用，不能接受结构化 Plugin/Skill 引用。');
-      await zeusPluginService.validateExplicitReferences({ projectId: conversation.projectId, references: body.pluginReferences });
+      pluginReferences = await zeusPluginService.validateExplicitReferences({ projectId: conversation.projectId, references: body.pluginReferences });
     }
     const skillReferences = normalizeSkillReferences(body.skillReferences);
     if (skillReferences.length > 0 && !zeusSkillService) throw nativeApiError('ZEUS_SKILLS_UNAVAILABLE', '当前执行宿主不支持 Zeus Skill。');
@@ -2152,7 +2153,6 @@ export function createConversationApplicationOperations(dependencies: Conversati
     let selectedAgentKind: 'codex' | ManagedAgentKind = isManagedAgentKind(conversation.agentKind) ? conversation.agentKind : 'codex';
     let selectedEffort: string | null = null;
     let selectedServiceTier: string | null | undefined;
-    let selectedContextWindow: number | null = null;
     if (requestedModel || requestedEffort || requestedServiceTier.present) {
       /** 只修改推理档位时仍绑定原供应商，不能按同名模型重新猜测连接。 */
       const inheritedModel = conversation.modelId && conversation.modelSourceId && conversation.modelSourceId !== 'codex' ? modelRef(conversation.modelSourceId, conversation.modelId) : (conversation.modelId ?? conversation.providerModel);
@@ -2170,7 +2170,6 @@ export function createConversationApplicationOperations(dependencies: Conversati
       selectedAgentKind = capability.agentKind ?? 'codex';
       selectedEffort = continuation?.frozenEffort === null ? null : (effort ?? capability.defaultReasoningEffort ?? capability.supportedReasoningEfforts[0] ?? null);
       selectedServiceTier = normalizeServiceTierForCapability(requestedServiceTier, capability);
-      selectedContextWindow = capability.contextWindow;
     }
     const clientUserMessageId = normalizeNativeClientUserMessageId(body.clientUserMessageId, `native-client-${createHash('sha256').update(`${conversation.id}\0${idempotencyKey}`).digest('hex').slice(0, 24)}`);
     const effectiveModel = selectedModel ?? conversation.modelId ?? conversation.providerModel;
@@ -2207,7 +2206,6 @@ export function createConversationApplicationOperations(dependencies: Conversati
       conversations.updateContextCapacity(conversation.id, body.contextCapacityTokens);
       conversation = { ...conversation, contextCapacityTokens: body.contextCapacityTokens };
     }
-    const selectedConfiguredModel = resolvedExecutionRoute.configuredModel;
     const segmentLifecycle =
       delivery === 'queue'
         ? conversationExecutionCoordinator.createLifecycle({
@@ -2217,7 +2215,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
               readableReasoningSummary: true,
               // 跨会话延续时保留媒体，由模型接口返回实际支持结果。
               media: true,
-              contextWindow: selectedConfiguredModel?.contextWindow ?? selectedContextWindow,
+              contextWindow: resolvedExecutionRoute.historyWindow,
               currentInputUtf8Bytes: Buffer.byteLength(providerContent, 'utf8') + Buffer.byteLength(JSON.stringify({ attachments, browserComments }), 'utf8'),
             },
             userHistoryContent: {
@@ -2259,6 +2257,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
       if (isManagedAgentKind(selectedAgentKind)) {
         if (delivery === 'queue') {
           return sdkCoordinator(selectedAgentKind).queueHeldMessage({
+            pluginReferences,
             ...(internalOperation ? { internalOperation: true } : {}),
             cwd: executionRoot,
             conversation,
@@ -3055,7 +3054,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
         readableReasoningSummary: true,
         // 跨会话延续时保留媒体，由模型接口返回实际支持结果。
         media: true,
-        contextWindow: resolvedRoute.configuredModel?.contextWindow ?? selectedModel.contextWindow,
+        contextWindow: resolvedRoute.historyWindow,
         currentInputUtf8Bytes: Buffer.byteLength(appendConversationResourceContext(providerContent, browserCommentContent, browserComments, conversationContext), 'utf8') + Buffer.byteLength(JSON.stringify(attachments), 'utf8'),
       },
       userHistoryContent: {
@@ -3076,6 +3075,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     };
     const nativeOperation = isManagedAgentKind(selectedAgentKind)
       ? await sdkCoordinator(selectedAgentKind).startConversation({
+          pluginReferences,
           conversationId: reservation.conversationId,
           // 首发先持久接纳，沿用队列入口在回执之后准备运行时。
           deferInitialDispatch: true,
@@ -3357,7 +3357,10 @@ export function createConversationApplicationOperations(dependencies: Conversati
       providerProtocolVersion: input.agentKind === 'antigravity' ? 'acp' : input.agentKind === 'copilot' ? 'copilot-sdk' : input.agentKind === 'codex' ? 'app-server' : piRuntimeWorkerProtocolVersion,
       providerBinaryVersion: input.agentKind === 'pi' ? piSdkBinaryVersion : null,
     };
-    return { route, configuredModel };
+    const catalogWindow =
+      configuredModel?.contextWindow ??
+      (input.agentKind === 'antigravity' ? antigravityNativeCoordinator.antigravityDriver?.readAvailableModels().find((model) => model.id === input.modelId)?.contextWindow : copilotModel?.capabilities.limits.max_context_window_tokens);
+    return { route, historyWindow: resolvePortableHistoryWindow(input.agentKind, input.modelId, contextCapacityTokens, catalogWindow, transport.type === 'ready' ? transport.capabilities : null) };
   }
 
   async function resolveNewConversationPluginReferences(projectId: string, prompt: string, value: unknown): Promise<Array<{ kind: 'plugin' | 'skill'; id: string }>> {
@@ -3397,8 +3400,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
         readableReasoningSummary: true,
         // 跨会话延续时保留媒体，由模型接口返回实际支持结果。
         media: true,
-        contextWindow:
-          resolvedRoute.configuredModel?.contextWindow ?? (plan.agentKind === 'copilot' ? (copilotRuntimeManager.readModels().find((model) => model.id === plan.model.modelId)?.capabilities.limits.max_context_window_tokens ?? null) : null),
+        contextWindow: resolvedRoute.historyWindow,
         currentInputUtf8Bytes:
           Buffer.byteLength(appendConversationResourceContext(plan.prompt, plan.browserCommentContent, plan.browserComments, plan.conversationContext), 'utf8') +
           Buffer.byteLength(JSON.stringify({ attachments: plan.attachments ?? [], taskPushLayout: plan.taskPushLayout ?? null, legacyReference: plan.legacyReference ?? null }), 'utf8'),
@@ -3419,6 +3421,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     }
     if (isManagedAgentKind(plan.agentKind)) {
       const operation = await sdkCoordinator(plan.agentKind).startConversation({
+        pluginReferences: plan.pluginReferences,
         conversationId: plan.conversationId,
         contextCapacityTokens,
         submissionId: plan.submissionId,

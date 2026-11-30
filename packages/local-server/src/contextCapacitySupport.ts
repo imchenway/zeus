@@ -43,3 +43,16 @@ export function resolveContextCapacityPolicy(
     capacitySource: model ? `model_connection:${connection!.id}:${connection!.updatedAt}` : runtime === 'copilot' && contextWindow ? 'copilot_sdk_model_catalog' : (budget?.contextWindowSource ?? null),
   };
 }
+
+/** 历史交接使用实际派发容量；Codex 的可选最大窗口可能大于默认生效值。 */
+export function resolvePortableHistoryWindow(
+  runtime: 'codex' | 'pi' | 'copilot' | 'antigravity',
+  modelId: string,
+  selectedCapacity: unknown,
+  catalogWindow: number | null | undefined,
+  native: CodexCapabilitiesSnapshot | null,
+): number | null {
+  if (runtime === 'antigravity') return catalogWindow ?? null;
+  if (typeof selectedCapacity === 'number' && Number.isSafeInteger(selectedCapacity) && selectedCapacity > 0) return selectedCapacity;
+  return (runtime === 'codex' ? native?.modelBudgets[modelId]?.contextWindowTokens : null) ?? catalogWindow ?? null;
+}

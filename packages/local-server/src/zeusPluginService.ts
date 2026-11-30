@@ -513,10 +513,10 @@ export function createZeusPluginService(options: {
     const skills = await listSkills({ projectId: input.projectId });
     const references: Array<{ kind: 'plugin' | 'skill'; id: string }> = [];
     for (const skill of skills) {
-      if (hasMention(input.text, skill.namespace)) references.push({ kind: 'skill', id: skill.id });
+      if (hasPluginMention(input.text, skill.namespace)) references.push({ kind: 'skill', id: skill.id });
     }
     for (const descriptor of descriptors) {
-      if (!hasMention(input.text, descriptor.plugin.name)) continue;
+      if (!hasPluginMention(input.text, descriptor.plugin.name)) continue;
       const sameName = descriptors.filter((candidate) => candidate.plugin.name === descriptor.plugin.name);
       if (sameName.length > 1) {
         throw new ZeusPluginServiceError('ZEUS_PLUGIN_SOURCE_SELECTION_REQUIRED', `Plugin “${descriptor.plugin.name}”来自多个来源，请在会话选择器中按安装身份明确选择。`, 409);
@@ -780,9 +780,11 @@ function normalizeExplicitReferences(values: Array<{ kind: 'plugin' | 'skill'; i
   return result;
 }
 
-function hasMention(text: string, namespace: string): boolean {
+/** 结构化输入保留 @插件/Skill，纯文本也可直接使用 /插件:Skill。 */
+export function hasPluginMention(text: string, namespace: string): boolean {
   if (!/^[a-z0-9-]+(?:\/[a-z0-9-]+)?$/u.test(namespace)) return false;
-  return new RegExp(`(^|\\s)@${namespace}(?=$|\\s|[.,;:!?，。；：！？、])`, 'u').test(text);
+  const token = namespace.includes('/') ? `(?:@${namespace}|/${namespace.replace('/', ':')})` : `@${namespace}`;
+  return new RegExp(`(^|\\s)${token}(?=$|\\s|[.,;:!?，。；：！？、])`, 'u').test(text);
 }
 
 function duplicateValues(values: string[]): string[] {

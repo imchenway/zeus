@@ -91,6 +91,8 @@ export interface AgentRuntimeProbe {
 export interface OpenAgentSessionInput {
   cwd: string;
   model: AgentModelIdentity;
+  /** ACP 在启动进程前按本次派发的普通和插件 Skill 准备发现目录。 */
+  skillCatalog?: AgentRunSkillActivation[];
   metadata?: Record<string, unknown>;
   traceIdentity?: string | null;
 }
@@ -99,6 +101,8 @@ export interface ResumeAgentSessionInput {
   nativeSessionId: string;
   nativeSessionPath?: string | null;
   cwd?: string;
+  /** ACP 在启动进程前按本次派发的普通和插件 Skill 准备发现目录。 */
+  skillCatalog?: AgentRunSkillActivation[];
   metadata?: Record<string, unknown>;
   traceIdentity?: string | null;
 }

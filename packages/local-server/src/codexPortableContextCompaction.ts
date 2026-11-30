@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { CodexAppServerManager } from '@zeus/ai-runtime';
-import type { PortableHistoryEntry } from '@zeus/shared';
+import { splitPortableHistoryText, type PortableHistoryEntry } from '@zeus/shared';
 import { encodeCodexPortableAdditionalContext, type PortableContextCompactionPlan } from './conversationPortableContext.js';
 import type { CodexProviderCommandApplicationService } from './codexProviderCommandApplication.js';
 
@@ -43,7 +43,7 @@ export async function runCodexPortableContextCompaction(input: CodexPortableCont
   let usage = emptyCompactionUsage();
   let evidence: unknown = null;
   for (const [index, entries] of batches.entries()) {
-    const compacted = await compactPortableContextBatch(input, entries, index === 0 ? null : summary);
+    const compacted = await compactPortableContextBatch(input, entries, index, index === 0 ? null : summary);
     summary = compacted.summary;
     usage = compacted.usage;
     evidence = compacted.evidence;
@@ -57,9 +57,11 @@ export async function runCodexPortableContextCompaction(input: CodexPortableCont
 }
 
 /** 单批压缩沿用同一个临时线程生命周期，批次之间只通过摘要传递。 */
-async function compactPortableContextBatch(input: CodexPortableContextCompactionInput, entries: readonly PortableHistoryEntry[], previousSummary: string | null): Promise<CodexPortableContextCompactionResult> {
+async function compactPortableContextBatch(input: CodexPortableContextCompactionInput, entries: readonly PortableHistoryEntry[], batchIndex: number, previousSummary: string | null): Promise<CodexPortableContextCompactionResult> {
   const throughSequence = entries.at(-1)?.sequence ?? 0;
-  const operationIdentity = `context-compaction:${input.conversationId}:${throughSequence}`;
+  /** 同一超长条目的多个片段有相同历史序号，各批仍需独立的命令身份。 */
+  const fragmentSuffix = entries.some((entry) => isRecord(entry.content) && entry.content.type === 'context_compaction_fragment') ? `:part-${batchIndex}` : '';
+  const operationIdentity = `context-compaction:${input.conversationId}:${throughSequence}${fragmentSuffix}`;
   const threadRequest = {
     model: input.model,
     serviceTier: input.serviceTier,
@@ -120,7 +122,7 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
       if (event.method === 'turn/completed') finishCompletion();
       else if (event.method === 'turn/failed' || event.method === 'turn/cancelled') finishCompletion(providerTurnFailure(params, eventTurnId ?? providerTurnId ?? 'unknown'));
     });
-    const clientUserMessageId = `zeus-compaction-${createHash('sha256').update(`${input.conversationId}\0${throughSequence}`).digest('hex').slice(0, 24)}`;
+    const clientUserMessageId = `zeus-compaction-${createHash('sha256').update(`${input.conversationId}\0${throughSequence}${fragmentSuffix}`).digest('hex').slice(0, 24)}`;
     const turnRequest = {
       threadId: thread.id,
       clientUserMessageId,
@@ -235,28 +237,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-/**
- * 按计划给出的单次请求预算分批。
- *
- * 用与便携历史同一口径的字符密度（每 token 约 4 字符）折算，再留 20% 余量。
- * 已知边界：单条超大条目无法再切分，会单独成批，该次请求的大小由这条内容自身决定。
- */
+/** 以 UTF-8 字节为单批计量，超长历史条目按顺序分片交给同一目标模型。 */
 function splitPortableContextBatches(plan: PortableContextCompactionPlan): PortableHistoryEntry[][] {
-  const maximumCharacters = Math.max(4_000, Math.floor(plan.batchTokens * 4 * 0.8));
+  const maximumBytes = Math.floor(plan.batchTokens * 4 * 0.8);
   const batches: PortableHistoryEntry[][] = [];
   let current: PortableHistoryEntry[] = [];
-  let currentCharacters = 0;
+  let bytes = 2;
   for (const entry of plan.prefixEntries) {
-    const characters = JSON.stringify(entry).length;
-    if (current.length > 0 && currentCharacters + characters > maximumCharacters) {
+    const size = Buffer.byteLength(JSON.stringify(entry)) + 1;
+    if (current.length && bytes + size > maximumBytes) {
       batches.push(current);
       current = [];
-      currentCharacters = 0;
+      bytes = 2;
     }
-    current.push(entry);
-    currentCharacters += characters;
+    if (bytes + size <= maximumBytes) {
+      current.push(entry);
+      bytes += size;
+      continue;
+    }
+    const fragment = { ...entry, content: { type: 'context_compaction_fragment', text: '' } };
+    // 已序列化的 JSON 再编码为字符串时，引号和反斜杠各多占一个字节。
+    const payloadBytes = Math.floor((maximumBytes - Buffer.byteLength(JSON.stringify([fragment]))) / 2);
+    for (const text of splitPortableHistoryText(JSON.stringify(entry.content), payloadBytes)) {
+      batches.push([{ ...fragment, content: { ...fragment.content, text } }]);
+    }
   }
-  if (current.length > 0) batches.push(current);
+  if (current.length) batches.push(current);
   return batches;
 }
 

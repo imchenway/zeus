@@ -558,8 +558,8 @@ function mapConversationCapabilityModels(
     supportedReasoningEfforts: model.supportedReasoningEfforts ?? [],
     defaultReasoningEffort: model.defaultReasoningEffort ?? null,
     serviceTiers: [],
-    supports1MContext: false,
-    contextWindow: null,
+    supports1MContext: (model.contextWindow ?? 0) >= 1_000_000,
+    contextWindow: model.contextWindow ?? null,
     runtimeAdapter: 'antigravity_acp',
     protocolFamily: 'antigravity_acp',
     authenticationScheme: 'google_oauth',
@@ -577,7 +577,7 @@ function conversationFeatureCatalog(model: ConversationCapabilityModel, piTools:
     /** agy 自己提供工具和上下文，Zeus 展示 ACP 实际请求的权限。 */
     const localOnly = unavailable('此功能在 Antigravity 会话中不可用。');
     return {
-      skills: localOnly,
+      skills: available('支持当前普通 Skill 和已启用的插件 Skill。'),
       imageInput: unknown('是否支持图片以 Antigravity 会话为准。'),
       imageGeneration: localOnly,
       questions: available('通过 Antigravity 原生提问收集本轮回答。'),

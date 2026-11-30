@@ -4,8 +4,8 @@ import { resolve } from 'node:path';
 import { pathIsInside } from '@zeus/storage/platform-security';
 import { StringDecoder } from 'node:string_decoder';
 import { randomId } from './randomId.js';
-import type { CodexBootstrapAdditionalContext, PortableConversationContext, PortableHistoryEntry } from '@zeus/shared';
-import type { CodexDynamicToolSpec } from '@zeus/ai-runtime';
+import { portableHistoryInputBudget, type CodexBootstrapAdditionalContext, type PortableConversationContext, type PortableHistoryEntry } from '@zeus/shared';
+import { antigravityHistoryContent, antigravityHistoryWindow, type CodexDynamicToolSpec } from '@zeus/ai-runtime';
 import { type ArtifactRef, type ArtifactStore, artifactStoreGeneration, type ConversationExecutionRepository, type ConversationToolResultRecord } from '@zeus/storage';
 
 /** 预览正文按 UTF-8 字节限额，避免同长度中文占用数倍上下文。 */
@@ -34,13 +34,7 @@ export interface PortableContextCompactionPlan {
   recentEntries: PortableHistoryEntry[];
   estimatedInputTokens: number;
   targetBudgetTokens: number;
-  /**
-   * 单次压缩请求允许携带的 token 预算。
-   *
-   * 两条 Provider 链路的压缩都是一次性请求：把待压缩历史全部放进一个请求。历史一旦超过
-   * 目标窗口，这个请求自身就会被 Provider 拒绝，而且此后每次发送都会重复失败。计划层给出
-   * 单批预算，各链路只按批执行，不再各自估算。
-   */
+  /** 单批历史的 Token 预算，为上一批摘要、固定指令和输出留出空间。 */
   batchTokens: number;
 }
 
@@ -155,11 +149,16 @@ export function encodeCodexPortableAdditionalContext(context: PortableConversati
 }
 
 /** 只有便携历史无法直接放入目标窗口时，才选择最旧的闭合历史前缀请求真实压缩。 */
-export function planPortableContextCompaction(context: PortableConversationContext, target: PortableContextTargetCapabilities): PortableContextCompactionPlan | null {
-  if (!target.contextWindow || target.contextWindow <= 0 || context.entries.length === 0) return null;
-  const estimatedInputTokens = estimatePortableTokens(context.entries, target.currentInputUtf8Bytes);
-  const reserveTokens = Math.min(16_384, Math.max(1_024, Math.floor(target.contextWindow * 0.125)));
-  const targetBudgetTokens = Math.max(1_000, target.contextWindow - reserveTokens);
+export function planPortableContextCompaction(context: PortableConversationContext, target: PortableContextTargetCapabilities, runtime?: PortableHistoryEntry['sourceRuntime']): PortableContextCompactionPlan | null {
+  const acp = runtime === 'antigravity';
+  const contextWindow = acp ? antigravityHistoryWindow(target.contextWindow) : target.contextWindow;
+  if (!contextWindow || contextWindow <= 0 || !context.entries.length) return null;
+  const targetBudgetTokens = portableHistoryInputBudget(contextWindow);
+  if (acp && target.currentInputUtf8Bytes >= targetBudgetTokens) throw toolResultError('ZEUS_AGY_HISTORY_TOO_LARGE', '本轮输入和 Skill 已超过 Antigravity 交接预算，消息尚未发送。');
+  /** ACP 无精确预检，按每个 UTF-8 字节最多占一个文本 Token 做交接预算。 */
+  const bytesPerToken = acp ? 1 : 4;
+  const historyBytes = Buffer.byteLength(acp ? antigravityHistoryContent(context)! : JSON.stringify(context.entries));
+  const estimatedInputTokens = Math.ceil((historyBytes + target.currentInputUtf8Bytes) / bytesPerToken);
   if (estimatedInputTokens <= targetBudgetTokens) return null;
 
   const groups: PortableHistoryEntry[][] = [];
@@ -171,12 +170,12 @@ export function planPortableContextCompaction(context: PortableConversationConte
   /** 当前输入与历史使用相同的字节单位。 */
   let recentBytes = Math.max(0, target.currentInputUtf8Bytes);
   /** 保留预算与完整历史使用同一 UTF-8 估算口径。 */
-  const recentBudgetBytes = Math.max(4_096, Math.floor(targetBudgetTokens * 4 * 0.45));
-  while (groups.length > 1) {
+  const recentBudgetBytes = Math.floor(targetBudgetTokens * bytesPerToken * 0.45);
+  while (groups.length > 0) {
     const candidate = groups.at(-1)!;
     /** 不能按中文字符数当作英文字节数计算。 */
     const candidateBytes = Buffer.byteLength(JSON.stringify(candidate), 'utf8');
-    if (recentGroups.length > 0 && recentBytes + candidateBytes > recentBudgetBytes) break;
+    if (recentBytes + candidateBytes > recentBudgetBytes) break;
     recentGroups.unshift(groups.pop()!);
     recentBytes += candidateBytes;
   }
@@ -184,11 +183,12 @@ export function planPortableContextCompaction(context: PortableConversationConte
   const recentEntries = recentGroups.flat();
   if (prefixEntries.length === 0) return null;
   // 单批预算取窗口的一半：请求还要容纳摘要输出、系统提示和工具定义，留出的一半是安全边界。
-  const batchTokens = Math.max(4_000, Math.floor(target.contextWindow * 0.5));
+  const batchTokens = Math.max(1, Math.floor(targetBudgetTokens * 0.5));
   return { prefixEntries, recentEntries, estimatedInputTokens, targetBudgetTokens, batchTokens };
 }
 
-export function applyPortableContextCompaction(context: PortableConversationContext, plan: PortableContextCompactionPlan, summary: string, targetRuntime: 'codex' | 'pi' | 'copilot'): void {
+/** 仅用目标模型的摘要替换旧前缀，近期完整轮次保留原文。 */
+export function applyPortableContextCompaction(context: PortableConversationContext, plan: PortableContextCompactionPlan, summary: string, targetRuntime: PortableHistoryEntry['sourceRuntime']): void {
   const lastPrefix = plan.prefixEntries.at(-1)!;
   context.entries = [
     {
@@ -594,11 +594,6 @@ function parseManagedImageDataUrl(value: string): { mimeType: string; bytes: Buf
     throw toolResultError('ZEUS_CONVERSATION_TOOL_IMAGE_INVALID', `工具图片大小必须在 1 到 ${maximumManagedImageBytes} 字节之间。`);
   }
   return { mimeType, bytes };
-}
-
-/** 与派发编译器一致按 UTF-8 字节估算，不把它声明为精确 token 数。 */
-function estimatePortableTokens(entries: PortableHistoryEntry[], currentInputUtf8Bytes: number): number {
-  return Math.ceil((Buffer.byteLength(JSON.stringify(entries), 'utf8') + Math.max(0, currentInputUtf8Bytes)) / 4);
 }
 
 function parseJson(value: string): unknown {
