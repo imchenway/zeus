@@ -7,7 +7,7 @@
     "composite": true,
     "allowJs": true,
     "checkJs": true,
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "baseUrl": ".",
     "paths": {}
   },
