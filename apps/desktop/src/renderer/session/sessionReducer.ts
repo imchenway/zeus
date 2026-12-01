@@ -1629,7 +1629,7 @@ function reduceItemEvent(state: NativeSessionState, event: Extract<NativeConvers
 
 /** 位置重排在完整批次到达后一次接管，避免逐条更新产生中间闪烁。 */
 function reduceTranscriptPlacements(state: NativeSessionState, batch: NativeConversationTranscriptPlacementBatch): NativeSessionState {
-  if (Object.values(state.items).some((item) => (item.transcript?.placement.orderEpoch ?? 0) > batch.orderEpoch)) return state;
+  if ((state.currentReasoningItem?.transcript?.placement.orderEpoch ?? 0) > batch.orderEpoch || Object.values(state.items).some((item) => (item.transcript?.placement.orderEpoch ?? 0) > batch.orderEpoch)) return state;
   const placements = new Map(batch.placements.map((placement) => [placement.entryId, placement]));
   if (placements.size === 0 && batch.removedEntryIds.length === 0) return state;
   const removed = new Set(batch.removedEntryIds);
@@ -1645,6 +1645,16 @@ function reduceTranscriptPlacements(state: NativeSessionState, batch: NativeConv
     }),
   );
   const candidateOrder = state.itemOrder.filter((key) => key in items);
+  const reasoningEntryId = state.currentReasoningItem ? sessionTranscriptEntryId(state.currentReasoningItem) : null;
+  const reasoningPlacement = reasoningEntryId ? placements.get(reasoningEntryId) : null;
+  /** 活动思考与正文条目同批换代，避免跨代比较残留旧序号。 */
+  const currentReasoningItem = !state.currentReasoningItem
+    ? state.currentReasoningItem
+    : reasoningEntryId && removed.has(reasoningEntryId)
+      ? null
+      : reasoningPlacement
+        ? { ...state.currentReasoningItem, transcript: { sources: state.currentReasoningItem.transcript?.sources ?? [], placement: reasoningPlacement } }
+        : state.currentReasoningItem;
   const pendingRequests = state.pendingRequests.flatMap((request) => {
     const entryId = request.transcript?.placement.entryId;
     if (entryId && removed.has(entryId)) return [];
@@ -1659,7 +1669,7 @@ function reduceTranscriptPlacements(state: NativeSessionState, batch: NativeConv
       return [[id, placement ? { ...message, transcript: { ...message.transcript, placement } } : message]];
     }),
   );
-  return { ...state, systemMessages, items, pendingRequests, removedTranscriptEntryIds, itemOrder: sortSessionItemOrder(candidateOrder, items), transcriptRevision: state.transcriptRevision + 1 };
+  return { ...state, currentReasoningItem, systemMessages, items, pendingRequests, removedTranscriptEntryIds, itemOrder: sortSessionItemOrder(candidateOrder, items), transcriptRevision: state.transcriptRevision + 1 };
 }
 
 /** 实时条目按正文时间线插入；已开轮用户消息用后续事件的显式开场身份临时固定位置。 */

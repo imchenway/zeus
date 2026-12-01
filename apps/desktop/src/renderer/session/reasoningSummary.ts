@@ -69,9 +69,11 @@ export function reconcileCurrentReasoningItem(previous: NativeSessionItemBuffer 
   /** 正文修订号只在同一条目内有意义，不同摘要不能互相合并载荷。 */
   const sameItem = current.transcript && incoming.transcript ? current.transcript.placement.entryId === incoming.transcript.placement.entryId : current.itemId === incoming.itemId;
   if (sameItem) return mergeTranscriptItem(current, incoming);
-  /** 持久位置决定不同摘要的先后；无位置的旧协议沿用条目的首次时间。 */
-  const previousOrder = current.transcript?.placement.order;
-  const incomingOrder = incoming.transcript?.placement.order;
-  if (previousOrder != null && incomingOrder != null) return incomingOrder > previousOrder ? incoming : current;
+  /** 同一代次的持久位置决定不同摘要的先后；跨代或无位置时沿用条目的首次时间。 */
+  const previousPlacement = current.transcript?.placement;
+  const incomingPlacement = incoming.transcript?.placement;
+  if (previousPlacement?.order != null && incomingPlacement?.order != null && previousPlacement.orderEpoch === incomingPlacement.orderEpoch) {
+    return incomingPlacement.order > previousPlacement.order ? incoming : current;
+  }
   return (incoming.timelineAt ?? incoming.updatedAt ?? '') >= (current.timelineAt ?? current.updatedAt ?? '') ? incoming : current;
 }

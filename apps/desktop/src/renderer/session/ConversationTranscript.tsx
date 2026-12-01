@@ -2869,11 +2869,13 @@ function isVisibleAssistantReplyItem(item: NativeSessionItemBuffer): boolean {
   return Boolean(transcriptItemText(item).trim()) || item.resources.length > 0;
 }
 
-/** 比较同轮两条记录在时间线中的先后，优先采用持久化显示全序。 */
+/** 比较同轮两条记录在时间线中的先后，优先采用同一代次的持久化显示全序。 */
 function isItemStrictlyAfter(candidate: NativeSessionItemBuffer, reference: NativeSessionItemBuffer, itemOrder: readonly string[]): boolean {
-  const candidateOrder = candidate.transcript?.placement.order;
-  const referenceOrder = reference.transcript?.placement.order;
-  if (candidateOrder != null && referenceOrder != null) return candidateOrder > referenceOrder;
+  const candidatePlacement = candidate.transcript?.placement;
+  const referencePlacement = reference.transcript?.placement;
+  if (candidatePlacement?.order != null && referencePlacement?.order != null && candidatePlacement.orderEpoch === referencePlacement.orderEpoch) {
+    return candidatePlacement.order > referencePlacement.order;
+  }
   const candidateIndex = itemOrder.indexOf(candidate.key);
   const referenceIndex = itemOrder.indexOf(reference.key);
   if (candidateIndex >= 0 && referenceIndex >= 0) return candidateIndex > referenceIndex;

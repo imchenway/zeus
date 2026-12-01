@@ -908,7 +908,7 @@ export function createSessionController(options: CreateSessionControllerOptions)
 
   /** 位置换代期间保留旧历史，服务端动作按原顺序接管；本地输入不等待位置读取。 */
   let placementRecovery: Promise<void> | null = null;
-  let placementEpoch = Math.max(1, ...Object.values(state.items).map((item) => item.transcript?.placement.orderEpoch ?? 1));
+  let placementEpoch = Math.max(1, state.currentReasoningItem?.transcript?.placement.orderEpoch ?? 1, ...Object.values(state.items).map((item) => item.transcript?.placement.orderEpoch ?? 1));
   const placementActions: Parameters<typeof sessionReducer>[1][] = [];
   let placementBufferBytes = 0;
   /** 作废已失败或已关闭的异步位置请求，避免旧请求接管新一轮状态。 */
@@ -970,6 +970,7 @@ export function createSessionController(options: CreateSessionControllerOptions)
           const entryId = sessionTranscriptEntryId(item);
           return [...(entryId ? [entryId] : []), ...(item.transcript ? [item.transcript.placement.entryId] : [])];
         }),
+        ...(state.currentReasoningItem?.transcript ? [state.currentReasoningItem.transcript.placement.entryId] : []),
         ...Object.values(state.systemMessages ?? {}).map((message) => message.transcript.placement.entryId),
         ...state.pendingRequests.flatMap((request) => (request.transcript ? [request.transcript.placement.entryId] : [])),
       ]);
