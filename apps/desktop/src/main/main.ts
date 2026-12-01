@@ -248,7 +248,7 @@ let externalBrowserReady: Promise<void> = Promise.resolve();
 let auxiliaryServicesReady: Promise<void> = Promise.resolve();
 /** Main 只校验自己使用的字段，其余设置原样交给 Renderer 的既有边界。 */
 type StartupSettingsSnapshot = Partial<MainAppShellSettings> & { appearance?: unknown; [key: string]: unknown };
-/** 完整设置由 Main 与各窗口共用，变更通知使下次读取失效。 */
+/** 冷启动单次复用的完整设置快照，首个窗口消费或发生变更/重启时立即清零。 */
 let startupSettings: Promise<StartupSettingsSnapshot | null> | undefined;
 /** 主进程启动计时起点。 */
 const applicationStartupStartedAt = performance.now();
@@ -1932,8 +1932,11 @@ function setupIpc(): void {
     desktopFaultMonitor.openStartupReport(owner, typeof detail === 'string' ? sanitizeRendererRuntimeLogDetail(detail) : '');
   });
   ipcMain.handle('zeus:startup-settings:get', async () => {
-    const runtime = localServerRuntime ?? (await rendererRuntimeReady);
-    return loadStartupSettings(runtime.config);
+    if (!localServerRuntime) await rendererRuntimeReady;
+    // 仅在冷启动首个窗口消费一次，后续新窗口、刷新与辅助窗口直接向本地服务读取最新设置。
+    const pending = startupSettings;
+    startupSettings = undefined;
+    return pending ?? null;
   });
   ipcMain.handle('zeus:get-local-server-config', async () => {
     const runtime = localServerRuntime ?? (await rendererRuntimeReady);
@@ -4607,6 +4610,7 @@ async function initializeApplication(): Promise<void> {
       browserAutomation: nativeAutomationHost,
       readOnlyValidation: readOnlyValidationDescriptor,
       onRestarted: async (config) => {
+        startupSettings = undefined;
         await initializeNetworkProxy(config);
         // 本地服务异常重启后，依赖旧 WebSocket 的系统通知桥必须重建，避免继续挂在旧端口。
         if (!readOnlyValidationDescriptor) applySystemNotificationBridge();
@@ -5247,12 +5251,17 @@ async function readNetworkProxyAddress(config: { baseUrl: string; apiToken: stri
   return parseDesktopNetworkProxyAddress(runtime.url);
 }
 
-/** 单次读取完整设置，避免 Main 与 Renderer 在启动时重复查询。 */
+/** 冷启动单次读取完整设置，避免 Main 与首个 Renderer 窗口重复查询；失败不缓存。 */
 function loadStartupSettings(config: { baseUrl: string; apiToken: string }): Promise<StartupSettingsSnapshot | null> {
-  startupSettings ??= fetch(`${config.baseUrl}/api/settings/app-shell`, { headers: { authorization: `Bearer ${config.apiToken}` } })
+  const request = fetch(`${config.baseUrl}/api/settings/app-shell`, { headers: { authorization: `Bearer ${config.apiToken}` } })
     .then(async (response) => (response.ok ? ((await response.json()) as StartupSettingsSnapshot) : null))
-    .catch(() => null);
-  return startupSettings;
+    .catch(() => null)
+    .then((result) => {
+      if (!result && startupSettings === request) startupSettings = undefined;
+      return result;
+    });
+  startupSettings = request;
+  return request;
 }
 
 /** 原生菜单与主题只提取自己使用的设置。 */

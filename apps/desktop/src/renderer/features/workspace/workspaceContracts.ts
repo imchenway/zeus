@@ -59,8 +59,8 @@ import {
   type ZeusRealtimeConnectionState,
   type ZeusRealtimeEvent,
 } from '../../apiClient.js';
+import type { UpdateAppShellSettingsRequest } from '../settings/settingsContracts.js';
 import {
-  type AppShellSettingsSavePayload,
   type LegacyMainNavTarget,
   type LocalUiErrorSnapshot,
   type MainNavTarget,
@@ -144,7 +144,7 @@ export type WorkspacePageProps = {
   onInspectCodexConfigImport?: () => Promise<CodexConfigImportPreview>;
   onImportCodexConfig?: () => Promise<CodexConfigImportResult>;
   onActivateCodexConfig?: () => Promise<CodexConfigActivationResult>;
-  onSaveAppShellSettings?: (input: AppShellSettingsSavePayload) => Promise<AppShellSettings>;
+  onSaveAppShellSettings?: (input: UpdateAppShellSettingsRequest) => Promise<AppShellSettings>;
   onExportLocalSettings?: () => Promise<LocalSettingsExportSnapshot>;
   onImportLocalSettings?: (input: ImportLocalSettingsRequest) => Promise<ImportLocalSettingsResult>;
   onExportLocalBusinessData?: () => Promise<LocalBusinessDataSnapshot>;

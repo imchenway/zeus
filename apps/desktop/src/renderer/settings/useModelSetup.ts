@@ -10,7 +10,6 @@ import { modelSetupRequestedEvent } from '../ui/ApplicationErrorDialog.js';
 import {
   browserNativeConversationStartStorage,
   readCodexConfigImportPromptPreference,
-  toAppShellSettingsSavePayload,
   writeCodexConfigImportPromptPreference,
   type NativeConversationAppClient,
 } from '../features/workspace/workspaceSupport.js';
@@ -297,9 +296,8 @@ export function useModelSetup(input: {
         targetRef.current = null;
         return;
       }
-      /** 持久化成功后才更新界面状态。 */
+      /** 只提交接入状态字段，避免携带旧设置快照覆盖其他页面刚保存的配置。 */
       const saved = await current.client.settings.saveAppShellSettings({
-        ...toAppShellSettingsSavePayload(current.settings),
         modelSetupStatus: skipped ? 'skipped' : 'completed',
       });
       if (!isCurrent()) return;

@@ -127,6 +127,7 @@ import {
   isProjectConversationAttentionState,
   isRuntimeConversationOutputEvent,
   isTaskModelPushOriginCurrent,
+  mergeAppShellSettingsSaveResponse,
   type NativeConversationAppClient,
   normalizeCodeWorkspaceByProject,
   normalizeProjectLocalPath,
@@ -144,7 +145,6 @@ import {
   type TaskCreateDraft,
   type TaskCreateTextField,
   type TaskModelPushNavigationTarget,
-  toAppShellSettingsSavePayload,
   type TrackedTaskModelPushState,
   upsertProjectConversationChoiceSnapshot,
   upsertTaskConversationChoiceSnapshot,
@@ -390,21 +390,11 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       codeWorkspacePreferenceTimerRef.current = window.setTimeout(() => {
         codeWorkspacePreferenceTimerRef.current = null;
         if (!props.onSaveAppShellSettings) return;
+        // 仅提交源码工作区偏好，避免防抖期内用旧快照覆盖任务状态等其他设置。
         void props
-          .onSaveAppShellSettings(toAppShellSettingsSavePayload(next))
+          .onSaveAppShellSettings({ codeWorkspaceByProject: next.codeWorkspaceByProject })
           .then((savedSettings) => {
-            setAppShellSettings((latest) => ({
-              ...normalizeRendererAppShellSettings(savedSettings),
-              // 源码偏好的较早回执不能覆盖之后选择的侧边栏筛选。
-              sidebarConversationFilters: latest.sidebarConversationFilters,
-              codeWorkspaceByProject: latest.codeWorkspaceByProject,
-              taskTableColumns: latest.taskTableColumns,
-              taskTableEnumSortOrders: latest.taskTableEnumSortOrders,
-              taskStatusFilter: latest.taskStatusFilter,
-              taskViewMode: latest.taskViewMode,
-              taskPageView: latest.taskPageView,
-              taskExpandedIdsByProject: latest.taskExpandedIdsByProject,
-            }));
+            setAppShellSettings((currentSettings) => mergeAppShellSettingsSaveResponse({ currentSettings, savedSettings }));
           })
           .catch((error) => recordLocalError('renderer-action', error));
       }, 400);
@@ -605,8 +595,29 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         },
       );
     };
+    let appShellSettingsRefreshGeneration = 0;
+    /** 跨窗口设置变更及断线重连后补读最新全局设置，未变化时保持引用避免多余渲染。 */
+    const refreshAppShellSettings = (): void => {
+      if (!props.onLoadAppShellSettings) return;
+      const generation = ++appShellSettingsRefreshGeneration;
+      void props
+        .onLoadAppShellSettings()
+        .then((loaded) => {
+          if (generation !== appShellSettingsRefreshGeneration) return;
+          const normalized = normalizeRendererAppShellSettings(loaded);
+          setAppShellSettings((current) => {
+            const next = codeWorkspacePreferenceTimerRef.current !== null ? { ...normalized, codeWorkspaceByProject: current.codeWorkspaceByProject } : normalized;
+            return JSON.stringify(current) === JSON.stringify(next) ? current : next;
+          });
+        })
+        .catch((error: unknown) => recordRealtimeSynchronizationError('app-shell-settings-realtime-refresh', error));
+    };
     const unsubscribe = subscribeRealtimeEvents(
       (event) => {
+        if (event.type === 'settings.app_shell.updated') {
+          refreshAppShellSettings();
+          return;
+        }
         if (event.type === 'git.worktree.removed' && typeof event.payload.worktreePath === 'string') {
           forgetRemovedSourceWorktree(event.payload.worktreePath);
           return;
@@ -766,6 +777,8 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         statusSyncGeneration += 1;
         clearStatusSyncRetry();
         if (state === 'connected') {
+          // 补读断线期间可能错过的全局设置（如其他窗口新增的自定义任务状态）。
+          refreshAppShellSettings();
           // 补读断线期间的完整项目统计；仅尚未记录的本小时首次活跃允许重排。
           if (props.nativeConversationClient) void reloadProjects().catch((error: unknown) => recordRealtimeSynchronizationError('project-activity-reconciliation', error));
           // 断线期间可能错过目录事件，连接恢复后补读当前快照。
@@ -786,16 +799,20 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       clearStatusSyncRetry();
       clearStatusSnapshotTimer();
       statusSyncGeneration += 1;
+      appShellSettingsRefreshGeneration += 1;
       pendingRuntimeConversationEvents = [];
       if (unsubscribe) unsubscribe();
     };
   }, [
+    codeWorkspacePreferenceTimerRef,
     loadTaskBoard,
+    setAppShellSettings,
     setTaskBoardSnapshots,
     mergeTaskRecord,
     nativeConversationChoiceLoadCoordinator,
     nativeProjectConversationChoiceLoadCoordinator,
     props.nativeConversationClient,
+    props.onLoadAppShellSettings,
     props.onLoadTask,
     props.onSubscribeRealtimeEvents,
     observeInputSuggestion,

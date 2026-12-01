@@ -4938,6 +4938,8 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         },
       });
       platformMutableState.appShellSettings = mutation.result;
+      /** 通知所有已打开窗口同步最新的应用设置，避免多窗口继续展示过期任务状态或配置。 */
+      if (!mutation.replayed) publishRealtimeEvent('settings.app_shell.updated', { source: 'put' });
       if (
         previousSettings.inputSuggestions?.enabled !== mutation.result.inputSuggestions?.enabled ||
         previousSettings.inputSuggestions?.modelRef !== mutation.result.inputSuggestions?.modelRef ||
@@ -5067,6 +5069,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       if (mutation.result.planned.appShell) {
         platformMutableState.appShellSettings = mutation.result.planned.appShell;
         inputSuggestionService.settingsChanged();
+        if (!mutation.replayed) publishRealtimeEvent('settings.app_shell.updated', { source: 'import' });
       }
       if (mutation.result.planned.runtime) platformMutableState.runtimeSettings = mutation.result.planned.runtime;
       if (mutation.result.planned.telegramNotification) platformMutableState.telegramNotificationSettings = mutation.result.planned.telegramNotification;

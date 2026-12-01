@@ -38,7 +38,8 @@ export function createSettingsApiClient(transport: LocalApiTransport): SettingsA
       const body = await buildSettingsCommandRequest({ commandType: settingsClientCommandTypes.runtimeSettingsPut, scopeKind: 'settings', scopeId: 'runtime', operationPrefix: 'runtime_settings', value: input });
       return transport.request<RuntimeSettings>('/api/runtime/settings', jsonRequest('PUT', body));
     },
-    loadAppShellSettings: () => transport.request<AppShellSettings>('/api/settings/app-shell'),
+    /** 读取前等待本窗口排队中的设置写入完成，避免较早的实时广播把待落盘修改回滚成旧值。 */
+    loadAppShellSettings: () => appShellSaveQueue.then(() => transport.request<AppShellSettings>('/api/settings/app-shell')),
     loadInputSuggestionModels: (signal, scope) => transport.request(scope === 'automation' ? '/api/input-suggestions/models?scope=automation' : '/api/input-suggestions/models', { signal }),
     loadActiveNetworkProxy: () => transport.request<NetworkProxySettings>('/api/settings/network-proxy'),
     saveAppShellSettings: (input: UpdateAppShellSettingsRequest) => {

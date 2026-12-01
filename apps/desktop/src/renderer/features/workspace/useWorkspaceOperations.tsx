@@ -723,7 +723,8 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     setAppShellSettings(nextSettings);
     if (!props.onSaveAppShellSettings) return;
     try {
-      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings, taskManagementStatusReplacements));
+      // 只提交筛选字段，避免用旧窗口快照覆盖其他设置或自定义任务状态。
+      const savedSettings = await props.onSaveAppShellSettings({ taskStatusFilter: nextSettings.taskStatusFilter });
       setAppShellSettings((currentSettings) =>
         mergeAppShellSettingsSaveResponse({
           currentSettings,
@@ -745,7 +746,8 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     if (pageViewMode === 'board' && activeProjectId && !taskBoardSnapshots[activeProjectId]) void loadTaskBoard(activeProjectId);
     if (!props.onSaveAppShellSettings) return;
     try {
-      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings, taskManagementStatusReplacements));
+      // 只提交视图模式字段，避免全量回写覆盖其他窗口的设置更新。
+      const savedSettings = await props.onSaveAppShellSettings({ taskPageView: nextSettings.taskPageView });
       setAppShellSettings((currentSettings) => mergeAppShellSettingsSaveResponse({ currentSettings, savedSettings }));
     } catch (error) {
       recordLocalError('task-page-view-preference-save', error);
@@ -803,7 +805,17 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     const nextSettings = normalizeRendererAppShellSettings({ ...appShellSettings, taskTableColumns: normalizedDraft });
     setTaskTableLayoutSaveBusy(true);
     try {
-      const savedSettings = props.onSaveAppShellSettings ? normalizeRendererAppShellSettings(await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings, taskManagementStatusReplacements))) : nextSettings;
+      // 仅提交表格列布局，避免把其他旧设置（如任务状态目录）一并回写覆盖。
+      const savedSettings = props.onSaveAppShellSettings
+        ? normalizeRendererAppShellSettings(
+            await props.onSaveAppShellSettings({
+              taskTableColumns: {
+                ...normalizedDraft,
+                columnWidths: normalizedDraft.columnWidths ?? {},
+              },
+            }),
+          )
+        : nextSettings;
       // 布局回执只确认布局，不能覆盖保存期间改变的其他全局设置或实体选择。
       setAppShellSettings((currentSettings) => ({ ...currentSettings, taskTableColumns: savedSettings.taskTableColumns }));
       const savedPreferences = resolveTaskTableColumns(savedSettings);
@@ -974,7 +986,12 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           telegramSecurity: selected.snapshot.settings.telegramSecurity,
         },
       });
-      if (props.onLoadAppShellSettings) setAppShellSettings(normalizeRendererAppShellSettings(await props.onLoadAppShellSettings()));
+      if (props.onLoadAppShellSettings) {
+        const loadedSettings = normalizeRendererAppShellSettings(await props.onLoadAppShellSettings());
+        setAppShellSettings(loadedSettings);
+        // 导入设置后同步通知桌面主进程，即时更新语言、主题、菜单与后台驻留策略。
+        await notifyMainAppShellSettingsChanged({ zeus: window.zeus, settings: loadedSettings });
+      }
       if (props.onLoadRuntimeSettings) setRuntimeSettings(normalizeRuntimeSettings(await props.onLoadRuntimeSettings()));
       if (props.onLoadTelegramNotificationSettings) {
         const settings = await props.onLoadTelegramNotificationSettings();
@@ -1543,7 +1560,8 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     setAppShellSettings(nextSettings);
     if (!props.onSaveAppShellSettings) return;
     try {
-      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings, taskManagementStatusReplacements));
+      // 只提交置顶项目列表，避免覆盖其他窗口刚修改的任务状态或全局设置。
+      const savedSettings = await props.onSaveAppShellSettings({ pinnedProjectIds: nextSettings.pinnedProjectIds });
       setAppShellSettings((currentSettings) =>
         mergeAppShellSettingsSaveResponse({
           currentSettings,
@@ -1562,7 +1580,8 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     setAppShellSettings(nextSettings);
     if (!props.onSaveAppShellSettings) return;
     try {
-      const savedSettings = await props.onSaveAppShellSettings(toAppShellSettingsSavePayload(nextSettings, taskManagementStatusReplacements));
+      // 只提交折叠项目列表，避免覆盖其他窗口刚修改的任务状态或全局设置。
+      const savedSettings = await props.onSaveAppShellSettings({ collapsedProjectIds: nextSettings.collapsedProjectIds });
       setAppShellSettings((currentSettings) => ({
         ...mergeAppShellSettingsSaveResponse({
           currentSettings,

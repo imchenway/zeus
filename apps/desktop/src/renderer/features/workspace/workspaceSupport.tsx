@@ -1103,6 +1103,7 @@ export function mergeAppShellSettingsSaveResponse(input: { currentSettings: AppS
     modelSetupStatus: currentSettings.modelSetupStatus,
     taskTableColumns: currentSettings.taskTableColumns,
     taskTableEnumSortOrders: currentSettings.taskTableEnumSortOrders,
+    taskManagementStatusTemplate: currentSettings.taskManagementStatusTemplate,
     taskStatusFilter: currentSettings.taskStatusFilter,
     taskViewMode: currentSettings.taskViewMode,
     taskPageView: currentSettings.taskPageView,
