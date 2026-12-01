@@ -12,7 +12,7 @@ import {
   type FaultReportInput,
   type FaultReportReceipt,
 } from '@zeus/shared';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { CheckIcon } from '@phosphor-icons/react/dist/csr/Check';
 import { WarningCircleIcon as WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import { Button } from './Button.js';
@@ -199,8 +199,8 @@ export function VisibleApplicationError(props: {
   summary?: string;
   /** 详情窗口标明发生问题的对象。 */
   title?: string;
-  /** 需要显式入口的行内提示可以显示可点击的详情文字。 */
-  detailsLabel?: string;
+  /** 将可用的详情入口交给调用方，与其他操作同组显示。 */
+  renderActions?: (openDetails: (() => void) | undefined) => ReactNode;
   /** 显式处理入口，不自动重试或重发。 */
   action?: ApplicationErrorOptions['action'];
 }) {
@@ -212,25 +212,19 @@ export function VisibleApplicationError(props: {
   const networkIssue = userFacingNetworkIssue(props.error, globalThis.navigator?.onLine === false);
   /** 本机离线已证实时使用统一网络提示。 */
   const summary = networkIssue === 'offline' && !explanation.outcomeUnconfirmed ? offlineNetworkNotice(language) : (props.summary ?? explanation.message);
+  const openDetails = networkIssue ? undefined : () => reportApplicationError(props.error, { language, summary: props.summary, title: props.title, action: props.action, showDetails: true });
   /** 说明按钮使用可读名称，图标不代替键盘与读屏入口。 */
-  const detailsLabel = props.detailsLabel ?? (language === 'zh-CN' ? '查看完整说明' : 'View full explanation');
-  return (
+  const detailsLabel = language === 'zh-CN' ? '查看完整说明' : 'View full explanation';
+  const inlineError = (
     <span className={`application-error-inline${props.className ? ` ${props.className}` : ''}`} data-network-issue={networkIssue ?? undefined}>
       <span className="application-error-inline-summary" data-zeus-selectable="text">
         {summary}
       </span>
-      {networkIssue ? null : (
-        <Button
-          unstyled
-          type="button"
-          className="application-error-details-link"
-          aria-label={detailsLabel}
-          data-icon-tooltip={props.detailsLabel ? undefined : detailsLabel}
-          onClick={() => reportApplicationError(props.error, { language, summary: props.summary, title: props.title, action: props.action, showDetails: true })}
-        >
-          {props.detailsLabel ?? <WarningCircle aria-hidden="true" />}
+      {openDetails && !props.renderActions ? (
+        <Button unstyled type="button" className="application-error-details-link" aria-label={detailsLabel} data-icon-tooltip={detailsLabel} onClick={openDetails}>
+          <WarningCircle aria-hidden="true" />
         </Button>
-      )}
+      ) : null}
       {props.action ? (
         <Button
           size="compact"
@@ -246,6 +240,12 @@ export function VisibleApplicationError(props: {
       ) : null}
     </span>
   );
+  return props.renderActions ? (
+    <>
+      {inlineError}
+      {props.renderActions(openDetails)}
+    </>
+  ) : inlineError;
 }
 
 /** 全应用统一错误出口：主区域直接显示具体原因，展开区只承载可复制的诊断日志。 */

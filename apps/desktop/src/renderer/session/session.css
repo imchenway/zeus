@@ -1773,6 +1773,11 @@
   line-height: inherit;
 }
 
+/* 会话错误摘要可随可用宽度换行，保留完整原因。 */
+.session-codex-parity-v1 .session-turn-failure-summary .application-error-inline-summary {
+  white-space: normal;
+}
+
 /* 消息状态的操作行跟在正文右侧，位置与同族的传输失败提示保持一致。 */
 .session-codex-parity-v1 .session-turn-failure-message > .session-message-delivery-actions {
   grid-column: 2;

@@ -2035,6 +2035,30 @@ function ConversationNotice(props: { children: ReactNode; label: string; role?: 
   );
 }
 
+/** 会话运行错误和轮次失败共用摘要及右侧操作区。 */
+function ConversationErrorNotice(props: { error: unknown; language: SessionUiLanguage; label: string; children?: ReactNode }) {
+  const zh = props.language === 'zh-CN';
+  return (
+    <ConversationNotice label={props.label}>
+      <VisibleApplicationError
+        error={props.error}
+        language={zh ? 'zh-CN' : 'en'}
+        className="session-turn-failure-summary"
+        renderActions={(openDetails) => (
+          <span className="session-message-delivery-actions">
+            {openDetails ? (
+              <Button unstyled type="button" onClick={openDetails}>
+                {zh ? '查看详情' : 'View details'}
+              </Button>
+            ) : null}
+            {props.children}
+          </span>
+        )}
+      />
+    </ConversationNotice>
+  );
+}
+
 /** 模型返回错误保留独立名称，避免与消息发送状态混淆。 */
 /** 系统消息沿用会话错误外观；恢复后保留原错误，不展示恢复状态。 */
 export function SystemMessageNotice(props: { message: ConversationSystemMessageInput; language: SessionUiLanguage; busy?: boolean; onRetry?: () => void | Promise<void> }) {
@@ -2098,21 +2122,18 @@ function TurnFailureCard(props: { failure: NativeTurnFailureSnapshot; occurredAt
   /** 错误名称和详情入口使用同一语言。 */
   const zh = props.language === 'zh-CN';
   return (
-    <ConversationNotice label={zh ? '本轮执行失败' : 'Turn failed'}>
-      <VisibleApplicationError error={{ ...props.failure, occurredAt: props.occurredAt }} language={zh ? 'zh-CN' : 'en'} detailsLabel={zh ? '查看详情' : 'View details'} />
-      <span className="session-message-delivery-actions">
-        {retryError ? (
-          <Button unstyled type="button" className="application-error-details-link" onClick={() => reportApplicationError(retryError, { language: zh ? 'zh-CN' : 'en', showDetails: true })}>
-            {zh ? '重试失败原因' : 'Retry failure details'}
-          </Button>
-        ) : null}
-        {props.onRetry ? (
-          <Button unstyled type="button" disabled={pending} onClick={() => retry()}>
-            {pending ? (zh ? '正在重试…' : 'Retrying…') : zh ? '重试' : 'Retry'}
-          </Button>
-        ) : null}
-      </span>
-    </ConversationNotice>
+    <ConversationErrorNotice error={{ ...props.failure, occurredAt: props.occurredAt }} language={props.language} label={zh ? '本轮执行失败' : 'Turn failed'}>
+      {retryError ? (
+        <Button unstyled type="button" className="application-error-details-link" onClick={() => reportApplicationError(retryError, { language: zh ? 'zh-CN' : 'en', showDetails: true })}>
+          {zh ? '重试失败原因' : 'Retry failure details'}
+        </Button>
+      ) : null}
+      {props.onRetry ? (
+        <Button unstyled type="button" disabled={pending} onClick={() => retry()}>
+          {pending ? (zh ? '正在重试…' : 'Retrying…') : zh ? '重试' : 'Retry'}
+        </Button>
+      ) : null}
+    </ConversationErrorNotice>
   );
 }
 
@@ -2591,13 +2612,7 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
     );
   }
   if (row.item.payload.processKind === 'warning' && itemRole(row.item) === 'error') {
-    /** 运行错误用既有提示容器，同时保留可见的详情入口。 */
-    const zh = options.props.language === 'zh-CN';
-    return (
-      <ConversationNotice label={zh ? '会话运行错误' : 'Conversation runtime error'}>
-        <VisibleApplicationError error={visibleThreadItemError(row.item)} language={zh ? 'zh-CN' : 'en'} detailsLabel={zh ? '查看详情' : 'View details'} />
-      </ConversationNotice>
-    );
+    return <ConversationErrorNotice error={visibleThreadItemError(row.item)} language={options.props.language} label={options.props.language === 'zh-CN' ? '会话运行错误' : 'Conversation runtime error'} />;
   }
   // 已送达的异步回答直接使用 PLAN 已答题组件，不再套用户消息及其操作栏。
   if (row.questionAnswer && row.item.status === 'completed' && !row.item.optimistic) return <AnsweredRequestHistory request={row.questionAnswer} language={options.props.language} />;
