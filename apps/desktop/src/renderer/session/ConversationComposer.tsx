@@ -602,7 +602,13 @@ export function ConversationComposer(props: ConversationComposerProps) {
           </span>
           <span className="session-composer-trailing-actions">
             <span className="session-composer-runtime-settings">
-              <ContextUsageIndicator contextCapacityEvidence={props.state.snapshot?.contextCapacityEvidence} contextCapacityTokens={selectedCapacity} unifiedUsage={props.state.unifiedUsage} language={props.language} />
+              <ContextUsageIndicator
+                contextCapacityEvidence={props.state.snapshot?.contextCapacityEvidence}
+                contextCapacityTokens={selectedCapacity}
+                selectedModel={selectedCapability ? { sourceId: selectedCapability.sourceId, model: selectedCapability.model, contextWindow: selectedCapability.contextWindow } : null}
+                unifiedUsage={props.state.unifiedUsage}
+                language={props.language}
+              />
               <ServiceTierSelect
                 language={props.language}
                 model={selectedCapability}
@@ -649,12 +655,19 @@ export function ConversationComposer(props: ConversationComposerProps) {
                   const effort = remembered && capability?.supportedReasoningEfforts.includes(remembered.effort) ? remembered.effort : (capability?.defaultReasoningEffort ?? capability?.supportedReasoningEfforts[0] ?? '');
                   /** 速度控件会标明当前目录不可用的档位。 */
                   const normalizedTier = normalizeServiceTierSelection(remembered?.serviceTier ?? { type: 'standard' }, capability);
-                  /** 已记住容量失效时使用默认容量，未有记忆时保留当前会话选择。 */
-                  const capacity = remembered ? (contextCapacitySelectionAllowed(remembered.contextCapacityTokens, capability?.contextCapacity) ? remembered.contextCapacityTokens : null) : selectedCapacity;
-                  if (remembered && remembered.contextCapacityTokens !== capacity) {
+                  /** 切换模型时同时校验记住容量与当前会话沿用容量，避免向不支持的引擎下发非法容量。 */
+                  const inheritedCapacity = remembered ? remembered.contextCapacityTokens : selectedCapacity;
+                  const capacity = contextCapacitySelectionAllowed(inheritedCapacity, capability?.contextCapacity) ? inheritedCapacity : null;
+                  if (inheritedCapacity !== capacity) {
                     recordSystemMessage(
                       systemScope,
-                      props.language === 'zh-CN' ? '已记住的上下文容量不受当前模型支持，已改用默认容量。' : 'The remembered context capacity is unsupported by this model; the default capacity will be used.',
+                      props.language === 'zh-CN'
+                        ? remembered
+                          ? '已记住的上下文容量不受当前模型支持，已改用默认容量。'
+                          : '当前会话的上下文容量不受目标模型支持，已改用默认容量。'
+                        : remembered
+                          ? 'The remembered context capacity is unsupported by this model; the default capacity will be used.'
+                          : 'The current context capacity is unsupported by the target model; the default capacity will be used.',
                       'message_send',
                       '模型配置恢复失败。',
                     );

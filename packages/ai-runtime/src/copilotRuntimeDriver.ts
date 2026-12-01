@@ -343,7 +343,8 @@ export class CopilotRuntimeDriver implements SupervisedAgentRuntimeDriver, PiSdk
     if (mode === 'enqueue') await this.rebindForRun(binding, input);
     const runId = mode === 'immediate' ? binding.activeRunId! : `copilot_${randomUUID()}`;
     const acceptedAt = this.now();
-    const acceptance = { nativeRunId: runId, acceptedAt };
+    const contextWindow = this.options.manager.readModels().find((candidate) => candidate.id === binding.modelId)?.capabilities.limits.max_context_window_tokens ?? null;
+    const acceptance: AcceptedAgentRun = { nativeRunId: runId, acceptedAt, contextWindow };
     input.preflightResult?.(true);
     input.durableTransactionSync?.(acceptance);
     if (mode === 'enqueue') {

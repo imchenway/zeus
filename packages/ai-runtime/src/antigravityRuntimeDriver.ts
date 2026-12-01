@@ -323,6 +323,12 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
         }
         if (revision === this.accountRevision) {
           if (connection !== this.connection) throw agyError('ZEUS_AGY_EXIT', 'Antigravity CLI 已断开。');
+          // 刷新目录时，保留当前型号从 ACP usage_update 观测到的窗口。
+          const observedWindows = new Map(this.catalog.models.map((model) => [model.id, model.contextWindow]));
+          models = models.map((model) => {
+            const contextWindow = model.contextWindow ?? observedWindows.get(model.id);
+            return contextWindow === undefined ? model : { ...model, contextWindow };
+          });
           if (verification) this.requireVerification(models, verification.url);
           else {
             this.verificationUrl = null;

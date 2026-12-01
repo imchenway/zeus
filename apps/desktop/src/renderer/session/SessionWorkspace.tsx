@@ -5033,7 +5033,12 @@ export function NewConversationComposer(props: {
               <ConfigureModelButton language={props.language} disabled={submitting || !props.owner} onClick={configureDraftModel} />
             ) : selectedModel || modelPresentation.options.length > 0 ? (
               <span className="session-composer-runtime-settings">
-                <ContextUsageIndicator contextCapacityTokens={contextCapacityTokens} unifiedUsage={null} language={props.language} />
+                <ContextUsageIndicator
+                  contextCapacityTokens={contextCapacityTokens}
+                  selectedModel={selectedModel ? { sourceId: selectedModel.sourceId, model: selectedModel.model, contextWindow: selectedModel.contextWindow } : null}
+                  unifiedUsage={null}
+                  language={props.language}
+                />
                 <ServiceTierSelect language={props.language} model={selectedModel} value={serviceTierSelection} disabled={submitting || !props.owner} onChange={setServiceTierSelection} />
                 <ComposerDropdown
                   label={props.language === 'zh-CN' ? '模型' : 'Model'}
@@ -5377,11 +5382,11 @@ function SessionRuntimeDetails(props: {
       outputTokens: runtimeFact(outputTokens, props.language === 'zh-CN' ? '暂无累计输出用量。' : 'Total output usage is unavailable.'),
       reasoningOutputTokens: runtimeFact(reasoningTokens, props.language === 'zh-CN' ? '暂无累计推理用量。' : 'Total reasoning usage is unavailable.'),
       contextTokens: runtimeFact(
-        usage?.contextUsedTokens !== undefined ? usage.contextUsedTokens : (latestRequest?.totalTokens ?? usage?.last.totalTokens ?? null),
+        unifiedUsage?.currentContext?.usedTokens ?? (usage?.contextUsedTokens !== undefined ? usage.contextUsedTokens : (latestRequest?.totalTokens ?? usage?.last.totalTokens ?? null)),
         props.language === 'zh-CN' ? '暂无最近请求的上下文用量。' : 'Context usage for the latest request is unavailable.',
       ),
       contextWindow: runtimeFact(
-        usage?.contextUsedTokens !== undefined ? usage.modelContextWindow : (latestRequest?.contextWindow ?? usage?.modelContextWindow ?? null),
+        unifiedUsage?.currentContext?.contextWindow ?? (usage?.contextUsedTokens !== undefined ? usage.modelContextWindow : (latestRequest?.contextWindow ?? usage?.modelContextWindow ?? null)),
         props.language === 'zh-CN' ? '尚未读取到模型可处理的最大长度。' : 'The model’s maximum context length is unavailable.',
       ),
       cacheHitRate: runtimeFact(cacheHitRate, props.language === 'zh-CN' ? '暂无缓存使用比例。' : 'The cache usage ratio is unavailable.'),

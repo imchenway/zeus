@@ -40,6 +40,7 @@ import {
   modelHistoryContentWithToolProjectionSql,
   readConversationSessionMetrics,
   readConversationUsageInformation,
+  readLatestContextCapacityEvidence,
 } from './conversationExecutionStore.js';
 import { ConversationTranscriptRepository, modelHistoryVisibleInTranscriptSql, providerFacet } from './conversationTranscriptStore.js';
 import { createHash } from 'node:crypto';
@@ -1346,12 +1347,8 @@ export class ConversationSnapshotV2Repository {
     }
     let activeItemsTruncated = activeTurnProjection.truncated;
     const activeTurnSummary = activeTurn ? this.toTurnSummary(conversationId, activeTurn) : null;
-    /** 只取最新显式预算证据，不加载整段配置历史或向界面暴露原始回执。 */
-    const budgetEvidence = this.db.get<{ layer: string; evidence_json: string; configuration_json: string; observed_at: string }>(
-      `SELECT layer, evidence_json, configuration_json, observed_at FROM conversation_config_evidence WHERE conversation_id = ? AND configuration_json LIKE '%"kind":"context_capacity"%' AND layer IN ('adapter_serialized', 'runtime_acknowledged') ORDER BY observed_at DESC, rowid DESC LIMIT 1`,
-      [conversationId],
-    );
-    const budgetReadback = budgetEvidence ? (parseJsonRecordOrNull(budgetEvidence.evidence_json)?.readback as Record<string, unknown> | undefined) : null;
+    /** 复用统一上下文容量证据查询，避免快照与实时用量口径分叉。 */
+    const contextCapacityEvidence = readLatestContextCapacityEvidence(this.db, conversationId);
     const snapshotBase: ConversationSnapshotV2 = {
       schemaVersion: 2,
       structureGeneration: conversationSnapshotV2StructureGeneration,
@@ -1372,14 +1369,7 @@ export class ConversationSnapshotV2Repository {
         transportKind: conversation.transport_kind,
         providerState: conversation.provider_state,
         contextCapacityTokens: conversation.context_capacity_tokens,
-        contextCapacityEvidence: budgetEvidence
-          ? {
-              status: budgetEvidence.layer === 'runtime_acknowledged' ? 'confirmed' : 'sent',
-              observedAt: budgetEvidence.observed_at,
-              contextWindow: typeof budgetReadback?.contextWindow === 'number' ? budgetReadback.contextWindow : null,
-              contextCapacityTokens: (parseJsonRecordOrNull(budgetEvidence.configuration_json)?.contextCapacityTokens as number | null) ?? null,
-            }
-          : null,
+        contextCapacityEvidence,
         providerModel: conversation.provider_model,
         providerSettings,
         nextTurnSettings: nextTurnSettings ? { ...nextTurnSettings, contextCapacityTokens: conversation.context_capacity_tokens } : null,

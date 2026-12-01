@@ -11,6 +11,8 @@ type ContextUsageSeverity = 'unavailable' | 'normal' | 'warning' | 'danger';
 export function ContextUsageIndicator(props: {
   /** 下一轮选择的容量，独立于真实使用量。 */ contextCapacityTokens?: number | null;
   contextCapacityEvidence?: import('@zeus/shared').ContextCapacityEvidence | null;
+  /** 当前选中的模型身份及目录已知窗口，用于在切换模型时立即对齐上下文状态。 */
+  selectedModel?: { sourceId?: string | null; model: string; contextWindow?: number | null } | null;
   unifiedUsage: NativeUnifiedUsageSnapshot | null;
   language: SessionUiLanguage;
 }) {
@@ -21,23 +23,62 @@ export function ContextUsageIndicator(props: {
   /** 鼠标移开后平滑退出，并且不把最后位置重置到页面左上角。 */
   const { ref: tooltipRef, present: tooltipPresent } = useMotionPresence<HTMLSpanElement>(tooltipOpen);
   const [tooltipPosition, setTooltipPosition] = useState<{ left: number; top: number } | null>(null);
-  // 上下文规模只认最后一次真实模型请求：totalTokens（提示词 + 本次输出）就是下一次请求要携带的上下文，
-  // 与 Pi 运行内核的压缩阈值口径一致。轮次累计用量不是上下文规模，任何情况下都不能当分子。
+  // 优先消费服务端按当前运行分段投影的实时上下文占用；仅在旧快照缺少该字段时回退到 latestModelRequest。
+  const hasSegmentContext = Boolean(props.unifiedUsage && props.unifiedUsage.currentContext !== undefined);
+  const currentContext = props.unifiedUsage?.currentContext ?? null;
   const latestRequest = props.unifiedUsage?.latestModelRequest ?? null;
+  const observedContext = hasSegmentContext
+    ? currentContext
+    : latestRequest && latestRequest.totalTokens !== null && latestRequest.contextWindow !== null && latestRequest.contextWindow > 0
+      ? {
+          usedTokens: latestRequest.totalTokens,
+          contextWindow: latestRequest.contextWindow,
+          modelId: latestRequest.modelId,
+          sourceId: null,
+          observedAt: latestRequest.occurredAt,
+        }
+      : null;
+  /** 切换模型后，上一轮旧模型的上下文占用不再代表新模型窗口，待新模型回复后刷新。 */
+  const modelChanged = Boolean(
+    props.selectedModel &&
+    observedContext &&
+    (observedContext.modelId !== props.selectedModel.model ||
+      (observedContext.sourceId !== null && props.selectedModel.sourceId != null && observedContext.sourceId !== props.selectedModel.sourceId)),
+  );
   /** 所选容量变更后，旧请求的窗口只属于上一轮，不能继续充当当前值。 */
-  const evidence = props.contextCapacityEvidence;
-  const pending = evidence ? evidence.contextCapacityTokens !== (props.contextCapacityTokens ?? null) || !latestRequest || latestRequest.occurredAt < evidence.observedAt : props.contextCapacityTokens != null;
-  const used = pending ? null : (latestRequest?.totalTokens ?? null);
-  const capacity = pending ? null : (latestRequest?.contextWindow ?? null);
+  const evidence = props.unifiedUsage?.contextCapacityEvidence !== undefined ? props.unifiedUsage.contextCapacityEvidence : props.contextCapacityEvidence;
+  const pending =
+    modelChanged ||
+    (evidence
+      ? evidence.contextCapacityTokens !== (props.contextCapacityTokens ?? null) || !observedContext || observedContext.observedAt < evidence.observedAt
+      : props.contextCapacityTokens != null);
+  const used = pending ? null : (observedContext?.usedTokens ?? null);
+  const capacity = pending ? null : (observedContext?.contextWindow ?? null);
   const available = used !== null && capacity !== null && capacity > 0;
   const ratio = available ? used / capacity : null;
-  const estimate = props.unifiedUsage?.preflightEstimate ?? null;
-  const compaction = props.unifiedUsage?.latestContextCompaction ?? null;
+  const rawEstimate = props.unifiedUsage?.preflightEstimate ?? null;
+  const estimate = rawEstimate && (!props.selectedModel || rawEstimate.modelId === props.selectedModel.model) ? rawEstimate : null;
+  const compaction = modelChanged ? null : (props.unifiedUsage?.latestContextCompaction ?? null);
   const progress = ratio === null ? 0 : Math.min(100, Math.max(0, ratio * 100));
   const severity = contextUsageSeverity(ratio);
-  const copy = contextUsageCopy(props.language, used, capacity, ratio, severity, estimate?.estimatedHeadroomTokens ?? null, compaction?.status ?? null);
+  const copy = contextUsageCopy(props.language, used, capacity, ratio, severity, estimate?.estimatedHeadroomTokens ?? null, compaction?.status ?? null, modelChanged);
   /** 所选容量复用使用量的紧凑数字格式，精确值保留在说明中。 */
   const selectedCapacity = props.contextCapacityTokens == null ? null : formatTokenCount(props.contextCapacityTokens, props.language);
+  /** 默认容量下若目录已知当前模型窗口，一并标出默认窗口，切换模型时立即可见。 */
+  const defaultModelCapacity =
+    props.contextCapacityTokens == null && props.selectedModel?.contextWindow != null && props.selectedModel.contextWindow > 0
+      ? formatTokenCount(props.selectedModel.contextWindow, props.language)
+      : null;
+  const selectedCapacityLabel = selectedCapacity
+    ? `${selectedCapacity.compact} Token`
+    : defaultModelCapacity
+      ? props.language === 'zh-CN'
+        ? `默认（${defaultModelCapacity.compact} Token）`
+        : `Default (${defaultModelCapacity.compact} Token)`
+      : props.language === 'zh-CN'
+        ? '默认'
+        : 'Default';
+  const selectedCapacityTooltip = selectedCapacity ? `${selectedCapacity.exact} Token` : defaultModelCapacity ? `${defaultModelCapacity.exact} Token` : undefined;
   /** 引擎回报的容量使用相同数字格式与单位。 */
   const engineCapacity = capacity === null ? null : formatTokenCount(capacity, props.language);
 
@@ -66,7 +107,7 @@ export function ContextUsageIndicator(props: {
       window.removeEventListener('resize', position);
       window.removeEventListener('scroll', position, true);
     };
-  }, [capacity, compaction?.status, estimate?.estimatedHeadroomTokens, props.contextCapacityTokens, props.language, tooltipOpen, used]);
+  }, [capacity, compaction?.status, defaultModelCapacity?.compact, estimate?.estimatedHeadroomTokens, modelChanged, props.contextCapacityTokens, props.language, tooltipOpen, used]);
 
   const tooltip = (
     <span
@@ -84,7 +125,7 @@ export function ContextUsageIndicator(props: {
       <dl>
         <div>
           <dt>{props.language === 'zh-CN' ? '所选容量' : 'Selected capacity'}</dt>
-          <dd data-icon-tooltip={selectedCapacity ? `${selectedCapacity.exact} Token` : undefined}>{selectedCapacity ? `${selectedCapacity.compact} Token` : props.language === 'zh-CN' ? '默认' : 'Default'}</dd>
+          <dd data-icon-tooltip={selectedCapacityTooltip}>{selectedCapacityLabel}</dd>
         </div>
         {available && engineCapacity ? (
           <div>
@@ -188,6 +229,7 @@ function contextUsageCopy(
   severity: ContextUsageSeverity,
   estimatedHeadroomTokens: number | null,
   compactionStatus: 'in_progress' | 'completed' | 'failed' | null,
+  modelChanged: boolean,
 ) {
   const zh = language === 'zh-CN';
   const title = zh ? '上下文占用' : 'Context usage';
@@ -196,7 +238,13 @@ function contextUsageCopy(
   const compaction =
     compactionStatus === 'in_progress' ? (zh ? '压缩中' : 'Compacting') : compactionStatus === 'completed' ? (zh ? '最近一次已完成' : 'Latest completed') : compactionStatus === 'failed' ? (zh ? '最近一次失败' : 'Latest failed') : '';
   if (used === null || capacity === null || capacity <= 0 || ratio === null) {
-    const empty = zh ? '收到首次回复后显示模型报告的用量。' : 'Usage reported by the model appears after the first response.';
+    const empty = modelChanged
+      ? zh
+        ? '已切换模型，收到新模型回复后显示上下文用量。'
+        : 'Model switched. Context usage appears after the next response.'
+      : zh
+        ? '收到首次回复后显示模型报告的用量。'
+        : 'Usage reported by the model appears after the first response.';
     const estimateAccessible = estimatedHeadroom ? `；${zh ? '下一请求估算安全余量' : 'Estimated next-request safe headroom'} ${estimatedHeadroomExact}` : '';
     const compactionAccessible = compaction ? `；${zh ? '压缩状态' : 'Compaction status'} ${compaction}` : '';
     return {

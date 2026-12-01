@@ -234,6 +234,7 @@ export function sessionReducer(state: NativeSessionState, action: NativeSessionA
           ...state.snapshot,
           usage: action.sessionMetrics.usage,
           sessionMetrics: action.sessionMetrics,
+          ...(action.sessionMetrics.usage.contextCapacityEvidence !== undefined ? { contextCapacityEvidence: action.sessionMetrics.usage.contextCapacityEvidence } : {}),
           snapshotV2: state.snapshot.snapshotV2 ? { ...state.snapshot.snapshotV2, sessionMetrics: action.sessionMetrics } : undefined,
         },
       };
@@ -257,6 +258,7 @@ export function sessionReducer(state: NativeSessionState, action: NativeSessionA
             snapshot: {
               ...state.snapshot,
               nextTurnSettings: action.settings,
+              ...(action.settings.contextCapacityTokens !== undefined ? { contextCapacityTokens: action.settings.contextCapacityTokens } : {}),
             },
           }
         : state;
@@ -1270,11 +1272,29 @@ function reduceNativeEvent(state: NativeSessionState, event: NativeConversationE
       return reduceExpertEvent(base, event);
     case 'conversation.settings.changed':
       return { ...base, providerSettings: providerSettingsFrom(payload) };
-    case 'conversation.tokenUsage.changed':
-      return { ...base, tokenUsage: tokenUsageFrom(payload), unifiedUsage: unifiedUsageFrom(payload.unifiedUsage) ?? base.unifiedUsage };
+    case 'conversation.tokenUsage.changed': {
+      const nextUnifiedUsage = unifiedUsageFrom(payload.unifiedUsage) ?? base.unifiedUsage;
+      return {
+        ...base,
+        tokenUsage: tokenUsageFrom(payload),
+        unifiedUsage: nextUnifiedUsage,
+        ...(base.snapshot && nextUnifiedUsage?.contextCapacityEvidence !== undefined
+          ? { snapshot: { ...base.snapshot, contextCapacityEvidence: nextUnifiedUsage.contextCapacityEvidence } }
+          : {}),
+      };
+    }
     case 'conversation.sessionMetrics.changed': {
       const sessionMetrics = sessionMetricsFrom(payload.sessionMetrics);
-      return sessionMetrics ? { ...base, sessionMetrics, unifiedUsage: sessionMetrics.usage } : base;
+      return sessionMetrics
+        ? {
+            ...base,
+            sessionMetrics,
+            unifiedUsage: sessionMetrics.usage,
+            ...(base.snapshot && sessionMetrics.usage.contextCapacityEvidence !== undefined
+              ? { snapshot: { ...base.snapshot, contextCapacityEvidence: sessionMetrics.usage.contextCapacityEvidence } }
+              : {}),
+          }
+        : base;
     }
     case 'conversation.rateLimits.changed':
       return { ...base, rateLimits: providerValueFrom(payload) };

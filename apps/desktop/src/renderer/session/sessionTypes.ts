@@ -464,10 +464,31 @@ export interface NativeModelRequestUsageObservation extends Omit<NativeNullableU
   occurredAt: string;
 }
 
+export interface NativeContextUsageObservation {
+  /** 当前占用 Token 数。 */
+  usedTokens: number;
+  /** 引擎回报的可用上下文窗口，单位 Token。 */
+  contextWindow: number;
+  /** 所属运行分段 ID。 */
+  segmentId: string;
+  /** 本分段选定的模型 ID（不含来源前缀）。 */
+  modelId: string;
+  /** 本分段运行时类型。 */
+  runtimeKind: 'codex' | 'pi' | 'copilot' | 'antigravity' | 'grok' | null;
+  /** 所属供应商或模型连接来源 ID。 */
+  sourceId: string | null;
+  /** 本次上下文观测时间。 */
+  observedAt: string;
+}
+
 export interface NativeUnifiedUsageSnapshot {
   conversationTotal: NativeNullableUsageBreakdown;
   turnTotal: NativeNullableUsageBreakdown;
   latestModelRequest: NativeModelRequestUsageObservation | null;
+  /** 当前运行分段的实时上下文占用。 */
+  currentContext?: NativeContextUsageObservation | null;
+  /** 最新生效的上下文容量配置证据。 */
+  contextCapacityEvidence?: import('@zeus/shared').ContextCapacityEvidence | null;
   preflightEstimate: NativeContextPreflightEstimate | null;
   latestContextCompaction: NativeContextCompactionStatus | null;
 }

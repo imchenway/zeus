@@ -255,6 +255,8 @@ function emptyUnifiedUsageSnapshot(): NativeUnifiedUsageSnapshot {
     conversationTotal: { ...empty },
     turnTotal: { ...empty },
     latestModelRequest: null,
+    currentContext: null,
+    contextCapacityEvidence: null,
     preflightEstimate: null,
     latestContextCompaction: null,
   };

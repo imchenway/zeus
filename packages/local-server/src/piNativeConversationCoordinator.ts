@@ -10,6 +10,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import {
+  type AcceptedAgentRun,
   type AgentCompactionRequestObservation,
   type AgentImageInput,
   type AgentModelIdentity,
@@ -1117,10 +1118,11 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         providerGenerationId: session.runtimeInstanceId,
       });
       input.segmentLifecycle?.bindCommandDelivery({ outboxId: runCommand.outboxId, providerId: runtimeKind, providerGenerationId: session.runtimeInstanceId });
+      const contextCapacityTokens = submission.executionSnapshotId
+        ? ((parseJsonRecord(options.execution.getExecutionSnapshot(submission.executionSnapshotId)?.contextCapacityJson ?? 'null').contextCapacityTokens as number | null) ?? null)
+        : (options.conversations.getById(input.conversationId)?.contextCapacityTokens ?? null);
       run = await driver.startRun({
-        contextCapacityTokens: submission.executionSnapshotId
-          ? ((parseJsonRecord(options.execution.getExecutionSnapshot(submission.executionSnapshotId)?.contextCapacityJson ?? 'null').contextCapacityTokens as number | null) ?? null)
-          : (options.conversations.getById(input.conversationId)?.contextCapacityTokens ?? null),
+        contextCapacityTokens,
         session,
         traceIdentity: runCommand.traceIdentity,
         ...(runtimeKind === 'pi' ? { compactionRequestObserved: createCompactionObserver(submission, input.projectId, input.model, runCommand.traceIdentity) } : {}),
@@ -1143,16 +1145,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         preflightResult: () => undefined,
         permissionMode: input.permissionMode,
         durableTransactionSync: (acceptance) => {
-          /** 读回证据在打开 Provider 传输闸门前随现有接纳事务落盘。 */
-          if (acceptance.contextCapacity)
-            options.execution.appendConfigEvidence({
-              conversationId: submission.conversationId,
-              submissionId: submission.id,
-              layer: 'runtime_acknowledged',
-              configuration: { kind: 'context_capacity', contextCapacityTokens: acceptance.contextCapacity.contextCapacityTokens },
-              evidence: { adapter: messageSource, readback: acceptance.contextCapacity },
-              observedAt: acceptance.acceptedAt,
-            });
+          /** 读回证据在打开 Provider 传输闸门前随现有接纳事务落盘，避免跨引擎切回默认时残留旧证据。 */
+          recordAcceptedContextCapacityEvidence(submission, acceptance, contextCapacityTokens);
           if (input.segmentLifecycle) {
             acceptedTurnId = input.segmentLifecycle.acceptSynchronously({
               providerTurnId: acceptance.nativeRunId,
@@ -1281,7 +1275,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       usage: emptyTokenUsageBreakdown(),
       usageComplete: true,
       lastRequestUsage: null,
-      contextWindow: run.contextCapacity?.contextWindow ?? null,
+      contextWindow: run.contextCapacity?.contextWindow ?? run.contextWindow ?? null,
       modelRequestCount: 0,
       priceRequests: [],
       pendingModelRequest: null,
@@ -1522,16 +1516,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         preflightResult: () => undefined,
         permissionMode: input.permissionMode,
         durableTransactionSync: (acceptance) => {
-          /** 读回证据在打开 Provider 传输闸门前随现有接纳事务落盘。 */
-          if (acceptance.contextCapacity)
-            options.execution.appendConfigEvidence({
-              conversationId: submission.conversationId,
-              submissionId: submission.id,
-              layer: 'runtime_acknowledged',
-              configuration: { kind: 'context_capacity', contextCapacityTokens: acceptance.contextCapacity.contextCapacityTokens },
-              evidence: { adapter: messageSource, readback: acceptance.contextCapacity },
-              observedAt: acceptance.acceptedAt,
-            });
+          /** 读回证据在打开 Provider 传输闸门前随现有接纳事务落盘，避免跨引擎切回默认时残留旧证据。 */
+          recordAcceptedContextCapacityEvidence(submission, acceptance, contextCapacityTokens);
           if (input.segmentLifecycle) {
             acceptedTurnId = input.segmentLifecycle.acceptSynchronously({
               providerTurnId: acceptance.nativeRunId,
@@ -1679,7 +1665,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       usage: emptyTokenUsageBreakdown(),
       usageComplete: true,
       lastRequestUsage: null,
-      contextWindow: run.contextCapacity?.contextWindow ?? null,
+      contextWindow: run.contextCapacity?.contextWindow ?? run.contextWindow ?? null,
       modelRequestCount: 0,
       priceRequests: [],
       pendingModelRequest: null,
@@ -2066,8 +2052,41 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     };
   }
 
+  /** 统一落盘本轮生效的上下文容量证据，防止从自定义容量切换到引擎默认运行时（agy/Copilot）时旧证据永久残留。 */
+  function recordAcceptedContextCapacityEvidence(
+    submission: Pick<ZeusConversationSubmissionRecord, 'conversationId' | 'id'>,
+    acceptance: AcceptedAgentRun,
+    contextCapacityTokens: number | null,
+  ): void {
+    if (acceptance.contextCapacity) {
+      options.execution.appendConfigEvidence({
+        conversationId: submission.conversationId,
+        submissionId: submission.id,
+        layer: 'runtime_acknowledged',
+        configuration: { kind: 'context_capacity', contextCapacityTokens: acceptance.contextCapacity.contextCapacityTokens },
+        evidence: { adapter: messageSource, readback: acceptance.contextCapacity },
+        observedAt: acceptance.acceptedAt,
+      });
+      return;
+    }
+    options.execution.appendConfigEvidence({
+      conversationId: submission.conversationId,
+      submissionId: submission.id,
+      layer: 'adapter_serialized',
+      configuration: { kind: 'context_capacity', contextCapacityTokens },
+      evidence: { adapter: messageSource, readback: { contextCapacityTokens, contextWindow: acceptance.contextWindow ?? null } },
+      observedAt: acceptance.acceptedAt,
+    });
+  }
+
   /** 原生请求合计与同一轮 ACP 回执相符后，保存每笔费率和可验证的正文计时。调用方统一提交事务。 */
-  function applyAntigravityRequests(row: UpsertCodexUsageLedgerInput, turn: ZeusConversationTurnRecord, requests: readonly AntigravityRequestUsage[], backfilledAt?: string): UpsertCodexUsageLedgerInput | null {
+  function applyAntigravityRequests(
+    row: UpsertCodexUsageLedgerInput,
+    turn: ZeusConversationTurnRecord,
+    requests: readonly AntigravityRequestUsage[],
+    backfilledAt?: string,
+    contextWindow: number | null = null,
+  ): UpsertCodexUsageLedgerInput | null {
     const fields = row.estimate.reportedTokenFields;
     if (!requests.length || turn.conversationId !== row.conversationId || turn.agentKind !== 'antigravity' || !fields?.includes('totalTokens')) return null;
     const usage = emptyTokenUsageBreakdown();
@@ -2103,13 +2122,17 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       const until = requests[index + 1]?.startedAt ?? row.occurredAt;
       const matches = request.textHashes.length ? replies.filter((reply) => request.textHashes.includes(reply.hash) && reply.startedAt >= request.startedAt && reply.completedAt <= until) : [];
       const reply = matches.length === 1 && request.model ? matches[0] : undefined;
+      const requestContextWindow =
+        (model === row.model ? contextWindow : null) ??
+        antigravityDriver?.readAvailableModels().find((entry) => entry.id === model)?.contextWindow ??
+        null;
       if (segment)
         options.execution.observeModelRequest({
           conversationId: row.conversationId,
           turnId: turn.id,
           segmentId: segment.id,
           modelId: model,
-          contextWindow: null,
+          contextWindow: requestContextWindow,
           requestKind: index === 0 ? 'inference' : 'tool_continuation',
           observationIdentity: `${row.providerTurnId}:${request.id}`,
           ...request.usage,
@@ -2152,7 +2175,14 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             if (!current || current.estimate.requests?.length) continue;
             const backfilledAt = options.now();
             const observed = requests.slice(start, cursor);
-            const repaired = applyAntigravityRequests(current, turn, observed, backfilledAt) ?? (observed.every((request) => request.model === current.model) ? repairAntigravityTurn(current, turn.startedAt, backfilledAt) : null);
+            const previousSnapshot = options.conversations.getProviderTokenUsageSnapshot(row.conversationId);
+            const knownWindow =
+              (previousSnapshot?.generationId === sessionId ? previousSnapshot.modelContextWindow : null) ??
+              antigravityDriver?.readAvailableModels().find((entry) => entry.id === current.model)?.contextWindow ??
+              null;
+            const repaired =
+              applyAntigravityRequests(current, turn, observed, backfilledAt, knownWindow) ??
+              (observed.every((request) => request.model === current.model) ? repairAntigravityTurn(current, turn.startedAt, backfilledAt) : null);
             if (!repaired) continue;
             options.usageLedger.upsert(repaired);
             changed.add(row.conversationId);
@@ -2732,7 +2762,9 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             };
             const previous = turnAccounting ? options.usageLedger.findByProviderTurn(usageIdentity.providerId, run.providerThreadId, run.providerTurnId) : undefined;
             const receipt = previous?.usageComplete && !entry.usageComplete ? previous : entry;
-            const detailed = existingTurn && !previous?.estimate.requests?.length ? applyAntigravityRequests(receipt, existingTurn, nativeRequests) : null;
+            const antigravityWindow =
+              run.contextWindow ?? (runtimeKind === 'antigravity' ? (antigravityDriver?.readAvailableModels().find((entry) => entry.id === run.modelId)?.contextWindow ?? null) : null);
+            const detailed = existingTurn && !previous?.estimate.requests?.length ? applyAntigravityRequests(receipt, existingTurn, nativeRequests, undefined, antigravityWindow) : null;
             const saved = previous?.estimate.requests?.length ? previous : options.usageLedger.upsert(detailed ?? receipt);
             if (turnAccounting) {
               run.usage = saved.usage;

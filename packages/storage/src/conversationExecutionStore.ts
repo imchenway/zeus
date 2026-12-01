@@ -241,8 +241,30 @@ export interface ConversationUsageSnapshot {
   conversationTotal: NullableUsage;
   turnTotal: NullableUsage;
   latestModelRequest: ConversationModelRequestUsageRecord | null;
+  /** 当前运行分段的实时上下文占用，跨模型切换后不沿用旧分段读数。 */
+  currentContext?: ConversationContextUsageObservation | null;
+  /** 最新生效的上下文容量配置证据，随实时用量和快照一同同步。 */
+  contextCapacityEvidence?: import('@zeus/shared').ContextCapacityEvidence | null;
   preflightEstimate: ConversationPreflightEstimate | null;
   latestContextCompaction: ConversationContextCompactionStatus | null;
+}
+
+/** 当前运行分段的上下文占用事实，统一逐请求观测与原生实时上下文回报。 */
+export interface ConversationContextUsageObservation {
+  /** 当前占用 Token 数。 */
+  usedTokens: number;
+  /** 引擎回报的可用上下文窗口，单位 Token。 */
+  contextWindow: number;
+  /** 所属运行分段 ID。 */
+  segmentId: string;
+  /** 本分段选定的模型 ID（不含来源前缀）。 */
+  modelId: string;
+  /** 本分段运行时类型。 */
+  runtimeKind: ConversationRuntimeKind | null;
+  /** 所属供应商或模型连接来源 ID。 */
+  sourceId: string | null;
+  /** 本次上下文观测时间。 */
+  observedAt: string;
 }
 
 export interface ConversationPreflightEstimate {
@@ -2667,12 +2689,121 @@ function readSessionUsageSources(db: ZeusDatabasePort, conversationId: string, l
   return { rows, receipts, requestOnly };
 }
 
+/** 读取会话最新生效的上下文容量配置证据，快照与实时用量共用同一口径。 */
+export function readLatestContextCapacityEvidence(db: ZeusDatabasePort, conversationId: string): import('@zeus/shared').ContextCapacityEvidence | null {
+  const rows = db.select<{ layer: string; evidence_json: string; configuration_json: string; observed_at: string }>(
+    `SELECT layer, evidence_json, configuration_json, observed_at
+       FROM conversation_config_evidence
+      WHERE conversation_id = ? AND configuration_json LIKE '%"kind":"context_capacity"%'
+        AND layer IN ('adapter_serialized', 'runtime_acknowledged')
+      ORDER BY observed_at DESC, rowid DESC`,
+    [conversationId],
+  );
+  const latest = rows[0];
+  if (!latest) return null;
+  const parseCapacity = (configurationJson: string): number | null => {
+    const raw = parseJsonRecord(configurationJson).contextCapacityTokens;
+    return typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+  };
+  const targetCapacity = parseCapacity(latest.configuration_json);
+  // 同容量连续多轮生效时沿用该容量首次生效时间，避免同模型续聊时在首字返回前将有效读数闪为空环。
+  let effectiveSince = latest.observed_at;
+  for (let index = 1; index < rows.length; index += 1) {
+    if (parseCapacity(rows[index]!.configuration_json) !== targetCapacity) break;
+    effectiveSince = rows[index]!.observed_at;
+  }
+  const readback = parseJsonRecord(latest.evidence_json).readback;
+  const readbackRecord = readback && typeof readback === 'object' && !Array.isArray(readback) ? (readback as Record<string, unknown>) : null;
+  return {
+    status: latest.layer === 'runtime_acknowledged' ? 'confirmed' : 'sent',
+    observedAt: effectiveSince,
+    contextWindow: typeof readbackRecord?.contextWindow === 'number' ? readbackRecord.contextWindow : null,
+    contextCapacityTokens: targetCapacity,
+  };
+}
+
+/** 读取当前运行分段的上下文占用；优先取当前分段的原生实时回报或逐请求记录，绝不沿用旧模型分段。 */
+function readCurrentSegmentContextUsage(
+  db: ZeusDatabasePort,
+  conversationId: string,
+  rows: readonly ModelRequestRow[],
+  latest: ModelRequestRow | undefined,
+): ConversationContextUsageObservation | null {
+  const currentSegment = db.get<{
+    id: string;
+    runtime_kind: ConversationRuntimeKind;
+    native_session_id: string | null;
+    provider_model: string | null;
+    connection_id: string | null;
+    snapshot_model_id: string | null;
+  }>(
+    `SELECT s.id, s.runtime_kind, s.native_session_id, s.provider_model,
+            e.connection_id, e.model_id AS snapshot_model_id
+       FROM conversation_runtime_segments s
+       LEFT JOIN conversation_execution_snapshots e ON e.id = s.execution_snapshot_id
+      WHERE s.conversation_id = ? AND s.state = 'current'
+      LIMIT 1`,
+    [conversationId],
+  );
+  if (!currentSegment) {
+    if (!latest || latest.total_tokens === null || latest.context_window === null || latest.context_window <= 0) return null;
+    return {
+      usedTokens: latest.total_tokens,
+      contextWindow: latest.context_window,
+      segmentId: latest.segment_id,
+      modelId: latest.model_id,
+      runtimeKind: null,
+      sourceId: null,
+      observedAt: latest.occurred_at,
+    };
+  }
+  const segmentModelId = currentSegment.snapshot_model_id ?? currentSegment.provider_model ?? '';
+  const segmentSourceId = currentSegment.connection_id ?? currentSegment.runtime_kind;
+  const segmentLatest = rows.find((row) => row.segment_id === currentSegment.id && row.request_kind !== 'context_compaction');
+  // Antigravity 在轮次进行中通过 ACP usage_update 上报实时上下文占用，持久化在 provider_token_usage_json 中。
+  if (currentSegment.runtime_kind === 'antigravity' && currentSegment.native_session_id) {
+    const conversation = db.get<{ provider_token_usage_json: string; updated_at: string }>(
+      `SELECT provider_token_usage_json, updated_at FROM conversations WHERE id = ?`,
+      [conversationId],
+    );
+    const parsed = conversation ? parseJsonRecord(conversation.provider_token_usage_json) : {};
+    const usedTokens = typeof parsed.contextUsedTokens === 'number' && Number.isSafeInteger(parsed.contextUsedTokens) && parsed.contextUsedTokens >= 0 ? parsed.contextUsedTokens : null;
+    const contextWindow = typeof parsed.modelContextWindow === 'number' && Number.isSafeInteger(parsed.modelContextWindow) && parsed.modelContextWindow > 0 ? parsed.modelContextWindow : null;
+    if (parsed.generationId === currentSegment.native_session_id && usedTokens !== null && contextWindow !== null) {
+      const observedAt =
+        segmentLatest && segmentLatest.occurred_at > conversation!.updated_at ? segmentLatest.occurred_at : conversation!.updated_at;
+      return {
+        usedTokens,
+        contextWindow,
+        segmentId: currentSegment.id,
+        modelId: segmentModelId || segmentLatest?.model_id || '',
+        runtimeKind: currentSegment.runtime_kind,
+        sourceId: segmentSourceId,
+        observedAt,
+      };
+    }
+  }
+  if (!segmentLatest || segmentLatest.total_tokens === null || segmentLatest.context_window === null || segmentLatest.context_window <= 0) return null;
+  return {
+    usedTokens: segmentLatest.total_tokens,
+    contextWindow: segmentLatest.context_window,
+    segmentId: currentSegment.id,
+    modelId: segmentModelId || segmentLatest.model_id,
+    runtimeKind: currentSegment.runtime_kind,
+    sourceId: segmentSourceId,
+    observedAt: segmentLatest.occurred_at,
+  };
+}
+
 /** 同一轮的回执和逐请求记录只计一次；尚无回执的请求也保留原有用量与金额。 */
 function readSessionUsage(db: ZeusDatabasePort, conversationId: string, turnId: string | null | undefined, ledger: readonly SessionLedgerTurn[]) {
   const { rows, receipts, requestOnly } = readSessionUsageSources(db, conversationId, ledger);
   const totals = [...requestOnly, ...receipts.map(ledgerUsageForTotals)];
   // 历史补录不会改写当前上下文；按请求发生时间定位最近的实际生成。
   const latest = rows.find((row) => row.request_kind !== 'context_compaction');
+  const currentContext = readCurrentSegmentContextUsage(db, conversationId, rows, latest);
+  const contextCapacityEvidence = readLatestContextCapacityEvidence(db, conversationId);
+  const latestObservedAt = currentContext?.observedAt ?? latest?.occurred_at ?? null;
   const estimateRow = db
     .select<ConfigEvidenceRow>(
       `SELECT * FROM conversation_config_evidence
@@ -2680,7 +2811,7 @@ function readSessionUsage(db: ZeusDatabasePort, conversationId: string, turnId: 
         ORDER BY observed_at DESC, id DESC LIMIT 100`,
       [conversationId],
     )
-    .find((row) => parseJsonRecord(row.evidence_json).kind === 'context_request_estimate' && (!latest || row.observed_at > latest.occurred_at));
+    .find((row) => parseJsonRecord(row.evidence_json).kind === 'context_request_estimate' && (!latestObservedAt || row.observed_at > latestObservedAt));
   const latestCompaction = db.get<ProcessItemRow>(
     `SELECT * FROM conversation_process_items
       WHERE conversation_id = ? AND kind = 'context_compaction'
@@ -2693,6 +2824,8 @@ function readSessionUsage(db: ZeusDatabasePort, conversationId: string, turnId: 
       conversationTotal: aggregateUsage(totals),
       turnTotal: turnId ? aggregateUsage(totals.filter((row) => row.turn_id === turnId)) : emptyNullableUsage(),
       latestModelRequest: latest ? mapModelRequest(latest) : null,
+      currentContext,
+      contextCapacityEvidence,
       preflightEstimate: estimateRow ? parsePreflightEstimate(estimateRow) : null,
       latestContextCompaction: latestCompaction ? mapContextCompactionStatus(latestCompaction) : null,
     },

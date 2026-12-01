@@ -251,6 +251,8 @@ export interface ReadAgentSessionInput {
 export interface AcceptedAgentRun {
   /** Pi 在本轮请求前从当前会话读回的配置，不代表远端已完成压缩。 */
   contextCapacity?: { contextCapacityTokens: number | null; contextWindow: number; reserveTokens: number; keepRecentTokens: number };
+  /** 驱动当前已知的原生模型上下文窗口，单位 Token；未知时为空。 */
+  contextWindow?: number | null;
   nativeRunId: string;
   acceptedAt: string;
 }

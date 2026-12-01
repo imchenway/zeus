@@ -345,12 +345,22 @@ export abstract class AcpRuntimeDriver {
     const blocked = this.runBlocked();
     if (blocked) throw blocked;
     if (!this.processes.has(connection)) throw this.error('EXIT', `${this.name} CLI 已断开，消息尚未发送。`);
-    const acceptance = { nativeRunId: randomUUID(), acceptedAt: this.now() };
-    /** 该轮持有 ACP 原生会话内的正文和工具状态。 */
-    const run: NonNullable<SessionBinding['run']> = { id: acceptance.nativeRunId, messageId: randomUUID(), text: '', pendingNotice: '', abort: new AbortController(), tools: new Map() };
+    const targetModelId = input.model?.modelId ?? session.modelId;
+    const contextWindow = this.readAccount().models.find((model) => model.id === targetModelId)?.contextWindow ?? null;
+    const acceptance: AcceptedAgentRun = { nativeRunId: randomUUID(), acceptedAt: this.now(), contextWindow };
+    /** 该轮持有 ACP 原生会话内的正文、工具状态和目标模型的已知窗口。 */
+    const run: NonNullable<SessionBinding['run']> = {
+      id: acceptance.nativeRunId,
+      messageId: randomUUID(),
+      text: '',
+      pendingNotice: '',
+      abort: new AbortController(),
+      tools: new Map(),
+      contextSize: contextWindow ?? undefined,
+    };
     input.preflightResult?.(true);
     input.durableTransactionSync?.(acceptance);
-    session.modelId = input.model?.modelId ?? session.modelId;
+    session.modelId = targetModelId;
     session.run = run;
     setImmediate(() => {
       if (session.run !== run) return;
@@ -645,6 +655,8 @@ export abstract class AcpRuntimeDriver {
       if (typeof update.size === 'number' && Number.isSafeInteger(update.size) && update.size > 0) {
         run.contextSize = update.size;
         this.updateContextWindow(session.modelId, update.size);
+      } else if (run.contextSize === undefined) {
+        run.contextSize = this.readAccount().models.find((model) => model.id === session.modelId)?.contextWindow;
       }
       if (run.contextUsed !== used || run.contextSize !== size) this.emit(session, 'context_usage', { contextUsed: run.contextUsed, contextSize: run.contextSize });
     } else if (update.sessionUpdate === 'agent_thought_chunk') {
