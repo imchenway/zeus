@@ -5,7 +5,7 @@ import { pathIsInside } from '@zeus/storage/platform-security';
 import { StringDecoder } from 'node:string_decoder';
 import { randomId } from './randomId.js';
 import { portableHistoryInputBudget, type CodexBootstrapAdditionalContext, type PortableConversationContext, type PortableHistoryEntry } from '@zeus/shared';
-import { antigravityHistoryContent, antigravityHistoryWindow, estimateAntigravityTextTokens, type CodexDynamicToolSpec } from '@zeus/ai-runtime';
+import { acpHistoryContent, acpHistoryWindow, estimateAcpTextTokens, isAcpAgentKind, type CodexDynamicToolSpec } from '@zeus/ai-runtime';
 import { type ArtifactRef, type ArtifactStore, artifactStoreGeneration, type ConversationExecutionRepository, type ConversationToolResultRecord } from '@zeus/storage';
 
 /** 预览正文按 UTF-8 字节限额，避免同长度中文占用数倍上下文。 */
@@ -155,14 +155,17 @@ export function planPortableContextCompaction(
   runtime?: PortableHistoryEntry['sourceRuntime'],
   preparedInputTokens?: number,
 ): PortableContextCompactionPlan | null {
-  const acp = runtime === 'antigravity';
-  const contextWindow = acp ? antigravityHistoryWindow(target.contextWindow) : target.contextWindow;
+  const acp = isAcpAgentKind(runtime);
+  const contextWindow = acp ? acpHistoryWindow(target.contextWindow) : target.contextWindow;
   if (!contextWindow || contextWindow <= 0 || !context.entries.length) return null;
   const targetBudgetTokens = portableHistoryInputBudget(contextWindow);
-  const estimateTokens = acp ? estimateAntigravityTextTokens : (text: string) => Math.ceil(Buffer.byteLength(text) / 4);
+  const estimateTokens = (text: string) => (acp ? estimateAcpTextTokens(text, runtime) : Math.ceil(Buffer.byteLength(text) / 4));
   const inputTokens = preparedInputTokens ?? Math.ceil(target.currentInputUtf8Bytes / (acp ? 1 : 4));
-  if (acp && inputTokens >= targetBudgetTokens) throw toolResultError('ZEUS_AGY_HISTORY_TOO_LARGE', '本轮输入和 Skill 已超过 Antigravity 交接预算，消息尚未发送。');
-  const history = acp ? (antigravityHistoryContent(context) ?? '') : JSON.stringify(context.entries);
+  if (acp && inputTokens >= targetBudgetTokens) {
+    const grok = runtime === 'grok';
+    throw toolResultError(grok ? 'ZEUS_GROK_HISTORY_TOO_LARGE' : 'ZEUS_AGY_HISTORY_TOO_LARGE', `本轮输入和 Skill 已超过 ${grok ? 'Grok Build' : 'Antigravity'} 交接预算，消息尚未发送。`);
+  }
+  const history = acp ? (acpHistoryContent(context) ?? '') : JSON.stringify(context.entries);
   const estimatedInputTokens = estimateTokens(history) + inputTokens;
   if (estimatedInputTokens <= targetBudgetTokens) return null;
 

@@ -1,4 +1,4 @@
-import type { ConversationFeatureCatalog, ConversationFeatureAvailability, TaskPushNoteOption } from '@zeus/shared';
+import { isAcpAgentKind, type AcpAgentKind, type ConversationFeatureCatalog, type ConversationFeatureAvailability, type TaskPushNoteOption } from '@zeus/shared';
 import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import {
@@ -6,7 +6,7 @@ import {
   buildAiRuntimePrompt,
   modelRef,
   parseModelRef,
-  type AntigravityModel,
+  type AcpModel,
   type CodexAccountSnapshot,
   type CodexCapabilitiesSnapshot,
   type CodexTransportState,
@@ -82,8 +82,8 @@ interface ConversationCapabilityQueryPorts {
     readAccount(): { authenticated: boolean } | null;
     readModels(): CopilotModelInfo[];
   };
-  /** 项目会话只展示当前 Google 账号实际返回的模型。 */
-  readAntigravityModels?: () => AntigravityModel[];
+  /** 项目会话只展示当前 ACP 账号实际返回的模型。 */
+  readAcpModels?: (kind: AcpAgentKind) => AcpModel[];
   git: TaskPushGitReadPort;
   taskContext: {
     read(project: ZeusProjectRecord, task: ZeusTaskRecord): TaskPushContextProjection;
@@ -103,7 +103,7 @@ export interface ConversationCapabilityModel {
   id: string;
   model: string;
   displayName?: string;
-  agentKind: 'codex' | 'pi' | 'copilot' | 'antigravity';
+  agentKind: 'codex' | 'pi' | 'copilot' | 'antigravity' | 'grok';
   sourceId: string;
   sourceName: string;
   available: boolean;
@@ -173,7 +173,7 @@ export class ConversationCapabilityQueryApplication {
       codexCapabilities,
       await this.ports.modelCatalog.listSelectableModels(),
       this.ports.copilotCatalog.readAccount()?.authenticated ? this.ports.copilotCatalog.readModels() : [],
-      this.ports.readAntigravityModels?.(),
+      this.ports.readAcpModels?.('antigravity'),
     ).map((model) => ({ ...model, contextCapacity: this.ports.readContextCapacitySupport?.(model) }));
     const preferred = this.ports.readDefaultModel();
     const snapshot = {
@@ -291,11 +291,16 @@ export class ConversationCapabilityQueryApplication {
     codexCapabilities: CodexCapabilitiesSnapshot | null,
     codexAccount: CodexAccountSnapshot | UnavailableCodexAccount,
     preloadedConnectionCatalog?: SelectableConnectionModel[],
-    antigravityModels: AntigravityModel[] = [],
   ): Promise<ConversationCapabilitiesSnapshot> {
     const connectionCatalog = preloadedConnectionCatalog ?? (await this.ports.modelCatalog.listSelectableModels());
     // 项目不再维护模型白名单；供应商中启用的模型全局可用，真实能力以运行探针结果为准。
-    const models = mapConversationCapabilityModels(codexCapabilities, connectionCatalog, this.ports.copilotCatalog.readAccount()?.authenticated ? this.ports.copilotCatalog.readModels() : [], antigravityModels).map((model) => ({
+    const models = mapConversationCapabilityModels(
+      codexCapabilities,
+      connectionCatalog,
+      this.ports.copilotCatalog.readAccount()?.authenticated ? this.ports.copilotCatalog.readModels() : [],
+      this.ports.readAcpModels?.('antigravity'),
+      this.ports.readAcpModels?.('grok'),
+    ).map((model) => ({
       ...model,
       contextCapacity: this.ports.readContextCapacitySupport?.(model),
     }));
@@ -332,7 +337,7 @@ export class ConversationCapabilityQueryApplication {
     ]);
     try {
       /** 账号故障只影响 Codex，独立供应商仍使用自己的目录与可用性证据。 */
-      const snapshot = await this.buildConversationCapabilities(project, codexCapabilities, codexAccount, connectionCatalog, this.ports.readAntigravityModels?.());
+      const snapshot = await this.buildConversationCapabilities(project, codexCapabilities, codexAccount, connectionCatalog);
       if (codexAccountReadFailed) {
         return {
           ...snapshot,
@@ -483,7 +488,8 @@ function mapConversationCapabilityModels(
   codexCapabilities: CodexCapabilitiesSnapshot | null,
   connectionCatalog: SelectableConnectionModel[],
   copilotCatalog: CopilotModelInfo[],
-  antigravityCatalog: AntigravityModel[] = [],
+  antigravityCatalog: AcpModel[] = [],
+  grokCatalog: AcpModel[] = [],
 ): ConversationCapabilityModel[] {
   const codexModels: ConversationCapabilityModel[] = (codexCapabilities?.models ?? []).map((model) => ({
     id: model.id,
@@ -545,27 +551,34 @@ function mapConversationCapabilityModels(
     protocolFamily: 'copilot_sdk',
     authenticationScheme: 'github_oauth',
   }));
-  /** ACP 目录保留 Google 分配的模型 ID 和名称。 */
-  const antigravityModels: ConversationCapabilityModel[] = antigravityCatalog.map((model) => ({
-    id: modelRef('antigravity', model.id),
-    model: model.id,
-    displayName: model.name,
-    agentKind: 'antigravity',
-    sourceId: 'antigravity',
-    sourceName: 'Google Antigravity',
-    available: true,
-    availabilityReason: 'Antigravity CLI 已返回该模型。',
-    supportedReasoningEfforts: model.supportedReasoningEfforts ?? [],
-    defaultReasoningEffort: model.defaultReasoningEffort ?? null,
-    serviceTiers: [],
-    supports1MContext: (model.contextWindow ?? 0) >= 1_000_000,
-    contextWindow: model.contextWindow ?? null,
-    runtimeAdapter: 'antigravity_acp',
-    protocolFamily: 'antigravity_acp',
-    authenticationScheme: 'google_oauth',
-  }));
+  /** 两个 ACP 目录均保留各自服务分配的模型 ID 和名称。 */
+  const acpModels = (
+    [
+      { kind: 'antigravity', name: 'Google Antigravity', auth: 'google_oauth', models: antigravityCatalog },
+      { kind: 'grok', name: 'Grok Build', auth: 'grok_oauth', models: grokCatalog },
+    ] as const
+  ).flatMap(({ kind, name, auth, models }): ConversationCapabilityModel[] =>
+    models.map((model) => ({
+      id: modelRef(kind, model.id),
+      model: model.id,
+      displayName: model.name,
+      agentKind: kind,
+      sourceId: kind,
+      sourceName: name,
+      available: true,
+      availabilityReason: `${name} CLI 已返回该模型。`,
+      supportedReasoningEfforts: model.supportedReasoningEfforts ?? [],
+      defaultReasoningEffort: model.defaultReasoningEffort ?? null,
+      serviceTiers: [],
+      supports1MContext: (model.contextWindow ?? 0) >= 1_000_000,
+      contextWindow: model.contextWindow ?? null,
+      runtimeAdapter: `${kind}_acp`,
+      protocolFamily: `${kind}_acp`,
+      authenticationScheme: auth,
+    })),
+  );
   const piTools = new Set(readPiBuiltinToolCatalog().map((tool) => tool.name));
-  return [...codexModels, ...connectionModels, ...copilotModels, ...antigravityModels].map((model) => ({ ...model, features: conversationFeatureCatalog(model, piTools, codexCapabilities) }));
+  return [...codexModels, ...connectionModels, ...copilotModels, ...acpModels].map((model) => ({ ...model, features: conversationFeatureCatalog(model, piTools, codexCapabilities) }));
 }
 
 /** 执行内核、模型接口和会话工具分别提供事实，不能把看图能力当成生图能力。 */
@@ -573,20 +586,21 @@ function conversationFeatureCatalog(model: ConversationCapabilityModel, piTools:
   const available = (reason: string): ConversationFeatureAvailability => ({ state: 'available', reason });
   const unknown = (reason: string): ConversationFeatureAvailability => ({ state: 'unknown', reason });
   const unavailable = (reason: string): ConversationFeatureAvailability => ({ state: 'unsupported', reason });
-  if (model.agentKind === 'antigravity') {
-    /** agy 自己提供工具和上下文，Zeus 展示 ACP 实际请求的权限。 */
-    const localOnly = unavailable('此功能在 Antigravity 会话中不可用。');
+  if (isAcpAgentKind(model.agentKind)) {
+    /** 各 CLI 提供原生工具和上下文，Zeus 展示 ACP 实际请求的权限。 */
+    const grok = model.agentKind === 'grok';
+    const localOnly = unavailable(`此功能在 ${model.sourceName} 会话中不可用。`);
     return {
       skills: available('支持当前普通 Skill 和已启用的插件 Skill。'),
-      imageInput: unknown('是否支持图片以 Antigravity 会话为准。'),
+      imageInput: grok ? unavailable('当前 Grok Build ACP 不接受图片。') : unknown('是否支持图片以 Antigravity 会话为准。'),
       imageGeneration: localOnly,
-      questions: available('通过 Antigravity 原生提问收集本轮回答。'),
-      plan: unknown('是否支持计划模式以 Antigravity 会话公布的模式为准。'),
+      questions: available(`通过 ${model.sourceName} 原生提问收集本轮回答。`),
+      plan: unknown(`计划模式以 ${model.sourceName} 会话行为为准。`),
       processes: localOnly,
       steering: localOnly,
       goals: localOnly,
       subagents: localOnly,
-      autoReview: unknown('优先使用当前 Antigravity 会话公布的 Auto 审查，需确认时转人工。'),
+      autoReview: grok ? unavailable('Grok Build 的工具审批由用户处理。') : unknown('优先使用当前 Antigravity 会话公布的 Auto 审查，需确认时转人工。'),
       mcp: localOnly,
       search: localOnly,
       browser: localOnly,

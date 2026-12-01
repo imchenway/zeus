@@ -2428,6 +2428,12 @@
   block-size: 36px;
   background: url('../assets/model-providers/antigravity.svg') center / contain no-repeat;
 }
+.model-provider-symbol[data-provider='grok']::before {
+  display: grid;
+  place-items: center;
+  font-weight: 650;
+  content: 'G';
+}
 .model-provider-symbol[data-provider='custom']::before {
   display: none;
 }
@@ -2477,7 +2483,8 @@
     .settings-reference-shell .model-provider-accounts .model-setup-actions,
     .settings-reference-shell .model-connections-heading > .settings-heading-actions,
     .model-setup-subscription .model-setup-actions:is([data-account-status='ready'], [data-account-status='verification_required'])
-  ) > .zeus-button {
+  )
+  > .zeus-button {
   flex: none;
   inline-size: 108px;
   min-block-size: var(--zeus-control-height, 34px);

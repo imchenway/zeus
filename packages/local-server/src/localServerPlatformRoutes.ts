@@ -1,4 +1,4 @@
-import { registerAntigravityAccountRoutes } from './antigravityAccountRoutes.js';
+import { registerAntigravityAccountRoutes, registerGrokAccountRoutes } from './antigravityAccountRoutes.js';
 import { antigravitySessionFile } from './antigravityRequestUsage.js';
 import { invokeWorkflowPluginTool } from './workflowToolAdapter.js';
 import { GitDeliveryExecution } from './gitDeliveryExecution.js';
@@ -526,6 +526,7 @@ export type LocalServerPlatformRouteDependencies = Record<string, any> & {
   copilotNativeCoordinator: ReturnType<typeof createPiNativeConversationCoordinator>;
   /** Antigravity 会话和账号共用同一官方 ACP 进程。 */
   antigravityNativeCoordinator: ReturnType<typeof createPiNativeConversationCoordinator>;
+  grokNativeCoordinator: ReturnType<typeof createPiNativeConversationCoordinator>;
   conversationChoiceQueries: ConversationChoiceQueryApplication;
   conversationExecution: ConversationExecutionRepository;
   stopContextCompaction(conversationId: string, turnId: string): string | null;
@@ -752,6 +753,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     piNativeCoordinator,
     copilotNativeCoordinator,
     antigravityNativeCoordinator,
+    grokNativeCoordinator,
     prepareConversationQueueReroute,
     prepareWorkManagementRuntimeStart,
     prepareWorkspaceGitCommand,
@@ -1638,7 +1640,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       hasConfiguredProvider: () => modelConnections.listMetadata().length > 0,
       listSelectableModels: (selectedModelRef) => modelConnections.listSelectableModels(selectedModelRef),
     },
-    readAntigravityModels: () => antigravityNativeCoordinator.antigravityDriver?.readAvailableModels() ?? [],
+    readAcpModels: (kind) => (kind === 'grok' ? grokNativeCoordinator.grokDriver : antigravityNativeCoordinator.antigravityDriver)?.readAvailableModels() ?? [],
     copilotCatalog: {
       readAccount: () => copilotRuntimeManager.readAccount(),
       readModels: () => copilotRuntimeManager.readModels(),
@@ -2082,9 +2084,10 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     sendNativeError: sendNativeConversationApiError,
   });
   registerCopilotAccountRoutes({ server, manager: copilotRuntimeManager, readOnlyValidation });
+  registerGrokAccountRoutes({ server, driver: grokNativeCoordinator.grokDriver, settings, persist: () => db.save() });
   registerAntigravityAccountRoutes({ server, driver: antigravityNativeCoordinator.antigravityDriver, settings, persist: () => db.save() });
   /** 停止、继续与工具审批返回会话原有的 Provider。 */
-  const managedCoordinatorFor = (kind: ManagedAgentKind) => (kind === 'antigravity' ? antigravityNativeCoordinator : kind === 'copilot' ? copilotNativeCoordinator : piNativeCoordinator);
+  const managedCoordinatorFor = (kind: ManagedAgentKind) => (kind === 'grok' ? grokNativeCoordinator : kind === 'antigravity' ? antigravityNativeCoordinator : kind === 'copilot' ? copilotNativeCoordinator : piNativeCoordinator);
   /** 原生 app-server 与托管客户端共用产品队列和对话操作。 */
   const conversationCoordinatorFor = (kind: unknown) => (isManagedAgentKind(kind) ? managedCoordinatorFor(kind) : codexNativeCoordinator);
   registerZeusPluginRoutes({
@@ -5403,6 +5406,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     try {
       await copilotNativeCoordinator.close();
       await antigravityNativeCoordinator.close();
+      await grokNativeCoordinator.close();
     } catch (error) {
       cleanupErrors.push(error);
     }

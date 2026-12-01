@@ -136,6 +136,7 @@ export function createTaskRuntimeOperations(dependencies: TaskRuntimeOperationDe
     /** 已删除的 API 模型不能改用 Codex 或其他供应商。 */
     const reference = identity ? parseModelRef(identity) : null;
     if (reference?.sourceId === 'antigravity') throw nativeApiError('ZEUS_AGY_AUTH_REQUIRED', '请在模型供应商中检查 Google 登录和 Antigravity 模型。');
+    if (reference?.sourceId === 'grok') throw nativeApiError('ZEUS_GROK_AUTH_REQUIRED', '请在模型供应商中检查 Grok 登录和模型目录。');
     if (reference && reference.sourceId !== 'codex') throw nativeApiError('ZEUS_MODEL_UNAVAILABLE', '所选模型连接已不可用，请重新选择模型。');
     if (codexNativeEnabled) await codexAppServerManager.ensureReady({ commandPath: currentCodexRuntimeCommandPath(), ...(codexExternalAgentHome ? { externalAgentHome: codexExternalAgentHome } : {}) });
     /** 冷启动后读取同代目录；无模型继续返回明确错误，不让调用方解引用空选择。 */

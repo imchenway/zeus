@@ -1,13 +1,15 @@
-import type { TokenUsageBreakdown } from '@zeus/shared';
+import { isAcpAgentKind, type AcpAgentKind, type TokenUsageBreakdown } from '@zeus/shared';
 
-export type AgentKind = 'codex' | 'pi' | 'copilot' | 'antigravity' | 'claude';
+export { isAcpAgentKind, type AcpAgentKind };
+
+export type AgentKind = 'codex' | 'pi' | 'copilot' | 'antigravity' | 'grok' | 'claude';
 
 /** 会话由 Zeus 的托管运行时编排持久派发。 */
-export type ManagedAgentKind = Extract<AgentKind, 'pi' | 'copilot' | 'antigravity'>;
+export type ManagedAgentKind = Extract<AgentKind, 'pi' | 'copilot' | 'antigravity' | 'grok'>;
 
 /** 将托管 Provider 和 app-server/legacy Provider 的路由分开。 */
 export function isManagedAgentKind(kind: unknown): kind is ManagedAgentKind {
-  return kind === 'pi' || kind === 'copilot' || kind === 'antigravity';
+  return kind === 'pi' || kind === 'copilot' || isAcpAgentKind(kind);
 }
 
 export type AgentTransportKind = 'app_server' | 'rpc' | 'sdk';

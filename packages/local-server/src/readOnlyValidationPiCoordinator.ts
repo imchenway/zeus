@@ -26,6 +26,8 @@ export function createReadOnlyValidationPiCoordinator(now: () => string): PiCoor
   });
   const passive = {
     antigravityDriver: null,
+    grokDriver: null,
+    acpDriver: null,
     repairPersistedConversationIdentities: () => 0,
     repairPersistedAgentMessageProjections: () => 0,
     runtimeHealth: health,

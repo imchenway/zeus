@@ -1,12 +1,13 @@
 import { splitPortableHistoryText, type PortableConversationContext, type PortableHistoryEntry } from '@zeus/shared';
 
 /** 未收到该模型的 ACP 窗口读数时，只按 64K 做本地交接规划。 */
-export function antigravityHistoryWindow(reported?: number | null): number {
+export function acpHistoryWindow(reported?: number | null): number {
   return Math.min(reported ?? 64_000, 1_048_576);
 }
 
 /** ACP 缺少 Token 预检。ASCII 每两字节估一个 Token，非 ASCII 保留逐字节余量。 */
-export function estimateAntigravityTextTokens(text: string): number {
+export function estimateAcpTextTokens(text: string, runtime: PortableHistoryEntry['sourceRuntime'] = 'antigravity'): number {
+  if (runtime === 'grok') return Buffer.byteLength(text);
   let ascii = 0;
   for (let index = 0; index < text.length; index++) {
     if (text.charCodeAt(index) < 128) ascii++;
@@ -20,7 +21,7 @@ function historyLine(entry: PortableHistoryEntry): string {
 }
 
 /** 首轮和摘要使用相同的紧凑表示，能力损失按类别汇总。 */
-export function antigravityHistoryContent(context: PortableConversationContext | null | undefined): string | null {
+export function acpHistoryContent(context: PortableConversationContext | null | undefined): string | null {
   if (!context || (!context.entries.length && !context.capabilityLosses.length)) return null;
   const losses = new Map<string, number>();
   for (const loss of context.capabilityLosses) losses.set(loss.kind, (losses.get(loss.kind) ?? 0) + 1);
@@ -28,13 +29,13 @@ export function antigravityHistoryContent(context: PortableConversationContext |
 }
 
 /** 逐批传递完整前缀，单条超长工具结果可跨批，分界不切断 UTF-8 字符。 */
-export function* antigravityHistoryBatches(entries: PortableHistoryEntry[], maximumTokens: number): Generator<string> {
-  if (maximumTokens < 4) throw new Error('Antigravity 窗口不足以导入既有历史。');
+export function* acpHistoryBatches(entries: PortableHistoryEntry[], maximumTokens: number, runtime: 'antigravity' | 'grok'): Generator<string> {
+  if (maximumTokens < 4) throw new Error('ACP 会话窗口不足以导入既有历史。');
   let batch = '';
   let tokens = 0;
   for (const entry of entries) {
     const line = historyLine(entry) + '\n';
-    const size = estimateAntigravityTextTokens(line);
+    const size = estimateAcpTextTokens(line, runtime);
     if (tokens && tokens + size > maximumTokens) {
       yield batch;
       batch = '';

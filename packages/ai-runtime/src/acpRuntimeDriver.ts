@@ -1,0 +1,891 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { lowestPortableHistoryEffort, lowestTextReasoningEffort, portableHistoryInputBudget, type CanonicalRequestUserInputQuestion, type PortableHistoryCompactionControl } from '@zeus/shared';
+import type {
+  AcceptedAgentRun,
+  AcpAgentKind,
+  AgentDescriptor,
+  AgentRuntimeEvent,
+  AgentRuntimeHealthSnapshot,
+  AgentRuntimeProbe,
+  AgentRunSkillActivation,
+  AgentSessionIdentity,
+  AgentSessionSnapshot,
+  AgentTurnUsage,
+  InterruptAgentRunInput,
+  OpenAgentSessionInput,
+  ReadAgentSessionInput,
+  RespondAgentInteractionInput,
+  ResumeAgentSessionInput,
+  StartAgentRunInput,
+} from './agentRuntimeContracts.js';
+import { acpError, type AcpConnection } from './acpConnection.js';
+import { acpPermissionOptions, acpQuestionContent, acpQuestions, acpRecord as record, acpToolProgress, mergeAcpTool, readAcpTool, type AcpInteraction } from './acpInteractions.js';
+import { acpHistoryWindow, acpHistoryBatches, estimateAcpTextTokens } from './acpPortableHistory.js';
+import type { CodexWireId as RpcId, CodexWireMessage as RpcMessage } from './codexAppServerProtocol.js';
+import type { PiPortableHistoryImportInput, PiPortableHistoryImportResult, PiZeusToolRequest } from './piSdkRuntimeDriver.js';
+
+export type { AcpInteraction } from './acpInteractions.js';
+
+/** 创建 ACP 运行时需要规则真源和目录变化通知。 */
+export interface AcpRuntimeOptions {
+  agentRulesDirectory: string;
+  onAccountCatalogChanged(catalog: { status: string }): void;
+}
+
+export type AcpRunConfiguration = Pick<StartAgentRunInput, 'model' | 'workMode' | 'thinkingLevel' | 'permissionMode'>;
+export type AcpSessionConfiguration = Pick<SessionBinding, 'connection' | 'config' | 'identity' | 'readOnly'>;
+
+/** 业务轮和摘要轮共用 ACP 连接，启动环境由运行时提供。 */
+export interface AcpSessionConnectionOptions {
+  skillManifest?: string;
+  summary?: boolean;
+  signal?: AbortSignal;
+  onMessage?: (connection: AcpConnection, message: RpcMessage) => void;
+}
+
+/** 供应商专用提问以共享问题卡收集答案，用原生结构回写。 */
+export interface AcpQuestionExtension {
+  questions: CanonicalRequestUserInputQuestion[];
+  cancelled: object;
+  answer(response: unknown): object;
+}
+
+/** 仅原生错误另走诊断日志的运行时需要校对文本警告。 */
+interface AcpPromptDiagnostics {
+  offset(connection: AcpConnection): Promise<number | null>;
+  failure(connection: AcpConnection, text: string, since: number | null): Promise<{ error: Error; apply?(): void } | null>;
+  couldBeNotice(text: string): boolean;
+}
+
+/** ACP 返回的模型身份，Zeus 使用该身份发送模型选择。 */
+export interface AcpModel {
+  id: string;
+  name: string;
+  /** 该账号使用此模型时 ACP 最近报告的上下文窗口，单位 Token。 */
+  contextWindow?: number;
+  /** 当前型号选中后，ACP 返回的原生档位。 */
+  supportedReasoningEfforts?: string[];
+  /** 探测会话切换至该型号后，运行时选定的档位。 */
+  defaultReasoningEffort?: string | null;
+}
+
+/** 本地会话的 ACP 配置与当前轮次。 */
+interface SessionBinding {
+  /** 独占日志、原生会话与该项目当前有效的 Skill 清单。 */
+  connection: AcpConnection;
+  skillManifest: string;
+  cwd: string;
+  readOnly: boolean;
+  skills: Map<string, AgentRunSkillActivation>;
+  pluginInstructions: string;
+  modelId: string | null;
+  /** 已返回终态且没有迟到工具时，可以释放闲置进程。 */
+  settled: boolean;
+  identity: AgentSessionIdentity;
+  config: Record<string, unknown>;
+  /** 已收口的轮次仍可能收到后台工具的最终结果。 */
+  unfinished: Map<string, { runId: string; call: Record<string, unknown> }>;
+  run?: {
+    id: string;
+    text: string;
+    /** 待与本轮诊断核对的警告后缀，未命中时原样投影。 */
+    pendingNotice: string;
+    messageId: string;
+    abort: AbortController;
+    /** 包含已完成调用，重复终态和迟到的增量沿用同一身份。 */
+    tools: Map<string, Record<string, unknown>>;
+    /** 当前连续的原生思考摘要与其过程身份。 */
+    thought?: { id: string; text: string };
+    /** 请求处理失败须与用户选择拒绝区分。 */
+    interactionError?: Error;
+    /** prompt 结果才提供整轮 Token，用量更新单独报告上下文占用。 */
+    usage?: AgentTurnUsage;
+    stopReason?: string;
+    contextUsed?: number;
+    contextSize?: number;
+  };
+}
+
+/** ACP 会话、轮次、事件和交互遵循同一套宿主持久化边界。 */
+export abstract class AcpRuntimeDriver {
+  /** 工具间的消息块不会被重复计为请求。 */
+  readonly usageGranularity = 'turn' as const;
+  protected readonly sessions = new Map<string, SessionBinding>();
+  protected readonly processes = new Set<AcpConnection>();
+  private readonly listeners = new Set<(event: AgentRuntimeEvent) => void>();
+  private sequence = 0;
+
+  constructor(
+    protected readonly probeDirectory: string,
+    private readonly interact: (request: PiZeusToolRequest, interaction: AcpInteraction) => Promise<unknown>,
+    private readonly respond: (input: RespondAgentInteractionInput) => Promise<void>,
+    protected readonly now: () => string,
+    readonly kind: AcpAgentKind,
+    protected readonly name: string,
+    private readonly errorPrefix: string,
+    protected readonly reasoningConfigId: string,
+    private readonly diagnostics?: AcpPromptDiagnostics,
+  ) {}
+
+  abstract readAccount(): { status: string; models: AcpModel[] };
+  abstract refreshAccount(): Promise<unknown>;
+  protected abstract setModels(models: AcpModel[]): void;
+  protected abstract requireAccount(): Promise<unknown>;
+  protected abstract openConnection(options?: AcpSessionConnectionOptions): Promise<AcpConnection>;
+  protected abstract configureMode(session: AcpSessionConfiguration, input: AcpRunConfiguration): Promise<void>;
+  protected abstract readTurnUsage(result: Record<string, unknown>, modelId: string | null): AgentTurnUsage | undefined;
+  protected abstract markAuthRequired(error: Error): void;
+
+  /** 只有通过账号检查的目录可供模型选择器使用。 */
+  readAvailableModels(): AcpModel[] {
+    const account = this.readAccount();
+    return account.status === 'ready' ? account.models : [];
+  }
+
+  /** 能力探测仅陈述当前观察到的账号和连接状态。 */
+  async probe(): Promise<AgentRuntimeProbe> {
+    const account = this.readAccount();
+    const available = account.status === 'ready';
+    return { available, checkedAt: this.now(), adapterVersion: null, binaryVersion: null, protocolVersion: available || this.healthConnection() ? 'acp' : null, reason: account.status };
+  }
+
+  /** 能力目录反映当前账号状态与 ACP 预检限制。 */
+  async readCapabilities(): Promise<AgentDescriptor> {
+    return describeAcpRuntime(this.kind, this.name, this.readAccount().status === 'ready');
+  }
+
+  /** 恢复账号连接，不自动重放上一轮提示词。 */
+  async recover(): Promise<void> {
+    await this.refreshAccount();
+  }
+
+  /** 将恢复后的最新状态反馈给运行健康视图。 */
+  async recoverRuntime(): Promise<AgentRuntimeHealthSnapshot> {
+    await this.recover();
+    return this.getRuntimeHealth();
+  }
+
+  /** 读取当前 ACP 进程与生命周期快照。 */
+  getRuntimeHealth(): AgentRuntimeHealthSnapshot {
+    const available = this.readAccount().status === 'ready';
+    const connection = this.healthConnection();
+    return {
+      agentKind: this.kind,
+      transport: 'rpc',
+      generationId: connection?.generationId ?? null,
+      lifecycle: available ? 'healthy' : this.isAccountBusy() || connection ? 'starting' : 'stopped',
+      protocolVersion: available || connection ? 'acp' : null,
+      processId: connection?.pid ?? null,
+      checkedAt: this.now(),
+      consecutiveFailures: 0,
+      circuit: { state: 'closed', openedAt: null, reason: null, recovery: 'explicit' },
+      lastFailure: null,
+    };
+  }
+
+  /** 健康视图默认取任意活跃连接；常驻账号连接的驱动可覆写。 */
+  protected healthConnection(): AcpConnection | undefined {
+    return this.processes.values().next().value;
+  }
+
+  /** 账号检查或授权进行中时健康状态保持 starting。 */
+  protected isAccountBusy(): boolean {
+    return false;
+  }
+
+  /** 是否存在任意进行中的会话轮次。 */
+  protected hasActiveRun(): boolean {
+    return [...this.sessions.values()].some((session) => session.run);
+  }
+
+  /** 将 ACP 实时回报的上下文窗口写回模型目录。 */
+  protected updateContextWindow(modelId: string | null, size: number): void {
+    const models = this.readAccount().models;
+    const model = models.find((item) => item.id === modelId);
+    if (model && model.contextWindow !== size) this.setModels(models.map((item) => (item === model ? { ...model, contextWindow: size } : item)));
+  }
+
+  /** 逐模型探测原生推理档位，目录和实际派发使用同一选择值。 */
+  protected async probeModelReasoningEfforts(connection: AcpConnection, sessionId: string, session: Record<string, unknown>, keepOnFailure = false): Promise<AcpModel[]> {
+    const modelConfig = selectConfig(session, 'model');
+    if (!modelConfig) return legacyModels(record(session.models));
+    let config = session;
+    const models: AcpModel[] = [];
+    for (const model of modelConfig.options) {
+      if (selectConfig(config, 'model')?.current !== model.id) {
+        try {
+          config = record(await connection.request('session/set_config_option', { sessionId, configId: modelConfig.id, value: model.id }));
+        } catch (error) {
+          if (!this.processes.has(connection) || record(error).code === this.code('AUTH_REQUIRED')) throw error;
+          if (keepOnFailure) models.push(model);
+          continue;
+        }
+      }
+      const confirmed = selectConfig(config, 'model')?.current === model.id;
+      if (!confirmed && !keepOnFailure) continue;
+      const thinking = confirmed ? selectConfig(config, this.reasoningConfigId) : undefined;
+      const efforts = thinking?.options.map((option) => option.id) ?? [];
+      const current = thinking?.current;
+      models.push(efforts.length ? { ...model, supportedReasoningEfforts: efforts, defaultReasoningEffort: current && efforts.includes(current) ? current : null } : model);
+    }
+    return models;
+  }
+
+  protected questionExtension?(method: string, params: Record<string, unknown>): AcpQuestionExtension | undefined;
+
+  /** 默认通过当前项目目录创建或恢复原生会话。 */
+  protected async sessionParameters(cwd: string, nativeSessionId?: string): Promise<Record<string, unknown>> {
+    return { cwd, mcpServers: [], ...(nativeSessionId ? { sessionId: nativeSessionId } : {}) };
+  }
+
+  /** 接入专有的 Skill 清单时由驱动按本轮目录生成。 */
+  protected skillManifest?(skills: AgentRunSkillActivation[]): string;
+
+  /** 供应商可以在提示词发出前报告当前账号状态。 */
+  protected runBlocked(): Error | null {
+    return null;
+  }
+
+  protected updateSessionConfig(session: Pick<SessionBinding, 'config'>, options: unknown): void {
+    if (Array.isArray(options)) session.config.configOptions = options;
+  }
+
+  protected code(suffix: string): string {
+    return `ZEUS_${this.errorPrefix}_${suffix}`;
+  }
+
+  protected error(suffix: string, message: string): Error {
+    return acpError(this.code(suffix), message);
+  }
+
+  /** 轮次失败和未确认的停因使用共享宿主语义。 */
+  protected stopError(reason: unknown): Error | null {
+    switch (reason) {
+      case 'end_turn':
+        return null;
+      case 'refusal':
+        return this.error('REFUSAL', `${this.name} 拒绝了本次请求。`);
+      case 'max_tokens':
+        return this.error('MAX_TOKENS', `${this.name} 已达到本轮输出 Token 上限。`);
+      case 'max_turn_requests':
+        return this.error('MAX_TURN_REQUESTS', `${this.name} 已达到本轮模型请求次数上限。`);
+      case 'error':
+        return this.error('RUN_FAILED', `${this.name} 报告本轮执行失败。`);
+      default:
+        return acpError('ZEUS_PROVIDER_WORKER_RESULT_UNKNOWN', `${this.name} 未确认本轮的停止原因。`);
+    }
+  }
+
+  /** 在项目目录创建带有当前 Skill 清单的原生会话。 */
+  openSession(input: OpenAgentSessionInput): Promise<AgentSessionIdentity> {
+    return this.prepareSession(input.cwd, input.skillCatalog ?? [], input.metadata, input.model.modelId);
+  }
+
+  /** 目录发生变化时，用新的私有清单和同一原生会话 ID 恢复。 */
+  async resumeSession(input: ResumeAgentSessionInput): Promise<AgentSessionIdentity> {
+    if (!input.cwd) throw this.error('SESSION', `${this.name} 会话缺少工作目录。`);
+    return this.prepareSession(input.cwd, input.skillCatalog ?? [], input.metadata, null, input.nativeSessionId);
+  }
+
+  /** 每条业务会话独占 CLI，切换目录不会改变其他会话的 Skill 或错误日志。 */
+  private async prepareSession(cwd: string, skills: AgentRunSkillActivation[], metadata: Record<string, unknown> | undefined, modelId: string | null, nativeSessionId?: string): Promise<AgentSessionIdentity> {
+    await this.requireAccount();
+    const skillManifest = this.skillManifest?.(skills) ?? '';
+    const pluginInstructions = typeof metadata?.zeusPluginDeveloperInstructions === 'string' ? metadata.zeusPluginDeveloperInstructions : '';
+    const present = nativeSessionId ? this.sessions.get(nativeSessionId) : undefined;
+    if (present?.run) throw this.error('BUSY', `${this.name} 会话已有运行中的轮次。`);
+    const catalog = new Map(skills.map((skill) => [skill.id, skill]));
+    if (present && present.skillManifest === skillManifest && present.cwd === cwd) {
+      present.skills = catalog;
+      present.pluginInstructions = pluginInstructions;
+      present.settled = false;
+      return present.identity;
+    }
+    for (const old of this.sessions.values()) {
+      if (old === present || (old.settled && !old.unfinished.size)) old.connection.close();
+    }
+    const connection = await this.openConnection({ skillManifest });
+    try {
+      const config = record(await connection.request(nativeSessionId ? 'session/load' : 'session/new', await this.sessionParameters(cwd, nativeSessionId)));
+      const sessionId = nativeSessionId ?? config.sessionId;
+      if (typeof sessionId !== 'string' || !sessionId) throw this.error('PROTOCOL', `${this.name} CLI 未返回会话 ID。`);
+      const identity = { agentKind: this.kind, runtimeInstanceId: connection.generationId, nativeSessionId: sessionId, nativeSessionPath: null };
+      this.sessions.set(sessionId, { identity, connection, config, skillManifest, cwd, readOnly: false, skills: catalog, pluginInstructions, modelId, settled: false, unfinished: new Map() });
+      return identity;
+    } catch (error) {
+      connection.close();
+      throw error;
+    }
+  }
+
+  /** 模型、操作模式与思考档位确认后才持久接纳并发送提示词。 */
+  async startRun(input: StartAgentRunInput): Promise<AcceptedAgentRun> {
+    await this.requireAccount();
+    const session = this.requireSession(input.session);
+    const connection = session.connection;
+    if (input.images?.length && record(connection.capabilities.promptCapabilities).image === false) throw this.error('IMAGES_UNAVAILABLE', `${this.name} 当前不支持图片输入。`);
+    if (session.run) throw this.error('BUSY', `${this.name} 会话已有运行中的轮次。`);
+    const sessionId = session.identity.nativeSessionId;
+    session.settled = false;
+    await this.configureSession(session, input);
+    const explicitSkills = await Promise.all(
+      (input.resourceSnapshot?.skills ?? input.skills ?? (input.skill ? [input.skill] : [])).map(async (selection) => {
+        const skill = session.skills.get(selection.id);
+        if (!skill) throw acpError('ZEUS_SKILL_NOT_FOUND', `所选 Skill “${selection.name}” 已不可用。`);
+        return `本轮显式 Skill ${JSON.stringify({ name: skill.name, path: skill.path })}：\n${await readFile(skill.path, 'utf8')}`;
+      }),
+    );
+    const text = [session.pluginInstructions, ...explicitSkills, input.untrustedContext?.content, input.content].filter(Boolean).join('\n\n');
+    const prompt = [{ type: 'text', text }, ...(input.images ?? []).map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType }))];
+    // 图片通过 ACP 图片块传输；交接文本预算不计算 Base64 传输字节。
+    if (input.untrustedContext && estimateAcpTextTokens(text, this.kind) > portableHistoryInputBudget(this.historyWindow(input.model?.modelId))) {
+      throw this.error('HISTORY_TOO_LARGE', `历史、Skill 和本轮输入合计超过 ${this.name} 交接预算，消息尚未发送。`);
+    }
+    const blocked = this.runBlocked();
+    if (blocked) throw blocked;
+    if (!this.processes.has(connection)) throw this.error('EXIT', `${this.name} CLI 已断开，消息尚未发送。`);
+    const acceptance = { nativeRunId: randomUUID(), acceptedAt: this.now() };
+    /** 该轮持有 ACP 原生会话内的正文和工具状态。 */
+    const run: NonNullable<SessionBinding['run']> = { id: acceptance.nativeRunId, messageId: randomUUID(), text: '', pendingNotice: '', abort: new AbortController(), tools: new Map() };
+    input.preflightResult?.(true);
+    input.durableTransactionSync?.(acceptance);
+    session.modelId = input.model?.modelId ?? session.modelId;
+    session.run = run;
+    setImmediate(() => {
+      if (session.run !== run) return;
+      if (run.abort.signal.aborted) {
+        this.finish(session, true, null);
+        return;
+      }
+      const blocked = this.runBlocked();
+      if (blocked) {
+        this.finish(session, false, blocked);
+        return;
+      }
+      void (async () => {
+        try {
+          const since = (await this.diagnostics?.offset(connection)) ?? null;
+          if (session.run !== run) return;
+          if (run.abort.signal.aborted) return this.finish(session, true, null);
+          input.providerWriteMayStart?.();
+          const result = record(await connection.request('session/prompt', { sessionId, prompt }, null));
+          run.usage = this.readTurnUsage(result, session.modelId);
+          if (typeof result.stopReason === 'string') run.stopReason = result.stopReason;
+          const cancelled = result.stopReason === 'cancelled';
+          const failure = !cancelled && run.pendingNotice ? await this.diagnostics?.failure(connection, run.pendingNotice, since) : null;
+          if (session.run !== run) return;
+          if (failure) {
+            run.pendingNotice = '';
+            if (run.abort.signal.aborted) return this.finish(session, true, null);
+            failure.apply?.();
+            this.finish(session, false, failure.error);
+            return;
+          }
+          this.finish(session, cancelled, cancelled ? null : (run.interactionError ?? this.stopError(result.stopReason)));
+        } catch (error) {
+          if (session.run === run) {
+            run.usage = this.readTurnUsage(record(error), session.modelId);
+            this.finish(session, false, error instanceof Error ? error : this.error('RUN_FAILED', `${this.name} 请求失败。`));
+          }
+        }
+      })();
+    });
+    return acceptance;
+  }
+
+  /** 发送准备失败时释放仍未开始业务轮的独立 CLI，原生会话可按 ID 恢复。 */
+  releaseIdleSession(identity: AgentSessionIdentity): void {
+    const session = this.sessions.get(identity.nativeSessionId);
+    if (session && !session.run && session.identity.runtimeInstanceId === identity.runtimeInstanceId) session.connection.close();
+  }
+
+  /** 业务轮和摘要轮都核对目标模型、权限模式及思考档位。 */
+  protected async configureSession(session: AcpSessionConfiguration, input: AcpRunConfiguration, purpose?: 'text' | 'compaction'): Promise<void> {
+    const connection = session.connection;
+    const sessionId = session.identity.nativeSessionId;
+    const config = selectConfig(session.config, 'model');
+    if (input.model && config) {
+      if (!config.options.some((model) => model.id === input.model?.modelId)) throw this.error('MODEL_UNAVAILABLE', `当前 ${this.name} 账号无法使用所选模型。`);
+      if (config.current !== input.model.modelId) {
+        await this.setConfig(connection, session, config.id, input.model.modelId);
+        if (selectConfig(session.config, 'model')?.current !== input.model.modelId) throw this.error('MODEL_UNCONFIRMED', `${this.name} 未确认所选模型。`);
+      }
+    } else if (input.model) {
+      const models = record(session.config.models);
+      if (models.currentModelId !== input.model.modelId) {
+        if (!legacyModels(models).some((model) => model.id === input.model?.modelId)) throw this.error('MODEL_UNAVAILABLE', `当前 ${this.name} 账号无法使用所选模型。`);
+        await connection.request('session/set_model', { sessionId, modelId: input.model.modelId });
+        models.currentModelId = input.model.modelId;
+      }
+    }
+    await this.configureMode(session, input);
+    /** 模型或模式切换可能重算档位，使用此时的回执核验。 */
+    const thinking = selectConfig(session.config, this.reasoningConfigId);
+    const efforts = thinking?.options.map((option) => option.id) ?? [];
+    const thinkingLevel = input.thinkingLevel ?? (purpose === 'compaction' ? lowestPortableHistoryEffort(efforts) : purpose === 'text' ? lowestTextReasoningEffort(efforts) : undefined);
+    if (thinkingLevel) {
+      if (!thinking?.options.some((option) => option.id === thinkingLevel)) throw this.error('EFFORT_UNAVAILABLE', `${this.name} 当前会话未开放所选思考档位。`);
+      if (thinking.current !== thinkingLevel) {
+        await this.setConfig(connection, session, thinking.id, thinkingLevel);
+        if (selectConfig(session.config, this.reasoningConfigId)?.current !== thinkingLevel) throw this.error('EFFORT_UNCONFIRMED', `${this.name} 未确认所选思考档位，消息尚未发送。`);
+      }
+    }
+  }
+
+  /** 用该模型的真实窗口约束交接；缺少读数时采用本地保守预算。 */
+  private historyWindow(modelId?: string | null): number {
+    return acpHistoryWindow(this.readAvailableModels().find((model) => model.id === modelId)?.contextWindow);
+  }
+
+  /** 活跃提示词完成后可继续原生会话。 */
+  followUp(input: StartAgentRunInput): Promise<AcceptedAgentRun> {
+    return this.startRun(input);
+  }
+
+  /** ACP 当前轮次的提示词保持不变。 */
+  async steerRun(): Promise<never> {
+    throw this.error('OPERATION_UNAVAILABLE', `此操作在 ${this.name} 会话中不可用。`);
+  }
+
+  /** 原生上下文压缩由 ACP 运行时管理。 */
+  async compactSession(): Promise<never> {
+    throw this.error('OPERATION_UNAVAILABLE', `此操作在 ${this.name} 会话中不可用。`);
+  }
+
+  /** 每批用独立只读 ACP 会话合并前次摘要，业务会话只接收最终交接内容。 */
+  async importPortableHistory(input: PiPortableHistoryImportInput, control?: PortableHistoryCompactionControl): Promise<PiPortableHistoryImportResult> {
+    const target = this.requireSession(input.session);
+    const modelId = target.modelId;
+    if (!modelId) throw this.error('MODEL_UNAVAILABLE', '历史摘要缺少目标模型。');
+    const budget = portableHistoryInputBudget(this.historyWindow(modelId));
+    const batchTokens = Math.min(input.batchTokens, Math.floor(budget / 2));
+    const historyBatches = [...acpHistoryBatches(input.entries, batchTokens, this.kind)];
+    control?.signal.throwIfAborted();
+    let summary = '';
+    let batches = 0;
+    let observed: AgentTurnUsage | undefined;
+    /** 会话 ID 只在当前批次内有效，临时正文不进入产品消息。 */
+    let sessionId: string | null = null;
+    let reply = '';
+    const connection = await this.openConnection({
+      summary: true,
+      signal: control?.signal,
+      onMessage: (source, message) => {
+        if (!('method' in message)) return;
+        if ('id' in message) {
+          // 摘要不批准工具或表单，也不会唤起业务会话的权限提示。
+          source.close(this.error('COMPACTION_TOOL', '历史摘要请求了工具或交互，已停止交接。'));
+          return;
+        }
+        const params = record(message.params);
+        if (message.method !== 'session/update' || !sessionId || sessionId !== params.sessionId) return;
+        const update = record(params.update);
+        if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+          source.close(this.error('COMPACTION_TOOL', '历史摘要请求了工具，已停止交接。'));
+          return;
+        }
+        const content = record(update.content);
+        if (update.sessionUpdate === 'agent_message_chunk' && content.type === 'text' && typeof content.text === 'string') reply += content.text;
+      },
+    });
+    const stop = () => connection.close();
+    control?.signal.addEventListener('abort', stop, { once: true });
+    try {
+      for (const batch of historyBatches) {
+        control?.signal.throwIfAborted();
+        control?.onBatch(batches + 1, historyBatches.length);
+        const config = record(await connection.request('session/new', await this.sessionParameters(connection.workspace)));
+        if (typeof config.sessionId !== 'string' || !config.sessionId) throw this.error('PROTOCOL', `${this.name} 未返回摘要会话 ID。`);
+        sessionId = config.sessionId;
+        try {
+          await this.configureSession(
+            { connection, config, readOnly: true, identity: { ...input.session, nativeSessionId: sessionId, runtimeInstanceId: connection.generationId } },
+            {
+              model: { sourceId: this.kind, modelId, displayName: null },
+              permissionMode: 'read-only',
+            },
+            'compaction',
+          );
+          const prompt = [{ type: 'text', text: [input.customInstructions, '仅输出合并后的简明事实摘要，不调用工具。保留约束、结论及未完成工作。', '前一批摘要：', summary, '本批既有历史：', batch].join('\n') }];
+          if (estimateAcpTextTokens(prompt[0]!.text, this.kind) > budget) throw this.error('HISTORY_TOO_LARGE', '累计摘要超过目标窗口，已停止交接。');
+          const since = (await this.diagnostics?.offset(connection)) ?? null;
+          reply = '';
+          control?.signal.throwIfAborted();
+          // 每批最多等待五分钟，用户取消时立即关闭摘要连接。
+          const result = record(await connection.request('session/prompt', { sessionId, prompt }, 300_000));
+          const failure = await this.diagnostics?.failure(connection, reply, since);
+          failure?.apply?.();
+          const error = failure?.error ?? this.stopError(result.stopReason);
+          if (error) throw error;
+          summary = reply.trim();
+          if (!summary || estimateAcpTextTokens(summary, this.kind) > batchTokens) throw this.error('COMPACTION_SUMMARY', `${this.name} 未返回预算内的历史摘要。`);
+          observed = this.readTurnUsage(result, modelId);
+          batches++;
+        } finally {
+          await connection.request('session/close', { sessionId }).catch(() => undefined);
+          sessionId = null;
+        }
+      }
+      control?.signal.throwIfAborted();
+      if (!batches) throw this.error('COMPACTION_EMPTY', '没有可压缩的既有历史。');
+      /** 最后一批真实回执中的计数，缺报项保留为空。 */
+      const count = (field: keyof NonNullable<typeof observed>['usage']) => (observed?.fields.includes(field) ? observed.usage[field] : null);
+      return {
+        summary,
+        batches,
+        usage: {
+          totalTokens: count('totalTokens'),
+          inputTokens: count('inputTokens'),
+          outputTokens: count('outputTokens'),
+          cachedInputTokens: count('cachedInputTokens'),
+          cacheWriteInputTokens: count('cacheWriteInputTokens'),
+          reasoningOutputTokens: count('reasoningOutputTokens'),
+        },
+      };
+    } catch (error) {
+      control?.signal.throwIfAborted();
+      throw error;
+    } finally {
+      control?.signal.removeEventListener('abort', stop);
+      connection.close();
+    }
+  }
+
+  /** 独立的权限审查由用户操作完成。 */
+  async reviewPermission(): Promise<never> {
+    throw this.error('OPERATION_UNAVAILABLE', `此操作在 ${this.name} 会话中不可用。`);
+  }
+
+  /** ACP 目录由官方会话响应更新。 */
+  invalidateModelRuntime(): void {}
+
+  /** 取消原生轮次并释放挂起的工具审批。 */
+  async interruptRun(input: InterruptAgentRunInput): Promise<void> {
+    const session = this.requireSession(input.session);
+    if (session.run?.id !== input.nativeRunId) return;
+    session.run.abort.abort();
+    session.connection.write({ method: 'session/cancel', params: { sessionId: input.session.nativeSessionId } });
+  }
+
+  /** 将宿主已经持久接纳的批准或拒绝交回 ACP。 */
+  respondToInteraction(input: RespondAgentInteractionInput): Promise<void> {
+    return this.respond(input);
+  }
+
+  /** 查询本地绑定状态，不为读取状态发送模型请求。 */
+  async readSession(input: ReadAgentSessionInput): Promise<AgentSessionSnapshot> {
+    const session = this.requireSession(input.session);
+    return { session: session.identity, state: session.run ? 'active' : 'idle', raw: null };
+  }
+
+  /** 注册持久会话编排使用的事件订阅。 */
+  subscribe(listener: (event: AgentRuntimeEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** 只在同一进程内使用内存中的会话绑定。 */
+  private requireSession(identity: AgentSessionIdentity): SessionBinding {
+    const binding = this.sessions.get(identity.nativeSessionId);
+    if (!binding || identity.runtimeInstanceId !== binding.connection.generationId) throw this.error('SESSION', `${this.name} 连接已变化，请恢复会话后再发送。`);
+    return binding;
+  }
+
+  /** 保存 ACP 确认过的可选值和当前值。 */
+  protected async setConfig(connection: AcpConnection, session: Pick<SessionBinding, 'identity' | 'config'>, configId: string, value: string): Promise<void> {
+    const response = record(await connection.request('session/set_config_option', { sessionId: session.identity.nativeSessionId, configId, value }));
+    if (this.sessions.get(session.identity.nativeSessionId)?.connection === connection) this.updateSessionConfig(session, response.configOptions);
+    else if (Array.isArray(response.configOptions)) session.config.configOptions = response.configOptions;
+  }
+
+  /** 处理实时文本、工具进度与官方权限请求。 */
+  protected onMessage(connection: AcpConnection, message: RpcMessage): void {
+    if (!('method' in message)) return;
+    const params = record(message.params);
+    let session = typeof params.sessionId === 'string' ? this.sessions.get(params.sessionId) : undefined;
+    if (session?.connection !== connection) session = undefined;
+    if ('id' in message) {
+      const form = message.method === 'elicitation/create';
+      const question = this.questionExtension?.(message.method, params);
+      if (form && params.sessionId === undefined) {
+        // 部分 agy 表单省略会话身份，只在同一进程内能唯一归属时交给用户。
+        const active = [...this.sessions.values()].filter((item) => item.connection === connection && item.run && !item.run.abort.signal.aborted);
+        const owners = typeof params.toolCallId === 'string' ? active.filter((item) => item.run!.tools.has(params.toolCallId as string)) : [];
+        session = owners.length === 1 ? owners[0] : active.length === 1 ? active[0] : undefined;
+      }
+      const reply =
+        form || question || message.method === 'session/request_permission'
+          ? this.handleInteraction(connection, message.id, session, params, form, question)
+          : connection.reply({ id: message.id, error: { code: -32601, message: 'Method not supported' } });
+      void reply.catch(() => connection.close());
+      return;
+    }
+    if (message.method !== 'session/update' || !session) return;
+    const update = record(params.update);
+    if (update.sessionUpdate === 'config_option_update') this.updateSessionConfig(session, update.configOptions);
+    if (update.sessionUpdate === 'current_mode_update' && typeof update.currentModeId === 'string') session.config.modes = { ...record(session.config.modes), currentModeId: update.currentModeId };
+    if (typeof update.toolCallId === 'string' && update.sessionUpdate === 'tool_call_update') {
+      const unfinished = session.unfinished.get(update.toolCallId);
+      if (unfinished) {
+        unfinished.call = mergeAcpTool(unfinished.call, update);
+        if (update.status === 'completed' || update.status === 'failed') {
+          session.unfinished.delete(update.toolCallId);
+          this.emit(session, 'tool_execution_end', { ...acpToolProgress(unfinished.call, this.name), isError: update.status === 'failed', outcome: update.status, lateResult: true }, unfinished.runId);
+        }
+        return;
+      }
+    }
+    const run = session.run;
+    if (!run) return;
+    if (update.sessionUpdate === 'usage_update') {
+      const used = run.contextUsed;
+      const size = run.contextSize;
+      if (typeof update.used === 'number' && Number.isSafeInteger(update.used) && update.used >= 0) run.contextUsed = update.used;
+      if (typeof update.size === 'number' && Number.isSafeInteger(update.size) && update.size > 0) {
+        run.contextSize = update.size;
+        this.updateContextWindow(session.modelId, update.size);
+      }
+      if (run.contextUsed !== used || run.contextSize !== size) this.emit(session, 'context_usage', { contextUsed: run.contextUsed, contextSize: run.contextSize });
+    } else if (update.sessionUpdate === 'agent_thought_chunk') {
+      const part = record(update.content);
+      if (part.type !== 'text' || typeof part.text !== 'string' || !part.text) return;
+      if (!run.thought) {
+        this.endMessage(session, 'prework');
+        run.thought = { id: randomUUID(), text: '' };
+      }
+      run.thought.text += part.text;
+      this.emit(session, 'reasoning_update', { reasoningId: run.thought.id, summary: [run.thought.text] });
+    } else if (update.sessionUpdate === 'agent_message_chunk') {
+      const { text } = record(update.content);
+      if (typeof text !== 'string' || !text) return;
+      this.endThought(session, run);
+      if (!this.diagnostics) return this.appendMessage(session, run, text);
+      const marker = text.lastIndexOf('⚠');
+      if (marker >= 0) {
+        this.appendMessage(session, run, run.pendingNotice + text.slice(0, marker));
+        run.pendingNotice = text.slice(marker);
+      } else if (run.pendingNotice) run.pendingNotice += text;
+      else this.appendMessage(session, run, text);
+      if (run.pendingNotice && !this.diagnostics.couldBeNotice(run.pendingNotice)) {
+        this.appendMessage(session, run, run.pendingNotice);
+        run.pendingNotice = '';
+      }
+    } else if (typeof update.toolCallId === 'string' && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')) {
+      this.projectTool(session, run, update.toolCallId, update);
+    }
+  }
+
+  /** 同一条工具可从权限、声明或增量开始，按首次出现的位置保存。 */
+  private projectTool(session: SessionBinding, run: NonNullable<SessionBinding['run']>, id: string, update: Record<string, unknown>): Record<string, unknown> {
+    session.unfinished.delete(id);
+    const previous = run.tools.get(id);
+    if (previous?.status === 'completed' || previous?.status === 'failed') return previous;
+    const call = mergeAcpTool(previous, update);
+    if (!previous) {
+      this.endThought(session, run);
+      this.endMessage(session, 'toolUse');
+    }
+    run.tools.set(id, call);
+    const terminal = call.status === 'completed' || call.status === 'failed';
+    this.emit(session, terminal ? 'tool_execution_end' : previous ? 'tool_execution_update' : 'tool_execution_start', { ...acpToolProgress(call, this.name), ...(terminal ? { isError: call.status === 'failed' } : {}) });
+    return call;
+  }
+
+  /** 思考过程使用同一条目收口，正文继续进入回复区。 */
+  private endThought(session: SessionBinding, run: NonNullable<SessionBinding['run']>): void {
+    if (!run.thought) return;
+    this.emit(session, 'reasoning_end', { reasoningId: run.thought.id, summary: [run.thought.text] });
+    run.thought = undefined;
+  }
+
+  /** 保留原生回复文本及首次输出事件。 */
+  private appendMessage(session: SessionBinding, run: NonNullable<SessionBinding['run']>, delta: string): void {
+    if (!delta) return;
+    if (!run.text) this.emit(session, 'message_start', { message: { id: run.messageId, role: 'assistant' } });
+    run.text += delta;
+    this.emit(session, 'message_update', { message: { id: run.messageId, role: 'assistant' }, assistantMessageEvent: { type: 'text_delta', delta } });
+  }
+
+  /** 提问和权限共用等待与取消机制，回写保持原始请求、选项和会话身份。 */
+  private async handleInteraction(connection: AcpConnection, id: RpcId, session: SessionBinding | undefined, params: Record<string, unknown>, form: boolean, extension?: AcpQuestionExtension): Promise<void> {
+    const run = session?.run;
+    const tool = record(params.toolCall);
+    const toolId = typeof tool.toolCallId === 'string' ? tool.toolCallId : undefined;
+    const question = Boolean(extension) || form || Boolean(toolId?.startsWith('interaction_'));
+    const cancelled = extension?.cancelled ?? (form ? { action: 'cancel' } : { outcome: { outcome: 'cancelled' } });
+    const selected = (optionId: string) => ({ outcome: { outcome: 'selected', optionId } });
+    const existing = toolId ? run?.tools.get(toolId) : undefined;
+    if (!session || !run || run.abort.signal.aborted || (!question && (existing?.status === 'completed' || existing?.status === 'failed'))) return connection.reply({ id, result: cancelled });
+    let confirm!: (written: boolean) => void;
+    const delivered = new Promise<boolean>((resolve) => {
+      confirm = resolve;
+    });
+    let result: object = cancelled;
+    let live = false;
+    try {
+      const call = !question && toolId ? this.projectTool(session, run, toolId, tool) : tool;
+      const operation = readAcpTool(call, this.name);
+      const request: PiZeusToolRequest = {
+        session: session.identity,
+        nativeRunId: run.id,
+        requestId: `acp:${id}`,
+        toolCallId: toolId ?? String(params.toolCallId ?? id),
+        toolName: operation.toolName,
+        args: operation.args,
+        signal: run.abort.signal,
+      };
+      if (extension) {
+        if (extension.questions.length) {
+          const response = await this.interact(request, { kind: 'question', questions: extension.questions, delivered });
+          result = extension.answer(response);
+        }
+      } else if (question) {
+        const plans = acpQuestions(form, params);
+        if (!plans) {
+          if (!form) throw this.error('QUESTION_UNSUPPORTED', `${this.name} 提供的问题格式无法在当前会话中回答。`);
+          result = { action: 'decline' };
+        } else {
+          const response = await this.interact(request, { kind: 'question', questions: plans.map((plan) => plan.question), delivered });
+          const content = acpQuestionContent(plans, response);
+          if (content) result = form ? { action: 'accept', content } : selected(String(content[toolId!]));
+        }
+      } else {
+        if (!toolId) throw this.error('PERMISSION_INVALID', `${this.name} 的权限请求缺少工具身份。`);
+        const options = acpPermissionOptions(params);
+        const response = await this.interact(request, { kind: 'permission', tool: operation, decisions: [...options.keys(), 'cancel'], delivered });
+        const decision = record(response).decision;
+        const option = decision === 'accept' || decision === 'decline' ? options.get(decision) : undefined;
+        if (option) result = selected(option);
+      }
+      live = session.run === run && !run.abort.signal.aborted && connection === session.connection;
+    } catch (error) {
+      if (!run.abort.signal.aborted) {
+        const failure = error instanceof Error ? error : this.error('INTERACTION_FAILED', `${this.name} 的交互请求未能处理。`);
+        run.interactionError = failure;
+        try {
+          await connection.reply({ id, error: { code: -32603, message: 'Zeus could not complete this interaction.' } });
+        } finally {
+          confirm(false);
+        }
+        return;
+      }
+    }
+    let written = false;
+    try {
+      await connection.reply({ id, result: live ? result : cancelled });
+      written = live;
+    } finally {
+      confirm(written);
+    }
+  }
+
+  /** 将工具调用前的正文与之后的回复存为独立原生条目。 */
+  private endMessage(session: SessionBinding, phase?: 'toolUse' | 'prework'): void {
+    const run = session.run;
+    if (!run) return;
+    if (run.pendingNotice) {
+      this.appendMessage(session, run, run.pendingNotice);
+      run.pendingNotice = '';
+    }
+    if (!run.text) return;
+    this.emit(session, 'message_end', { phase: phase ? 'prework' : undefined, message: { id: run.messageId, role: 'assistant', stopReason: phase === 'toolUse' ? phase : undefined, content: [{ type: 'text', text: run.text }] } });
+    run.text = '';
+    run.messageId = randomUUID();
+  }
+
+  /** 收敛正常、取消和失败状态，保留已收到的正文。 */
+  private finish(session: SessionBinding, cancelled: boolean, error: Error | null): void {
+    if (!session.run) return;
+    const run = session.run;
+    run.abort.abort();
+    this.endThought(session, run);
+    for (const [id, tool] of run.tools) {
+      if (tool.status === 'completed' || tool.status === 'failed') continue;
+      const outcome = cancelled ? 'cancelled' : 'outcome_unknown';
+      if (!cancelled && !error) session.unfinished.set(id, { runId: run.id, call: tool });
+      this.emit(session, 'tool_execution_end', { ...acpToolProgress(tool, this.name), toolCallId: id, status: outcome, outcome, isError: true, summary: cancelled ? '轮次已停止，未收到工具结果。' : '轮次结束前未收到工具结果。' });
+    }
+    this.endMessage(session);
+    if (error && record(error).code === this.code('AUTH_REQUIRED')) this.markAuthRequired(error);
+    /** 上下文是即时读数，账本用量由 ACP 响应单独归一化。 */
+    const context = { stopReason: run.stopReason, contextUsed: run.contextUsed, contextSize: run.contextSize };
+    const usage = run.usage;
+    if (error) this.emit(session, 'runtime_error', { ...context, code: record(error).code ?? this.code('RUN_FAILED'), message: error.message }, run.id, usage);
+    else this.emit(session, 'agent_settled', { ...context, cancelled }, run.id, usage);
+    session.run = undefined;
+    session.settled = true;
+  }
+
+  /** 断开只结束原进程的会话，正在进行的请求保留结果未知。 */
+  protected releaseConnection(connection: AcpConnection): void {
+    this.processes.delete(connection);
+    for (const session of this.sessions.values()) {
+      if (session.connection !== connection) continue;
+      this.finish(session, false, acpError('ZEUS_PROVIDER_WORKER_RESULT_UNKNOWN', `${this.name} CLI 已断开，此轮结果待核对。`));
+      this.sessions.delete(session.identity.nativeSessionId);
+    }
+  }
+
+  /** 按原生会话与轮次的稳定身份提交事件。 */
+  private emit(session: SessionBinding, type: string, payload: unknown, nativeRunId = session.run?.id ?? null, turnUsage?: AgentTurnUsage): void {
+    /** 只有正常结束、工具身份可辨且结果已交付，空清单才可显示为零。 */
+    const captureComplete =
+      type === 'agent_settled' &&
+      session.run?.stopReason === 'end_turn' &&
+      [...session.run.tools.values()].every((call) => {
+        if (call.status !== 'completed' && call.status !== 'failed') return false;
+        const tool = readAcpTool(call, this.name);
+        if (tool.args.ServerName || tool.args.ToolName) return typeof tool.args.ServerName === 'string' && Boolean(tool.args.ServerName.trim()) && typeof tool.args.ToolName === 'string' && Boolean(tool.args.ToolName.trim());
+        if (tool.kind === 'read') return tool.paths.length === 1;
+        return ['execute', 'edit', 'delete', 'move', 'search', 'fetch', 'think', 'switch_mode'].includes(tool.kind);
+      });
+    for (const listener of this.listeners)
+      listener({
+        agentKind: this.kind,
+        runtimeInstanceId: session.identity.runtimeInstanceId,
+        nativeSessionId: session.identity.nativeSessionId,
+        nativeRunId,
+        sequence: ++this.sequence,
+        type,
+        payload,
+        ...(turnUsage ? { turnUsage } : {}),
+        ...(captureComplete ? { resourceCaptureComplete: true } : {}),
+        createdAt: this.now(),
+      });
+  }
+}
+
+/** 能力目录反映 ACP 运行时的账号可用状态与预检 Token 限制。 */
+export function describeAcpRuntime(kind: AcpAgentKind, displayName: string, available: boolean): AgentDescriptor {
+  return {
+    kind,
+    displayName,
+    transport: 'rpc',
+    supportStatus: available ? 'experimental' : 'unavailable',
+    visibleToUsers: available,
+    capabilities: {},
+    preflightTokenCount: { state: 'unavailable', exact: false, source: null, checkedAt: null, reason: `${displayName} ACP 未提供精确的预检 Token 数。` },
+  };
+}
+
+/** 读取 ACP 的分组选项。agy 的 thought_level 也可由配置 ID 识别。 */
+export function selectConfig(result: Record<string, unknown>, category: string): { id: string; current: string | null; options: AcpModel[] } | undefined {
+  const config = Array.isArray(result.configOptions) ? result.configOptions.map(record).find((item) => item.type === 'select' && (item.category === category || item.id === category)) : undefined;
+  if (!config || typeof config.id !== 'string' || !Array.isArray(config.options)) return undefined;
+  const options = config.options
+    .flatMap((item: unknown) => {
+      const option = record(item);
+      return Array.isArray(option.options) ? option.options : [option];
+    })
+    .flatMap((item: unknown) => {
+      const option = record(item);
+      return typeof option.value === 'string' && typeof option.name === 'string' ? [{ id: option.value, name: option.name }] : [];
+    });
+  return { id: config.id, current: typeof config.currentValue === 'string' ? config.currentValue : null, options };
+}
+
+/** agy 也可通过 ACP 的 models 扩展返回可选模型。 */
+export function legacyModels(models: Record<string, unknown>): AcpModel[] {
+  return Array.isArray(models.availableModels) ? models.availableModels.map(record).flatMap((model) => (typeof model.modelId === 'string' && typeof model.name === 'string' ? [{ id: model.modelId, name: model.name }] : [])) : [];
+}

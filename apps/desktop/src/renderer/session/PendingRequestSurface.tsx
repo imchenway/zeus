@@ -8,7 +8,7 @@ import { PaperclipIcon as Paperclip } from '@phosphor-icons/react/dist/csr/Paper
 import { QuestionIcon as Question } from '@phosphor-icons/react/dist/csr/Question';
 import { TerminalWindowIcon as TerminalWindow } from '@phosphor-icons/react/dist/csr/TerminalWindow';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
-import { parseCanonicalRequestUserInputQuestions } from '@zeus/shared';
+import { isAcpAgentKind, parseCanonicalRequestUserInputQuestions } from '@zeus/shared';
 import { openExternalHttpsUrlInMain } from '../appShellBridge.js';
 import { MotionPresence } from '../ui/MotionPresence.js';
 import { FullAccessConfirmation } from './PermissionModeControl.js';
@@ -366,7 +366,7 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
   }
 
   const preview = requestPreview(props.request, copy.cwd);
-  const nativeOperation = props.request.payload.agentKind === 'antigravity' && props.request.payload.nativeTool === true;
+  const nativeOperation = isAcpAgentKind(props.request.payload.agentKind) && props.request.payload.nativeTool === true;
   const readFiles = props.kind === 'file' && props.request.payload.fileAccess === 'read';
   const label = nativeOperation ? (stringValue(props.request.payload.toolName) ?? copy.approval) : readFiles ? copy.readFiles : props.kind === 'command' ? copy.runCommand : copy.editFiles;
   const question = nativeOperation ? copy.toolQuestion : readFiles ? copy.readQuestion : props.kind === 'command' ? copy.commandQuestion : copy.fileQuestion;
@@ -583,7 +583,7 @@ function FileApprovalTargetList(props: { paths: readonly string[]; moreLabel: (c
 function approvalFilePaths(request: NativePendingRequest, linkedPaths: readonly string[] | undefined): string[] {
   const audit = fileApprovalAudit(request);
   if (audit) return audit.paths;
-  const nativePaths = request.payload.agentKind === 'antigravity' && Array.isArray(request.payload.paths) ? request.payload.paths : [];
+  const nativePaths = isAcpAgentKind(request.payload.agentKind) && Array.isArray(request.payload.paths) ? request.payload.paths : [];
   const candidates = [request.payload.path, request.payload.filePath, request.payload.targetPath, ...nativePaths, ...(linkedPaths ?? [])];
   return [...new Set(candidates.flatMap((value) => (typeof value === 'string' && value.trim() ? [value.trim()] : [])))];
 }
@@ -1477,7 +1477,7 @@ export function supportedRequestDecisions(request: NativePendingRequest): Suppor
     if (request.payload.grantRoot !== undefined && request.payload.grantRoot !== null) decisions = decisions.filter((decision) => decision !== 'accept' && decision !== 'acceptForSession');
   }
   if (kind === 'file' && decisions.length === 0 && advertised.length === 0 && hasCanonicalLinkedFileApprovalDetails(request)) decisions = ['accept', 'acceptForSession', 'decline', 'cancel'];
-  if (request.payload.agentKind === 'antigravity') return hasCompleteApprovalDetails(request) ? decisions : decisions.filter(isFailClosedDecision);
+  if (isAcpAgentKind(request.payload.agentKind)) return hasCompleteApprovalDetails(request) ? decisions : decisions.filter(isFailClosedDecision);
   if (decisions.length === 0) decisions = ['decline', 'cancel'];
   if (!hasCompleteApprovalDetails(request)) return ensureFailClosedDecisions(decisions.filter(isFailClosedDecision));
   return ensureFailClosedDecisions(decisions);
@@ -1546,7 +1546,8 @@ function ensureFailClosedDecisions(decisions: readonly SupportedRequestDecision[
 function hasCompleteApprovalDetails(request: NativePendingRequest): boolean {
   const kind = requestKind(request);
   if (kind === 'command') {
-    if (request.payload.agentKind === 'antigravity' && request.payload.nativeTool === true) return Boolean(stringValue(request.payload.toolName)) && isRecord(request.payload.args) && Object.keys(request.payload.args).length > 0;
+    if (isAcpAgentKind(request.payload.agentKind) && request.payload.nativeTool === true)
+      return Boolean(stringValue(request.payload.toolName)) && isRecord(request.payload.args) && Object.keys(request.payload.args).length > 0;
     const command = request.payload.command;
     return typeof command === 'string' ? Boolean(command.trim()) : Array.isArray(command) && command.length > 0 && command.every((part) => typeof part === 'string' && Boolean(part.trim()));
   }
@@ -1592,7 +1593,7 @@ function requestPreview(request: NativePendingRequest, cwdLabel: string): string
   const command = request.payload.command;
   const commandText = Array.isArray(command) ? command.filter((value): value is string => typeof value === 'string').join(' ') : typeof command === 'string' ? command : '';
   const cwd = stringValue(request.payload.cwd) ?? stringValue(request.payload.workingDirectory);
-  if (request.payload.agentKind === 'antigravity' && request.payload.nativeTool === true) return JSON.stringify(request.payload.args, null, 2);
+  if (isAcpAgentKind(request.payload.agentKind) && request.payload.nativeTool === true) return JSON.stringify(request.payload.args, null, 2);
   if (commandText) return cwd ? `${commandText}\n${cwdLabel}: ${cwd}` : commandText;
   const filePath = stringValue(request.payload.path) ?? stringValue(request.payload.filePath);
   if (filePath) return filePath;

@@ -2,10 +2,10 @@ import type { CanonicalRequestUserInputQuestion } from '@zeus/shared';
 import { validateCanonicalRequestUserInputAnswers } from '@zeus/shared';
 
 /** 单次 ACP 决定。原生永久授权没有 Zeus 会话内授权的作用域。 */
-export type AntigravityDecision = 'accept' | 'decline' | 'cancel';
+export type AcpDecision = 'accept' | 'decline' | 'cancel';
 
-/** agy 给出的操作证据，同时供工具过程和审批卡使用。 */
-export interface AntigravityTool {
+/** ACP 给出的操作证据，同时供工具过程和审批卡使用。 */
+export interface AcpTool {
   toolName: string;
   kind: string;
   args: Record<string, unknown>;
@@ -15,7 +15,7 @@ export interface AntigravityTool {
 }
 
 /** 宿主在对应的原生请求上等待界面答复，delivered 表示该答复已写入 CLI。 */
-export type AntigravityInteraction = ({ kind: 'permission'; tool: AntigravityTool; decisions: AntigravityDecision[] } | { kind: 'question'; questions: CanonicalRequestUserInputQuestion[] }) & { delivered: Promise<boolean> };
+export type AcpInteraction = ({ kind: 'permission'; tool: AcpTool; decisions: AcpDecision[] } | { kind: 'question'; questions: CanonicalRequestUserInputQuestion[] }) & { delivered: Promise<boolean> };
 
 /** ACP 的部分更新只带变化字段。 */
 export function acpRecord(value: unknown): Record<string, unknown> {
@@ -39,8 +39,11 @@ export function mergeAcpTool(previous: Record<string, unknown> | undefined, upda
 }
 
 /** 路径来自工具参数、ACP 位置及编辑差异；命令标题仅用作名称。 */
-export function readAcpTool(call: Record<string, unknown>): AntigravityTool {
-  const args = acpRecord(call.rawInput);
+export function readAcpTool(call: Record<string, unknown>, defaultName = 'Antigravity'): AcpTool {
+  const raw = acpRecord(call.rawInput);
+  const native = acpRecord(acpRecord(call._meta)['x.ai/tool']);
+  const qualified = native.namespace === 'mcp' && typeof native.name === 'string' ? native.name.split('__') : [];
+  const args = qualified.length === 2 && qualified.every((part) => /^[a-z0-9_-]+$/iu.test(part)) ? { ...raw, ServerName: qualified[0], ToolName: qualified[1] } : raw;
   const paths = new Set<string>();
   const targets = [
     args.AbsolutePath,
@@ -55,7 +58,9 @@ export function readAcpTool(call: Record<string, unknown>): AntigravityTool {
     args.SourceFile,
     args.DestinationFile,
     args.filePath,
+    args.file_path,
     args.targetPath,
+    args.target_directory,
     args.sourcePath,
     args.destinationPath,
     ...(Array.isArray(call.locations) ? call.locations.map((item) => acpRecord(item).path) : []),
@@ -68,7 +73,7 @@ export function readAcpTool(call: Record<string, unknown>): AntigravityTool {
   ];
   for (const target of targets) if (typeof target === 'string' && target.trim()) paths.add(target);
   return {
-    toolName: textField(call.title, call.kind) ?? 'Antigravity',
+    toolName: textField(call.title, call.kind) ?? defaultName,
     kind: textField(call.kind) ?? 'other',
     args,
     paths: [...paths],
@@ -78,8 +83,8 @@ export function readAcpTool(call: Record<string, unknown>): AntigravityTool {
 }
 
 /** 只有 ACP 发来的字段才能成为命令输出、退出码或文件变更。 */
-export function acpToolProgress(call: Record<string, unknown>): Record<string, unknown> {
-  const tool = readAcpTool(call);
+export function acpToolProgress(call: Record<string, unknown>, defaultName?: string): Record<string, unknown> {
+  const tool = readAcpTool(call, defaultName);
   const output = acpRecord(call.rawOutput);
   const blocks = Array.isArray(call.content) ? call.content.map(acpRecord) : [];
   const text = blocks
@@ -115,8 +120,8 @@ export function acpToolProgress(call: Record<string, unknown>): Record<string, u
 }
 
 /** ACP 只接受它在本次请求内公布的 optionId。 */
-export function acpPermissionOptions(params: Record<string, unknown>): Map<AntigravityDecision, string> {
-  const decisions = new Map<AntigravityDecision, string>();
+export function acpPermissionOptions(params: Record<string, unknown>): Map<AcpDecision, string> {
+  const decisions = new Map<AcpDecision, string>();
   for (const option of Array.isArray(params.options) ? params.options.map(acpRecord) : []) {
     const decision = option.kind === 'allow_once' ? 'accept' : option.kind === 'reject_once' ? 'decline' : null;
     if (decision && typeof option.optionId === 'string' && option.optionId.trim() && !decisions.has(decision)) decisions.set(decision, option.optionId);

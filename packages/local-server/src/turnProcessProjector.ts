@@ -1,3 +1,4 @@
+import { isAcpAgentKind } from '@zeus/ai-runtime';
 import type { AgentRuntimeEvent, ModelProtocolFamily } from '@zeus/ai-runtime';
 import type { ConversationExecutionRepository, ConversationProcessItemRecord, ConversationProcessKind, ConversationRuntimeSegmentRecord } from '@zeus/storage';
 import type { CodexRolloutRequestUserInputEvidence } from './codexRolloutRequestUserInput.js';
@@ -11,7 +12,7 @@ interface TurnIdentity {
 /** SDK 事件进入 Zeus 会话语义时携带冻结协议与展示阶段。 */
 interface PiTurnIdentity extends TurnIdentity {
   /** 本次执行快照冻结的线协议族。 */
-  protocolFamily: ModelProtocolFamily | 'copilot_sdk' | 'antigravity_acp';
+  protocolFamily: ModelProtocolFamily | 'copilot_sdk' | 'antigravity_acp' | 'grok_acp';
   /** 当前 Assistant 响应对应的稳定展示阶段；旧事件允许为空。 */
   stageId: string | null;
 }
@@ -129,11 +130,11 @@ export class TurnProcessProjector {
     }
     const mapped = piEventKind(event.type);
     if (!mapped) return [];
-    const thoughtId = event.agentKind === 'antigravity' && mapped === 'reasoning' && typeof payload.reasoningId === 'string' ? payload.reasoningId : null;
+    const thoughtId = isAcpAgentKind(event.agentKind) && mapped === 'reasoning' && typeof payload.reasoningId === 'string' ? payload.reasoningId : null;
     const sourceId = typeof payload.toolCallId === 'string' ? payload.toolCallId : typeof payload.attempt === 'number' ? String(payload.attempt) : String(event.sequence);
     /** ACP 摘要与工具的分段都更新同一条记录。 */
     const sourceEventId = thoughtId
-      ? `antigravity:reasoning:${thoughtId}`
+      ? `${event.agentKind}:reasoning:${thoughtId}`
       : mapped === 'tool'
         ? `${event.agentKind}:tool_execution:${sourceId}`
         : `${event.agentKind}:${event.type.replace(/_(start|end|complete|completed)$/, '')}:${sourceId}`;
@@ -141,8 +142,8 @@ export class TurnProcessProjector {
     /** 已确认的终态不回退；同一 ACP 调用的真实结果可补齐原先的未知结果。 */
     /** 只合并同一调用的事件内容，不读取其他轮次。 */
     const previousDetail = previous ? asRecord(JSON.parse(previous.detailJson)) : {};
-    const lateResult = event.agentKind === 'antigravity' && payload.lateResult === true && previous?.turnId === identity.turnId && asRecord(previousDetail.payload).outcome === 'outcome_unknown';
-    if (event.agentKind === 'antigravity' && previous && previous.turnId !== identity.turnId) return [];
+    const lateResult = isAcpAgentKind(event.agentKind) && payload.lateResult === true && previous?.turnId === identity.turnId && asRecord(previousDetail.payload).outcome === 'outcome_unknown';
+    if (isAcpAgentKind(event.agentKind) && previous && previous.turnId !== identity.turnId) return [];
     if (previous && previous.status !== 'in_progress' && !lateResult) return [previous];
     const ending = /(_end|_settled|_complete|_completed)$/.test(event.type);
     const failed = event.type === 'runtime_error' || payload.error !== undefined || payload.isError === true;
@@ -153,7 +154,7 @@ export class TurnProcessProjector {
         segmentId: identity.segment.id,
         kind: mapped,
         status: failed ? 'failed' : ending ? 'completed' : 'in_progress',
-        title: event.agentKind === 'antigravity' && mapped === 'tool' && typeof payload.toolName === 'string' ? payload.toolName : processTitle(mapped, event.type),
+        title: isAcpAgentKind(event.agentKind) && mapped === 'tool' && typeof payload.toolName === 'string' ? payload.toolName : processTitle(mapped, event.type),
         detail: {
           ...previousDetail,
           provider: event.agentKind,

@@ -1386,4 +1386,6 @@ function requireRuntimeSession(sessions: Map<string, AiRuntimeSession>, sessionI
 }
 
 export * from './antigravityRuntimeDriver.js';
-export { antigravityHistoryWindow, antigravityHistoryContent, estimateAntigravityTextTokens } from './antigravityPortableHistory.js';
+export { acpHistoryWindow, acpHistoryContent, estimateAcpTextTokens } from './acpPortableHistory.js';
+export type { AcpInteraction, AcpModel, AcpRuntimeOptions } from './acpRuntimeDriver.js';
+export * from './grokRuntimeDriver.js';

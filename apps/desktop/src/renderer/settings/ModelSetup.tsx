@@ -10,6 +10,7 @@ import { ManagedCliProgress } from './ManagedCliProgress.js';
 import { ModelProviderAvailableModels, ModelProviderIdentity, ModelProviderMark } from './ModelProviderIdentity.js';
 import { ModelConnectionsSettingsPane } from './ModelConnectionsSettingsPane.js';
 import { CodexInstallationGuide } from './CodexInstallationGuide.js';
+import { GrokAccountSettings } from './GrokAccountSettings.js';
 import { AntigravityAccountSettings } from './AntigravityAccountSettings.js';
 import { CopilotAccountSettings } from './CopilotAccountSettings.js';
 import { presentModelOptions } from '../modelOptionPresentation.js';
@@ -165,6 +166,7 @@ const subscriptionProviderNames: Record<SubscriptionSetupProvider, string> = {
   codex: 'Codex',
   copilot: 'GitHub Copilot',
   antigravity: 'Google Antigravity',
+  grok: 'Grok Build',
 };
 
 /** 单一模态面按步骤展示登录和配置，供应商编辑器在返回首屏时保留普通字段。 */
@@ -191,6 +193,7 @@ export function ModelSetupDialog({ controller: c }: { controller: ModelSetupCont
     codex: ['连接 Codex', 'Connect Codex'],
     copilot: ['连接账号', 'Connect an account'],
     antigravity: ['连接账号', 'Connect an account'],
+    grok: ['连接 Grok', 'Connect Grok'],
     select_model: ['选择模型', 'Choose a model'],
     custom: ['自定义供应商', 'Custom providers'],
     config: ['导入 Codex 配置', 'Import Codex configuration'],
@@ -200,6 +203,7 @@ export function ModelSetupDialog({ controller: c }: { controller: ModelSetupCont
     { provider: 'codex', name: subscriptionProviderNames.codex, detail: zh ? 'ChatGPT 订阅或账户点数' : 'ChatGPT subscription or credits' },
     { provider: 'copilot', name: subscriptionProviderNames.copilot, detail: zh ? 'GitHub Copilot 订阅' : 'GitHub Copilot subscription' },
     { provider: 'antigravity', name: subscriptionProviderNames.antigravity, detail: zh ? 'Google 账号和 Google One AI 额度' : 'Google account and Google One AI quota' },
+    { provider: 'grok', name: subscriptionProviderNames.grok, detail: zh ? 'Grok 订阅' : 'Grok subscription' },
     { provider: 'custom', name: zh ? '自定义供应商' : 'Custom provider', detail: zh ? 'API Key 或已有连接' : 'API key or existing connection' },
   ];
   return (
@@ -272,6 +276,11 @@ export function ModelSetupDialog({ controller: c }: { controller: ModelSetupCont
           {c.step === 'antigravity' ? (
             <div className="model-setup-subscription">
               <AntigravityAccountSettings client={c.input.client} language={language} choosingModel={c.operation === 'activating'} onChooseModel={() => c.chooseSubscriptionModels('antigravity')} />
+            </div>
+          ) : null}
+          {c.step === 'grok' ? (
+            <div className="model-setup-form">
+              <GrokAccountSettings client={c.input.client} language={language} choosingModel={c.operation === 'activating'} onChooseModel={() => c.chooseSubscriptionModels('grok')} />
             </div>
           ) : null}
           {c.step === 'select_model' && selection ? (

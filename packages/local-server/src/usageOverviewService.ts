@@ -122,7 +122,7 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
           connection,
           kiloAccount: kiloAccounts.get(providerId),
         });
-        provider.lastLocalUsageAt = rows.findLast((row) => row.usage.totalTokens > 0)?.occurredAt ?? null;
+        provider.lastLocalUsageAt = rows.reduce<string | null>((last, row) => (row.usage.totalTokens > 0 ? row.occurredAt : last), null);
         const bounds = history.find((entry) => entry.providerId === providerId);
         if (bounds) {
           provider.collectionStartedAt = bounds.firstAt;

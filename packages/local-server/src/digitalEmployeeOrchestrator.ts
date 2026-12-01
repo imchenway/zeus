@@ -357,6 +357,7 @@ export function createDigitalEmployeeOrchestrator(options: DigitalEmployeeOrches
     const supplementalInfo = [buildEmployeeSupplementalInfo(execution, snapshot, { allowCodeChanges, allowTests }), reworkReason ? `## 用户要求完善的内容\n\n${reworkReason}` : ''].filter(Boolean).join('\n\n');
     let taskStage: ZeusTaskStageRecord | null = null;
     if (execution.executionMode === 'staged') {
+      if (model.agentKind === 'grok') throw orchestratorError('ZEUS_TASK_STAGE_RUNTIME_UNAVAILABLE', 'Grok Build 暂不可用于任务阶段。', true);
       if (!execution.currentStageId || !execution.workflowId) throw orchestratorError('ZEUS_DIGITAL_EMPLOYEE_STAGE_MISSING', '阶段化工作执行缺少当前阶段身份。', true);
       taskStage = options.stages.getStage(execution.currentStageId);
       if (!taskStage || taskStage.taskId !== task.id || taskStage.workflowId !== execution.workflowId) throw orchestratorError('ZEUS_DIGITAL_EMPLOYEE_STAGE_MISSING', '阶段化工作执行的当前阶段已经不可用。', true);

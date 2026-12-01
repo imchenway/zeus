@@ -1,3 +1,4 @@
+import { isAcpAgentKind } from '@zeus/ai-runtime';
 import { createHash } from 'node:crypto';
 import { userFacingErrorCause, type CodexBootstrapAdditionalContext, type PortableContextCompactionProgress, type PortableConversationContext, type PortableHistoryCompactionControl } from '@zeus/shared';
 import type { CommandDeliveryRepository, ConversationExecutionRepository, ConversationRuntimeKind, ConversationSubmissionRepository, ZeusConversationSubmissionRecord, ZeusDatabase } from '@zeus/storage';
@@ -143,7 +144,7 @@ export class ConversationExecutionCoordinator {
       boundEarlierPortableToolResults(portableContext);
     }
     /** ACP 在本轮插件指令与 Skill 解析完成后，按实际输入大小规划一次。 */
-    let contextCompactionPlan = portableContext && input.route.runtimeKind !== 'antigravity' ? planPortableContextCompaction(portableContext, input.targetCapabilities, input.route.runtimeKind) : null;
+    let contextCompactionPlan = portableContext && !isAcpAgentKind(input.route.runtimeKind) ? planPortableContextCompaction(portableContext, input.targetCapabilities, input.route.runtimeKind) : null;
     let executionSnapshotId: string | null = null;
     let switchOperationId: string | null = null;
     let segmentId: string | null = current?.id ?? null;

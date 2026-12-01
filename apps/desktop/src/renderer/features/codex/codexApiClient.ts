@@ -1,4 +1,4 @@
-import type { AntigravityAccountCatalog } from '@zeus/ai-runtime';
+import type { AntigravityAccountCatalog, GrokAccountCatalog } from '@zeus/ai-runtime';
 import { codexCapabilitiesChangedEvent } from '../integrations/modelCatalogEvents.js';
 import type {
   AgentCatalogSnapshot,
@@ -107,6 +107,11 @@ export interface CodexApiClient {
   cancelAntigravityLogin: () => Promise<AntigravityAccountCatalog>;
   /** 退出当前 Zeus 的 Antigravity 账号接入。 */
   logoutAntigravityAccount: () => Promise<AntigravityAccountCatalog>;
+  loadGrokAccount: () => Promise<GrokAccountCatalog>;
+  refreshGrokAccount: () => Promise<GrokAccountCatalog>;
+  startGrokLogin: () => Promise<GrokAccountCatalog>;
+  cancelGrokLogin: () => Promise<GrokAccountCatalog>;
+  disconnectGrokAccount: () => Promise<GrokAccountCatalog>;
   /** 只读已缓存的 Copilot 登录和模型状态。 */
   loadCopilotAccount: () => Promise<CopilotAccountCatalog>;
   /** 主动从 Copilot SDK 刷新账号和模型目录。 */
@@ -243,6 +248,11 @@ export function createCodexApiClient(transport: LocalApiTransport): CodexApiClie
   };
 
   return {
+    loadGrokAccount: () => transport.request<GrokAccountCatalog>('/api/grok/account'),
+    refreshGrokAccount: () => transport.request<GrokAccountCatalog>('/api/grok/account/refresh', { method: 'POST', body: '{}' }),
+    startGrokLogin: () => transport.request<GrokAccountCatalog>('/api/grok/account/login', { method: 'POST', body: '{}' }),
+    cancelGrokLogin: () => transport.request<GrokAccountCatalog>('/api/grok/account/cancel', { method: 'POST', body: '{}' }),
+    disconnectGrokAccount: () => transport.request<GrokAccountCatalog>('/api/grok/account/disconnect', { method: 'POST', body: '{}' }),
     loadAntigravityAccount: () => transport.request<AntigravityAccountCatalog>('/api/antigravity/account'),
     loadAntigravityVerification: () => transport.request<{ url: string | null }>('/api/antigravity/account/verification'),
     refreshAntigravityAccount: () => transport.request<AntigravityAccountCatalog>('/api/antigravity/account/refresh', { method: 'POST', body: '{}' }),

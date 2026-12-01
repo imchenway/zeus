@@ -356,6 +356,7 @@ function TaskStageItem(props: {
   const statusText = stageStatusCopy[stage.status][zh ? 0 : 1];
   /** 模型展示共用名称排序，当前配置的缺失项仍单独保留。 */
   const modelOptions = props.models
+    .filter((model) => model.agentKind !== 'grok')
     .filter((model) => model.available !== false)
     .sort(compareModelOptions)
     .map((model) => ({ value: model.id, label: model.displayName ? `${model.displayName} · ${model.sourceName ?? model.agentKind ?? ''}` : model.id, ...modelProviderOption(model) }));
@@ -389,6 +390,7 @@ function TaskStageItem(props: {
                 options={[{ value: '', label: zh ? '请选择模型' : 'Select a model', disabled: true }, ...modelOptions]}
                 onChange={(modelRef) => {
                   const model = props.models.find((candidate) => candidate.id === modelRef);
+                  if (model?.agentKind === 'grok') return;
                   return props.onUpdate({
                     modelRef,
                     agentKind: model?.agentKind ?? stage.agentKind,
@@ -552,7 +554,7 @@ function TaskStageItem(props: {
 }
 
 function defaultStages(capabilities: CodexTaskPushCapabilities): CreateTaskStageRequest[] {
-  const available = capabilities.models.filter((model) => model.available !== false);
+  const available = capabilities.models.filter((model): model is TaskWorkflowModel => model.available !== false && model.agentKind !== 'grok');
   const preferred = available.find((model) => model.id === capabilities.preferredModel) ?? available[0];
   if (!preferred) throw new Error('当前没有可用于任务阶段的模型。');
   const gpt = available.find((model) => /(?:^|[/:._-])gpt(?:[/:._-]|$)|codex/iu.test(`${model.id} ${model.model} ${model.displayName ?? ''}`)) ?? preferred;
@@ -574,12 +576,14 @@ function defaultStages(capabilities: CodexTaskPushCapabilities): CreateTaskStage
   ];
 }
 
+type TaskWorkflowModel = CodexTaskPushModelCapability & { agentKind: Exclude<CodexTaskPushModelCapability['agentKind'], 'grok'> };
+
 function createDefaultStage(
   stageKey: string,
   kind: CreateTaskStageRequest['kind'],
   title: string,
   description: string,
-  model: CodexTaskPushModelCapability | undefined,
+  model: TaskWorkflowModel | undefined,
   workMode: CreateTaskStageRequest['workMode'],
   permissionMode: CreateTaskStageRequest['permissionMode'],
   prompt: string,

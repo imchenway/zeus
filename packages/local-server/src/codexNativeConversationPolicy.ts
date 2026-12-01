@@ -1,3 +1,4 @@
+import { isAcpAgentKind } from '@zeus/ai-runtime';
 import { classifyAssistantMessage } from '@zeus/shared';
 import { userFacingErrorCause, type UserFacingErrorCause } from '@zeus/shared';
 import { createHash } from 'node:crypto';
@@ -114,7 +115,7 @@ export function nativePendingRequestProjection(
 ): Record<string, unknown> {
   const projection = projectPendingRequestFields(request, parseJsonRecord, authority?.transcripts);
   // ACP 文件请求保存本次操作的实际路径和可用决定，回看与实时卡沿用同一授权依据。
-  if (request.requestKind === 'file' && authority && !(authority.conversation.agentKind === 'antigravity' && projection.payload.agentKind === 'antigravity')) {
+  if (request.requestKind === 'file' && authority && !(isAcpAgentKind(authority.conversation.agentKind) && projection.payload.agentKind === authority.conversation.agentKind)) {
     return { ...projection, fileApproval: inspectFileApprovalTargets(projection.payload, authority.conversation, authority.projectRoot, authority.providerItems) };
   }
   return projection;

@@ -1,3 +1,4 @@
+import { isAcpAgentKind } from '@zeus/ai-runtime';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { compareConversationWorkStartedDesc } from '@zeus/shared';
 import { parseModelRef } from '@zeus/ai-runtime';
@@ -176,7 +177,7 @@ export class ConversationChoiceQueryApplication {
     const selected = typeof nextModel === 'string' && nextModel.trim() ? nextModel.trim() : null;
     const reference = parseModelRef(selected ?? (!summary.model.sourceId ? (summary.model.id ?? '') : ''));
     const agent = conversation.agentKind ?? conversation.providerId;
-    const sourceId = summary.model.sourceId ?? (agent === 'codex' || agent === 'copilot' || agent === 'antigravity' ? agent : null);
+    const sourceId = summary.model.sourceId ?? (agent === 'codex' || agent === 'copilot' || isAcpAgentKind(agent) ? agent : null);
     return {
       ...summary,
       /** 当前列表展示身份独立于可供恢复使用的历史模型。 */
@@ -357,11 +358,7 @@ export class ConversationChoiceQueryApplication {
         kind: conversation.agentKind,
         transport: conversation.agentTransport,
         supportStatus:
-          conversation.agentKind === 'codex' && this.ports.codexNativeEnabled
-            ? 'verified'
-            : conversation.agentKind === 'pi' || conversation.agentKind === 'copilot' || conversation.agentKind === 'antigravity'
-              ? 'experimental'
-              : 'unavailable',
+          conversation.agentKind === 'codex' && this.ports.codexNativeEnabled ? 'verified' : conversation.agentKind === 'pi' || conversation.agentKind === 'copilot' || isAcpAgentKind(conversation.agentKind) ? 'experimental' : 'unavailable',
         capabilitySnapshotId: conversation.capabilitySnapshotId,
       },
       model: { sourceId: conversation.modelSourceId, id: conversation.modelId ?? conversation.providerModel },

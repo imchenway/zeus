@@ -4,6 +4,7 @@ import {
   classifyAssistantMessage,
   conversationProcessProviderItemId,
   conversationProcessPresentation,
+  isAcpAgentKind,
   type ConversationReasoningTextProjection,
   conversationUsedResources,
   type ConversationInformation,
@@ -843,7 +844,7 @@ interface ModelHistoryProjectionRow {
 
 const previewCharacterLimit = 2_048;
 /** 从 AGY 原始过程项读取独立的纯文本，避免使用含有重复摘要的 JSON 预览。 */
-const antigravityReasoningTextSql = "CASE WHEN kind = 'reasoning' AND source_event_id GLOB 'antigravity:reasoning:*' THEN json_extract(detail_json, '$.text') END";
+const acpReasoningTextSql = "CASE WHEN kind = 'reasoning' AND (source_event_id GLOB 'antigravity:reasoning:*' OR source_event_id GLOB 'grok:reasoning:*') THEN json_extract(detail_json, '$.text') END";
 
 /** 为实时推送和历史过程建立相同的续读位置；游标计量使用脱敏前的原文。 */
 export function projectAntigravityReasoningText(conversationId: string, turnId: string, identity: string, preview: string, totalCharacters?: number): ConversationReasoningTextProjection {
@@ -1317,12 +1318,13 @@ export class ConversationSnapshotV2Repository {
     const nextTurnSettings = parseNextTurnSettings(conversation.next_turn_settings_json, conversation.permission_mode, conversation.collaboration_mode);
     const activeTurnProjection = activeTurn ? this.activeTurnItems(conversationId, activeTurn.id) : { items: [], truncated: false };
     const activeItems = [...activeTurnProjection.items];
-    /** AGY 把思考块写入过程表。重连时与正常实时推送共用这条记录和续读位置。 */
-    if (activeTurn && (activeTurn.agent_kind ?? currentSegment?.runtime_kind) === 'antigravity') {
+    /** ACP 思考块写入过程表。重连时与实时推送共用同一条记录和续读位置。 */
+    const activeRuntime = activeTurn?.agent_kind ?? currentSegment?.runtime_kind;
+    if (activeTurn && isAcpAgentKind(activeRuntime)) {
       const latest = this.listProcessPage({ conversationId, turnId: activeTurn.id, kind: 'reasoning', direction: 'tail', entryLimit: 1 }).items[0];
       if (latest?.reasoningText) {
         const { text, source } = latest.reasoningText;
-        const payload = JSON.stringify({ provider: 'antigravity', processKind: 'reasoning', reasoningPresentation: 'process_text', reasoningTextSource: source });
+        const payload = JSON.stringify({ provider: activeRuntime, processKind: 'reasoning', reasoningPresentation: 'process_text', reasoningTextSource: source });
         activeItems.push({
           id: latest.transcript.placement.entryId,
           order: activeItems.length,
@@ -1800,8 +1802,8 @@ export class ConversationSnapshotV2Repository {
               source_event_id, started_at, completed_at,
               ${processProtocolFamilySql} AS protocol_family,
               ${processStageIdSql} AS stage_id,
-              substr(${antigravityReasoningTextSql}, 1, ${previewCharacterLimit}) AS reasoning_preview,
-              length(${antigravityReasoningTextSql}) AS reasoning_characters,
+              substr(${acpReasoningTextSql}, 1, ${previewCharacterLimit}) AS reasoning_preview,
+              length(${acpReasoningTextSql}) AS reasoning_characters,
               substr(detail_json, 1, ?) AS detail_preview,
               length(CAST(detail_json AS BLOB)) AS detail_bytes,
               length(detail_json) AS detail_characters,
@@ -2817,7 +2819,7 @@ export class ConversationSnapshotV2Repository {
     if (payload.kind === 'reasoning_text') {
       return this.db.get(
         `SELECT substr(body, ?, ?) AS content_slice, length(body) AS total_characters, length(CAST(body AS BLOB)) AS total_bytes, '' AS revision, 0 AS transitioning
-           FROM (SELECT ${antigravityReasoningTextSql} AS body FROM conversation_process_items WHERE conversation_id = ? AND turn_id = ? AND id = ?)
+           FROM (SELECT ${acpReasoningTextSql} AS body FROM conversation_process_items WHERE conversation_id = ? AND turn_id = ? AND id = ?)
           WHERE typeof(body) = 'text'`,
         [sliceStart, sliceCharacters, payload.conversationId, payload.turnId, payload.identity],
       );

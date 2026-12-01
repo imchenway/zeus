@@ -1,13 +1,15 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef } from 'react';
 import { openExternalHttpsUrlInMain } from '../appShellBridge.js';
-import { codexCapabilitiesChangedEvent, type AntigravityAccountCatalog } from '../features/codex/codexApiClient.js';
+import type { AntigravityAccountCatalog } from '../features/codex/codexApiClient.js';
 import type { NativeConversationAppClient } from '../features/workspace/workspaceSupport.js';
 import { Button } from '../ui/Button.js';
 import { ManagedCliProgress } from './ManagedCliProgress.js';
 import { ModelProviderAvailableModels, ModelProviderIdentity } from './ModelProviderIdentity.js';
+import { useAcpAccountState } from './useAcpAccountState.js';
 
 /** 修改当前 Antigravity 接入状态的账号操作。 */
 type AccountAction = 'login' | 'refresh' | 'cancel' | 'logout';
+const pollingStatuses: readonly AntigravityAccountCatalog['status'][] = ['installing', 'signing_in', 'checking'];
 
 /** Google 验证完成后可能短暂仍返回挑战，回到前台最多复查三次。 */
 const verificationRetryDelaysMs = [1_500, 3_000];
@@ -26,95 +28,23 @@ export function AntigravityAccountSettings({
 }): React.JSX.Element {
   /** 沿用应用语言。 */
   const zh = language === 'zh-CN';
-  /** 账号状态仅从 Core 读取，凭据不进入设置页。 */
-  const [catalog, setCatalog] = useState<AntigravityAccountCatalog | null>(null);
-  /** 当前操作决定哪个按钮显示进度，其他按钮在此期间停用。 */
-  const [busyAction, setBusyAction] = useState<AccountAction | 'verify' | null>(null);
-  /** 自动检查与按钮操作共用同步锁，避免同一帧发出两个请求。 */
-  const actionInFlight = useRef(false);
-  /** 只接受最后一次读取或账号操作的回执。 */
-  const catalogRevision = useRef(0);
+  const { catalog, busyAction, busy, error, runAction } = useAcpAccountState<AntigravityAccountCatalog, AccountAction | 'verify'>({
+    enabled: Boolean(client),
+    load: () => client!.loadAntigravityAccount(),
+    pollingStatuses,
+  });
   /** 发起验证后才复查。监听已在账号卡片挂载时建立。 */
   const awaitingVerification = useRef(false);
-  const busy = busyAction !== null;
-  /** 保留当前操作的可读错误。 */
-  const [error, setError] = useState<string | null>(null);
   /** 程序准备和浏览器授权共用同一可取消流程。 */
   const connecting = catalog?.status === 'installing' || catalog?.status === 'signing_in';
   /** 启动时恢复账号也会更新模型目录。 */
   const checking = catalog?.status === 'checking';
 
-  useEffect(() => {
-    if (!client) return;
-    let active = true;
-    /** 读取冷启动、其他窗口或 ACP 报告的最新账号状态。 */
-    const read = () => {
-      if (actionInFlight.current) return;
-      const revision = ++catalogRevision.current;
-      void client.loadAntigravityAccount().then(
-        (value) => {
-          if (active && revision === catalogRevision.current) setCatalog(value);
-        },
-        (cause: unknown) => {
-          if (active && revision === catalogRevision.current) setError(cause instanceof Error ? cause.message : String(cause));
-        },
-      );
-    };
-    read();
-    window.addEventListener(codexCapabilitiesChangedEvent, read);
-    return () => {
-      active = false;
-      window.removeEventListener(codexCapabilitiesChangedEvent, read);
-    };
-  }, [client]);
-
-  useEffect(() => {
-    if (!client || (!connecting && !checking) || busy) return;
-    let active = true;
-    let timer: number;
-    /** 只有上一轮读完才发出下一次状态查询。 */
-    const poll = async () => {
-      if (actionInFlight.current) return;
-      const revision = ++catalogRevision.current;
-      try {
-        const value = await client.loadAntigravityAccount();
-        if (!active) return;
-        if (revision === catalogRevision.current) setCatalog(value);
-        if (value.status !== 'installing' && value.status !== 'signing_in' && value.status !== 'checking') return;
-      } catch (cause) {
-        if (!active) return;
-        if (revision === catalogRevision.current) setError(cause instanceof Error ? cause.message : String(cause));
-      }
-      timer = window.setTimeout(() => void poll(), 1200);
-    };
-    timer = window.setTimeout(() => void poll(), 1200);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [busy, checking, client, connecting]);
-
   /** 账号操作完成后更新卡片状态及模型目录。 */
   async function changeAccount(action: AccountAction): Promise<AntigravityAccountCatalog | null> {
-    if (!client || actionInFlight.current) return null;
-    actionInFlight.current = true;
-    catalogRevision.current += 1;
-    setBusyAction(action);
-    setError(null);
-    try {
-      const update = { login: client.startAntigravityLogin, refresh: client.refreshAntigravityAccount, cancel: client.cancelAntigravityLogin, logout: client.logoutAntigravityAccount };
-      /** Core 回执同时决定是否仍需等待验证。 */
-      const next = await update[action]();
-      setCatalog(next);
-      if (next.status !== 'verification_required') awaitingVerification.current = false;
-      return next;
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-      return null;
-    } finally {
-      actionInFlight.current = false;
-      setBusyAction(null);
-    }
+    const next = await runAction(action, () => ({ login: client!.startAntigravityLogin, refresh: client!.refreshAntigravityAccount, cancel: client!.cancelAntigravityLogin, logout: client!.logoutAntigravityAccount })[action](), (value) => value);
+    if (next && next.status !== 'verification_required') awaitingVerification.current = false;
+    return next;
   }
 
   /** 复用显式刷新，确保界面和模型目录消费同一次 Core 检查。 */
@@ -163,23 +93,18 @@ export function AntigravityAccountSettings({
 
   /** 通过系统浏览器打开 Google 的账号验证页面。 */
   async function openVerification(): Promise<void> {
-    if (!client || actionInFlight.current) return;
-    actionInFlight.current = true;
-    setBusyAction('verify');
-    setError(null);
-    try {
-      const { url } = await client.loadAntigravityVerification();
-      if (!url) throw new Error(zh ? '验证链接已失效，请刷新状态。' : 'The verification link is unavailable. Refresh status.');
-      awaitingVerification.current = true;
-      const result = await openExternalHttpsUrlInMain({ zeus: window.zeus, url });
-      if (!result.opened) throw new Error(zh ? '无法打开 Google 验证页面。' : 'Could not open the Google verification page.');
-    } catch (cause) {
-      awaitingVerification.current = false;
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      actionInFlight.current = false;
-      setBusyAction(null);
-    }
+    await runAction('verify', async () => {
+      try {
+        const { url } = await client!.loadAntigravityVerification();
+        if (!url) throw new Error(zh ? '验证链接已失效，请刷新状态。' : 'The verification link is unavailable. Refresh status.');
+        awaitingVerification.current = true;
+        const result = await openExternalHttpsUrlInMain({ zeus: window.zeus, url });
+        if (!result.opened) throw new Error(zh ? '无法打开 Google 验证页面。' : 'Could not open the Google verification page.');
+      } catch (cause) {
+        awaitingVerification.current = false;
+        throw cause;
+      }
+    });
   }
 
   /** 活跃状态文字供所有用户感知，不依赖颜色。 */

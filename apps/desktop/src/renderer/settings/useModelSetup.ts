@@ -44,7 +44,7 @@ export interface ConversationModelSetupContext {
 }
 
 /** 新会话支持的原生订阅供应商。 */
-export type SubscriptionSetupProvider = 'codex' | 'copilot' | 'antigravity';
+export type SubscriptionSetupProvider = 'codex' | 'copilot' | 'antigravity' | 'grok';
 
 /** 接入各步骤都在同一模态面，模型选择沿用当前供应商。 */
 type ModelSetupStep = 'choose' | 'custom' | 'config' | 'select_model' | SubscriptionSetupProvider;

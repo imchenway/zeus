@@ -1,3 +1,4 @@
+import { isAcpAgentKind } from '@zeus/ai-runtime';
 import { isManagedAgentKind, type ManagedAgentKind } from '@zeus/ai-runtime';
 import { normalizeWorkManagementTaskAttachments } from './workManagementTaskInput.js';
 import { normalizeAutomationModelSettings } from '@zeus/shared';
@@ -154,6 +155,7 @@ export type ConversationApplicationOperationDependencies = Record<string, any> &
   copilotNativeCoordinator: ReturnType<typeof createPiNativeConversationCoordinator>;
   /** ACP 与其他托管运行时使用独立的会话绑定。 */
   antigravityNativeCoordinator: ReturnType<typeof createPiNativeConversationCoordinator>;
+  grokNativeCoordinator: ReturnType<typeof createPiNativeConversationCoordinator>;
   platformMutableState: { appShellSettings: AppShellSettingsSnapshot; runtimeSettings: RuntimeSettingsSnapshot };
   projectRepositories: ProjectRepositoryRegistrationRepository;
   projectSharedPaths: ProjectSharedPathRepository;
@@ -276,7 +278,8 @@ function resolveRemovedClaudeEffort(model: ConversationCapabilityModel, requeste
 
 /** Antigravity 核对显式档位。GPT 和 Claude 已失效的旧预设沿用各自的默认规则。 */
 function requestedEffortForModel(model: ConversationCapabilityModel, requested: string | null): string | null {
-  if (model.agentKind === 'antigravity' && requested && !model.supportedReasoningEfforts.includes(requested)) throw nativeApiError('ZEUS_AGY_EFFORT_UNAVAILABLE', 'Antigravity 当前目录未开放所选思考档位。');
+  if (isAcpAgentKind(model.agentKind) && requested && !model.supportedReasoningEfforts.includes(requested))
+    throw nativeApiError(model.agentKind === 'grok' ? 'ZEUS_GROK_EFFORT_UNAVAILABLE' : 'ZEUS_AGY_EFFORT_UNAVAILABLE', `${model.sourceName} 当前目录未开放所选思考档位。`);
   if (model.agentKind === 'pi' && isGptReasoningModelId(model.model) && (model.supportedReasoningEfforts.length === 0 || (requested === 'minimal' && !model.supportedReasoningEfforts.includes(requested)))) return null;
   return resolveRemovedClaudeEffort(model, requested);
 }
@@ -335,6 +338,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     piNativeCoordinator,
     copilotNativeCoordinator,
     antigravityNativeCoordinator,
+    grokNativeCoordinator,
     platformMutableState,
     prepareTaskIntegrationAiAttempt,
     projects,
@@ -366,7 +370,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     trustedConversationAttachmentRoots,
   } = dependencies;
   /** SDK 会话按持久 Agent 身份选择原生协调器，其他运行时仍由 Codex 路径处理。 */
-  const sdkCoordinator = (kind: ManagedAgentKind) => (kind === 'antigravity' ? antigravityNativeCoordinator : kind === 'copilot' ? copilotNativeCoordinator : piNativeCoordinator);
+  const sdkCoordinator = (kind: ManagedAgentKind) => (kind === 'grok' ? grokNativeCoordinator : kind === 'antigravity' ? antigravityNativeCoordinator : kind === 'copilot' ? copilotNativeCoordinator : piNativeCoordinator);
   /** 目录投影不改变真实 Provider 身份。 */
   const providerIdForModel = (model: { agentKind: 'codex' | ManagedAgentKind; sourceId?: string | null }) => (model.agentKind === 'pi' ? `pi:${model.sourceId ?? 'custom'}` : model.agentKind);
 
@@ -1848,8 +1852,8 @@ export function createConversationApplicationOperations(dependencies: Conversati
     const collaborationMode = input.settings.collaborationMode === undefined ? conversation.collaborationMode : parseConversationCollaborationMode(input.settings.collaborationMode);
     if (!permissionMode || !collaborationMode) throw nativeApiError('ZEUS_INVALID_CONVERSATION_SETTINGS', '改路由的权限或工作模式无效。');
     const modelSourceId = selectedModel.sourceId ?? (selectedModel.agentKind === 'codex' ? 'codex' : conversation.modelSourceId);
-    const connection = modelSourceId && modelSourceId !== 'codex' && modelSourceId !== 'copilot' && modelSourceId !== 'antigravity' ? await modelConnections.get(modelSourceId) : undefined;
-    if (modelSourceId && modelSourceId !== 'codex' && modelSourceId !== 'copilot' && modelSourceId !== 'antigravity' && !connection) throw nativeApiError('ZEUS_MODEL_CONNECTION_NOT_FOUND', '目标模型连接已经不存在。');
+    const connection = modelSourceId && modelSourceId !== 'codex' && modelSourceId !== 'copilot' && !isAcpAgentKind(modelSourceId) ? await modelConnections.get(modelSourceId) : undefined;
+    if (modelSourceId && modelSourceId !== 'codex' && modelSourceId !== 'copilot' && !isAcpAgentKind(modelSourceId) && !connection) throw nativeApiError('ZEUS_MODEL_CONNECTION_NOT_FOUND', '目标模型连接已经不存在。');
     const configuredModel = connection?.models.find((model) => model.id === selectedModel.model);
     /** 预算证据绑定当前实际引擎版本。 */
     const budgetTransport = codexAppServerManager.getState();
@@ -1875,7 +1879,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
         endpointIdentity: connection?.baseUrl ?? `${selectedModel.agentKind}://managed-account`,
         protocolFamily:
           configuredModel?.protocolFamily ??
-          (selectedModel.agentKind === 'antigravity' ? 'antigravity_acp' : selectedModel.agentKind === 'copilot' ? 'copilot_sdk' : selectedModel.agentKind === 'pi' ? 'openai_completions' : 'openai_responses'),
+          (isAcpAgentKind(selectedModel.agentKind) ? `${selectedModel.agentKind}_acp` : selectedModel.agentKind === 'copilot' ? 'copilot_sdk' : selectedModel.agentKind === 'pi' ? 'openai_completions' : 'openai_responses'),
         modelId: selectedModel.model,
         effort,
         serviceTier,
@@ -2184,7 +2188,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     const clientUserMessageId = normalizeNativeClientUserMessageId(body.clientUserMessageId, `native-client-${createHash('sha256').update(`${conversation.id}\0${idempotencyKey}`).digest('hex').slice(0, 24)}`);
     const effectiveModel = selectedModel ?? conversation.modelId ?? conversation.providerModel;
     if (!effectiveModel) throw nativeApiError('ZEUS_MODEL_UNAVAILABLE', '当前会话没有可冻结的目标模型。');
-    if (selectedAgentKind === 'antigravity') delivery = 'queue';
+    if (isAcpAgentKind(selectedAgentKind)) delivery = 'queue';
     const effectiveModelSourceId = selectedModelSourceId ?? (selectedAgentKind === 'codex' ? 'codex' : conversation.modelSourceId);
     const executionRoot = resolveNativeConversationExecutionRoot(conversation) ?? project.localPath;
     const resolvedExecutionRoute = await resolveConversationExecutionRoute({
@@ -3309,21 +3313,25 @@ export function createConversationApplicationOperations(dependencies: Conversati
     /** 已解析的窗口容量，不在此重新继承项目。 */
     contextCapacityTokens?: number | null;
   }) {
-    if (input.agentKind === 'antigravity') {
-      const account = antigravityNativeCoordinator.antigravityDriver?.readAccount();
+    const nativeAcp = isAcpAgentKind(input.agentKind);
+    const acpAccount = isAcpAgentKind(input.agentKind) ? sdkCoordinator(input.agentKind).acpDriver?.readAccount() : undefined;
+    const acpModel = acpAccount?.models.find((candidate) => candidate.id === input.modelId);
+    if (nativeAcp) {
+      const account = acpAccount;
+      const name = input.agentKind === 'grok' ? 'Grok Build' : 'Antigravity';
       if (account?.status === 'verification_required') throw nativeApiError('ZEUS_AGY_VERIFICATION_REQUIRED', account.message ?? '请在设置的 Google Antigravity 账号卡片中完成验证后重试。');
-      const model = account?.models.find((candidate) => candidate.id === input.modelId);
-      if (input.modelSourceId !== 'antigravity' || account?.status !== 'ready' || !model) {
-        throw nativeApiError('ZEUS_MODEL_NOT_READY', '请在模型供应商中检查 Google 登录和 Antigravity 模型。');
+      if (input.modelSourceId !== input.agentKind || account?.status !== 'ready' || !acpModel) {
+        throw nativeApiError('ZEUS_MODEL_NOT_READY', `请在模型供应商中检查 ${name} 登录和模型目录。`);
       }
-      if (input.effort && !model.supportedReasoningEfforts?.includes(input.effort)) throw nativeApiError('ZEUS_AGY_EFFORT_UNAVAILABLE', 'Antigravity 当前目录未开放所选思考档位。');
+      if (input.effort && !acpModel.supportedReasoningEfforts?.includes(input.effort))
+        throw nativeApiError(input.agentKind === 'grok' ? 'ZEUS_GROK_EFFORT_UNAVAILABLE' : 'ZEUS_AGY_EFFORT_UNAVAILABLE', `${name} 当前目录未开放所选思考档位。`);
     }
     if (input.agentKind === 'copilot' && input.modelSourceId !== 'copilot') throw nativeApiError('ZEUS_CONVERSATION_ROUTE_CHANGED', 'Copilot 模型来源与运行时不一致。');
     const copilotModel = input.agentKind === 'copilot' ? copilotRuntimeManager.readModels().find((candidate) => candidate.id === input.modelId) : undefined;
     if (input.agentKind === 'copilot' && (!copilotRuntimeManager.readAccount()?.authenticated || !copilotModel || copilotModel.policy?.state === 'disabled' || copilotModel.policy?.state === 'unconfigured')) {
       throw nativeApiError('ZEUS_MODEL_NOT_READY', 'Copilot 当前账号未返回可运行的目标模型，请刷新账号和模型目录。');
     }
-    const connectionId = input.modelSourceId && input.modelSourceId !== 'codex' && input.modelSourceId !== 'copilot' && input.modelSourceId !== 'antigravity' ? input.modelSourceId : null;
+    const connectionId = input.modelSourceId && input.modelSourceId !== 'codex' && input.modelSourceId !== 'copilot' && !isAcpAgentKind(input.modelSourceId) ? input.modelSourceId : null;
     const connection = connectionId ? await modelConnections.get(connectionId) : undefined;
     if (connectionId && !connection) throw nativeApiError('ZEUS_MODEL_CONNECTION_NOT_FOUND', '目标模型连接已经不存在。');
     const configuredModel = connection?.models.find((model) => model.id === input.modelId);
@@ -3349,7 +3357,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
       connectionId,
       credentialSlotId: connection && configuredModel ? modelConnectionCredentialSlotId(connection.id, configuredModel.authenticationScheme) : `${input.agentKind}-managed-account`,
       endpointIdentity: connection?.baseUrl ?? `${input.agentKind}://managed-account`,
-      protocolFamily: configuredModel?.protocolFamily ?? (input.agentKind === 'antigravity' ? 'antigravity_acp' : input.agentKind === 'copilot' ? 'copilot_sdk' : input.agentKind === 'codex' ? 'openai_responses' : 'openai_completions'),
+      protocolFamily: configuredModel?.protocolFamily ?? (nativeAcp ? `${input.agentKind}_acp` : input.agentKind === 'copilot' ? 'copilot_sdk' : input.agentKind === 'codex' ? 'openai_responses' : 'openai_completions'),
       modelId: input.modelId,
       effort: input.effort,
       serviceTier: input.serviceTier,
@@ -3364,12 +3372,10 @@ export function createConversationApplicationOperations(dependencies: Conversati
       },
       providerId: input.agentKind === 'pi' ? `pi:${connectionId ?? 'custom'}` : input.agentKind,
       providerModel: connectionId ? modelRef(connectionId, input.modelId) : input.modelId,
-      providerProtocolVersion: input.agentKind === 'antigravity' ? 'acp' : input.agentKind === 'copilot' ? 'copilot-sdk' : input.agentKind === 'codex' ? 'app-server' : piRuntimeWorkerProtocolVersion,
+      providerProtocolVersion: nativeAcp ? 'acp' : input.agentKind === 'copilot' ? 'copilot-sdk' : input.agentKind === 'codex' ? 'app-server' : piRuntimeWorkerProtocolVersion,
       providerBinaryVersion: input.agentKind === 'pi' ? piSdkBinaryVersion : null,
     };
-    const catalogWindow =
-      configuredModel?.contextWindow ??
-      (input.agentKind === 'antigravity' ? antigravityNativeCoordinator.antigravityDriver?.readAvailableModels().find((model) => model.id === input.modelId)?.contextWindow : copilotModel?.capabilities.limits.max_context_window_tokens);
+    const catalogWindow = configuredModel?.contextWindow ?? (nativeAcp ? acpModel?.contextWindow : copilotModel?.capabilities.limits.max_context_window_tokens);
     return { route, historyWindow: resolvePortableHistoryWindow(input.agentKind, input.modelId, contextCapacityTokens, catalogWindow, transport.type === 'ready' ? transport.capabilities : null) };
   }
 
@@ -3463,7 +3469,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
         clientUserMessageId: plan.clientUserMessageId,
         ...(plan.environmentId ? { environmentId: plan.environmentId } : {}),
         ...(plan.workspaceId ? { workspaceId: plan.workspaceId } : {}),
-        ...(plan.agentKind === 'antigravity' && plan.writableRoots ? { writableRoots: plan.writableRoots } : {}),
+        ...(isAcpAgentKind(plan.agentKind) && plan.writableRoots ? { writableRoots: plan.writableRoots } : {}),
         providerWriteLifecycle: plan.providerWriteLifecycle,
         segmentLifecycle,
       });
@@ -3641,6 +3647,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     },
   ) {
     if (!stage) return startNativeTaskConversationFromPlan(plan);
+    if (plan.agentKind === 'grok') throw nativeApiError('ZEUS_TASK_STAGE_RUNTIME_UNAVAILABLE', 'Grok Build 暂不可用于任务阶段。');
     const actual = {
       agentKind: plan.agentKind,
       modelRef: input.modelRef,

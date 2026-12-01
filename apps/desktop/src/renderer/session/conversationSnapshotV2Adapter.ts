@@ -1,4 +1,4 @@
-import { classifyAssistantMessage, conversationProcessPresentation, conversationSnapshotV2StructureGeneration } from '@zeus/shared';
+import { classifyAssistantMessage, conversationProcessPresentation, conversationSnapshotV2StructureGeneration, isAcpAgentKind } from '@zeus/shared';
 import type {
   NativeConversationActiveItemV2,
   NativeConversationChoice,
@@ -116,6 +116,7 @@ export function adaptConversationSnapshotV2(input: ConversationSnapshotV2Bootstr
         snapshot.conversation.agentKind === 'pi' ||
         snapshot.conversation.agentKind === 'copilot' ||
         snapshot.conversation.agentKind === 'antigravity' ||
+        snapshot.conversation.agentKind === 'grok' ||
         snapshot.conversation.agentKind === 'claude'
           ? snapshot.conversation.agentKind
           : null,
@@ -312,7 +313,7 @@ export function mergeConversationContentV2(snapshot: NativeConversationSnapshot,
     return {
       ...item,
       ...(presentation ? { type: presentation.type } : {}),
-      text: processDetail && item.type === 'reasoning' && original?.provider === 'antigravity' && typeof original.text === 'string' ? original.text : projectionText(content, fallback, false),
+      text: processDetail && item.type === 'reasoning' && original && isAcpAgentKind(original.provider) && typeof original.text === 'string' ? original.text : projectionText(content, fallback, false),
       payload: {
         ...item.payload,
         ...presentation?.payload,
@@ -670,10 +671,10 @@ function processItems(items: NativeConversationProcessV2Item[], providerTurnByLo
         protocolFamily: item.protocolFamily ?? null,
         stageId: item.stageId ?? null,
         // 旧 Pi 记录同样保留思考正文；稳定来源身份不受预览截断影响，也不会把 Codex 状态摘要改成持久正文。
-        ...(item.kind === 'reasoning' && (item.reasoningText || item.sourceEventId?.startsWith('antigravity:reasoning:') || item.sourceEventId?.startsWith('pi:block:') || item.protocolFamily === 'anthropic_messages')
+        ...(item.kind === 'reasoning' && (item.reasoningText || /^(?:antigravity|grok):reasoning:/u.test(item.sourceEventId ?? '') || item.sourceEventId?.startsWith('pi:block:') || item.protocolFamily === 'anthropic_messages')
           ? { reasoningPresentation: 'process_text' }
           : {}),
-        ...(item.reasoningText ? { provider: 'antigravity', reasoningTextSource: item.reasoningText.source } : {}),
+        ...(item.reasoningText ? { provider: item.sourceEventId?.startsWith('grok:') ? 'grok' : 'antigravity', reasoningTextSource: item.reasoningText.source } : {}),
         processKind: item.kind,
         title: item.title,
         toolResult: item.toolResult ?? presentation.payload.toolResult,

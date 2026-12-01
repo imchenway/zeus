@@ -5,7 +5,7 @@ export interface PortableHistoryEntry {
   role: PortableHistoryRole;
   content: unknown;
   sourceSegmentId: string;
-  sourceRuntime: 'codex' | 'pi' | 'copilot' | 'antigravity';
+  sourceRuntime: 'codex' | 'pi' | 'copilot' | 'antigravity' | 'grok';
   toolPairId?: string;
   convertedReasoning?: boolean;
 }

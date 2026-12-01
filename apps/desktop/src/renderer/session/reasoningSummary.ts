@@ -1,9 +1,10 @@
+import { isAcpAgentKind } from '@zeus/shared';
 import type { NativeSessionItemBuffer } from './sessionTypes.js';
 import { mergeTranscriptItem } from './transcriptReconciliation.js';
 
-/** AGY 的正文由提供方直接返回，实时与回看均须保留原有段落和标记。 */
+/** ACP 的思考正文由提供方直接返回，实时与回看均须保留原有段落和标记。 */
 export function isAntigravityReasoningText(payload: Record<string, unknown>): boolean {
-  return payload.provider === 'antigravity' || payload.protocolFamily === 'antigravity_acp';
+  return isAcpAgentKind(payload.provider) || payload.protocolFamily === 'antigravity_acp' || payload.protocolFamily === 'grok_acp';
 }
 
 /** 同一条思考保留全部可读摘要，按提供方的分段顺序显示。 */

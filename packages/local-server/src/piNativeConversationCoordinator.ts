@@ -17,10 +17,12 @@ import {
   type AgentRuntimeEvent,
   type AgentSessionIdentity,
   AntigravityRuntimeDriver,
-  antigravityHistoryContent,
-  estimateAntigravityTextTokens,
-  type AntigravityRuntimeOptions,
-  type AntigravityInteraction,
+  acpHistoryContent,
+  estimateAcpTextTokens,
+  GrokRuntimeDriver,
+  isAcpAgentKind,
+  type AcpRuntimeOptions,
+  type AcpInteraction,
   CopilotRuntimeDriver,
   type ManagedAgentKind,
   type CopilotRuntimeManager,
@@ -187,8 +189,8 @@ export interface CreatePiNativeConversationCoordinatorOptions {
   runtimeKind?: ManagedAgentKind;
   /** Copilot 运行时由 Core 创建并拥有，普通 Pi 会话不读取该端口。 */
   copilotRuntimeManager?: CopilotRuntimeManager;
-  /** Antigravity 原生规则引用和账号模型目录通知均由 Core 管理。 */
-  antigravity?: AntigravityRuntimeOptions;
+  /** ACP 原生规则引用和账号模型目录通知均由 Core 管理。 */
+  acpOptions?: AcpRuntimeOptions;
   /** 各模型共用工作目录恢复与产品归档边界。 */
   ensureExecutionContext: CreateCodexNativeConversationCoordinatorOptions['ensureExecutionContext'];
   /** 原生会话操作前校验实际模型预算。 */
@@ -307,11 +309,12 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   const runtimeKind = options.runtimeKind ?? 'pi';
   if (runtimeKind === 'copilot' && !options.copilotRuntimeManager) throw new Error('Copilot SDK 会话缺少托管运行时。');
   /** 记录真实的原生协议来源。 */
-  const messageSource = runtimeKind === 'antigravity' ? 'antigravity_acp' : runtimeKind === 'copilot' ? 'copilot_sdk' : 'pi_sdk';
+  const acp = isAcpAgentKind(runtimeKind);
+  const messageSource = acp ? (`${runtimeKind}_acp` as const) : runtimeKind === 'copilot' ? 'copilot_sdk' : 'pi_sdk';
   /** 身份和版本均来自当前原生运行时。 */
-  const protocolVersion = runtimeKind === 'antigravity' ? 'acp' : runtimeKind === 'copilot' ? 'copilot-sdk' : piRuntimeWorkerProtocolVersion;
+  const protocolVersion = acp ? 'acp' : runtimeKind === 'copilot' ? 'copilot-sdk' : piRuntimeWorkerProtocolVersion;
   /** 托管模型在响应与会话列表中显示的供应商。 */
-  const providerName = runtimeKind === 'antigravity' ? 'Google Antigravity' : runtimeKind === 'copilot' ? 'GitHub Copilot' : 'Pi';
+  const providerName = runtimeKind === 'grok' ? 'Grok Build' : runtimeKind === 'antigravity' ? 'Google Antigravity' : runtimeKind === 'copilot' ? 'GitHub Copilot' : 'Pi';
   /** Provider ID 不借用 Pi 的模型连接身份。 */
   const managedProviderId = (sourceId: string | null): string => (runtimeKind === 'pi' ? `pi:${sourceId ?? 'custom'}` : runtimeKind);
   /** Pi 的实时增量与完成消息共用同一来源说明，避免显示阶段切换时身份漂移。 */
@@ -487,16 +490,16 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     respond: async (input) => {
       const pending = pendingApprovals.get(input.requestId);
       if (!pending || pending.session.nativeSessionId !== input.session.nativeSessionId) throw piError('ZEUS_PI_APPROVAL_NOT_PENDING', 'Pi 工具审批已不在等待。');
-      if (pending.responding) throw piError('ZEUS_AGY_INTERACTION_SENDING', '答复正在送达 Antigravity。');
+      if (pending.responding) throw piError(runtimeKind === 'grok' ? 'ZEUS_GROK_INTERACTION_SENDING' : 'ZEUS_AGY_INTERACTION_SENDING', `答复正在送达 ${providerName}。`);
       if (pending.delivered) pending.responding = true;
       else pendingApprovals.delete(input.requestId);
       pending.resolve(input.response);
     },
   };
   /** 使用本轮冻结的权限和原生选项决定是否需要向用户提问。 */
-  async function handleAntigravityInteraction(request: PiZeusToolRequest, interaction: AntigravityInteraction): Promise<unknown> {
+  async function handleAcpInteraction(request: PiZeusToolRequest, interaction: AcpInteraction): Promise<unknown> {
     const context = contexts.get(request.session.nativeSessionId);
-    if (!context || context.session.runtimeInstanceId !== request.session.runtimeInstanceId) throw piError('ZEUS_AGY_SESSION', '原 Antigravity 会话已断开。');
+    if (!context || context.session.runtimeInstanceId !== request.session.runtimeInstanceId) throw piError(runtimeKind === 'grok' ? 'ZEUS_GROK_SESSION' : 'ZEUS_AGY_SESSION', `原 ${providerName} 会话已断开。`);
     if (interaction.kind === 'question') return requestInteraction(context, request, 'request_user_input', { questions: interaction.questions }, interaction.delivered);
     const { tool, decisions } = interaction;
     const read = tool.kind === 'read' || (tool.kind === 'search' && tool.paths.length > 0);
@@ -538,9 +541,11 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   }
 
   /** ACP 权限请求进入与其他运行时相同的持久交互，保留单次人工决定。 */
-  const antigravityDriver = runtimeKind === 'antigravity' ? new AntigravityRuntimeDriver(options.agentDirectory, handleAntigravityInteraction, (input) => broker.respond!(input), options.now, options.antigravity!) : null;
+  const antigravityDriver = runtimeKind === 'antigravity' ? new AntigravityRuntimeDriver(options.agentDirectory, handleAcpInteraction, (input) => broker.respond!(input), options.now, options.acpOptions!) : null;
+  const grokDriver = runtimeKind === 'grok' ? new GrokRuntimeDriver(options.agentDirectory, handleAcpInteraction, (input) => broker.respond!(input), options.now, options.acpOptions!) : null;
+  const acpDriver = antigravityDriver ?? grokDriver;
   const driver: PiSdkRuntimeDriver & SupervisedAgentRuntimeDriver =
-    antigravityDriver ??
+    acpDriver ??
     (runtimeKind === 'copilot'
       ? new CopilotRuntimeDriver({ manager: options.copilotRuntimeManager!, toolBroker: broker, ...(zeusToolBroker ? { nativeTools: zeusToolBroker.registry.piTools } : {}), now: options.now })
       : createPiRuntimeWorkerDriver({
@@ -582,8 +587,12 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   });
 
   /** 将模型配置投影为运行诊断使用的协议、实际认证方式与端点。 */
-  function adapterRouteForModel(model: AgentModelIdentity): { api: ReturnType<typeof modelProtocolApi> | 'copilot-sdk' | 'acp'; authenticationScheme: 'bearer' | 'x_api_key' | 'github_oauth' | 'google_oauth'; endpoint: string | null } {
-    if (runtimeKind === 'antigravity') return { api: 'acp', authenticationScheme: 'google_oauth', endpoint: 'antigravity://managed-account' };
+  function adapterRouteForModel(model: AgentModelIdentity): {
+    api: ReturnType<typeof modelProtocolApi> | 'copilot-sdk' | 'acp';
+    authenticationScheme: 'bearer' | 'x_api_key' | 'github_oauth' | 'google_oauth' | 'grok_oauth';
+    endpoint: string | null;
+  } {
+    if (acp) return { api: 'acp', authenticationScheme: runtimeKind === 'grok' ? 'grok_oauth' : 'google_oauth', endpoint: `${runtimeKind}://managed-account` };
     if (runtimeKind === 'copilot') return { api: 'copilot-sdk', authenticationScheme: 'github_oauth', endpoint: 'copilot://managed-account' };
     const connection = model.sourceId ? options.modelConnections.listMetadata().find((candidate) => candidate.id === model.sourceId) : undefined;
     const configuredModel = connection?.models.find((candidate) => candidate.id === model.modelId);
@@ -596,8 +605,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   }
 
   /** 优先读取排队时冻结的协议族，避免运行中模型目录变更造成展示语义漂移。 */
-  function projectionProtocolFamily(run: PiRunContext, segment: { executionSnapshotId: string | null }): ModelProtocolFamily | 'copilot_sdk' | 'antigravity_acp' {
-    if (runtimeKind === 'antigravity') return 'antigravity_acp';
+  function projectionProtocolFamily(run: PiRunContext, segment: { executionSnapshotId: string | null }): ModelProtocolFamily | 'copilot_sdk' | 'antigravity_acp' | 'grok_acp' {
+    if (acp) return `${runtimeKind}_acp`;
     if (runtimeKind === 'copilot') return 'copilot_sdk';
     const frozenProtocol = segment.executionSnapshotId ? options.execution.getExecutionSnapshot(segment.executionSnapshotId)?.protocolFamily : null;
     if (frozenProtocol === 'anthropic_messages' || frozenProtocol === 'openai_responses' || frozenProtocol === 'openai_completions' || frozenProtocol === 'openai_images') return frozenProtocol;
@@ -612,7 +621,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       // 与历史回看使用同一转换，实时事件不再另造工具字段和类型。
       const presentation = conversationProcessPresentation(processItem.kind, detail, processItem.completedAt ?? processItem.startedAt);
       /** 同一个 AGY 思考块只推送一份原文；超过传输预算时从已写入的过程项续读。 */
-      const thought = processItem.sourceEventId?.startsWith('antigravity:reasoning:') && typeof detail.text === 'string' ? liveAntigravityReasoningText(run.conversationId, processItem.turnId, processItem.id, detail.text) : null;
+      const thought = acp && processItem.sourceEventId?.startsWith(`${runtimeKind}:reasoning:`) && typeof detail.text === 'string' ? liveAntigravityReasoningText(run.conversationId, processItem.turnId, processItem.id, detail.text) : null;
       const fields = {
         processKind: processItem.kind,
         title: processItem.title,
@@ -621,7 +630,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         ...(detail.reasoningPresentation !== undefined ? { reasoningPresentation: detail.reasoningPresentation } : {}),
       };
       const livePayload = thought
-        ? { itemPayload: { ...fields, provider: 'antigravity', reasoningTextSource: thought.source }, truncated: false }
+        ? { itemPayload: { ...fields, provider: runtimeKind, reasoningTextSource: thought.source }, truncated: false }
         : boundLiveProcessPayload({ ...presentation.payload, ...fields, ...(processItem.kind === 'warning' ? {} : { detail }) });
       publish(processItem.status === 'in_progress' ? 'conversation.item.started' : 'conversation.item.completed', run.conversationId, {
         turnId: run.providerTurnId,
@@ -856,7 +865,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     let pluginPreparation: ZeusPluginConversationPreparation | null = null;
     let skillCatalog: NativeConversationSkillInput[] = [];
     let providerMetadata: Record<string, unknown> = {};
-    const pluginReferences = runtimeKind === 'antigravity' ? readAcpPluginReferences(submission) : undefined;
+    const pluginReferences = acp ? readAcpPluginReferences(submission) : undefined;
     try {
       attachmentInput = await resolvePiAttachmentInput(orderedAttachments, allowedResourceRoots, input.cwd);
       providerPrompt = appendConversationResourceContext(
@@ -893,18 +902,19 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         pluginPreparation = pluginResult.preparation;
         providerPrompt = pluginResult.prompt;
       }
-      if (runtimeKind === 'antigravity') {
+      if (acp) {
         skillCatalog = [...skillCatalog, ...(pluginPreparation?.skills ?? [])];
         selectedSkills = selectAcpSkills(skillCatalog, selectedSkills, pluginReferences, input.displayText ?? input.prompt);
         if (input.segmentLifecycle?.portableContext) {
           /** Skill 正文在驱动写前读取，此处取文件字节数上界并预留标签开销。 */
-          const skillTokens = selectedSkills.reduce((sum, skill) => sum + statSync(skill.path).size + estimateAntigravityTextTokens(JSON.stringify({ name: skill.name, path: skill.path })) + 64, 0);
-          input.segmentLifecycle.planPreparedHistory(estimateAntigravityTextTokens(providerPrompt) + estimateAntigravityTextTokens(pluginPreparation?.developerInstructions ?? '') + skillTokens + 128);
+          const estimateTokens = (text: string) => estimateAcpTextTokens(text, runtimeKind);
+          const skillTokens = selectedSkills.reduce((sum, skill) => sum + statSync(skill.path).size + estimateTokens(JSON.stringify({ name: skill.name, path: skill.path })) + 64, 0);
+          input.segmentLifecycle.planPreparedHistory(estimateTokens(providerPrompt) + estimateTokens(pluginPreparation?.developerInstructions ?? '') + skillTokens + 128);
         }
       }
-      providerMetadata = { ...piPluginMetadata(pluginPreparation, runtimeKind === 'antigravity' || input.segmentLifecycle?.contextCompactionPlan ? null : input.segmentLifecycle?.portableContext), zeusSkills: skillCatalog };
+      providerMetadata = { ...piPluginMetadata(pluginPreparation, acp || input.segmentLifecycle?.contextCompactionPlan ? null : input.segmentLifecycle?.portableContext), zeusSkills: skillCatalog };
       compiledDispatchContext =
-        runtimeKind !== 'antigravity' && options.compileDispatchContext
+        !acp && options.compileDispatchContext
           ? await options.compileDispatchContext({
               provider: runtimeKind,
               conversationId: input.conversationId,
@@ -957,7 +967,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         model: input.model,
         traceIdentity: sessionCommand.traceIdentity,
         metadata: providerMetadata,
-        ...(runtimeKind === 'antigravity' ? { skillCatalog } : {}),
+        ...(acp ? { skillCatalog } : {}),
       });
     } catch (error) {
       sessionCommand.recordFailure(error, { explicitlyRejected: false });
@@ -1008,7 +1018,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         },
       );
     } catch (error) {
-      antigravityDriver?.releaseIdleSession(session);
+      acpDriver?.releaseIdleSession(session);
       const settlementErrors: unknown[] = [];
       try {
         sessionCommand.recordFailure(error, { explicitlyRejected: false, nativeSessionId: session.nativeSessionId });
@@ -1064,7 +1074,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           summarizedEntries: imported.summarizedEntries,
           evidence: {
             adapter: messageSource,
-            ...(runtimeKind === 'antigravity' ? { method: 'session/prompt', usageScope: 'last_batch', targetBudgetTokens: plan.targetBudgetTokens } : { method: 'AgentSession.compact' }),
+            ...(acp ? { method: 'session/prompt', usageScope: 'last_batch', targetBudgetTokens: plan.targetBudgetTokens } : { method: 'AgentSession.compact' }),
             batches: imported.batches,
             plannedInputTokens: plan.estimatedInputTokens,
           },
@@ -1081,10 +1091,10 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       const portableContext = lifecycle?.portableContext;
       /** Copilot 的摘要在原生驱动注入，近期原文由交接正文单独传递。 */
       const history =
-        runtimeKind === 'antigravity'
-          ? antigravityHistoryContent(portableContext)
+        acp
+          ? acpHistoryContent(portableContext)
           : runtimeKind === 'copilot' && portableContext
-            ? antigravityHistoryContent(plan ? { ...portableContext, entries: plan.recentEntries } : portableContext)
+            ? acpHistoryContent(plan ? { ...portableContext, entries: plan.recentEntries } : portableContext)
             : null;
       const historyContext = history ? { fingerprint: stableSha256(history), content: history } : null;
       runCommand = providerCommands.prepare({
@@ -1147,7 +1157,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             acceptedTurnId = input.segmentLifecycle.acceptSynchronously({
               providerTurnId: acceptance.nativeRunId,
               acceptedAt: acceptance.acceptedAt,
-              runtimeEvidence: { source: runtimeKind === 'antigravity' ? 'acp_prompt_prepared' : 'pi_preflight_result', accepted: true },
+              runtimeEvidence: { source: acp ? 'acp_prompt_prepared' : 'pi_preflight_result', accepted: true },
             });
           } else {
             runCommand!.recordTurnAcceptedAtomically(
@@ -1155,7 +1165,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
                 nativeSessionId: session.nativeSessionId,
                 nativeTurnId: acceptance.nativeRunId,
                 acceptedAt: acceptance.acceptedAt,
-                evidence: { source: runtimeKind === 'antigravity' ? 'acp_prompt_prepared' : 'pi_preflight_result', accepted: true },
+                evidence: { source: acp ? 'acp_prompt_prepared' : 'pi_preflight_result', accepted: true },
               },
               {
                 durableTransactionSync: (operation) => options.db.durableTransactionSync(operation),
@@ -1210,7 +1220,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       });
     } catch (cause) {
       let error: unknown = compactionSignal?.aborted ? compactionSignal.reason : cause;
-      antigravityDriver?.releaseIdleSession(session);
+      acpDriver?.releaseIdleSession(session);
       try {
         await input.segmentLifecycle?.failContextCompaction(error, options.now());
       } catch (settlementError) {
@@ -1371,7 +1381,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     await options.db.save();
     await input.providerWriteLifecycle?.markPrepared(submission.id);
     let skillCatalog = (await options.loadSkills?.(cwd)) ?? [];
-    const pluginReferences = runtimeKind === 'antigravity' ? readAcpPluginReferences(submission) : undefined;
+    const pluginReferences = acp ? readAcpPluginReferences(submission) : undefined;
     selectedSkills = selectedSkills.map((skill) => skillCatalog.find((current) => current.id === skill.id) ?? skill);
     const plugins = options.plugins;
     const pluginPreparation = plugins
@@ -1386,19 +1396,19 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           }),
         )
       : null;
-    if (runtimeKind === 'antigravity') {
+    if (acp) {
       skillCatalog = [...skillCatalog, ...(pluginPreparation?.skills ?? [])];
       selectedSkills = selectAcpSkills(skillCatalog, selectedSkills, pluginReferences, input.displayText ?? input.content);
     }
     const providerMetadata = { ...piPluginMetadata(pluginPreparation), zeusSkills: skillCatalog };
-    if (!context || runtimeKind === 'antigravity') {
-      if (!input.conversation.nativeSessionId || (runtimeKind !== 'antigravity' && !input.conversation.nativeSessionPath)) throw piError('ZEUS_PI_SESSION_UNAVAILABLE', `${providerName} 会话缺少可恢复的原生身份。`);
+    if (!context || acp) {
+      if (!input.conversation.nativeSessionId || (!acp && !input.conversation.nativeSessionPath)) throw piError('ZEUS_PI_SESSION_UNAVAILABLE', `${providerName} 会话缺少可恢复的原生身份。`);
       const session = await driver.resumeSession({
         nativeSessionId: input.conversation.nativeSessionId,
         nativeSessionPath: input.conversation.nativeSessionPath,
         cwd,
         metadata: providerMetadata,
-        ...(runtimeKind === 'antigravity' ? { skillCatalog } : {}),
+        ...(acp ? { skillCatalog } : {}),
       });
       context = {
         conversationId: input.conversation.id,
@@ -1451,7 +1461,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         );
       }
       compiledDispatchContext =
-        runtimeKind !== 'antigravity' && options.compileDispatchContext
+        !acp && options.compileDispatchContext
           ? await options.compileDispatchContext({
               provider: runtimeKind,
               conversationId: input.conversation.id,
@@ -1526,7 +1536,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             acceptedTurnId = input.segmentLifecycle.acceptSynchronously({
               providerTurnId: acceptance.nativeRunId,
               acceptedAt: acceptance.acceptedAt,
-              runtimeEvidence: { source: runtimeKind === 'antigravity' ? 'acp_prompt_prepared' : 'pi_preflight_result', accepted: true },
+              runtimeEvidence: { source: acp ? 'acp_prompt_prepared' : 'pi_preflight_result', accepted: true },
             });
           } else {
             runCommand!.recordTurnAcceptedAtomically(
@@ -1534,7 +1544,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
                 nativeSessionId: context.session.nativeSessionId,
                 nativeTurnId: acceptance.nativeRunId,
                 acceptedAt: acceptance.acceptedAt,
-                evidence: { source: runtimeKind === 'antigravity' ? 'acp_prompt_prepared' : 'pi_preflight_result', accepted: true },
+                evidence: { source: acp ? 'acp_prompt_prepared' : 'pi_preflight_result', accepted: true },
               },
               {
                 durableTransactionSync: (operation) => options.db.durableTransactionSync(operation),
@@ -1592,7 +1602,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           : {}),
       });
     } catch (error) {
-      antigravityDriver?.releaseIdleSession(context.session);
+      acpDriver?.releaseIdleSession(context.session);
       const runtimeRejected = isPiRuntimeRejected(error) && input.segmentLifecycle !== undefined;
       if (runCommand) {
         if (runtimeRejected && input.segmentLifecycle) await input.segmentLifecycle.rejectBeforeAcceptance(error, options.now());
@@ -2223,12 +2233,12 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     if (!run) {
       // 后台命令可以在下一轮开始后结束。只更新原轮次已有的工具记录。
       const payload = asRecord(event.payload);
-      if (event.agentKind === 'antigravity' && event.nativeSessionId && event.type === 'tool_execution_end' && payload.lateResult === true && typeof payload.toolCallId === 'string') {
+      if (isAcpAgentKind(event.agentKind) && event.nativeSessionId && event.type === 'tool_execution_end' && payload.lateResult === true && typeof payload.toolCallId === 'string') {
         const turn = options.turns.getByProvider(event.nativeSessionId, event.nativeRunId);
         const segment = turn && options.execution.segmentByNativeSession(event.nativeSessionId, turn.conversationId);
-        const existing = segment && options.execution.processItemBySourceEventId(segment.id, `antigravity:tool_execution:${payload.toolCallId}`);
+        const existing = segment && options.execution.processItemBySourceEventId(segment.id, `${event.agentKind}:tool_execution:${payload.toolCallId}`);
         if (turn && segment && existing?.turnId === turn.id) {
-          const items = processProjector.projectPiEvent({ conversationId: turn.conversationId, turnId: turn.id, segment, protocolFamily: 'antigravity_acp', stageId: null }, event);
+          const items = processProjector.projectPiEvent({ conversationId: turn.conversationId, turnId: turn.id, segment, protocolFamily: `${event.agentKind}_acp`, stageId: null }, event);
           await options.db.save();
           publishPiProcessItems({ conversationId: turn.conversationId, providerTurnId: event.nativeRunId }, items);
         }
@@ -2351,7 +2361,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
               phase: 'prework',
               payload: itemPayload,
               textContent: pending.textContent,
-              startedAt: runtimeKind === 'antigravity' ? (pending.firstTextOutputAt ?? pending.startedAt) : pending.startedAt,
+              startedAt: acp ? (pending.firstTextOutputAt ?? pending.startedAt) : pending.startedAt,
               updatedAt: event.createdAt,
               agentKind: runtimeKind,
               nativeItemId: run.currentStageId,
@@ -2412,7 +2422,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       const hasToolCall = content.some((part) => part.type === 'toolCall' || part.type === 'tool_use');
       const isToolUseStage = stopReason === 'toolUse' || stopReason === 'tool_use' || hasToolCall;
       const providerPresentation = piProviderPresentation(run);
-      const phase = isToolUseStage || (runtimeKind === 'antigravity' && payload.phase === 'prework') ? ('prework' as const) : ('final_answer' as const);
+      const phase = isToolUseStage || (acp && payload.phase === 'prework') ? ('prework' as const) : ('final_answer' as const);
       /** 交接文本沿实际消息身份保存，实时和历史都归入过程。 */
       const operationHandoff = options.isOperationHandoff?.(run.conversationId, run.turnId) === true;
       const itemPayload = { ...providerPresentation, protocolFamily: messageProtocolFamily, stageId: messageStageId, stopReason, ...(operationHandoff ? { operationHandoff: true } : {}) };
@@ -3361,8 +3371,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   /** 同步问题与审批使用同一持久请求，先注册答复通道再公开问题。 */
   async function requestInteraction(context: PiConversationContext, request: PiZeusToolRequest, kind: 'command' | 'file' | 'request_user_input', payload: Record<string, unknown>, delivered?: Promise<boolean>): Promise<unknown> {
     const activeRun = [...runs.values()].reverse().find((candidate) => candidate.conversationId === context.conversationId);
-    if (!activeRun || (runtimeKind === 'antigravity' && (activeRun.providerTurnId !== request.nativeRunId || activeRun.providerThreadId !== request.session.nativeSessionId)))
-      throw piError('ZEUS_PI_RUN_NOT_ACTIVE', '工具请求没有对应的活动轮次。');
+    if (!activeRun || (acp && (activeRun.providerTurnId !== request.nativeRunId || activeRun.providerThreadId !== request.session.nativeSessionId))) throw piError('ZEUS_PI_RUN_NOT_ACTIVE', '工具请求没有对应的活动轮次。');
     if (request.signal?.aborted) throw piError('ZEUS_PI_TOOL_ABORTED', 'Pi 工具请求已中止。');
     const timestamp = options.now();
     const activeTurn = options.turns.getById(activeRun.turnId);
@@ -3390,7 +3399,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     try {
       await options.db.save();
       publish('conversation.request.created', context.conversationId, { requestId: persisted.id, requestKind: kind, request: nativePendingRequestProjection(persisted, options.transcripts) });
-      if (runtimeKind !== 'antigravity' && kind !== 'request_user_input' && !payload.taskWorkAssignment && context.permissionMode === 'auto-review') {
+      if (!acp && kind !== 'request_user_input' && !payload.taskWorkAssignment && context.permissionMode === 'auto-review') {
         // 审查与人工回答竞争同一持久请求；先解决者生效，迟到结果不得覆盖。
         void (async () => {
           let review;
@@ -3708,6 +3717,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     stopOwnedProcesses: (conversationId: string) => options.processes.stopOwned(conversationId),
     /** 当前会话运行时所使用的官方账号目录。 */
     antigravityDriver,
+    grokDriver,
+    acpDriver,
     backfillAntigravityUsage,
     async recoverRuntime() {
       return driver.recoverRuntime({ reason: 'explicit_user_action' });
@@ -3818,7 +3829,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         const response = asRecord(input.response);
         const invalid = response.type !== 'request_user_input' ? '回答类型与原问题不匹配。' : validateCanonicalRequestUserInputAnswers(JSON.parse(request.payloadJson), response.answers);
         if (invalid) throw piError('ZEUS_INVALID_SERVER_REQUEST_RESPONSE', invalid);
-        if (!pending && runtimeKind !== 'antigravity') {
+        if (!pending && !acp) {
           // 恢复后的回答保存原问题身份并排队，不向已经失效的工具调用重放响应。
           const conversation = requirePiConversation(request.conversationId);
           const timestamp = options.now();
@@ -3851,7 +3862,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           return;
         }
       }
-      if (!pending && runtimeKind === 'antigravity') {
+      if (!pending && acp) {
         await expirePendingRequest(request, { reason: 'transport_closed' });
       }
       if (!pending) throw piError('ZEUS_PI_APPROVAL_CHANNEL_UNAVAILABLE', '原工具审批通道已断开；不能自动重放可能已执行的操作。');
@@ -3868,7 +3879,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           if (options.requests.getById(request.id)?.status === 'pending') {
             await expirePendingRequest(request, { reason: 'delivery_unconfirmed' });
           }
-          throw piError('ZEUS_AGY_INTERACTION_UNDELIVERED', '原 Antigravity 轮次未确认收到答复。');
+          throw piError(runtimeKind === 'grok' ? 'ZEUS_GROK_INTERACTION_UNDELIVERED' : 'ZEUS_AGY_INTERACTION_UNDELIVERED', `原 ${providerName} 轮次未确认收到答复。`);
         }
       }
       const timestamp = options.now();
@@ -4238,7 +4249,7 @@ function isPathInsideDirectory(path: string, directory: string): boolean {
 }
 
 function isPersistedPiMessageEvidence(message: { source: string; providerThreadId: string | null; metadataJson: string }, nativeSessionId: string, runtimeKind: ManagedAgentKind): boolean {
-  if (message.source !== (runtimeKind === 'antigravity' ? 'antigravity_acp' : runtimeKind === 'copilot' ? 'copilot_sdk' : 'pi_sdk') || message.providerThreadId !== nativeSessionId) return false;
+  if (message.source !== (isAcpAgentKind(runtimeKind) ? `${runtimeKind}_acp` : runtimeKind === 'copilot' ? 'copilot_sdk' : 'pi_sdk') || message.providerThreadId !== nativeSessionId) return false;
   try {
     return asRecord(JSON.parse(message.metadataJson)).agentKind === runtimeKind;
   } catch {

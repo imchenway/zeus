@@ -1,5 +1,13 @@
 import { userFacingErrorCause } from './userFacingError.js';
 
+/** 使用 ACP 的运行时身份。 */
+export type AcpAgentKind = 'antigravity' | 'grok';
+
+/** 使用 ACP 的运行时共用会话编排、交互回执与过程投影。 */
+export function isAcpAgentKind(kind: unknown): kind is AcpAgentKind {
+  return kind === 'antigravity' || kind === 'grok';
+}
+
 /** 将实时事件和历史过程转换为同一组对话组件识别的类型与字段。 */
 export function conversationProcessPresentation(kind: string, detail: unknown, occurredAt?: string): { type: string; payload: Record<string, unknown> } {
   /** 原始记录保留协议来源，展示只依赖活动及工具定义。 */
@@ -87,7 +95,7 @@ export function conversationProcessPresentation(kind: string, detail: unknown, o
                 : 'dynamicToolCall';
   // 宿主已归一化的 MCP 身份交给所有运行时共用的工具清单。
   if (kind === 'tool' && source.type === 'mcpToolCall' && typeof source.server === 'string' && typeof source.tool === 'string') return { type: 'mcpToolCall', payload };
-  if (record.provider === 'antigravity' && kind === 'tool') {
+  if (isAcpAgentKind(record.provider) && kind === 'tool') {
     const toolKind = source.toolKind;
     if (toolKind === 'execute' || source.command) type = 'commandExecution';
     else if (toolKind === 'edit' || toolKind === 'delete' || toolKind === 'move') type = 'fileChange';
