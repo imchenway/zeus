@@ -14382,7 +14382,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   object-fit: contain;
 }
 
-/* 表格外层统一承载单层边框与导出顶栏，内层按高度限幅滚动并吸顶表头。 */
+/* 表格外层统一承载单层边框与导出顶栏，内层全行展开并仅保留宽表横向滚动。 */
 .session-codex-parity-v1 .session-conversation-markdown .session-markdown-table-block {
   background: var(--session-canvas);
   border: 1px solid var(--session-line-soft);
@@ -14449,15 +14449,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   border: 0;
   border-radius: 0;
   margin-block: 0;
-  max-block-size: 360px;
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-
-.session-codex-parity-v1 .session-conversation-markdown .session-markdown-table-block table.table-node thead th {
-  inset-block-start: 0;
-  position: sticky;
-  z-index: 1;
 }
 
 .session-conversation-workspace-icon {

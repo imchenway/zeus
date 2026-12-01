@@ -153,7 +153,7 @@ function StreamdownCode(props: ComponentProps<'code'> & { node?: unknown; 'data-
   return <SessionCodeBlock code={code} language={codeLanguage} uiLanguage={uiLanguage} loading={fenceIncomplete} maxCharacters={MAX_CONVERSATION_MARKDOWN_CODE_CHARACTERS} />;
 }
 
-/** 表格外层套用共享限高吸顶与 Markdown / CSV / TSV 导出工具栏。 */
+/** 表格外层套用共享容器与 Markdown / CSV / TSV 导出工具栏。 */
 function StreamdownTable(props: ComponentProps<'table'> & { node?: unknown }) {
   const runtime = useContext(StreamdownRuntimeContext);
   const { node: _node, children, ...rest } = props;

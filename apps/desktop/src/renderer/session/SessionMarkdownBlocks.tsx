@@ -193,7 +193,7 @@ export const SessionCodeBlock = memo(function SessionCodeBlock(props: {
   );
 });
 
-/** 会话与计划共用的增强表格容器：纵向限高吸顶滚动，支持 Markdown / CSV / TSV 复制与 CSV 下载。 */
+/** 会话与计划共用的增强表格容器：全行展开并保留宽表横向滚动，支持 Markdown / CSV / TSV 复制与 CSV 下载。 */
 export const SessionMarkdownTable = memo(function SessionMarkdownTable(props: {
   language: SessionUiLanguage;
   /** 若上游已有保留对齐与内联格式的 Markdown 原文，复制 Markdown 时优先使用。 */

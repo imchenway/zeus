@@ -1009,7 +1009,7 @@ export const ConversationMermaidBlock = memo(function ConversationMermaidBlock(p
   );
 });
 
-/** 表格沿用原生渲染并复用共享限高与多格式导出，保留对齐和内联格式。 */
+/** 表格沿用原生渲染并复用共享表格容器与多格式导出，保留对齐和内联格式。 */
 function ConversationTableNode(props: ComponentProps<typeof TableNode>) {
   const language = useContext(MarkdownRuntimeContext)?.language ?? 'en-US';
   /** 解析器会移除分隔行和竖线转义，按单元格重建完整表格语法。 */
