@@ -504,6 +504,8 @@ export function EditableCodeDiffView(props: CodeDiffViewProps) {
   const rightExtensions = useMemo(() => [extensions.right, single || unified ? onePane : []], [extensions, single, unified, onePane]);
   /** 当前已挂载的真实文档用于定位、评论和差异计数。 */
   const right = views.right;
+  /** 从当前视图取得共享内容容器，MergeView 重建后门户随视图切换。 */
+  const connectorHost = !single && !unified ? views.left?.dom.closest<HTMLElement>('.cm-mergeViewEditors') : null;
   useEffect(() => {
     // 嵌套 Compartment 保留自身配置，切换范围时必须明确重配而非重建父装饰。
     if ((single || unified) && right) right.dispatch({ effects: unifiedSlot.reconfigure(unifiedConfig) });
@@ -716,7 +718,6 @@ export function EditableCodeDiffView(props: CodeDiffViewProps) {
       {editing.error ? <VisibleApplicationError error={editing.error} language={zh ? 'zh-CN' : 'en'} /> : null}
       <div className="file-find-slot" ref={findGroup.host} />
       <div className={`code-diff-view code-diff-editable${single || unified ? ' is-single-side' : ''}${props.renderLineNumber ? ' has-line-actions' : ''}`} aria-label={props.label}>
-        {!single && !unified ? <DiffConnectorLayer /> : null}
         {!single && !unified ? <div className="editable-diff-host" ref={host} /> : null}
         {views.left && mergeRef.current && !single && !unified ? (
           <CodeEditor
@@ -766,6 +767,7 @@ export function EditableCodeDiffView(props: CodeDiffViewProps) {
             }}
           />
         ) : null}
+        {connectorHost ? createPortal(<DiffConnectorLayer />, connectorHost) : null}
         {props.resizable && !single && !unified ? <GitPaneSeparator name="diff" label={props.label} initial={50} min={20} max={80} target=".code-diff-editable" /> : null}
         {[...portals.entries].map(([element, position]) => createPortal(position.side === 'right' && editing.showingDraft ? position.line : (props.renderLineNumber?.(position.line, position.side) ?? position.line), element))}
         {anchors.map((anchor) => createPortal(props.renderLineComments?.(anchor.line, anchor.side), anchor.element, `${anchor.side}:${anchor.line}`))}

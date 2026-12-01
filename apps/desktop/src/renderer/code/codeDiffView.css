@@ -360,7 +360,7 @@
   outline: 2px solid var(--zeus-control-accent);
   outline-offset: 0;
 }
-/* 连接层只绘制两栏间隙，鼠标拖选、恢复和分隔条继续接收原有事件。 */
+/* 连接层绘制中缝和空白，拖选、恢复和分隔条继续接收原有事件。 */
 .code-diff-connectors {
   position: absolute;
   inset: 0;
@@ -369,6 +369,11 @@
   overflow: hidden;
   pointer-events: none;
   z-index: 1;
+}
+/* 共享滚动容器内只显示已测量的切片，未测量时高度为零。 */
+.cm-mergeViewEditors > .code-diff-connectors {
+  bottom: auto;
+  height: 0;
 }
 .code-diff-connectors .is-addition {
   fill: var(--diff-addition);

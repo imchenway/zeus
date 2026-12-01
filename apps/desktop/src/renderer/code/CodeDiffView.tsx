@@ -215,9 +215,9 @@ const ReadonlyCodeDiffView = memo(function ReadonlyCodeDiffView(props: CodeDiffV
   }, [rows]);
   /** 两个编辑器共用纵向位置，横向保持独立。 */
   const views = useRef<{ left: EditorView | null; right: EditorView | null }>({ left: null, right: null });
-  /** 只在启用选区操作时渲染与编辑器生命周期绑定的浮层。 */
-  const [leftSelectionView, setLeftSelectionView] = useState<EditorView | null>(null);
-  const [rightSelectionView, setRightSelectionView] = useState<EditorView | null>(null);
+  /** 连接层的滚动监听与选区操作都跟随已挂载的编辑器。 */
+  const [leftView, setLeftView] = useState<EditorView | null>(null);
+  const [rightView, setRightView] = useState<EditorView | null>(null);
   useEffect(() => {
     if (pending || !returnFocus.current) return;
     /** 等确认门户从文档移除后恢复焦点，避免 React 删除按钮时再次清空焦点。 */
@@ -508,7 +508,7 @@ const ReadonlyCodeDiffView = memo(function ReadonlyCodeDiffView(props: CodeDiffV
       {preview?.toolbarTarget ? createPortal(toolbar, preview.toolbarTarget) : toolbar}
       <div className="file-find-slot" ref={findGroup.host} />
       <div className={`code-diff-view${unified ? ' is-unified' : ''}${props.resizable ? ' is-resizable' : ''}${singleSide ? ' is-single-side' : ''}`} aria-label={props.label}>
-        {!unified && !singleSide ? <DiffConnectorLayer /> : null}
+        {!unified && !singleSide ? <DiffConnectorLayer leftScroller={leftView?.scrollDOM} rightScroller={rightView?.scrollDOM} /> : null}
         {singleSide !== 'right' ? (
           <CodeEditor
             path={`${props.file.oldPath || props.file.newPath}:left:${unified}`}
@@ -526,7 +526,7 @@ const ReadonlyCodeDiffView = memo(function ReadonlyCodeDiffView(props: CodeDiffV
             onView={(view) => {
               views.current.left = view;
               exposeDiffGutters(view);
-              setLeftSelectionView(view);
+              setLeftView(view);
             }}
           />
         ) : null}
@@ -548,15 +548,15 @@ const ReadonlyCodeDiffView = memo(function ReadonlyCodeDiffView(props: CodeDiffV
             onView={(view) => {
               views.current.right = view;
               exposeDiffGutters(view);
-              setRightSelectionView(view);
+              setRightView(view);
             }}
           />
         ) : null}
         {props.selectionActions
           ? (
               [
-                ['left', leftSelectionView],
-                ['right', rightSelectionView],
+                ['left', leftView],
+                ['right', rightView],
               ] as const
             ).map(([side, view]) => {
               /** 未挂载的一侧和测量结束前的编辑器不提供选区动作。 */
