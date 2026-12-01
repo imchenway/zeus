@@ -714,10 +714,16 @@ function readMetricValues(provider: UsageProviderSummary, language: Language, ra
     { label: text.tokens, value: formatIncompleteTokens(local.totalTokens, summary.complete, language) },
     {
       label: equivalentCost ? text.equivalentCost : text.cost,
-      value: complete ? formatUsd(local.apiEquivalentUsd, local.priceCoverage, language, text.noPrice) : '—',
+      // 只要当前范围已有已计价费用即展示，不完整或部分缺价时统一标明“部分”。
+      value:
+        local.apiEquivalentUsd !== null && local.priceCoverage
+          ? formatIncompleteUsd(local.apiEquivalentUsd, complete && local.priceCoverage === 1, language)
+          : complete
+            ? text.noPrice
+            : '—',
       detail: costBreakdown.length ? { kind: 'cost', label: equivalentCost ? text.equivalentCostDetail : text.costDetail, entries: costBreakdown, equivalentCost } : undefined,
     },
-    { label: text.cacheHit, value: !complete ? '—' : cacheAvailable ? formatPercent(local.cacheHitRate, language, '—') : text.cacheUnsupported },
+    { label: text.cacheHit, value: cacheAvailable ? formatPercent(local.cacheHitRate, language, '—') : text.cacheUnsupported },
     {
       label: text.outputRate,
       value: formatOutputRate(local.outputTokensPerSecond ?? null, language),
@@ -1160,6 +1166,8 @@ function MetricDetailPanel(props: { payload: NonNullable<MenuBarUsageCostDetailP
 function OutputRateBreakdownPanel(props: { entries: UsageModelOutputRateBreakdown[]; label: string; language: Language; provider?: UsageModelProviderAppearance }) {
   /** 列名跟随菜单栏窗口的语言。 */
   const text = copy[props.language];
+  /** 仅当存在明确速度档位时才展示档位列，避免无档位供应源显示空占位。 */
+  const showServiceTier = props.entries.some((entry) => entry.serviceTier !== null);
   return (
     <section className="menu-bar-usage-cost-detail menu-bar-usage-cost-detail-window" role="dialog" aria-label={props.label}>
       <strong>{props.label}</strong>
@@ -1168,7 +1176,7 @@ function OutputRateBreakdownPanel(props: { entries: UsageModelOutputRateBreakdow
           <thead>
             <tr>
               <th scope="col">{text.model}</th>
-              <th scope="col">{text.outputRateSpeed}</th>
+              {showServiceTier ? <th scope="col">{text.outputRateSpeed}</th> : null}
               <th scope="col">{text.outputRate}</th>
             </tr>
           </thead>
@@ -1181,7 +1189,7 @@ function OutputRateBreakdownPanel(props: { entries: UsageModelOutputRateBreakdow
                     {entry.model}
                   </span>
                 </th>
-                <td lang="en">{formatOutputRateServiceTier(entry.serviceTier)}</td>
+                {showServiceTier ? <td lang={entry.serviceTier ? 'en' : undefined}>{formatOutputRateServiceTier(entry.serviceTier)}</td> : null}
                 <td>{formatOutputRate(entry.outputTokensPerSecond, props.language)}</td>
               </tr>
             ))}
@@ -1192,7 +1200,7 @@ function OutputRateBreakdownPanel(props: { entries: UsageModelOutputRateBreakdow
   );
 }
 
-/** 常用速度使用英文名称，其他档位保留供应商标识。 */
+/** 常用速度使用英文名称，混合缺少档位时使用破折号占位。 */
 function formatOutputRateServiceTier(tier: string | null): string {
   switch (tier) {
     case 'default':
@@ -1202,7 +1210,7 @@ function formatOutputRateServiceTier(tier: string | null): string {
     case 'ultrafast':
       return 'Ultrafast';
     default:
-      return tier ?? 'Unknown';
+      return tier ?? '—';
   }
 }
 

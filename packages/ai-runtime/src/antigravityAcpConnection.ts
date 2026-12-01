@@ -31,15 +31,15 @@ export async function antigravityPromptFailure(connection: AcpConnection, text: 
     if (verification) return { error: antigravityVerificationError(), verification };
   }
   const status = /^([A-Z_]+) \(code ([45]\d\d)\)(?::|$)/u.exec(notice);
-  const quota = /^Individual quota reached\b/iu.test(notice);
+  const quota = /^(?:Individual|Third-party) quota reached\b/iu.test(notice);
   if (!status && !quota) return null;
   const code = Number(status?.[2] ?? 429);
   const matched = diagnostics.split(/\r?\n/u).some((line) => {
     const report = /^E\d{4} [^\r\n]*? errorreport\.go:\d+\] (.*)$/u.exec(line)?.[1];
     if (!report) return false;
-    if (quota && /^(?:Individual quota reached\b|RESOURCE_EXHAUSTED \(code 429\))/iu.test(report)) return true;
+    if (quota && /^(?:(?:Individual|Third-party) quota reached\b|RESOURCE_EXHAUSTED \(code 429\))/iu.test(report)) return true;
     if (!report.startsWith('agent executor error:')) return false;
-    return status ? report.includes(status[0]) || new RegExp(`\\bHTTP ${code}\\b`, 'u').test(report) : /Individual quota reached|RESOURCE_EXHAUSTED|HTTP 429|quota exceeded/iu.test(report);
+    return status ? report.includes(status[0]) || new RegExp(`\\bHTTP ${code}\\b`, 'u').test(report) : /(?:Individual|Third-party) quota reached|RESOURCE_EXHAUSTED|HTTP 429|quota exceeded/iu.test(report);
   });
   if (!matched) return null;
   if (code === 429) return { error: agyError('ZEUS_AGY_QUOTA', 'Antigravity 额度已用尽或已达到 Google 限流，请稍后重试。') };
@@ -68,7 +68,7 @@ async function diagnosticTail(connection: AcpConnection, since: number | null): 
 /** 只暂存可能来自 CLI 的警告前缀，普通警告可继续流式显示。 */
 export function couldBeAcpNotice(text: string): boolean {
   const body = text.replace(/^⚠\uFE0F?\s*/u, '');
-  if (['Verification Required', 'Individual quota reached'].some((label) => label.startsWith(body) || body.startsWith(label))) return true;
+  if (['Verification Required', 'Individual quota reached', 'Third-party quota reached'].some((label) => label.startsWith(body) || body.startsWith(label))) return true;
   const status = /^[A-Z_]+/u.exec(body)?.[0];
   if (!status) return false;
   const suffix = body.slice(status.length);

@@ -455,6 +455,9 @@ function aggregateCostBreakdown(rows: readonly CodexUsageLedgerRecord[], pricePe
       ? row.estimate.requests.map((request) => ({ model: request.estimate.rateSnapshot.model || row.model, usage: request.usage, estimate: request.estimate }))
       : [{ model: row.estimate.rateSnapshot.model || row.model, usage: row.usage, estimate: row.estimate }];
     for (const request of requests) {
+      const requestCosts = sumEstimatedCosts([request.estimate]);
+      // 既无 Token 消耗又无按次费用的空转/被拒记录不进入费用明细，避免出现 0 Token 噪音行或污染价格周期。
+      if (request.usage.totalTokens === 0 && !requestCosts.length) continue;
       /** 档位与费率必须来自同一次请求的不可变快照。 */
       const snapshot = request.estimate.rateSnapshot;
       /** 费用归组与完整账本周期使用同一份档位、条件和单价身份。 */
@@ -477,7 +480,7 @@ function aggregateCostBreakdown(rows: readonly CodexUsageLedgerRecord[], pricePe
           longContext,
           pricePeriod,
           usage: { ...request.usage },
-          estimatedCosts: sumEstimatedCosts([request.estimate]),
+          estimatedCosts: requestCosts,
           sourceUrls: [...snapshot.sourceUrls],
         });
       }

@@ -523,9 +523,17 @@ export function hasReportedCacheUsage(usage: TokenUsageBreakdown, fields?: reado
   return fields.includes('inputTokens') && fields.includes('cachedInputTokens') && (!fields.includes('totalTokens') || !fields.includes('outputTokens') || usage.totalTokens === usage.inputTokens + usage.outputTokens);
 }
 
-/** 全部有用量的记录使用同一输入口径后，按总量计算缓存命中率。 */
+/** 仅按具备完整缓存口径的记录计算加权命中率，避免少量历史缺口遮盖已有有效数据。 */
 export function ledgerCacheHitRate(total: TokenUsageBreakdown, rows: readonly { usage: TokenUsageBreakdown; estimate: CodexUsageEstimate }[]): number | null {
-  return rows.every((row) => hasReportedCacheUsage(row.usage, row.estimate.reportedTokenFields)) ? calculateCacheHitRate(total) : null;
+  if (rows.every((row) => hasReportedCacheUsage(row.usage, row.estimate.reportedTokenFields))) return calculateCacheHitRate(total);
+  let inputTokens = 0;
+  let cachedInputTokens = 0;
+  for (const row of rows) {
+    if (!hasReportedCacheUsage(row.usage, row.estimate.reportedTokenFields) || row.usage.inputTokens <= 0) continue;
+    inputTokens += row.usage.inputTokens;
+    cachedInputTokens += row.usage.cachedInputTokens;
+  }
+  return calculateCacheHitRate({ inputTokens, cachedInputTokens });
 }
 
 /** 未命中输入包含普通输入，不重复计算已经单列的缓存读取和缓存写入。 */

@@ -1,4 +1,4 @@
-import { estimateCodexUsageWithRateSnapshot, unavailableRateSnapshot, type CodexUsageEstimate, type TokenUsageBreakdown } from '@zeus/shared';
+import { aggregateRequestPrices, estimateCodexUsageWithRateSnapshot, unavailableRateSnapshot, type CodexUsageEstimate, type TokenUsageBreakdown } from '@zeus/shared';
 import type { CodexUsageLedgerRecord, UpsertCodexUsageLedgerInput } from '@zeus/storage';
 
 /** Google Cloud 全球标准 API 的美元单价快照，每百万 Token 计价。 */
@@ -25,8 +25,8 @@ export function estimateAntigravityUsage(model: string, usage: TokenUsageBreakdo
     else if (id === 'gemini-3.1-pro-preview') {
       snapshot.longContext = usage.inputTokens > 200_000;
       rates = snapshot.longContext ? [4, 0.4, 18, null] : [2, 0.2, 12, null];
-    } else if (/^claude-sonnet-5[.-]5(?:-thinking)?$/u.test(id)) rates = [2, 0.1, 10, null];
-    else if (/^claude-opus-5[.-]5(?:-thinking)?$/u.test(id)) rates = [4, 0.2, 20, null];
+    } else if (/^claude-sonnet-5[.-]5(?:-(?:thinking|low|medium|high|max))*$/u.test(id)) rates = [2, 0.1, 10, null];
+    else if (/^claude-opus-5[.-]5(?:-(?:thinking|low|medium|high|max))*$/u.test(id)) rates = [4, 0.2, 20, null];
     if (rates) {
       const [input, cachedInput, output, cacheWrite] = rates;
       snapshot.catalogDate = catalogDate;
@@ -62,4 +62,28 @@ export function repairAntigravityTurn(row: CodexUsageLedgerRecord, startedAt: st
   if (estimate.apiEquivalentUsd === null && inputTokens === row.usage.inputTokens) return null;
   if (estimate.apiEquivalentUsd !== null) estimate.rateSnapshot.backfilledAt = backfilledAt;
   return { ...row, usage, estimate };
+}
+
+/** 已有请求级明细但存在缺价请求时，按补充后的公开费率仅重算缺价项。 */
+export function repriceAntigravityRequests(row: CodexUsageLedgerRecord, backfilledAt: string): UpsertCodexUsageLedgerInput | null {
+  const requests = row.estimate.requests;
+  if (!requests?.length) return null;
+  let updated = false;
+  const nextRequests = requests.map((request) => {
+    if (request.estimate.apiEquivalentUsd !== null || !request.usage.totalTokens) return request;
+    const model = request.estimate.rateSnapshot.model || row.model;
+    const estimate = estimateAntigravityUsage(model, request.usage, request.startedAt ?? request.occurredAt, Boolean(model));
+    if (estimate.apiEquivalentUsd === null) return request;
+    estimate.rateSnapshot.backfilledAt = backfilledAt;
+    updated = true;
+    return { ...request, estimate };
+  });
+  if (!updated) return null;
+  return {
+    ...row,
+    estimate: {
+      ...aggregateRequestPrices(nextRequests),
+      ...(row.estimate.reportedTokenFields ? { reportedTokenFields: row.estimate.reportedTokenFields } : {}),
+    },
+  };
 }
