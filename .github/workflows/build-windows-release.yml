@@ -88,7 +88,31 @@ jobs:
             ${{ env.electron_config_cache }}
             ${{ env.ELECTRON_BUILDER_CACHE }}
           key: windows-downloads-${{ matrix.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          # 仅依赖锁文件微调时继续复用 Electron 与打包工具下载缓存，避免冷拉取。
+          restore-keys: |
+            windows-downloads-${{ matrix.arch }}-
       - run: pnpm install --frozen-lockfile
+      - name: 恢复 Windows 原生助手成品缓存
+        id: windows_helpers_cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          # 构建脚本内部按源码、锁文件和工具链摘要二次校验，失配自动回退完整编译。
+          path: |
+            .tmp/windows-security-publish/${{ matrix.arch }}
+            .tmp/windows-runtime-artifacts/${{ matrix.arch }}
+          key: ${{ inputs.use_task_cache && format('windows-task-{0}', github.ref_name) || 'windows-release' }}-native-helpers-${{ matrix.arch }}-${{ hashFiles('apps/desktop/native/WindowsSecurityHelper.csproj', 'apps/desktop/native/Windows*.cs', 'apps/desktop/native/windows-runtime/Cargo.toml', 'apps/desktop/native/windows-runtime/Cargo.lock', 'apps/desktop/native/windows-runtime/src/**') }}
+          restore-keys: ${{ inputs.use_task_cache && format('windows-task-{0}', github.ref_name) || 'windows-release' }}-native-helpers-${{ matrix.arch }}-
+      - name: 恢复 Windows node-pty rebuild 成品缓存
+        id: windows_node_pty_cache
+        if: ${{ inputs.build_installers }}
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          # 打包脚本按 Electron 版本、node-pty 补丁与 PE 架构严格校验后才跳过重复 rebuild。
+          path: .tmp/windows-node-pty-cache/${{ matrix.arch }}
+          key: ${{ inputs.use_task_cache && format('windows-task-{0}', github.ref_name) || 'windows-release' }}-node-pty-${{ matrix.arch }}-${{ hashFiles('pnpm-lock.yaml', 'patches/node-pty@*.patch') }}
+          restore-keys: ${{ inputs.use_task_cache && format('windows-task-{0}', github.ref_name) || 'windows-release' }}-node-pty-${{ matrix.arch }}-
       - name: 计算原生构建缓存身份
         id: cua_inputs
         if: ${{ inputs.build_installers }}
@@ -126,6 +150,22 @@ jobs:
       - name: 非发布候选仅编译与核对原生产物
         if: ${{ !inputs.build_installers }}
         run: pnpm build:windows
+      - name: 保存已验证的 Windows 原生助手成品缓存
+        if: ${{ (inputs.use_task_cache || github.ref == 'refs/heads/main') && steps.windows_helpers_cache.outputs.cache-hit != 'true' && steps.windows_helpers_cache.outputs.cache-primary-key != '' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: |
+            .tmp/windows-security-publish/${{ matrix.arch }}
+            .tmp/windows-runtime-artifacts/${{ matrix.arch }}
+          key: ${{ steps.windows_helpers_cache.outputs.cache-primary-key }}
+      - name: 保存已验证的 Windows node-pty rebuild 成品缓存
+        if: ${{ inputs.build_installers && (inputs.use_task_cache || github.ref == 'refs/heads/main') && steps.windows_node_pty_cache.outputs.cache-hit != 'true' && steps.windows_node_pty_cache.outputs.cache-primary-key != '' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .tmp/windows-node-pty-cache/${{ matrix.arch }}
+          key: ${{ steps.windows_node_pty_cache.outputs.cache-primary-key }}
       - name: 保存已验证的 CUA 编译成品
         # 正式缓存仅由 main 的成功安装包写入，任务缓存继续按分支隔离。
         if: ${{ inputs.build_installers && (inputs.use_task_cache || github.ref == 'refs/heads/main') && steps.cua_cache.outputs.cache-hit != 'true' && steps.cua_cache.outputs.cache-primary-key != '' }}

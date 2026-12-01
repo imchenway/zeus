@@ -5,8 +5,13 @@ artifactName: Zeus-${version}-win32-${arch}.${ext}
 # Rust 服务在主程序签名前写入组件名；未签名正式包也必须携带相同版本资源。
 afterPack: ../../scripts/sign-windows-native.mjs
 # Windows 只保留 resources/native 一份运行时，避免 ASAR 解包区重复携带 .NET。
+# 同时过滤掉 macOS 与 Linux 预编译二进制，缩减安装包体积并加快 NSIS 压缩与签名扫描。
 files:
   - '!dist/native/**'
+  - '!node_modules/node-pty/prebuilds/darwin-*/**'
+  - '!node_modules/node-pty/prebuilds/linux-*/**'
+  - '!node_modules/@earendil-works/pi-tui/native/darwin/**'
+  - '!node_modules/@earendil-works/pi-tui/native/linux/**'
 # Windows 原生服务从真实 resources/native 路径加载。
 extraResources:
   - from: dist/native

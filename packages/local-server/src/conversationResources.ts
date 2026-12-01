@@ -717,27 +717,33 @@ export function toConversationResourceOpenIntent(record: ZeusConversationResourc
   const target = parseJsonRecord(record.targetJson);
   const request = authority.imageArchive;
   if (request !== undefined) {
-    if (!(
-      isRecord(request) &&
-      typeof target.absolutePath === 'string' &&
-      typeof authority.allowedRoot === 'string' &&
-      (typeof request.sourcePath === 'string' || request.sourcePath === null) &&
-      (typeof request.mimeType === 'string' || request.mimeType === null)
-    ))
+    if (
+      !(
+        isRecord(request) &&
+        typeof target.absolutePath === 'string' &&
+        typeof authority.allowedRoot === 'string' &&
+        (typeof request.sourcePath === 'string' || request.sourcePath === null) &&
+        (typeof request.mimeType === 'string' || request.mimeType === null)
+      )
+    )
       throw Object.assign(new Error('图片归档记录不完整，无法安全读取。'), { code: 'ZEUS_CONVERSATION_IMAGE_ARCHIVE_INVALID' });
     /** 旧记录从已保存的正文引用恢复源路径和图片类型，沿用原归档目录和授权。 */
-    const sourceReference = request.sourcePath === null ? stringValue(display.sourceReference) : null;
+    let archivedSourcePath: string | null = request.sourcePath;
+    let archivedMimeType: string | null = request.mimeType;
+    const sourceReference = archivedSourcePath === null ? stringValue(display.sourceReference) : null;
     const sourcePath = sourceReference ? localMarkdownImagePath(sourceReference) : null;
     let absolutePath = target.absolutePath;
     if (sourcePath) {
       const sourceExtension = extname(sourcePath).toLocaleLowerCase();
       absolutePath = join(dirname(absolutePath), basename(absolutePath, unresolvedAssistantImageExtension) + sourceExtension);
+      archivedSourcePath = sourcePath;
+      archivedMimeType = supportedArchivedImageMimeType(sourceExtension);
       target.absolutePath = absolutePath;
-      request.sourcePath = sourcePath;
-      request.mimeType = supportedArchivedImageMimeType(sourceExtension);
-      display.mimeType = request.mimeType;
+      request.sourcePath = archivedSourcePath;
+      request.mimeType = archivedMimeType;
+      display.mimeType = archivedMimeType;
     }
-    ensureAssistantImageArchive(absolutePath, authority.allowedRoot, { sourcePath: request.sourcePath, mimeType: request.mimeType });
+    ensureAssistantImageArchive(absolutePath, authority.allowedRoot, { sourcePath: archivedSourcePath, mimeType: archivedMimeType });
   }
   return {
     id: record.id,

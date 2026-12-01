@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /* global console, process */
-import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
+import { Buffer } from 'node:buffer';
+import { accessSync, closeSync, constants, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { createRequire } from 'node:module';
@@ -37,23 +38,44 @@ function verifyPackagedAppIdentity(appPath, variant) {
   return actual;
 }
 
-function readAsarArchive(asarPath) {
+/** 从已打开的 ASAR 文件精确读取指定区段，避免将数百 MB 整包读入内存。 */
+function readExactSync(fd, size, position) {
+  const buffer = Buffer.allocUnsafe(size);
+  let offset = 0;
+  while (offset < size) {
+    const bytesRead = readSync(fd, buffer, offset, size - offset, position + offset);
+    if (bytesRead <= 0) throw new Error(`unexpected EOF while reading asar at offset ${position + offset}`);
+    offset += bytesRead;
+  }
+  return buffer;
+}
+
+/** 仅打开一次 ASAR 并解析头部索引，供同批次列表与文件读取共享。 */
+function withAsarArchive(asarPath, callback) {
   const previousNoAsar = process.noAsar;
   process.noAsar = true;
-  let archive;
   try {
-    archive = readFileSync(asarPath);
+    const fd = openSync(asarPath, 'r');
+    try {
+      const preamble = readExactSync(fd, 16, 0);
+      const headerSize = preamble.readUInt32LE(12);
+      const headerStart = 16;
+      const header = JSON.parse(readExactSync(fd, headerSize, headerStart).toString('utf8'));
+      const contentStart = alignAsarContentOffset(headerStart, headerSize);
+      const readEntry = (innerPath) => {
+        const node = resolveAsarNode(header, innerPath);
+        if (typeof node.size !== 'number' || typeof node.offset !== 'string') {
+          throw new Error(`asar path is not a file: ${innerPath}`);
+        }
+        return readExactSync(fd, node.size, contentStart + Number(node.offset));
+      };
+      return callback({ header, readEntry });
+    } finally {
+      closeSync(fd);
+    }
   } finally {
     process.noAsar = previousNoAsar;
   }
-  const headerSize = archive.readUInt32LE(12);
-  const headerStart = 16;
-  const header = JSON.parse(archive.subarray(headerStart, headerStart + headerSize).toString('utf8'));
-  return {
-    archive,
-    header,
-    contentStart: alignAsarContentOffset(headerStart, headerSize),
-  };
 }
 
 function resolveAsarNode(header, innerPath) {
@@ -67,32 +89,7 @@ function resolveAsarNode(header, innerPath) {
   return node;
 }
 
-/**
- * 读取 Electron asar 内的文本文件。
- * 只实现发布门禁需要的只读路径校验，不引入额外 asar 依赖，避免本地核心验收再增加安装变量。
- */
-export function readAsarTextFile(asarPath, innerPath) {
-  return readAsarFiles(asarPath, [innerPath]).get(innerPath).toString('utf8');
-}
-
-/** 批量读取同一 ASAR 的文件字节，归档脚本与源码时只加载一次安装包。 */
-export function readAsarFiles(asarPath, innerPaths) {
-  const { archive, header, contentStart } = readAsarArchive(asarPath);
-  return new Map(
-    innerPaths.map((innerPath) => {
-      const node = resolveAsarNode(header, innerPath);
-      if (typeof node.size !== 'number' || typeof node.offset !== 'string') {
-        throw new Error(`asar path is not a file: ${innerPath}`);
-      }
-      const start = contentStart + Number(node.offset);
-      return [innerPath, archive.subarray(start, start + node.size)];
-    }),
-  );
-}
-
-/** 列出 asar 内指定目录的所有文件，确保 Vite 动态 chunk 也进入发布文案门禁。 */
-export function listAsarFilePaths(asarPath, innerDirectory) {
-  const { header } = readAsarArchive(asarPath);
+function collectAsarFilePaths(header, innerDirectory) {
   const directory = resolveAsarNode(header, innerDirectory);
   if (!directory.files) throw new Error(`asar path is not a directory: ${innerDirectory}`);
   const paths = [];
@@ -107,6 +104,24 @@ export function listAsarFilePaths(asarPath, innerDirectory) {
   return paths;
 }
 
+/**
+ * 读取 Electron asar 内的文本文件。
+ * 只实现发布门禁需要的只读路径校验，不引入额外 asar 依赖，避免本地核心验收再增加安装变量。
+ */
+export function readAsarTextFile(asarPath, innerPath) {
+  return readAsarFiles(asarPath, [innerPath]).get(innerPath).toString('utf8');
+}
+
+/** 批量读取同一 ASAR 的文件字节，单次打开句柄按偏移读取，不再整包加载进内存。 */
+export function readAsarFiles(asarPath, innerPaths) {
+  return withAsarArchive(asarPath, ({ readEntry }) => new Map(innerPaths.map((innerPath) => [innerPath, readEntry(innerPath)])));
+}
+
+/** 列出 asar 内指定目录的所有文件，确保 Vite 动态 chunk 也进入发布文案门禁。 */
+export function listAsarFilePaths(asarPath, innerDirectory) {
+  return withAsarArchive(asarPath, ({ header }) => collectAsarFilePaths(header, innerDirectory));
+}
+
 /** asar 头部 JSON 后面会按 4 字节对齐补零；真实文件内容必须从对齐后的 payload 起点读取。 */
 export function alignAsarContentOffset(headerStart, headerSize) {
   const rawOffset = headerStart + headerSize;
@@ -115,55 +130,62 @@ export function alignAsarContentOffset(headerStart, headerSize) {
 
 /** 校验打包后的首页不会因为 file:// 下的根路径资源引用而白屏。 */
 export function assertPackagedRendererEntrypoint(asarPath) {
-  const htmlPath = 'dist/renderer/index.html';
-  const html = readAsarTextFile(asarPath, htmlPath);
-  const rootRelativeAssets = [...html.matchAll(/(?:src|href)="\/assets\//g)];
-  if (rootRelativeAssets.length > 0) {
-    throw new Error('packaged renderer contains root-relative asset URL; file:// app will open a blank window');
-  }
+  return withAsarArchive(asarPath, ({ header, readEntry }) => {
+    const htmlPath = 'dist/renderer/index.html';
+    const html = readEntry(htmlPath).toString('utf8');
+    const rootRelativeAssets = [...html.matchAll(/(?:src|href)="\/assets\//g)];
+    if (rootRelativeAssets.length > 0) {
+      throw new Error('packaged renderer contains root-relative asset URL; file:// app will open a blank window');
+    }
 
-  const forbiddenStartupCopy = ['正在启动本地服务', '正在连接本地服务', '本地服务连接失败', '本机 API 暂不可用', 'Connecting local service', 'Local service unavailable', 'Local API temporarily unavailable'];
-  if (!html.includes('zeus-startup-loader') || !html.includes('prefers-reduced-motion')) {
-    throw new Error('packaged renderer is missing the Zeus startup shell contract');
-  }
-  const assetRefs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((match) => match[1]).filter((ref) => ref.includes('assets/'));
-  if (assetRefs.length === 0) {
-    throw new Error('packaged renderer index.html does not reference built assets');
-  }
+    const forbiddenStartupCopy = ['正在启动本地服务', '正在连接本地服务', '本地服务连接失败', '本机 API 暂不可用', 'Connecting local service', 'Local service unavailable', 'Local API temporarily unavailable'];
+    if (!html.includes('zeus-startup-loader') || !html.includes('prefers-reduced-motion')) {
+      throw new Error('packaged renderer is missing the Zeus startup shell contract');
+    }
+    const assetRefs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((match) => match[1]).filter((ref) => ref.includes('assets/'));
+    if (assetRefs.length === 0) {
+      throw new Error('packaged renderer index.html does not reference built assets');
+    }
 
-  for (const ref of assetRefs) {
-    const assetPath = posix.normalize(posix.join(posix.dirname(htmlPath), ref));
-    readAsarTextFile(asarPath, assetPath);
-  }
-
-  /** 启动错误捕获必须先于所有业务模块；禁止分块优化重新引入同步依赖。 */
-  const startupRef = assetRefs.find((ref) => /(?:^|\/)startup-runtime-[^/]+\.js$/u.test(ref));
-  if (!startupRef) throw new Error('packaged renderer is missing its independent startup entry');
-  /** 此入口只有动态 import 和原生恢复通知，不依赖 React、Markdown 或应用样式。 */
-  const startupScript = readAsarTextFile(asarPath, posix.normalize(posix.join(posix.dirname(htmlPath), startupRef)));
-  // ponytail: 只检查无业务代码的生成入口；入口包含任意用户脚本时改用打包器依赖图。
-  if (/\bimport\s*["'{*]|\bexport\s*(?:\*|\{[^}]*\})\s*from/u.test(startupScript) || !startupScript.includes('reportRendererFatalFailure')) {
-    throw new Error('packaged renderer startup entry cannot report business module loading failures independently');
-  }
-
-  const rendererTextPaths = listAsarFilePaths(asarPath, 'dist/renderer').filter((path) => /\.(?:html|js|mjs|css|svg|json)$/u.test(path));
-  for (const path of rendererTextPaths) {
-    const content = readAsarTextFile(asarPath, path);
-    for (const forbidden of forbiddenStartupCopy) {
-      if (content.includes(forbidden)) {
-        throw new Error(`packaged renderer exposes forbidden startup infrastructure copy: ${forbidden} (${path})`);
+    for (const ref of assetRefs) {
+      const assetPath = posix.normalize(posix.join(posix.dirname(htmlPath), ref));
+      // 校验首页引用的资源在 ASAR 索引中确实是文件，避免重复读取字节。
+      const node = resolveAsarNode(header, assetPath);
+      if (typeof node.size !== 'number' || typeof node.offset !== 'string') {
+        throw new Error(`asar path is not a file: ${assetPath}`);
       }
     }
-  }
 
-  return { htmlPath, assetCount: assetRefs.length };
+    /** 启动错误捕获必须先于所有业务模块；禁止分块优化重新引入同步依赖。 */
+    const startupRef = assetRefs.find((ref) => /(?:^|\/)startup-runtime-[^/]+\.js$/u.test(ref));
+    if (!startupRef) throw new Error('packaged renderer is missing its independent startup entry');
+    /** 此入口只有动态 import 和原生恢复通知，不依赖 React、Markdown 或应用样式。 */
+    const startupScript = readEntry(posix.normalize(posix.join(posix.dirname(htmlPath), startupRef))).toString('utf8');
+    // ponytail: 只检查无业务代码的生成入口；入口包含任意用户脚本时改用打包器依赖图。
+    if (/\bimport\s*["'{*]|\bexport\s*(?:\*|\{[^}]*\})\s*from/u.test(startupScript) || !startupScript.includes('reportRendererFatalFailure')) {
+      throw new Error('packaged renderer startup entry cannot report business module loading failures independently');
+    }
+
+    const rendererTextPaths = collectAsarFilePaths(header, 'dist/renderer').filter((path) => /\.(?:html|js|mjs|css|svg|json)$/u.test(path));
+    for (const path of rendererTextPaths) {
+      const content = readEntry(path).toString('utf8');
+      for (const forbidden of forbiddenStartupCopy) {
+        if (content.includes(forbidden)) {
+          throw new Error(`packaged renderer exposes forbidden startup infrastructure copy: ${forbidden} (${path})`);
+        }
+      }
+    }
+
+    return { htmlPath, assetCount: assetRefs.length };
+  });
 }
 
 /** sandbox: true 的 preload 不能在运行时加载项目内相对 CommonJS 模块，发布包必须是单文件 bundle。 */
 export function assertPackagedPreloadEntrypoint(asarPath) {
   const preloadPaths = ['dist/preload/index.cjs', 'dist/preload/browser-page.cjs'];
+  const files = readAsarFiles(asarPath, preloadPaths);
   for (const preloadPath of preloadPaths) {
-    const preload = readAsarTextFile(asarPath, preloadPath);
+    const preload = files.get(preloadPath).toString('utf8');
     if (/\brequire\(\s*['"]\.{1,2}\//u.test(preload)) {
       throw new Error(`sandboxed preload contains relative CommonJS require; bundle the preload into one file (${preloadPath})`);
     }

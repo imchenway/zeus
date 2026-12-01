@@ -14,6 +14,8 @@ concurrency:
 
 jobs:
   verify:
+    # 发布提交由同候选的 Release Workflow 执行完整门禁与双端打包，避免 push 时同时争抢 Runner 和 pnpm 缓存。
+    if: ${{ github.event_name != 'push' || (!startsWith(format('{0}', github.event.head_commit.message), 'chore(release):') && !startsWith(format('{0}', github.event.head_commit.message), 'style(release):')) }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -69,6 +71,8 @@ jobs:
 
   # Windows 在两种原生架构 runner 上编译并核对原生资源；安装器由签名发布作业构建。
   windows:
+    # 发布提交由 Release Workflow 并行构建 Windows 双架构，避免 push main 与 Release 冲突争抢缓存。
+    if: ${{ github.event_name != 'push' || (!startsWith(format('{0}', github.event.head_commit.message), 'chore(release):') && !startsWith(format('{0}', github.event.head_commit.message), 'style(release):')) }}
     strategy:
       fail-fast: false
       matrix:

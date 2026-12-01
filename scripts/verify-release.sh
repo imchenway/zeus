@@ -65,15 +65,9 @@ for required in "$release_manifest"; do
 done
 
 # 使用 Electron 的 Node 模式加载包内可执行文件，验证 macOS .app 物理产物不是空壳。
+# 包内 Renderer、Main、Preload、无 Codex 及 CUA 原生组件完整性已由 package:mac:release 调用 verifyPackagedApp 完成，此处不重复全包扫描。
 if ! ELECTRON_RUN_AS_NODE=1 "$app_executable" -e 'if (!process.versions.electron) process.exit(1); console.log(`electron=${process.versions.electron};node=${process.versions.node};arch=${process.arch}`);'; then
   echo 'Zeus verify-release: packaged app executable failed to load' >&2
-  exit 1
-fi
-
-# 非 GUI 模式验证包内 Renderer、Main、Preload 结构，并确认没有夹带 Codex CLI。
-# 真实本地服务启动、127.0.0.1 绑定和 /health 响应必须由开发或安装包的真实运行验收单独证明。
-if ! ELECTRON_RUN_AS_NODE=1 "$app_executable" scripts/verify-packaged-app-health.mjs "$app"; then
-  echo 'Zeus verify-release: packaged app content integrity check failed' >&2
   exit 1
 fi
 

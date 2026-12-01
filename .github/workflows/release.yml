@@ -342,8 +342,10 @@ jobs:
           if (manifest.app !== 'Zeus' || manifest.platform !== 'darwin' || manifest.repository !== 'imchenway/zeus' || manifest.sourceCommit !== process.env.RELEASE_COMMIT || manifest.channel !== 'stable' || `v${manifest.version}` !== process.env.RELEASE_TAG) throw new Error('发布清单来源、平台、版本或候选提交不一致。');
           if (!manifest.artifacts?.length || manifest.artifacts.some((artifact) => !artifact.downloadUrl.startsWith(`https://github.com/imchenway/zeus/releases/download/${process.env.RELEASE_TAG}/`))) throw new Error('发布清单的资产来源不正确。');
           NODE
-          if [ "$(git ls-remote origin refs/heads/main | awk '{print $1}')" != "$RELEASE_COMMIT" ]; then
-            echo '构建期间 main 已变化，请重新选择发布候选。' >&2
+          # 预检已要求触发时刻候选等于 origin/main；构建期间允许 main 正常快进，只需确认候选仍在官方 main 历史上且未被强推覆盖。
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$RELEASE_COMMIT" refs/remotes/origin/main; then
+            echo '构建期间 origin/main 发生分叉或改写，候选提交已不在官方 main 历史上。' >&2
             exit 1
           fi
       - name: 签发 macOS 与 Windows 更新清单

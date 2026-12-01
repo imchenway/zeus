@@ -2,9 +2,10 @@
 /* global process, console */
 import { Buffer } from 'node:buffer';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdir, open, readFile, stat } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { copyFile, mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, resolve, join } from 'node:path';
 import { generateReleaseManifest } from './generate-release-manifest.mjs';
 import { assertPackagedPreloadEntrypoint, assertPackagedRendererEntrypoint } from './verify-packaged-app-health.mjs';
 import { archivePackageSymbols } from './archive-package-symbols.mjs';
@@ -35,6 +36,8 @@ if (compileOnly) {
 }
 /** 使用已安装的 electron-builder，禁止在打包时联网拉取另一个版本。 */
 const require = createRequire(import.meta.url);
+// ponytail: 当前 Windows 依赖中仅 node-pty 需要 Electron rebuild；若新增其他带 binding.gyp 的原生依赖需同步纳入缓存或移除 npmRebuild=false。
+const nodePtyCache = await restoreWindowsNodePtyRebuild(manifest.devDependencies.electron);
 await run(
   process.execPath,
   [
@@ -48,9 +51,11 @@ await run(
     `--config.electronVersion=${manifest.devDependencies.electron}`,
     `--config.directories.output=${output}`,
     `--config.forceCodeSigning=${requireSignature}`,
+    ...(nodePtyCache.cached ? ['--config.npmRebuild=false'] : []),
   ],
   join(root, 'apps/desktop'),
 );
+if (!nodePtyCache.cached) await saveWindowsNodePtyRebuild(nodePtyCache);
 /** 安装器必须实际存在且非空；原生资源必须出现在解包后的物理目录。 */
 const installerName = `Zeus-${manifest.version}-win32-${arch}.exe`;
 if ((await stat(join(output, installerName))).size === 0) throw new Error('Windows 安装器为空。');
@@ -97,6 +102,90 @@ async function run(command, args, cwd = root, extraEnvironment = {}) {
 async function assertNativeArchitecture(directory) {
   for (const name of ['ZeusWindowsRuntime.exe', 'zeus-windows-security.exe', 'ZeusGitAskpass.exe', 'cua-driver.exe']) await assertPeArchitecture(join(directory, name), arch);
   for (const name of ['cua_driver_sdk.dll', 'cua_driver_node_runtime.node']) await assertPeArchitecture(join(directory, `node_modules/@trycua/cua-driver-win32-${arch}-msvc`, name), arch);
+}
+
+/** Windows node-pty rebuild 必须产出的原生二进制集合。 */
+const requiredNodePtyReleaseFiles = ['conpty.node', 'conpty_console_list.node', 'pty.node', 'winpty-agent.exe', 'winpty.dll'];
+
+/** 解析 node-pty 真实目录并按 Electron 版本、补丁与架构计算精确缓存身份。 */
+async function resolveWindowsNodePtyCacheInputs(electronVersion) {
+  try {
+    const aiRuntimeRequire = createRequire(join(root, 'packages/ai-runtime/package.json'));
+    const ptyPackagePath = await realpath(aiRuntimeRequire.resolve('node-pty/package.json'));
+    const ptyDir = dirname(ptyPackagePath);
+    const ptyVersion = JSON.parse(await readFile(ptyPackagePath, 'utf8')).version;
+    const patchRelativePath = manifest.pnpm?.patchedDependencies?.[`node-pty@${ptyVersion}`];
+    const patchSha256 = patchRelativePath ? sha256Bytes(await readFile(join(root, patchRelativePath))) : null;
+    const inputSha256 = sha256Bytes(JSON.stringify({ platform: 'win32', arch, electronVersion, ptyVersion, patchSha256 }));
+    const cacheDir = join(root, '.tmp/windows-node-pty-cache', arch);
+    return {
+      ptyDir,
+      releaseDir: join(ptyDir, 'build/Release'),
+      cacheDir,
+      cachedReleaseDir: join(cacheDir, 'Release'),
+      receiptPath: join(cacheDir, 'build-receipt.json'),
+      inputSha256,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 命中已校验的 node-pty rebuild 成品时回填 build/Release，跳过 90~110 秒重复编译。 */
+async function restoreWindowsNodePtyRebuild(electronVersion) {
+  const inputs = await resolveWindowsNodePtyCacheInputs(electronVersion);
+  if (!inputs) return { cached: false, inputs: null };
+  try {
+    const receipt = JSON.parse(await readFile(inputs.receiptPath, 'utf8'));
+    if (receipt.inputSha256 !== inputs.inputSha256 || !Array.isArray(receipt.files) || receipt.files.length < requiredNodePtyReleaseFiles.length) return { cached: false, inputs };
+    const recordedNames = new Set(receipt.files.map((entry) => entry.name));
+    if (!requiredNodePtyReleaseFiles.every((name) => recordedNames.has(name))) return { cached: false, inputs };
+    for (const entry of receipt.files) {
+      if (typeof entry.name !== 'string' || !/^[A-Za-z0-9._-]+$/u.test(entry.name)) return { cached: false, inputs };
+      const cachedFilePath = join(inputs.cachedReleaseDir, entry.name);
+      if (sha256Bytes(await readFile(cachedFilePath)) !== entry.sha256) return { cached: false, inputs };
+      if (/\.(?:node|dll|exe)$/iu.test(entry.name)) await assertPeArchitecture(cachedFilePath, arch);
+    }
+    await rm(inputs.releaseDir, { recursive: true, force: true });
+    await mkdir(inputs.releaseDir, { recursive: true });
+    for (const entry of receipt.files) {
+      await copyFile(join(inputs.cachedReleaseDir, entry.name), join(inputs.releaseDir, entry.name));
+    }
+    console.log(`Windows node-pty Electron rebuild 缓存命中（${receipt.files.length} 个二进制），跳过重复编译。`);
+    return { cached: true, inputs };
+  } catch {
+    return { cached: false, inputs };
+  }
+}
+
+/** 编译完成后保存通过架构校验的 node-pty Release 二进制，供后续同 Electron 版本复用。 */
+async function saveWindowsNodePtyRebuild(cacheState) {
+  const inputs = cacheState.inputs;
+  if (!inputs) return;
+  try {
+    const entries = (await readdir(inputs.releaseDir, { withFileTypes: true })).filter((entry) => entry.isFile() && /\.(?:node|dll|exe)$/iu.test(entry.name)).map((entry) => entry.name).sort();
+    if (!requiredNodePtyReleaseFiles.every((name) => entries.includes(name))) return;
+    const files = [];
+    for (const name of entries) {
+      const sourcePath = join(inputs.releaseDir, name);
+      await assertPeArchitecture(sourcePath, arch);
+      files.push({ name, sha256: sha256Bytes(await readFile(sourcePath)) });
+    }
+    await rm(inputs.cacheDir, { recursive: true, force: true });
+    await mkdir(inputs.cachedReleaseDir, { recursive: true });
+    for (const file of files) {
+      await copyFile(join(inputs.releaseDir, file.name), join(inputs.cachedReleaseDir, file.name));
+    }
+    await writeFile(inputs.receiptPath, JSON.stringify({ inputSha256: inputs.inputSha256, files }));
+    console.log(`Windows node-pty rebuild 成品已写入缓存目录：${inputs.cacheDir}`);
+  } catch (error) {
+    console.warn(`跳过写入 Windows node-pty rebuild 缓存：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** 计算二进制摘要用于缓存收据校验。 */
+function sha256Bytes(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
 }
 
 /** 校验实际 PE 头，文件名和打包参数不能替代二进制架构事实。 */

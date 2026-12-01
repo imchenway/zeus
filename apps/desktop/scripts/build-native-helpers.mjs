@@ -1,11 +1,16 @@
 #!/usr/bin/env node
-/* global process */
-import { chmod, copyFile, cp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+/* global console, process */
+import { createHash } from 'node:crypto';
+import { chmod, copyFile, cp, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { dirname, relative, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { prepareComputerNativeArtifacts, resolveComputerNativeBuildInputs } from './build-computer-native.mjs';
+
+/** 不经过 shell 读取构建工具链版本。 */
+const executeFile = promisify(execFile);
 
 /** 桌面应用构建根目录。 */
 const desktopRoot = resolve(import.meta.dirname, '..');
@@ -114,37 +119,105 @@ async function buildWindowsHelpers() {
   if (failures.length) throw new AggregateError(failures, 'Windows 原生辅助程序构建失败。');
 }
 
+/** 计算字节内容的 SHA-256 摘要，用于原生助手成品缓存核验。 */
+function sha256Bytes(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** 递归收集目录下的所有常规文件并排序，保证缓存输入哈希稳定。 */
+async function collectFilesSorted(directory) {
+  const entries = await readdir(directory, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const fullPath = resolve(directory, entry.name);
+    if (entry.isDirectory()) files.push(...(await collectFilesSorted(fullPath)));
+    else if (entry.isFile()) files.push(fullPath);
+  }
+  return files.sort();
+}
+
+/** 核对单个原生成品及其收据摘要，精确匹配时跳过冷编译。 */
+async function readSingleBinaryCache(receiptPath, binaryPath, expectedInputSha256) {
+  try {
+    const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+    return receipt.inputSha256 === expectedInputSha256 && receipt.binarySha256 === sha256Bytes(await readFile(binaryPath));
+  } catch {
+    return false;
+  }
+}
+
 /** .NET 安全助手和 Git askpass 共用同一个按架构发布的可执行文件。 */
 async function buildWindowsSecurityHelper() {
   /** 独立发布目录防止 .NET 中间文件进入最终安装器。 */
   const publishDirectory = resolve(desktopRoot, '../../.tmp/windows-security-publish', process.arch);
-  await executeNativeBuild('dotnet', [
-    'publish',
-    resolve(desktopRoot, 'native/WindowsSecurityHelper.csproj'),
-    '-c',
-    'Release',
-    '-r',
-    `win-${process.arch}`,
-    '--self-contained',
-    'true',
-    '-p:PublishSingleFile=true',
-    '-p:IncludeNativeLibrariesForSelfExtract=true',
-    '-o',
-    publishDirectory,
-  ]);
-  await copyFile(resolve(publishDirectory, 'zeus-windows-security.exe'), resolve(outputDirectory, 'zeus-windows-security.exe'));
+  const binaryPath = resolve(publishDirectory, 'zeus-windows-security.exe');
+  const receiptPath = resolve(publishDirectory, 'build-receipt.json');
+  const sourcePaths = ['WindowsSecurityHelper.csproj', 'WindowsSecurityHelper.cs', 'WindowsDesktopBridge.cs', 'WindowsGitAskpass.cs', 'WindowsUpdateProgress.cs'].map((name) => resolve(desktopRoot, 'native', name));
+  const dotnetVersion = (await executeFile('dotnet', ['--version'])).stdout.trim();
+  const inputSha256 = sha256Bytes(
+    JSON.stringify({
+      platform: process.platform,
+      arch: process.arch,
+      dotnetVersion,
+      sources: await Promise.all(sourcePaths.map(async (path) => [relative(desktopRoot, path).replaceAll('\\', '/'), sha256Bytes(await readFile(path))])),
+    }),
+  );
+  if (await readSingleBinaryCache(receiptPath, binaryPath, inputSha256)) {
+    console.log('WindowsSecurityHelper 成品缓存命中，跳过 dotnet publish。');
+  } else {
+    await rm(publishDirectory, { recursive: true, force: true });
+    await executeNativeBuild('dotnet', [
+      'publish',
+      resolve(desktopRoot, 'native/WindowsSecurityHelper.csproj'),
+      '-c',
+      'Release',
+      '-r',
+      `win-${process.arch}`,
+      '--self-contained',
+      'true',
+      '-p:PublishSingleFile=true',
+      '-p:IncludeNativeLibrariesForSelfExtract=true',
+      '-o',
+      publishDirectory,
+    ]);
+    await writeFile(receiptPath, JSON.stringify({ inputSha256, binarySha256: sha256Bytes(await readFile(binaryPath)) }));
+  }
+  await copyFile(binaryPath, resolve(outputDirectory, 'zeus-windows-security.exe'));
   // 文件名选择 askpass 入口，避免全局模式变量误导其他安全组件请求。
-  await copyFile(resolve(publishDirectory, 'zeus-windows-security.exe'), resolve(outputDirectory, 'ZeusGitAskpass.exe'));
+  await copyFile(binaryPath, resolve(outputDirectory, 'ZeusGitAskpass.exe'));
 }
 
 /** Rust 运行时单独编译，输出目录不与 .NET 或 CUA 构建共享。 */
 async function buildWindowsRuntime() {
-  /** Rust 产物固定在当前工作树，不污染共享源码或其他架构。 */
-  const targetDirectory = resolve(desktopRoot, '../../.tmp/windows-runtime-target', process.arch);
   /** 显式目标防止 ARM Windows 上的 x64 编译器静默生成错误架构。 */
   const rustTarget = process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
-  await executeNativeBuild('cargo', ['build', '--release', '--locked', '--target', rustTarget, '--manifest-path', resolve(desktopRoot, 'native/windows-runtime/Cargo.toml'), '--target-dir', targetDirectory]);
-  await copyFile(resolve(targetDirectory, rustTarget, 'release/zeus-windows-runtime.exe'), resolve(outputDirectory, 'ZeusWindowsRuntime.exe'));
+  const runtimeRoot = resolve(desktopRoot, 'native/windows-runtime');
+  const artifactDirectory = resolve(desktopRoot, '../../.tmp/windows-runtime-artifacts', process.arch);
+  const cachedBinaryPath = resolve(artifactDirectory, 'zeus-windows-runtime.exe');
+  const receiptPath = resolve(artifactDirectory, 'build-receipt.json');
+  const [rustcVersion, cargoVersion, sourceFiles] = await Promise.all([executeFile(process.env.RUSTC || 'rustc', ['-vV']), executeFile('cargo', ['-V']), collectFilesSorted(resolve(runtimeRoot, 'src'))]);
+  const inputFiles = [resolve(runtimeRoot, 'Cargo.toml'), resolve(runtimeRoot, 'Cargo.lock'), ...sourceFiles];
+  const inputSha256 = sha256Bytes(
+    JSON.stringify({
+      platform: process.platform,
+      arch: process.arch,
+      rustTarget,
+      rustcVersion: rustcVersion.stdout.trim(),
+      cargoVersion: cargoVersion.stdout.trim(),
+      sources: await Promise.all(inputFiles.map(async (path) => [relative(runtimeRoot, path).replaceAll('\\', '/'), sha256Bytes(await readFile(path))])),
+    }),
+  );
+  if (await readSingleBinaryCache(receiptPath, cachedBinaryPath, inputSha256)) {
+    console.log('ZeusWindowsRuntime 成品缓存命中，跳过 cargo build。');
+  } else {
+    /** Rust 产物固定在当前工作树，不污染共享源码或其他架构。 */
+    const targetDirectory = resolve(desktopRoot, '../../.tmp/windows-runtime-target', process.arch);
+    await executeNativeBuild('cargo', ['build', '--release', '--locked', '--target', rustTarget, '--manifest-path', resolve(runtimeRoot, 'Cargo.toml'), '--target-dir', targetDirectory]);
+    await mkdir(artifactDirectory, { recursive: true });
+    await copyFile(resolve(targetDirectory, rustTarget, 'release/zeus-windows-runtime.exe'), cachedBinaryPath);
+    await writeFile(receiptPath, JSON.stringify({ inputSha256, binarySha256: sha256Bytes(await readFile(cachedBinaryPath)) }));
+  }
+  await copyFile(cachedBinaryPath, resolve(outputDirectory, 'ZeusWindowsRuntime.exe'));
 }
 
 /** 所有原生编译直接传递参数，Windows 路径中的空格不会改变命令边界。 */

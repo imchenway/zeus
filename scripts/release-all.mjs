@@ -107,6 +107,8 @@ async function main() {
   formatReleaseCandidate(releaseState);
   announceReleaseStage('执行候选前置检查');
   await ensureCandidatePreflight(releaseState);
+  announceReleaseStage('执行候选静态门禁');
+  await ensureSourceStaticGate(releaseState);
   console.log(`Zeus 端到端发布：${releaseState.baseTag}..${releaseState.sourceHead.slice(0, 12)} → ${releaseState.tag}`);
   console.log('发布说明模型：Zeus 已配置的官方 DeepSeek 连接（优先 flash 档位）；不可用时自动使用确定性模板。');
 
@@ -473,6 +475,7 @@ async function resolveReleaseState(input) {
         if (worktreeStatus) throw new Error(`重新绑定未写入的发布候选前要求工作区干净：\n${worktreeStatus}`);
         assertAncestor(targetState.baseTag, input.headSha);
         targetState.sourceHead = input.headSha;
+        targetState.sourceGateCommit = null;
         targetState.notesPath = null;
         targetState.phase = 'initialized';
         targetState.updatedAt = new Date().toISOString();
@@ -506,6 +509,7 @@ async function resolveReleaseState(input) {
     tag: `v${nextVersion}`,
     baseTag: input.stableRelease.tag,
     sourceHead: input.headSha,
+    sourceGateCommit: null,
     releaseCommit: preparedCandidate ? input.headSha : null,
     notesPath: null,
     gateSummaryPath: null,
@@ -591,6 +595,7 @@ function rebindUnpublishedReleaseRepair(state, headSha) {
   if (previousReleaseIsOnRemote) assertNoActiveReleaseWorkflow(headSha);
   assertAncestor(state.baseTag, headSha);
   state.sourceHead = headSha;
+  state.sourceGateCommit = null;
   state.releaseCommit = headSha;
   state.gateSummaryPath = null;
   state.publishResultPath = null;
@@ -735,6 +740,7 @@ function formatReleaseCandidate(state) {
 
   if (formattingCommittedCandidate) {
     state.releaseCommit = formattedHead;
+    state.sourceGateCommit = null;
     state.gateSummaryPath = null;
     state.publishResultPath = null;
     state.phase = 'release_committed';
@@ -744,6 +750,7 @@ function formatReleaseCandidate(state) {
   }
 
   state.sourceHead = formattedHead;
+  state.sourceGateCommit = null;
   state.releaseCommit = null;
   state.notesPath = null;
   state.phase = 'initialized';
@@ -862,6 +869,60 @@ async function ensureCandidatePreflight(state) {
   console.log('快速前置检查通过：候选提交、工作区、Git 候选检查和目标标签均正常。');
 }
 
+/** 在写入版本提交和生成发布说明之前先拦截源码门禁，避免失败后留下半残发布提交。 */
+async function ensureSourceStaticGate(state) {
+  if (state.releaseCommit || (state.gateSummaryPath && existsSync(state.gateSummaryPath))) return;
+  if (state.sourceGateCommit === state.sourceHead) return;
+  const currentHead = git(['rev-parse', 'HEAD']);
+  if (currentHead !== state.sourceHead) throw new Error(`候选静态门禁前本地 main 已偏离：expected=${state.sourceHead} actual=${currentHead}`);
+  if (git(['status', '--short'])) throw new Error('候选静态门禁要求发布候选工作区干净。');
+  await runStaticGateChecks();
+  state.sourceGateCommit = state.sourceHead;
+  writeState(state);
+  console.log(`候选源码静态门禁通过：${state.sourceHead.slice(0, 12)}`);
+}
+
+/** 一次性执行全部本地阻塞级静态检查并汇总失败项，避免修完一项再撞下一项。 */
+async function runStaticGateChecks() {
+  // 静态检查前先同步锁定依赖，避免新增依赖只进入 lockfile、未落入 node_modules 时误判为源码错误。
+  await runStage('同步锁定依赖', 'pnpm', ['install', '--frozen-lockfile'], process.env);
+  const checks = [
+    ['本地阻塞级 ESLint 检查', 'pnpm', ['lint']],
+    ['本地阻塞级架构边界检查', 'pnpm', ['verify:architecture']],
+    ['本地阻塞级 TypeScript 检查', 'pnpm', ['typecheck']],
+  ];
+  const failures = [];
+  for (const [label, command, args] of checks) {
+    try {
+      await runStage(label, command, args, process.env);
+    } catch (error) {
+      failures.push({ label, error });
+    }
+  }
+  if (failures.length === 0) return;
+  if (failures.length === 1) {
+    activeReleaseStage = failures[0].label;
+    throw failures[0].error;
+  }
+  activeReleaseStage = '本地阻塞级静态门禁';
+  const summary = failures.map((item) => item.label).join('、');
+  const error = new Error(`本地静态门禁共有 ${failures.length} 项失败：${summary}。`);
+  error.command = failures.map((item) => item.error.command).filter(Boolean).join(' ; ');
+  error.technicalDetail = failures.map((item) => `${item.label}：${item.error.technicalDetail || item.error.message}`).join('\n');
+  error.userReason = `本次本地阻塞级门禁共有 ${failures.length} 项失败（${summary}）。请查看上方各阶段原始输出后一并修复。`;
+  throw error;
+}
+
+/** 仅包含版本清单与发布说明的发布提交不改变源码，可直接复用源提交的静态门禁结果。 */
+function isPureReleaseCommit(state) {
+  if (!state.releaseCommit || state.sourceGateCommit !== state.sourceHead) return false;
+  const parent = capture('git', ['rev-parse', `${state.releaseCommit}^`], true);
+  if (parent.status !== 0 || parent.stdout.trim() !== state.sourceHead) return false;
+  const changedPaths = git(['diff-tree', '--no-commit-id', '--name-only', '-r', state.releaseCommit]).split(/\r?\n/u).filter(Boolean).sort();
+  const expectedPaths = [...releaseFiles, `releases/${state.tag}.md`].sort();
+  return JSON.stringify(changedPaths) === JSON.stringify(expectedPaths);
+}
+
 async function ensureFastLocalGate(state) {
   if (state.gateSummaryPath && existsSync(state.gateSummaryPath)) return;
   assertReleaseHead(state);
@@ -873,12 +934,10 @@ async function ensureFastLocalGate(state) {
     diffArgs: [`${state.releaseCommit}^`, state.releaseCommit],
     allowFormatAttempt: false,
   });
-  // 发布提交固定了 package.json 与 lockfile，typecheck 前必须让本机依赖与锁定内容一致，避免新增依赖只进入 lockfile、未落入 node_modules 时误判为源码错误。
-  await runStage('同步锁定依赖', 'pnpm', ['install', '--frozen-lockfile'], process.env);
-  // 自动格式化和版本文件都已进入固定候选；CI 的 lint、架构与类型门禁必须先在 main 推送前执行。
-  await runStage('本地阻塞级 ESLint 检查', 'pnpm', ['lint'], process.env);
-  await runStage('本地阻塞级架构边界检查', 'pnpm', ['verify:architecture'], process.env);
-  await runStage('本地阻塞级 TypeScript 检查', 'pnpm', ['typecheck'], process.env);
+  // 纯三文件版本提交未改动任何源码，直接复用源提交静态门禁；恢复已有发布提交或修复提交时重新执行完整门禁。
+  if (!isPureReleaseCommit(state)) {
+    await runStaticGateChecks();
+  }
   const gateDirectory = join(state.stateDirectory, 'gate');
   mkdirSync(gateDirectory, { recursive: true, mode: 0o700 });
   const summaryPath = join(gateDirectory, `Zeus-${state.version}-release-fast-preflight-summary.md`);
