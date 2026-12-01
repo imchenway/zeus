@@ -130,7 +130,8 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
     };
   }, [draft.action?.kind, editingId, props.client, taskProjectId, taskSelection, zh]);
   const selectedAgentKind = employees.find((employee) => employee.id === draft.action?.employeeId)?.agentKind;
-  const acpReadOnlyRuntime = (draft.permissionMode ?? 'read-only') === 'read-only' && isAcpAgentKind(selectedAgentKind) ? (selectedAgentKind === 'grok' ? 'Grok Build' : 'Google Antigravity') : null;
+  // EmployeeConfiguration 当前仅声明已接入员工后端，按字典读取展示名以兼顾所有 ACP 运行时并通过窄化检查。
+  const acpReadOnlyRuntime = (draft.permissionMode ?? 'read-only') === 'read-only' && isAcpAgentKind(selectedAgentKind) ? ({ antigravity: 'Google Antigravity', grok: 'Grok Build' } as const)[selectedAgentKind] : null;
   const allProjectsSelected = userProjects.length > 0 && userProjects.every((project) => draft.projectIds.includes(project.id));
   const projectOptions = [
     { value: noProjectValue, label: zh ? '不使用任何项目' : 'Work without a project', group: zh ? '工作范围' : 'Work scope' },
