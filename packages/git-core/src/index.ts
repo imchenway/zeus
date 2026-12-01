@@ -799,6 +799,26 @@ export async function getGitCommonDirectory(cwd: string): Promise<string> {
   return realpath(await requireGitStdout(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
 }
 
+/** 在处于游离 HEAD 的工作树原地切出本地分支，保留全部未提交改动。 */
+export async function createTaskBranchAtDetachedWorktree(worktreePath: string, branchName: string): Promise<{ branchName: string; headSha: string }> {
+  const branch = await assertGitBranchFormat(worktreePath, branchName, 'task branch');
+  const [resolvedPath, context] = await Promise.all([realpath(worktreePath), getGitRepositoryContext(worktreePath)]);
+  if (!context.isRepository || !context.detached || (await realpath(context.topLevel)) !== resolvedPath) {
+    throw gitCoreError('ZEUS_TASK_WORKTREE_CHANGED', '当前工作树未处于游离 HEAD 状态，无法切出任务分支。');
+  }
+  if (!context.headSha) {
+    throw gitCoreError('ZEUS_TASK_WORKTREE_UNAVAILABLE', '当前游离工作树缺少提交起点，无法切出任务分支。');
+  }
+  if (context.localBranches.includes(branch)) {
+    throw gitCoreError('ZEUS_TASK_BRANCH_ALREADY_EXISTS', `仓库已存在同名本地分支 ${branch}，请先核对其归属。`);
+  }
+  if ((await getGitStatus(worktreePath)).conflictFiles.length > 0) {
+    throw gitCoreError('ZEUS_GIT_CHECKOUT_CONFLICTED', '当前游离工作树存在未解决冲突，请先处理后再切出任务分支。');
+  }
+  await runGit(worktreePath, ['switch', '-c', branch]);
+  return { branchName: branch, headSha: context.headSha };
+}
+
 /**
  * 在项目容器内发现独立 Git 仓库目录；同仓库优先保留较浅路径，只返回候选，不替用户登记仓库。
  * 扫描跳过依赖、构建产物和 Zeus 自己的 worktree 根，避免把缓存仓库误纳入项目。

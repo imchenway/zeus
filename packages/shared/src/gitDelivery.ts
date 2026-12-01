@@ -10,7 +10,7 @@ export interface UnavailableTaskRepository {
   /** 已登记工作树保留原身份，以便定位同目录的其他仓库。 */
   workspaceId?: string;
   /** 未能登记新仓库的原因；缺省表示工作树的 Git 目录不可用。 */
-  reason?: 'branch_unavailable' | 'worktree_unregistered' | 'source_mismatch';
+  reason?: 'branch_unavailable' | 'detached_head' | 'worktree_unregistered' | 'source_mismatch';
 }
 
 /** 交付入口固定到真实任务或会话，不接受客户端提供的绝对目录。 */

@@ -20,6 +20,7 @@ type EmptyInput = Record<string, never>;
 export const workspaceGitCommandRoutePolicy = {
   externalOperations: [
     'POST /api/tasks/:taskId/git-workspaces/attach-repository',
+    'POST /api/tasks/:taskId/git-workspaces/checkout-detached',
     'POST /api/projects/:projectId/git/workbench/repositories/actions',
     'POST /api/tasks/:taskId/git-workspaces/commit-all',
     'POST /api/tasks/:taskId/git-workspaces/push-all',
@@ -92,6 +93,16 @@ export function registerWorkspaceGitCommandRoutes(options: {
       scopeId: request.params.taskId,
       ids: request.params,
       allowedInputKeys: ['environmentId', 'repositoryId'],
+    }),
+  );
+
+  server.post('/api/tasks/:taskId/git-workspaces/checkout-detached', async (request: FastifyRequest<{ Params: TaskParams; Body: WorkspaceGitMutationRequest<{ environmentId: string }> }>, reply) =>
+    execute(request, reply, {
+      commandType: workspaceGitCommandTypes.taskDetachedWorktreesCheckout,
+      scopeKind: 'task',
+      scopeId: request.params.taskId,
+      ids: request.params,
+      allowedInputKeys: ['environmentId'],
     }),
   );
 

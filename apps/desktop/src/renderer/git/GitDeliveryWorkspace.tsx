@@ -30,7 +30,7 @@ import { gitDeliveryActionLabel } from './GitDeliveryProgress.js';
 /** 两种交付入口共用文件范围。 */
 export type DiffScope = 'committed' | 'working';
 /** 操作期间锁定交付范围。 */
-export type BusyAction = 'loading' | 'files' | 'commit' | 'commit-message' | 'push' | 'merge' | 'conflict' | 'ai' | null;
+export type BusyAction = 'loading' | 'files' | 'commit' | 'commit-message' | 'push' | 'merge' | 'conflict' | 'ai' | 'checkout-detached' | null;
 
 /** 文件树保留真实仓库相对路径。 */
 export interface DeliveryFile {

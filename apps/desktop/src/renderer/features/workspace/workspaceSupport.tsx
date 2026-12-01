@@ -342,6 +342,7 @@ export type NativeConversationAppClient = import('../../git/GitDeliveryRunContro
     | 'loadTaskGitWorkspaces'
     | 'loadTaskGitWorkspaceIndex'
     | 'attachTaskRepository'
+    | 'checkoutTaskDetachedWorktrees'
     | 'loadTaskGitWorkspaceSnapshot'
     | 'loadTaskWorkspaceFileDiff'
     | 'commitTaskWorkspace'

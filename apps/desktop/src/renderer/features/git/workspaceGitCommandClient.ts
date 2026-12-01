@@ -5,6 +5,8 @@ export const workspaceGitClientCommandTypes = {
   workbenchAction: 'git.workbench.repository.action',
   /** 将项目新增仓库补入既有任务环境，与是否配置远端无关。 */
   taskRepositoryAttach: 'git.task_repository.attach',
+  /** 将任务目录中处于游离 HEAD 的工作树切到当前任务分支。 */
+  taskDetachedWorktreesCheckout: 'git.task_detached_worktrees.checkout',
   taskWorkspaceCommitAll: 'git.task_workspace.commit_all',
   taskWorkspacePushAll: 'git.task_workspace.push_all',
   taskWorkspaceCommit: 'git.task_workspace.commit',

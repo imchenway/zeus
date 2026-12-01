@@ -55,6 +55,7 @@ type DeliveryClient = GitDeliveryClient &
   Pick<
     DashboardClient,
     | 'loadTaskGitWorkspaceIndex'
+    | 'checkoutTaskDetachedWorktrees'
     | 'subscribeEvents'
     | 'loadTaskGitWorkspaceSnapshot'
     | 'loadTaskWorkspaceFileDiff'
@@ -210,6 +211,8 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
   const [pushResults, setPushResults] = useState<Array<{ repositoryId: string; repositoryName: string; tone: OperationTone; message: string }>>([]);
   const [feedback, setFeedback] = useState<DeliveryFeedback | null>(null);
   const [error, setError] = useState<unknown>(null);
+  /** 游离工作树切分支失败时就近显示，避免把局部阻塞推到顶部栏。 */
+  const [detachedCheckoutError, setDetachedCheckoutError] = useState<unknown>(null);
   /** 手动调整前，新到达的文件继续参与默认勾选。 */
   const selectionEdited = useRef(false);
   /** 已应用到展示与默认焦点的会话工作区，避免详情刷新覆盖用户在同一分支内的选择。 */
@@ -244,6 +247,10 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
   /** 冲突开发线沿用原环境；其他任务环境的失效仓库不应阻止当前目录交付。 */
   const environmentIds = new Set(visibleWorkspaceItems.map((workspace) => (workspace.kind === 'conflict' ? resolveGitDeliveryRootWorkspace(workspaceIndex?.items ?? [], workspace.id) : workspace)?.environmentId));
   const unavailableRepositories = workspaceIndex?.unavailableRepositories?.filter((repository) => environmentIds.has(repository.environmentId)) ?? [];
+  /** 游离 HEAD 工作树可直接原地切到当前环境的任务分支，保留全部未提交改动。 */
+  const detachedRepositories = unavailableRepositories.filter((repository) => repository.reason === 'detached_head');
+  const detachedEnvironmentIds = [...new Set(detachedRepositories.map((repository) => repository.environmentId))];
+  const recoveryBranchName = visibleWorkspaceItems.find((workspace) => workspace.kind !== 'conflict' && workspace.state !== 'discarded')?.branchName ?? '';
   /** 用户选择只属于当前窗口，刷新目录不覆盖已选目标。 */
   const [selectedTargetBranches, setSelectedTargetBranches] = useState<Record<string, string>>({});
   /** 未手动选择的仓库默认使用创建时记录的来源分支。 */
@@ -631,6 +638,25 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
         setBusyAction((current) => (current === 'commit-message' ? null : current));
         setGeneratedMessage(null);
       }
+    }
+  }
+
+  /** 将当前任务目录中全部游离 HEAD 工作树切到任务分支并刷新纳管。 */
+  async function checkoutDetachedWorktrees(): Promise<void> {
+    if (!interactionOpen || !props.task || !props.client || !detachedEnvironmentIds.length || busy) return;
+    setBusyAction('checkout-detached');
+    setDetachedCheckoutError(null);
+    try {
+      for (const environmentId of detachedEnvironmentIds) {
+        await props.client.checkoutTaskDetachedWorktrees(props.task.id, { environmentId });
+      }
+      await reload(workspaceId);
+      await props.onChanged?.();
+    } catch (reason) {
+      setDetachedCheckoutError(reason);
+      await reload(workspaceId, true).catch(() => undefined);
+    } finally {
+      setBusyAction(null);
     }
   }
 
@@ -1277,6 +1303,32 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
                   onMerge={(settings) => mergeSelected(settings)}
                   mergeIssues={
                     <>
+                      {unavailableRepositories.length > 0 ? (
+                        <section className="task-git-delivery-target-issues" role="status">
+                          <strong>
+                            {detachedRepositories.length === unavailableRepositories.length
+                              ? zh
+                                ? `${detachedRepositories.length} 个仓库处于游离 HEAD，已暂停整目录交付`
+                                : detachedRepositories.length === 1
+                                  ? '1 repository is in detached HEAD; full-directory delivery is paused'
+                                  : `${detachedRepositories.length} repositories are in detached HEAD; full-directory delivery is paused`
+                              : zh
+                                ? `${unavailableRepositories.length} 个仓库不可用${detachedRepositories.length > 0 ? `（含 ${detachedRepositories.length} 个游离 HEAD）` : ''}，已暂停整目录交付`
+                                : unavailableRepositories.length === 1
+                                  ? '1 repository is unavailable; full-directory delivery is paused'
+                                  : `${unavailableRepositories.length} repositories are unavailable${detachedRepositories.length > 0 ? ` (${detachedRepositories.length} detached HEAD)` : ''}; full-directory delivery is paused`}
+                          </strong>
+                          {detachedRepositories.length > 0 && recoveryBranchName && props.client ? (
+                            <div className="task-git-delivery-target-issue-actions">
+                              <Button variant="secondary" size="compact" busy={busyAction === 'checkout-detached'} disabled={busy} onClick={() => checkoutDetachedWorktrees()}>
+                                {zh ? '切到任务分支' : 'Switch to task branch'}
+                              </Button>
+                              <code className="task-git-delivery-recovery-branch">{recoveryBranchName}</code>
+                            </div>
+                          ) : null}
+                          {detachedCheckoutError ? <VisibleApplicationError error={detachedCheckoutError} language={zh ? 'zh-CN' : 'en'} /> : null}
+                        </section>
+                      ) : null}
                       {targetIssues.length > 0 ? (
                         <section className="task-git-delivery-target-issues" role="status">
                           <strong>{zh ? `${targetIssues.length} 个仓库无法合入` : `${targetIssues.length} repositories cannot merge`}</strong>

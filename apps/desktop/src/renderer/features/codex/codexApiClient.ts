@@ -148,6 +148,7 @@ export interface CodexApiClient {
   loadTaskGitWorkspaces: (taskId: string) => Promise<TaskWorkspacesSnapshot>;
   /** 原地补入新增仓库，沿用任务开发线并保留已有文件。 */
   attachTaskRepository: (taskId: string, input: { environmentId: string; repositoryId: string }) => Promise<{ workspace: { id: string } }>;
+  checkoutTaskDetachedWorktrees: (taskId: string, input: { environmentId: string }) => Promise<{ branchName: string; switched: string[] }>;
   loadTaskGitWorkspaceIndex: (taskId: string) => Promise<TaskWorkspaceIndexCollection>;
   loadTaskGitWorkspaceSnapshot: (taskId: string, workspaceId: string) => Promise<TaskWorkspaceSnapshotResponse>;
   loadTaskWorkspaceFileDiff: (
@@ -358,6 +359,11 @@ export function createCodexApiClient(transport: LocalApiTransport): CodexApiClie
       /** 固定本次补入的任务、环境和仓库输入。 */
       const body = await buildWorkspaceGitCommandRequest({ commandType: workspaceGitClientCommandTypes.taskRepositoryAttach, scopeKind: 'task', scopeId: taskId, value: input });
       return transport.request<{ workspace: { id: string } }>(`/api/tasks/${encodeURIComponent(taskId)}/git-workspaces/attach-repository`, { method: 'POST', body: JSON.stringify(body) });
+    },
+    /** 使用既有 Git 命令信封将游离 HEAD 工作树切到当前任务分支。 */
+    checkoutTaskDetachedWorktrees: async (taskId, input) => {
+      const body = await buildWorkspaceGitCommandRequest({ commandType: workspaceGitClientCommandTypes.taskDetachedWorktreesCheckout, scopeKind: 'task', scopeId: taskId, value: input });
+      return transport.request<{ branchName: string; switched: string[] }>(`/api/tasks/${encodeURIComponent(taskId)}/git-workspaces/checkout-detached`, { method: 'POST', body: JSON.stringify(body) });
     },
     commitAllTaskWorkspaces: async (taskId, input) => {
       const body = await buildWorkspaceGitCommandRequest({ commandType: workspaceGitClientCommandTypes.taskWorkspaceCommitAll, scopeKind: 'task', scopeId: taskId, value: input });

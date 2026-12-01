@@ -16628,6 +16628,21 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   overflow-wrap: anywhere;
 }
 
+/* 游离工作树恢复动作与目标分支名同行排布，窄侧栏下自然折行。 */
+.macos-ai-app .task-git-delivery-target-issue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.macos-ai-app .task-git-delivery-recovery-branch {
+  min-inline-size: 0;
+  font-size: 11px;
+  color: var(--zeus-product-muted);
+  overflow-wrap: anywhere;
+}
+
 /* 没有文件时解释当前状态，并提供继续审查已提交成果的入口。 */
 .macos-ai-app .task-git-delivery-empty {
   display: grid;

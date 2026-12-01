@@ -11,6 +11,7 @@ interface TaskWorkspaceBranchGroup<Workspace extends TaskWorkspaceIndexSnapshot>
 /** 工作树未能登记或 Git 目录不可读时，使用当前界面语言显示原因。 */
 const unavailableReasons = {
   branch_unavailable: ['无法核对工作树或当前本地分支', 'Cannot verify the worktree or its local branch'],
+  detached_head: ['游离 HEAD，未检出本地分支', 'Detached HEAD with no local branch'],
   worktree_unregistered: ['Git 未登记这个工作树', 'Git does not list this worktree'],
   source_mismatch: ['工作树与原仓身份不一致', 'The worktree belongs to a different repository'],
   git_directory_unavailable: ['无法读取工作树的 Git 目录', 'Cannot read the Git directory for this worktree'],
