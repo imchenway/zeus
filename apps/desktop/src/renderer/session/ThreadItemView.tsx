@@ -2,6 +2,7 @@ import { copyText } from '../ui/clipboard.js';
 export { copyText } from '../ui/clipboard.js';
 import { BrowserCommentPreview } from './BrowserCommentPreview.js';
 import { isAntigravityReasoningText } from './reasoningSummary.js';
+import { SessionReasoningText } from './SessionReasoningText.js';
 import type { ConversationTurnUsage, ZeusBrowserComment } from '@zeus/shared';
 import { formatRuntimeCosts, formatTokenCount } from './tokenUsageFormat.js';
 import { AnimatedSize } from '../ui/AnimatedSize.js';
@@ -40,12 +41,6 @@ import { Form } from '../ui/Form.js';
 
 export type SessionUiLanguage = 'zh-CN' | 'en-US';
 export type ThreadItemRole = 'user' | 'assistant' | 'commentary' | 'notice' | 'tool' | 'file' | 'image' | 'request' | 'error' | 'unknown';
-const STREAM_IDLE_FLUSH_MS = 32;
-const STREAM_MAX_FLUSH_MS = 64;
-const STREAM_MIN_BATCH_CHARACTERS = 4;
-const STREAM_IMMEDIATE_CHUNK_CHARACTERS = 24;
-const STREAM_CATCH_UP_CHARACTERS = 64;
-const STREAM_STRUCTURED_IDLE_FLUSH_MS = 180;
 
 const copy = {
   'zh-CN': {
@@ -154,6 +149,8 @@ export interface ThreadItemViewProps {
   assistantLabel?: string;
   isLatest?: boolean;
   animateEntrance?: boolean;
+  /** 当前轮次正在输出的思考块使用逐字渐显；历史过程直接读取。 */
+  activeReasoning?: boolean;
   motionActive?: boolean;
   showAssistantActions?: boolean;
   isLatestUser?: boolean;
@@ -711,7 +708,7 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
       ) : command ? (
         <CommandExecutionItem item={props.item} language={props.language} />
       ) : normalizeType(props.item.type) === 'reasoning' && isAntigravityReasoningText(props.item.payload) ? (
-        <div className="session-commentary-flow session-reasoning-original">{props.item.text}</div>
+        <SessionReasoningText className="session-commentary-flow session-reasoning-original" text={itemText} streaming={Boolean(props.activeReasoning && streamActive)} />
       ) : commentary && (visibleText || (streamActive && itemText)) ? (
         <div className="session-commentary-flow" data-streaming={streamActive || undefined}>
           <ConversationMarkdown
@@ -1046,151 +1043,6 @@ export function transcriptItemText(item: NativeSessionItemBuffer, language: Sess
   if (item.text.trim()) return item.text;
   if (itemRole(item) !== 'commentary') return item.text;
   return transcriptTextFragments([item.payload.summary, item.payload.content]).join('\n\n');
-}
-
-type AdaptiveFlushMode = 'semantic' | 'chunk' | 'catch_up' | 'idle' | 'max_wait';
-
-export function useAdaptiveTranscriptText(text: string, enabled: boolean): { text: string; revision: number } {
-  const [visible, setVisible] = useState(() => ({ text, revision: 0 }));
-  const visibleTextRef = useRef(text);
-  const targetTextRef = useRef(text);
-  const previousTargetTextRef = useRef(text);
-  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const maxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const structuredIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  function clearShortTimers(): void {
-    if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-    if (maxTimerRef.current) clearTimeout(maxTimerRef.current);
-    idleTimerRef.current = null;
-    maxTimerRef.current = null;
-  }
-
-  function clearTimers(): void {
-    clearShortTimers();
-    if (structuredIdleTimerRef.current) clearTimeout(structuredIdleTimerRef.current);
-    structuredIdleTimerRef.current = null;
-  }
-
-  function commitVisibleText(next: string): void {
-    if (next === visibleTextRef.current) return;
-    clearShortTimers();
-    if (next === targetTextRef.current && structuredIdleTimerRef.current) {
-      clearTimeout(structuredIdleTimerRef.current);
-      structuredIdleTimerRef.current = null;
-    }
-    visibleTextRef.current = next;
-    setVisible((current) => ({ text: next, revision: current.revision + 1 }));
-  }
-
-  function commitTarget(mode: AdaptiveFlushMode): boolean {
-    const target = targetTextRef.current;
-    const current = visibleTextRef.current;
-    if (!target.startsWith(current)) {
-      commitVisibleText(target);
-      return true;
-    }
-    const safeEnd = structuredTailStart(target, current.length) ?? target.length;
-    if (safeEnd <= current.length) return false;
-    const safePending = target.slice(current.length, safeEnd);
-    const commitLength = adaptiveCommitLength(safePending, mode);
-    if (commitLength <= 0) return false;
-    commitVisibleText(target.slice(0, current.length + commitLength));
-    return true;
-  }
-
-  useEffect(() => {
-    const previousTarget = previousTargetTextRef.current;
-    previousTargetTextRef.current = text;
-    targetTextRef.current = text;
-    if (structuredIdleTimerRef.current) {
-      clearTimeout(structuredIdleTimerRef.current);
-      structuredIdleTimerRef.current = null;
-    }
-    const prefixCompatible = text.startsWith(visibleTextRef.current);
-    if (!enabled || !prefixCompatible) {
-      clearTimers();
-      commitVisibleText(text);
-      return;
-    }
-    if (text === visibleTextRef.current) {
-      clearTimers();
-      return;
-    }
-    const addedCharacters = text.startsWith(previousTarget) ? text.length - previousTarget.length : text.length - visibleTextRef.current.length;
-    commitTarget('semantic');
-    if (text === visibleTextRef.current) return;
-    if (addedCharacters >= STREAM_IMMEDIATE_CHUNK_CHARACTERS) commitTarget('chunk');
-    if (text === visibleTextRef.current) return;
-    const pendingText = text.slice(visibleTextRef.current.length);
-    if (pendingText.length >= STREAM_CATCH_UP_CHARACTERS) commitTarget('catch_up');
-    if (text === visibleTextRef.current) return;
-    if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-    idleTimerRef.current = setTimeout(() => {
-      idleTimerRef.current = null;
-      commitTarget('idle');
-    }, STREAM_IDLE_FLUSH_MS);
-    maxTimerRef.current ??= setTimeout(() => {
-      maxTimerRef.current = null;
-      commitTarget('max_wait');
-    }, STREAM_MAX_FLUSH_MS);
-    if (structuredTailStart(text, visibleTextRef.current.length) !== null) {
-      structuredIdleTimerRef.current = setTimeout(() => {
-        structuredIdleTimerRef.current = null;
-        commitVisibleText(targetTextRef.current);
-      }, STREAM_STRUCTURED_IDLE_FLUSH_MS);
-    }
-  }, [enabled, text]);
-
-  useEffect(() => () => clearTimers(), []);
-
-  return visible;
-}
-
-function adaptiveCommitLength(value: string, mode: AdaptiveFlushMode): number {
-  if (!value) return 0;
-  if (mode === 'chunk') return value.length;
-  const semanticBoundary = lastSemanticFlushBoundary(value);
-  if (semanticBoundary > 0) return semanticBoundary;
-  if (mode === 'semantic') return 0;
-  // 最长等待必须刷出不足一个批次的尾字，避免短句在 Provider 停顿时一直不可见。
-  if (mode === 'max_wait') return value.length;
-  if (mode === 'idle' && value.length < STREAM_MIN_BATCH_CHARACTERS) return 0;
-  if (mode === 'idle') return value.length;
-  if (mode === 'catch_up' && value.length < STREAM_CATCH_UP_CHARACTERS) return 0;
-  return readableBatchBoundary(value);
-}
-
-function lastSemanticFlushBoundary(value: string): number {
-  const matches = value.matchAll(/(?:\n|[。！？；!?;](?:\s|$)|\.(?:\s|$))/gu);
-  let boundary = 0;
-  for (const match of matches) boundary = (match.index ?? 0) + match[0].length;
-  return boundary;
-}
-
-function readableBatchBoundary(value: string): number {
-  for (let index = value.length - 1; index >= STREAM_MIN_BATCH_CHARACTERS; index -= 1) {
-    if (/\s/u.test(value[index] ?? '')) return index + 1;
-  }
-  return value.length;
-}
-
-function structuredTailStart(value: string, visibleLength: number): number | null {
-  const lineStart = Math.max(visibleLength, value.lastIndexOf('\n') + 1);
-  const tail = value.slice(lineStart);
-  const candidates: number[] = [];
-  const markdownLinkTarget = tail.lastIndexOf('](');
-  if (markdownLinkTarget >= 0 && tail.indexOf(')', markdownLinkTarget + 2) < 0) {
-    const labelStart = tail.lastIndexOf('[', markdownLinkTarget);
-    candidates.push(lineStart + (labelStart >= 0 ? labelStart : markdownLinkTarget));
-  }
-  const bracketStart = tail.lastIndexOf('[');
-  if (bracketStart > tail.lastIndexOf(']')) candidates.push(lineStart + Math.max(0, bracketStart - (tail[bracketStart - 1] === '!' ? 1 : 0)));
-  const inlineCodeTicks = [...tail.matchAll(/(?<!`)`(?!`)/gu)];
-  if (inlineCodeTicks.length % 2 === 1) candidates.push(lineStart + (inlineCodeTicks.at(-1)?.index ?? 0));
-  const pathMatch = tail.match(/(?:^|[\s[(<{])((?:file:\/\/|https?:\/\/|~\/|\.{1,2}\/|\/(?:[^/\s)]+\/)+|[A-Za-z]:[\\/])[^\s)]*)$/u);
-  if (pathMatch?.index !== undefined) candidates.push(lineStart + pathMatch.index + pathMatch[0].length - pathMatch[1].length);
-  return candidates.length > 0 ? Math.min(...candidates) : null;
 }
 
 function transcriptTextFragments(value: unknown, depth = 0): string[] {

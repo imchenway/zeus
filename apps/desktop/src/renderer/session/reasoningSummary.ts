@@ -6,14 +6,19 @@ export function isAntigravityReasoningText(payload: Record<string, unknown>): bo
   return payload.provider === 'antigravity' || payload.protocolFamily === 'antigravity_acp';
 }
 
-/** 读取 AGY 的完整原文，其他摘要沿用提供方最近的可读进展。 */
-export function latestReasoningSummaryText(item: Pick<NativeSessionItemBuffer, 'text' | 'payload'>): string {
+/** 同一条思考保留全部可读摘要，按提供方的分段顺序显示。 */
+export function reasoningSummaryText(item: Pick<NativeSessionItemBuffer, 'text' | 'payload'>): string {
   // AGY 的思考块本身就是要显示的原文。旧推送也将完整内容放在 textContent 中。
   if (isAntigravityReasoningText(item.payload)) return item.text;
-  const presentation = recordValue(item.payload.presentation);
-  const presentedSegments = stringSegments(presentation.summarySegments);
-  const summarySegments = presentedSegments.length > 0 ? presentedSegments : stringSegments(item.payload.summary);
-  return cleanReasoningSummary(summarySegments.at(-1) ?? item.text);
+  // 完成回执可能补全最后一段；旧载荷可从实时展示字段恢复分段。
+  const summary = stringSegments(item.payload.summary);
+  const summarySegments = summary.length ? summary : stringSegments(recordValue(item.payload.presentation).summarySegments);
+  const text = summarySegments.length ? summarySegments.join('\n\n') : item.text;
+  // 接连返回的加粗动作标题各占一段；仍在输入的标题也从第一个字开始显示。
+  return text
+    .trim()
+    .replace(/(\*\*[^*\n]+\*\*)[ \t]*(?=\*\*)/gu, '$1\n\n')
+    .replace(/^\*\*([^*\n]*)\*{0,2}$/gmu, '$1');
 }
 
 /** 过滤尚未填入正文的摘要分段。 */
@@ -27,27 +32,6 @@ function stringSegments(value: unknown): string[] {
   });
 }
 
-/** 沿用摘要的最新段落和动作标题显示方式。 */
-function cleanReasoningSummary(value: string): string {
-  const text = value.trim();
-  if (!text) return '';
-  // Provider 可能把连续更新的多个动作标题合并进同一摘要项。活动区只应表达
-  // 最新动作，否则一个转圈图标会带出两三行“同时进行中”的错觉。
-  const latest = text
-    .split(/\n\s*\n/gu)
-    .map((segment) => segment.trim())
-    .filter(Boolean)
-    .at(-1)!;
-  // 同一行可能紧邻多个 **动作** 标题；此时只保留最后一个动作，避免中间的
-  // “****”被当作正文显示成重复文本。
-  if (/^(?:\s*\*\*[^*\n]+\*\*\s*)+$/u.test(latest)) {
-    const lastAction = latest.match(/\*\*[^*\n]+\*\*/gu)?.at(-1);
-    if (lastAction) return lastAction.slice(2, -2);
-  }
-  const bold = /^\*\*([^\n]+)\*\*$/u.exec(latest);
-  return bold?.[1] ?? latest;
-}
-
 /** 仅把对象载荷作为摘要字段来源。 */
 function recordValue(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -58,7 +42,7 @@ export function reconcileCurrentReasoningItem(previous: NativeSessionItemBuffer 
   if (!activeTurnId) return null;
   /** 不能把上一轮内容带入新请求。 */
   const current = previous?.turnId === activeTurnId ? previous : null;
-  if (!incoming || incoming.turnId !== activeTurnId || incoming.status === 'failed' || !latestReasoningSummaryText(incoming)) return current;
+  if (!incoming || incoming.turnId !== activeTurnId || incoming.status === 'failed' || !reasoningSummaryText(incoming)) return current;
   if (!current) return incoming;
   /** 正文修订号只在同一条目内有意义，不同摘要不能互相合并载荷。 */
   const sameItem = current.transcript && incoming.transcript ? current.transcript.placement.entryId === incoming.transcript.placement.entryId : current.itemId === incoming.itemId;

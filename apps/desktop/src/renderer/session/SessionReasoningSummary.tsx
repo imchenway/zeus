@@ -1,31 +1,27 @@
-import { memo, useLayoutEffect } from 'react';
+import { memo } from 'react';
 import type { NativeSessionItemBuffer, NativeSessionState } from './sessionTypes.js';
-import { type SessionUiLanguage, useAdaptiveTranscriptText } from './ThreadItemView.js';
-import { latestReasoningSummaryText } from './reasoningSummary.js';
-import { SessionSweepText } from './SessionSweepText.js';
+import type { SessionUiLanguage } from './ThreadItemView.js';
+import { reasoningSummaryText } from './reasoningSummary.js';
+import { SessionReasoningText } from './SessionReasoningText.js';
 
 export type ReasoningSummaryStatus = 'active' | 'waiting' | 'completed' | 'failed' | 'interrupted';
 
+/** 过程中的摘要和底部执行状态共用同一种文字渐显。 */
 export const SessionReasoningSummary = memo(function SessionReasoningSummary(props: {
   item: NativeSessionItemBuffer;
   language: SessionUiLanguage;
   status: ReasoningSummaryStatus;
   motionActive?: boolean;
-  onVisibleContentChange?: () => void;
+  historyOnly?: boolean;
 }) {
-  const sourceText = latestReasoningSummaryText(props.item);
-  // 快照中的摘要已完整取得，只有后续实时增量需要分批显示。
-  const adaptiveText = useAdaptiveTranscriptText(sourceText, props.status === 'active' && props.item.payload.v2SnapshotContentComplete !== true);
-  useLayoutEffect(() => {
-    if (adaptiveText.revision > 0) props.onVisibleContentChange?.();
-  }, [adaptiveText.revision, props.onVisibleContentChange]);
+  const sourceText = reasoningSummaryText(props.item);
   if (!sourceText) return null;
   const statusLabel = reasoningStatusLabel(props.status, props.language);
 
   return (
-    <p className="session-reasoning-summary" data-status={props.status} data-motion-active={props.motionActive || undefined} aria-label={`${statusLabel}：${sourceText}`}>
-      <SessionSweepText className="zeus-fidelity-text" text={adaptiveText.text} active={props.status === 'active'} />
-    </p>
+    <div className="session-reasoning-summary" data-status={props.status} data-motion-active={props.motionActive || undefined} aria-label={`${statusLabel}：${sourceText}`}>
+      <SessionReasoningText className="zeus-fidelity-text" text={sourceText} streaming={!props.historyOnly && props.status === 'active' && props.item.payload.v2SnapshotContentComplete !== true} />
+    </div>
   );
 });
 

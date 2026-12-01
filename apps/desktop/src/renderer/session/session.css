@@ -5583,7 +5583,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   gap: 8px;
 }
 
-/* 思考、图片生成、连接、重试与执行状态共用字体和字号，扫光由同一组件承载。 */
+/* 思考、图片生成、连接、重试与执行状态共用字体和字号。 */
 .session-codex-parity-v1 .session-current-status-text,
 .session-codex-parity-v1 .session-transcript-thinking,
 .session-codex-parity-v1 .session-creation-status:is(.is-creating, .is-retrying) {
@@ -5764,10 +5764,22 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   min-block-size: 28px;
 }
 
-.session-codex-parity-v1 .session-reasoning-summary > span:last-child {
+/* 新字与已读原文在同一行内排版，窄窗口按实际宽度换行。 */
+.session-codex-parity-v1 .session-reasoning-text {
   min-inline-size: 0;
   overflow-wrap: anywhere;
   white-space: break-spaces;
+}
+
+.session-codex-parity-v1 .session-reasoning-stream {
+  display: contents;
+  white-space: inherit;
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .session-codex-parity-v1 .session-reasoning-stream [data-sd-animate] {
+    animation: none;
+  }
 }
 
 .session-codex-parity-v1 .session-plan-trigger:focus-visible {

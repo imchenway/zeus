@@ -33,7 +33,7 @@ import { selectPendingExecutionMessage } from './sessionSelectors.js';
 import type { ZeusBrowserComment, ZeusBrowserPreparedSubmission } from '@zeus/shared';
 import { type ConversationContextDraft, emptyConversationContextDraft, type TaskPushMessageLayout } from '@zeus/shared';
 import { mergeConversationContentV2, reconcileConversationHistoryCache } from './conversationSnapshotV2Adapter.js';
-import { latestReasoningSummaryText, reconcileCurrentReasoningItem } from './reasoningSummary.js';
+import { reasoningSummaryText, reconcileCurrentReasoningItem } from './reasoningSummary.js';
 import { isTranscriptContentUpdate } from './transcriptProjection.js';
 import { compareTranscriptTimelineOrder, mergeDurableItemResources, mergeTranscriptItem, newestTranscriptPlacement, reconcileTranscriptItems, transcriptContentRevision } from './transcriptReconciliation.js';
 import { mergeSystemMessages } from './systemMessageProjection.js';
@@ -730,7 +730,7 @@ function hydrateSnapshot(state: NativeSessionState, incomingSnapshot: NativeConv
     : false;
   /** 当前摘要只取权威活动投影，不从已缓存的历史过程选取。 */
   const reasoningSnapshot = activeTurnId
-    ? snapshot.items.toReversed().find((item) => item.turnId === activeTurnId && item.type === 'reasoning' && item.status !== 'failed' && item.payload.v2ContentKind === 'active_item' && latestReasoningSummaryText(item))
+    ? snapshot.items.toReversed().find((item) => item.turnId === activeTurnId && item.type === 'reasoning' && item.status !== 'failed' && item.payload.v2ContentKind === 'active_item' && reasoningSummaryText(item))
     : undefined;
   /** 复用条目的显示身份，摘要正文仍由权威活动投影拥有。 */
   const reasoningBuffer = reasoningSnapshot ? Object.values(stableItems).find((item) => item.localItemId === reasoningSnapshot.id) : undefined;
