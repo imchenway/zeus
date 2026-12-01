@@ -163,7 +163,10 @@ async function saveWindowsNodePtyRebuild(cacheState) {
   const inputs = cacheState.inputs;
   if (!inputs) return;
   try {
-    const entries = (await readdir(inputs.releaseDir, { withFileTypes: true })).filter((entry) => entry.isFile() && /\.(?:node|dll|exe)$/iu.test(entry.name)).map((entry) => entry.name).sort();
+    const entries = (await readdir(inputs.releaseDir, { withFileTypes: true }))
+      .filter((entry) => entry.isFile() && /\.(?:node|dll|exe)$/iu.test(entry.name))
+      .map((entry) => entry.name)
+      .sort();
     if (!requiredNodePtyReleaseFiles.every((name) => entries.includes(name))) return;
     const files = [];
     for (const name of entries) {

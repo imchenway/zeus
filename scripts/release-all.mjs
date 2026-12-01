@@ -907,7 +907,10 @@ async function runStaticGateChecks() {
   activeReleaseStage = '本地阻塞级静态门禁';
   const summary = failures.map((item) => item.label).join('、');
   const error = new Error(`本地静态门禁共有 ${failures.length} 项失败：${summary}。`);
-  error.command = failures.map((item) => item.error.command).filter(Boolean).join(' ; ');
+  error.command = failures
+    .map((item) => item.error.command)
+    .filter(Boolean)
+    .join(' ; ');
   error.technicalDetail = failures.map((item) => `${item.label}：${item.error.technicalDetail || item.error.message}`).join('\n');
   error.userReason = `本次本地阻塞级门禁共有 ${failures.length} 项失败（${summary}）。请查看上方各阶段原始输出后一并修复。`;
   throw error;
