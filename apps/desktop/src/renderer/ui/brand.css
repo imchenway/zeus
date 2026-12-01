@@ -12,6 +12,8 @@
   --zeus-dark-line-strong: #4a4a4a;
   /* 主要文字使用中性灰白，避免冷蓝色偏。 */
   --zeus-dark-text: #ebebeb;
+  /* 深色长文正文较界面主字略柔，缓解深底晕光刺眼。 */
+  --zeus-dark-prose: #d4d4d4;
   /* 次要说明仍与两层背景保持清晰对比。 */
   --zeus-dark-muted: #ababab;
   /* 占位、时间和辅助图标使用较弱的中性文字。 */
@@ -35,6 +37,9 @@ html[data-zeus-theme='dark'] body > .macos-ai-app,
   /* 深色悬停不混入品牌色，品牌色只承担操作强调。 */
   --zeus-brand-hover: rgb(255 255 255 / 5%);
   --zeus-brand-text: color-mix(in srgb, var(--zeus-brand-highlight) 80%, white);
+  /* 深色正文柔和降亮，标题与加粗保留主字亮度。 */
+  --zeus-prose-text: var(--zeus-dark-prose);
+  --zeus-prose-strong: var(--zeus-dark-text);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -44,5 +49,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app,
     /* 跟随系统深色时与手动深色保持一致。 */
     --zeus-brand-hover: rgb(255 255 255 / 5%);
     --zeus-brand-text: color-mix(in srgb, var(--zeus-brand-highlight) 80%, white);
+    --zeus-prose-text: var(--zeus-dark-prose);
+    --zeus-prose-strong: var(--zeus-dark-text);
   }
 }

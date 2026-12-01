@@ -4187,6 +4187,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   --session-sidebar: var(--zeus-dark-surface);
   --session-text: var(--zeus-dark-text);
   --session-text-muted: var(--zeus-dark-muted);
+  --zeus-prose-text: var(--zeus-dark-prose);
+  --zeus-prose-strong: var(--zeus-dark-text);
   --session-line: var(--zeus-dark-line);
   --session-line-soft: var(--zeus-dark-line-soft);
   --session-control-hover: var(--zeus-interaction-hover);
@@ -4235,6 +4237,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
     --session-sidebar: var(--zeus-dark-surface);
     --session-text: var(--zeus-dark-text);
     --session-text-muted: var(--zeus-dark-muted);
+    --zeus-prose-text: var(--zeus-dark-prose);
+    --zeus-prose-strong: var(--zeus-dark-text);
     --session-line: var(--zeus-dark-line);
     --session-line-soft: var(--zeus-dark-line-soft);
     --session-control-hover: var(--zeus-interaction-hover);
@@ -5225,6 +5229,11 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   gap: 4px;
 }
 
+/* 深色长文正文使用略柔灰白，浅色与非深色主题沿用原继承色。 */
+.session-markdown {
+  color: var(--zeus-prose-text, inherit);
+}
+
 .session-codex-parity-v1 .session-markdown {
   /* Markdown 作为网格子项时允许缩到气泡宽度，宽表继续在自己的容器内滚动。 */
   min-inline-size: 0;
@@ -5316,8 +5325,19 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   margin-block-end: 0;
 }
 
+/* 深色正文里的标题与加粗保留主字亮度，与正文拉开扫读层次。 */
+.session-markdown :where(h1, h2, h3, h4, h5, h6, strong) {
+  color: var(--zeus-prose-strong, currentColor);
+}
+
+/* 链接、引用、删除线及过程/通知说明内的强调跟随当前语义色，不抢正式正文层级。 */
+.session-markdown :where(a, blockquote, del),
+.session-codex-parity-v1 :where(.session-service-tier-notice, .session-commentary-flow, .session-turn-process-body, .session-turn-stage-summary) {
+  --zeus-prose-strong: currentColor;
+}
+
 .session-codex-parity-v1 .session-markdown :where(h1, h2, h3, h4) {
-  color: var(--session-text);
+  color: var(--zeus-prose-strong, var(--session-text));
   font-weight: 650;
   letter-spacing: -0.015em;
 }
@@ -12077,14 +12097,14 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 .theme-dark.session-codex-parity-v1,
 .theme-dark .session-codex-parity-v1,
 html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
-  --session-answer-text: var(--session-text);
+  --session-answer-text: var(--zeus-dark-prose, var(--session-text));
 }
 
 @media (prefers-color-scheme: dark) {
   .theme-system.session-codex-parity-v1,
   .theme-system .session-codex-parity-v1,
   html[data-zeus-theme='system'] body > .macos-ai-app .session-codex-parity-v1 {
-    --session-answer-text: var(--session-text);
+    --session-answer-text: var(--zeus-dark-prose, var(--session-text));
   }
 }
 
