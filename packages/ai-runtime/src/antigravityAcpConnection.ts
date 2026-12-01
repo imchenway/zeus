@@ -65,14 +65,40 @@ async function diagnosticTail(connection: AcpConnection, since: number | null): 
   }
 }
 
-/** 只暂存可能来自 CLI 的警告前缀，普通警告可继续流式显示。 */
+/** CLI 单行文本警告的合理长度上限（字符），超出即视为普通正文立即放行。 */
+const ACP_NOTICE_MAX_LENGTH = 320;
+
+/** 只暂存可能来自 CLI 的单行警告前缀，行内引用或跨行长文立即放行。 */
 export function couldBeAcpNotice(text: string): boolean {
-  const body = text.replace(/^⚠\uFE0F?\s*/u, '');
-  if (['Verification Required', 'Individual quota reached', 'Third-party quota reached'].some((label) => label.startsWith(body) || body.startsWith(label))) return true;
+  if (!text.startsWith('⚠') || text.length > ACP_NOTICE_MAX_LENGTH) return false;
+  const raw = text.replace(/^⚠\uFE0F?[ \t]*/u, '');
+  const body = raw.trimEnd();
+  if (/[\r\n]/u.test(body)) return false;
+  if (!body) return !/[\r\n]/u.test(raw);
+  // 验证提示要求整条严格相等，附加任何后续正文都必须立刻释放缓冲。
+  if ('Verification Required'.startsWith(body)) return true;
+  if (['Individual quota reached', 'Third-party quota reached'].some((label) => label.startsWith(body)) || /^(?:Individual|Third-party) quota reached(?:$|[.:,\s][^\r\n`]*)$/iu.test(body)) return true;
   const status = /^[A-Z_]+/u.exec(body)?.[0];
   if (!status) return false;
   const suffix = body.slice(status.length);
-  return ' (code '.startsWith(suffix) || suffix.startsWith(' (code ');
+  if (' (code '.startsWith(suffix)) return true;
+  if (!suffix.startsWith(' (code ')) return false;
+  // 仅允许 4xx/5xx 状态码的流式前缀或完整单行消息，排除 Markdown 反引号及后续正文。
+  return /^(?:[45](?:\d(?:\d(?:\)(?::[^\r\n`]*)?)?)?)?)?$/u.test(suffix.slice(' (code '.length));
+}
+
+/** 仅在正文开头或独立行首识别可能来自 CLI 的警告后缀，避免截留行内引用。 */
+export function acpNoticeOffset(text: string): number {
+  const marker = text.lastIndexOf('⚠');
+  if (marker < 0 || !endsAtNoticeLineStart(text, marker)) return text.length;
+  return couldBeAcpNotice(text.slice(marker)) ? marker : text.length;
+}
+
+/** 判断指定下标前是否只包含当前行的水平空白，用于确认警告符号处于行首。 */
+function endsAtNoticeLineStart(text: string, end = text.length): boolean {
+  let index = end - 1;
+  while (index >= 0 && (text[index] === ' ' || text[index] === '\t')) index -= 1;
+  return index < 0 || text[index] === '\n' || text[index] === '\r';
 }
 
 /** 每个会话进程只挂载自己的 Skill 清单，账号仍由同一受管 CLI 读取。 */

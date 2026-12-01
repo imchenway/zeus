@@ -91,6 +91,8 @@ interface SessionBinding {
     text: string;
     /** 待与本轮诊断核对的警告后缀，未命中时原样投影。 */
     pendingNotice: string;
+    /** 当前正文对应的模型调用已报告 usage_update；后续若迎来新一轮调用而非本次附带工具，说明该正文已独立完成。 */
+    messageUsageSettled: boolean;
     messageId: string;
     abort: AbortController;
     /** 包含已完成调用，重复终态和迟到的增量沿用同一身份。 */
@@ -360,6 +362,7 @@ export abstract class AcpRuntimeDriver {
       messageId: randomUUID(),
       text: '',
       pendingNotice: '',
+      messageUsageSettled: false,
       abort: new AbortController(),
       tools: new Map(),
       planTools: new Map(),
@@ -666,6 +669,9 @@ export abstract class AcpRuntimeDriver {
     const run = session.run;
     if (!run) return;
     if (update.sessionUpdate === 'usage_update') {
+      // 上一次纯文本调用已报告用量且未附带工具，此处收到新一轮用量更新说明已进入新一次推理，先将正式正文收口。
+      if (run.messageUsageSettled && (run.text || run.pendingNotice)) this.endMessage(session);
+      else if (run.text || run.pendingNotice) run.messageUsageSettled = true;
       const used = run.contextUsed;
       const size = run.contextSize;
       if (typeof update.used === 'number' && Number.isSafeInteger(update.used) && update.used >= 0) run.contextUsed = update.used;
@@ -680,7 +686,8 @@ export abstract class AcpRuntimeDriver {
       const part = record(update.content);
       if (part.type !== 'text' || typeof part.text !== 'string' || !part.text) return;
       if (!run.thought) {
-        this.endMessage(session, 'prework');
+        // 已完成用量结算的纯文本正文属于独立回复，被后台任务唤醒开启新思考时不能降级为 prework。
+        this.endMessage(session, run.messageUsageSettled ? undefined : 'prework');
         run.thought = { id: randomUUID(), text: '' };
       }
       run.thought.text += part.text;
@@ -689,9 +696,10 @@ export abstract class AcpRuntimeDriver {
       const { text } = record(update.content);
       if (typeof text !== 'string' || !text) return;
       this.endThought(session, run);
+      run.messageUsageSettled = false;
       if (!this.diagnostics) return this.appendMessage(session, run, text);
       const marker = text.lastIndexOf('⚠');
-      if (marker >= 0) {
+      if (marker >= 0 && isNoticeLineStart(run.pendingNotice || run.text, text, marker)) {
         this.appendMessage(session, run, run.pendingNotice + text.slice(0, marker));
         run.pendingNotice = text.slice(marker);
       } else if (run.pendingNotice) run.pendingNotice += text;
@@ -841,6 +849,7 @@ export abstract class AcpRuntimeDriver {
   private endMessage(session: SessionBinding, phase?: 'toolUse' | 'prework'): void {
     const run = session.run;
     if (!run) return;
+    run.messageUsageSettled = false;
     if (run.pendingNotice) {
       this.appendMessage(session, run, run.pendingNotice);
       run.pendingNotice = '';
@@ -911,6 +920,16 @@ export abstract class AcpRuntimeDriver {
         createdAt: this.now(),
       });
   }
+}
+
+/** 仅当警告符号位于文本开头或换行后的行首空白处时，才视为可能的 CLI 警告起点。 */
+function isNoticeLineStart(previous: string, chunk: string, marker: number): boolean {
+  let index = marker - 1;
+  while (index >= 0 && (chunk[index] === ' ' || chunk[index] === '\t')) index -= 1;
+  if (index >= 0) return chunk[index] === '\n' || chunk[index] === '\r';
+  index = previous.length - 1;
+  while (index >= 0 && (previous[index] === ' ' || previous[index] === '\t')) index -= 1;
+  return index < 0 || previous[index] === '\n' || previous[index] === '\r';
 }
 
 /** 能力目录反映 ACP 运行时的账号可用状态与预检 Token 限制。 */

@@ -16,7 +16,7 @@ import {
 } from './acpRuntimeDriver.js';
 import { acpError as agyError, type AcpConnection } from './acpConnection.js';
 import { acpRecord as record } from './acpInteractions.js';
-import { antigravityDiagnosticOffset, antigravityPromptFailure, antigravityVerificationError, couldBeAcpNotice, openAntigravityConnection, readAntigravityVerification } from './antigravityAcpConnection.js';
+import { acpNoticeOffset, antigravityDiagnosticOffset, antigravityPromptFailure, antigravityVerificationError, couldBeAcpNotice, openAntigravityConnection, readAntigravityVerification } from './antigravityAcpConnection.js';
 import { installManagedAntigravity, readManagedAntigravity, type AntigravityInstallProgress } from './antigravityInstallation.js';
 import type { PiSdkRuntimeDriver, PiZeusToolRequest } from './piSdkRuntimeDriver.js';
 
@@ -524,12 +524,6 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
     this.connection = null;
     if (this.catalog.status === 'ready') this.setAccountCatalog({ status: 'unavailable', models: [], message: error.message });
   }
-}
-
-/** CLI 警告暂不进入流式预览，完成后根据同一请求的诊断判断是否为故障。 */
-function acpNoticeOffset(text: string): number {
-  const marker = text.lastIndexOf('⚠');
-  return marker >= 0 && couldBeAcpNotice(text.slice(marker)) ? marker : text.length;
 }
 
 /** agy 分列普通输入、缓存读取和缓存写入；共享账本的输入包含三项，输出已含推理。 */

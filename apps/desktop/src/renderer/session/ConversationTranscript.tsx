@@ -674,6 +674,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     [activeStatusKind, activeTurnId, items, props.state.itemOrder, props.state.turnsByProviderId, rawReasoningItem],
   );
   const currentReasoningItem = activeStatusPresentation.reasoningItem;
+  const backgroundOperationCount = activeStatusPresentation.backgroundOperationCount;
   const showBottomActiveStatus = showActiveStatus && !activeStatusPresentation.hideStatus;
   // 只筛选底部已承载的同轮进行中整理；完成、失败、历史及其他活动继续参与原有投影。
   const transcriptRows = useMemo(() => {
@@ -1923,6 +1924,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
                 kind={activeStatusKind}
                 compaction={props.state.queue?.contextCompaction}
                 reasoningItem={currentReasoningItem}
+                backgroundOperationCount={backgroundOperationCount}
                 liveReasoning={liveReasoning}
                 reconnectAttempt={props.state.providerReconnectAttempt || props.state.reconnectAttempt}
                 reconnectAttempts={props.state.providerReconnectAttempt > 0 ? props.state.providerReconnectAttempts : 5}
@@ -2878,7 +2880,7 @@ function isItemStrictlyAfter(candidate: NativeSessionItemBuffer, reference: Nati
   return (candidate.timelineAt ?? candidate.updatedAt ?? '') > (reference.timelineAt ?? reference.updatedAt ?? '');
 }
 
-/** 根据本轮最新可见正文位置收敛底部状态：早于正文的思考不再挂到底部，流式或最终正文接管末尾时隐藏执行占位。 */
+/** 根据本轮最新可见正文位置收敛底部状态：早于正文的思考不再挂到底部，流式或最终正文接管末尾时隐藏执行占位；若正文前仍有未结束的后台操作则保留可见进度。 */
 function resolveActiveStatusPresentation(
   itemOrder: readonly string[],
   turnsByProviderId: NativeSessionState['turnsByProviderId'],
@@ -2886,8 +2888,8 @@ function resolveActiveStatusPresentation(
   activeTurnId: string | null,
   activeStatusKind: ReturnType<typeof transcriptRunStatus>,
   rawReasoningItem: NativeSessionItemBuffer | null,
-): { reasoningItem: NativeSessionItemBuffer | null; hideStatus: boolean } {
-  if (!activeTurnId) return { reasoningItem: rawReasoningItem, hideStatus: false };
+): { reasoningItem: NativeSessionItemBuffer | null; hideStatus: boolean; backgroundOperationCount: number } {
+  if (!activeTurnId) return { reasoningItem: rawReasoningItem, hideStatus: false, backgroundOperationCount: 0 };
   const activeTurn = turnByAnyIdentity(turnsByProviderId, activeTurnId);
   const activeTurnIds = new Set([activeTurnId, activeTurn?.id, activeTurn?.providerTurnId].filter((id): id is string => Boolean(id)));
   const activeItems = items.filter((item) => activeTurnIds.has(item.turnId));
@@ -2898,16 +2900,20 @@ function resolveActiveStatusPresentation(
       break;
     }
   }
-  if (latestReplyIndex < 0) return { reasoningItem: rawReasoningItem, hideStatus: false };
+  if (latestReplyIndex < 0) return { reasoningItem: rawReasoningItem, hideStatus: false, backgroundOperationCount: 0 };
 
   const latestReply = activeItems[latestReplyIndex]!;
   const reasoningItem = rawReasoningItem && isItemStrictlyAfter(rawReasoningItem, latestReply, itemOrder) ? rawReasoningItem : null;
   const hasLaterWork =
     Boolean(reasoningItem) ||
     activeItems.slice(latestReplyIndex + 1).some((item) => !isHiddenTranscriptProcessItem(item) && isItemStrictlyAfter(item, latestReply, itemOrder));
-  const replyOwnsTail = !hasLaterWork && (latestReply.status === 'in_progress' || isFinalAnswerItem(latestReply) || normalizeItemType(latestReply.type) === 'plan');
+  /** 早于正文启动且仍未结束的操作（如超时转入后台的命令）会阻塞轮次结束，需在正文下方明示。 */
+  const backgroundOperationCount = !hasLaterWork
+    ? activeItems.slice(0, latestReplyIndex).filter((item) => !isHiddenTranscriptProcessItem(item) && isOperationalActivityItem(item) && normalizeItemType(item.type) !== 'contextcompaction' && isLiveActivityItem(item)).length
+    : 0;
+  const replyOwnsTail = !hasLaterWork && backgroundOperationCount === 0 && (latestReply.status === 'in_progress' || isFinalAnswerItem(latestReply) || normalizeItemType(latestReply.type) === 'plan');
   const hideStatus = replyOwnsTail && (activeStatusKind === 'executing' || activeStatusKind === 'cached_summary');
-  return { reasoningItem, hideStatus };
+  return { reasoningItem, hideStatus, backgroundOperationCount };
 }
 
 /** 任务耗时仍单独显示；此处不把时间增长当作模型继续推进的证据。 */
@@ -2918,6 +2924,8 @@ function TranscriptActiveStatus(props: {
   reconnectAttempt: number;
   reconnectAttempts: number;
   reasoningItem?: NativeSessionItemBuffer | null;
+  /** 早于最新正文启动且仍在运行的同轮操作数，用于在正文下方解释轮次尚未结束的原因。 */
+  backgroundOperationCount?: number;
   /** 首屏就绪且事件流已连接，后续追加的字才需要动效。 */
   liveReasoning?: boolean;
 }): ReactNode {
@@ -2957,11 +2965,19 @@ function TranscriptActiveStatus(props: {
         : `Connecting... (${props.reconnectAttempt}/${props.reconnectAttempts})`
       : labels[props.kind][props.language === 'zh-CN' ? 0 : 1];
   const compaction = props.kind === 'compacting' ? props.compaction : null;
+  const backgroundOperationCount = props.backgroundOperationCount ?? 0;
   let statusLabel = retryLabel;
   if (compaction?.stopping) {
     statusLabel = props.language === 'zh-CN' ? '正在停止整理历史' : 'Stopping history compaction';
   } else if (compaction?.totalBatches) {
     statusLabel = props.language === 'zh-CN' ? `正在整理历史（第 ${compaction.batch}/${compaction.totalBatches} 批）` : `Organizing history (${compaction.batch}/${compaction.totalBatches})`;
+  } else if ((props.kind === 'executing' || props.kind === 'cached_summary') && backgroundOperationCount > 0) {
+    statusLabel =
+      props.language === 'zh-CN'
+        ? `仍有 ${backgroundOperationCount} 项后台操作运行中`
+        : backgroundOperationCount === 1
+          ? '1 background operation still running'
+          : `${backgroundOperationCount} background operations still running`;
   }
   return (
     <div className="session-transcript-thinking" role="status" aria-live="polite">
