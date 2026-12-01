@@ -27,7 +27,11 @@ function reasoningLines(text: string): string[] {
 /** 下一批文字到达时，已挂载的字继续按首次收到的延迟和时长渐显。 */
 const ReasoningCharacter = memo(
   function ReasoningCharacter({ children, style }: ComponentProps<'span'>) {
-    return <span data-sd-animate="" style={style}>{children}</span>;
+    return (
+      <span data-sd-animate="" style={style}>
+        {children}
+      </span>
+    );
   },
   (previous, next) => previous.children === next.children,
 );

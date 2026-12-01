@@ -2828,9 +2828,7 @@ function TranscriptActiveStatus(props: {
           streaming={props.liveReasoning === true && props.kind === 'executing' && item.payload.v2SnapshotContentComplete !== true}
         />
       ) : null}
-      {!showSummary && (
-        <SessionSweepText className="session-current-status-text" text={retryLabel} active={props.kind !== 'executing' && props.kind !== 'cached_summary' && !reconnectPending} />
-      )}
+      {!showSummary && <SessionSweepText className="session-current-status-text" text={retryLabel} active={props.kind !== 'executing' && props.kind !== 'cached_summary' && !reconnectPending} />}
     </div>
   );
 }

@@ -173,10 +173,12 @@ export function DiffConnectorLayer({ leftScroller, rightScroller }: DiffConnecto
     const resize = new ResizeObserver(schedule);
     resize.observe(root);
     /** 直接监听只读滚动节点，在 CodeMirror 同步另一栏后校准中缝。 */
-    const onScroll = scrollPort ? schedule : () => {
-      if (frame) owner.cancelAnimationFrame(frame);
-      paint();
-    };
+    const onScroll = scrollPort
+      ? schedule
+      : () => {
+          if (frame) owner.cancelAnimationFrame(frame);
+          paint();
+        };
     /** 共享滚动节点限制纵向切片，栏内节点提供横向位置与栏宽。 */
     const scrollers = scrollPort ? [scrollPort, ...root.querySelectorAll<HTMLElement>('.cm-scroller')] : [leftScroller, rightScroller];
     for (const scroller of scrollers) {

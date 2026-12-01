@@ -268,13 +268,7 @@ export function isNativeApiRecord(value: unknown): value is Record<string, unkno
 
 /** 已保存的旧 Claude 档位失效时，采用当前型号的菜单默认值。 */
 function resolveRemovedClaudeEffort(model: ConversationCapabilityModel, requested: string | null): string | null {
-  if (
-    model.agentKind === 'pi' &&
-    model.protocolFamily === 'anthropic_messages' &&
-    (requested === 'minimal' || requested === 'off') &&
-    !model.supportedReasoningEfforts.includes(requested) &&
-    resolveClaudeReasoningSettings(model.model)
-  ) {
+  if (model.agentKind === 'pi' && model.protocolFamily === 'anthropic_messages' && (requested === 'minimal' || requested === 'off') && !model.supportedReasoningEfforts.includes(requested) && resolveClaudeReasoningSettings(model.model)) {
     return model.defaultReasoningEffort ?? model.supportedReasoningEfforts[0] ?? null;
   }
   return requested;

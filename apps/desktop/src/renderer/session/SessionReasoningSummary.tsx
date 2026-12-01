@@ -7,13 +7,7 @@ import { SessionReasoningText } from './SessionReasoningText.js';
 export type ReasoningSummaryStatus = 'active' | 'waiting' | 'completed' | 'failed' | 'interrupted';
 
 /** 过程中的摘要和底部执行状态共用同一种文字渐显。 */
-export const SessionReasoningSummary = memo(function SessionReasoningSummary(props: {
-  item: NativeSessionItemBuffer;
-  language: SessionUiLanguage;
-  status: ReasoningSummaryStatus;
-  motionActive?: boolean;
-  historyOnly?: boolean;
-}) {
+export const SessionReasoningSummary = memo(function SessionReasoningSummary(props: { item: NativeSessionItemBuffer; language: SessionUiLanguage; status: ReasoningSummaryStatus; motionActive?: boolean; historyOnly?: boolean }) {
   const sourceText = reasoningSummaryText(props.item);
   if (!sourceText) return null;
   const statusLabel = reasoningStatusLabel(props.status, props.language);

@@ -240,9 +240,7 @@ function resolveUsageOrder(previous: MenuBarUsage, snapshot: UsageOverviewSnapsh
   /** 仅保留能打开详情的现有供应商。 */
   const providers = snapshot.providers.filter((provider) => !provider.deleted);
   /** 同一小时中，同一供应商只有第一次实际记入本机用量触发重排。 */
-  const newlyActive = providers.filter(
-    (provider) => typeof provider.lastLocalUsageAt === 'string' && Math.floor(Date.parse(provider.lastLocalUsageAt) / hourMilliseconds) === hour && !activeProviderIds.has(provider.providerId),
-  );
+  const newlyActive = providers.filter((provider) => typeof provider.lastLocalUsageAt === 'string' && Math.floor(Date.parse(provider.lastLocalUsageAt) / hourMilliseconds) === hour && !activeProviderIds.has(provider.providerId));
   for (const provider of newlyActive) activeProviderIds.add(provider.providerId);
 
   /** 上一次显示的位置既用于固定顺序，也用于决定同量供应商的先后。 */
@@ -358,11 +356,14 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
     let hourTimer: ReturnType<typeof setTimeout>;
     /** 复用可见性和请求合并，隐藏时由重新显示的读取补上。 */
     const scheduleHourRefresh = () => {
-      hourTimer = setTimeout(() => {
-        dirty = true;
-        schedule();
-        scheduleHourRefresh();
-      }, hourMilliseconds - (Date.now() % hourMilliseconds));
+      hourTimer = setTimeout(
+        () => {
+          dirty = true;
+          schedule();
+          scheduleHourRefresh();
+        },
+        hourMilliseconds - (Date.now() % hourMilliseconds),
+      );
     };
     const unsubscribe = props.client.subscribeEvents(
       (event) => {

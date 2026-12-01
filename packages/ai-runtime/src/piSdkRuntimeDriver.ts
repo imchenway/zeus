@@ -46,7 +46,16 @@ import type {
   StartAgentRunInput,
   SteerAgentRunInput,
 } from './agentRuntimeContracts.js';
-import { type ConfiguredModelDefinition, type ModelAuthenticationScheme, type ModelConnectionRecord, modelConnectionRuntimeBaseUrl, modelProtocolApi, reasoningLevelMap, resolveClaudeReasoningSettings, resolvePiThinkingLevel } from './modelConnectionCatalog.js';
+import {
+  type ConfiguredModelDefinition,
+  type ModelAuthenticationScheme,
+  type ModelConnectionRecord,
+  modelConnectionRuntimeBaseUrl,
+  modelProtocolApi,
+  reasoningLevelMap,
+  resolveClaudeReasoningSettings,
+  resolvePiThinkingLevel,
+} from './modelConnectionCatalog.js';
 import { openAiImageGenerationApi } from './openAiImageGeneration.js';
 import { buildProviderCacheDiagnostic } from './providerCacheDiagnostics.js';
 import { PiHeadlessResourceLoader, type PiPluginSkillResource } from './piHeadlessResourceLoader.js';
