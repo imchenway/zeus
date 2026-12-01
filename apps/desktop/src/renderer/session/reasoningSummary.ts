@@ -15,11 +15,32 @@ export function reasoningSummaryText(item: Pick<NativeSessionItemBuffer, 'text' 
   const summary = stringSegments(item.payload.summary);
   const summarySegments = summary.length ? summary : stringSegments(recordValue(item.payload.presentation).summarySegments);
   const text = summarySegments.length ? summarySegments.join('\n\n') : item.text;
-  // 接连返回的加粗动作标题各占一段；仍在输入的标题也从第一个字开始显示。
-  return text
-    .trim()
-    .replace(/(\*\*[^*\n]+\*\*)[ \t]*(?=\*\*)/gu, '$1\n\n')
-    .replace(/^\*\*([^*\n]*)\*{0,2}$/gmu, '$1');
+  // 接连返回的加粗动作标题各占一段；流式输入标题及段间星号保持前缀单调，避免闪烁与重播。
+  return normalizeReasoningSummary(text);
+}
+
+/** 剥离行首动作标题加粗星号并保持流式前缀递增，防止未闭合星号引起抖动。 */
+function normalizeReasoningSummary(raw: string): string {
+  const normalized = raw
+    .replace(/\r\n?/gu, '\n')
+    .trimStart()
+    .replace(/(\*\*[^*\n]+\*\*)[ \t]*(?=\*\*)/gu, '$1\n\n');
+  const lines = normalized.split('\n').map((line) => {
+    // 刚收到段首的一两颗星号时先暂隐，等待后续标题正文到达。
+    if (/^\*{1,2}$/u.test(line)) return '';
+    if (line.startsWith('**')) {
+      const closed = /^\*\*([^*\n]+)\*\*(.*)$/u.exec(line);
+      if (closed) {
+        // 闭合标题后紧跟的孤立星号属于下一段标题前缀，暂隐等待完整。
+        const rest = closed[2]!.replace(/^[ \t]*\*{1,2}$/u, '');
+        return `${closed[1]!}${rest}`;
+      }
+      // 仍在输入的加粗标题：去掉前导 ** 及尾部尚未成对的单颗 *。
+      return line.slice(2).replace(/\*$/u, '');
+    }
+    return line;
+  });
+  return lines.join('\n').trim();
 }
 
 /** 过滤尚未填入正文的摘要分段。 */

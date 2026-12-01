@@ -6,7 +6,8 @@ import { useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import type { NativeSessionItemBuffer } from './sessionTypes.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
-import { ConversationMarkdown, conversationMarkdownPhaseForStatus } from './ConversationMarkdown.js';
+import { conversationMarkdownPhaseForStatus } from './ConversationMarkdown.js';
+import { SessionStreamdownMarkdown } from './SessionStreamdownMarkdown.js';
 import { useReadingScroll } from '../ui/readingState.js';
 import { Button } from '../ui/Button.js';
 
@@ -59,7 +60,7 @@ export function PlanWorkspace(props: {
     <aside className="session-plan-workspace" data-full-width={props.fullWidth || undefined} aria-label={zh ? '计划工作区' : 'Plan workspace'}>
       {props.toolbarHost ? createPortal(header, props.toolbarHost) : header}
       <section ref={readingScroll} className="session-plan-workspace-content">
-        <ConversationMarkdown text={props.item.text} streamId={`plan-workspace:${props.item.itemId}`} phase={conversationMarkdownPhaseForStatus(props.item.status)} language={props.language} />
+        <SessionStreamdownMarkdown text={props.item.text} streamId={`plan-workspace:${props.item.itemId}`} phase={conversationMarkdownPhaseForStatus(props.item.status)} language={props.language} />
       </section>
     </aside>
   );

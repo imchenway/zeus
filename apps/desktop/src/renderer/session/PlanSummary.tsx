@@ -10,7 +10,8 @@ import { ThumbsDownIcon as ThumbsDown } from '@phosphor-icons/react/dist/csr/Thu
 import { ThumbsUpIcon as ThumbsUp } from '@phosphor-icons/react/dist/csr/ThumbsUp';
 import type { NativeSessionItemBuffer } from './sessionTypes.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
-import { ConversationMarkdown, conversationMarkdownPhaseForStatus } from './ConversationMarkdown.js';
+import { conversationMarkdownPhaseForStatus } from './ConversationMarkdown.js';
+import { SessionStreamdownMarkdown } from './SessionStreamdownMarkdown.js';
 import { Button } from '../ui/Button.js';
 
 /** 计划卡片复用右栏预览，卡片内部操作与正文选区保持独立。 */
@@ -134,7 +135,7 @@ export function PlanSummary(props: {
             {streaming && !props.item.text.trim() ? (
               <span className="session-thinking-pulse" aria-hidden="true" />
             ) : (
-              <ConversationMarkdown text={props.item.text} streamId={`plan-summary:${props.item.itemId}`} phase={phase} language={props.language} />
+              <SessionStreamdownMarkdown text={props.item.text} streamId={`plan-summary:${props.item.itemId}`} phase={phase} language={props.language} />
             )}
           </div>
         </Collapsible>

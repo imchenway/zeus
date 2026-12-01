@@ -1499,6 +1499,9 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       });
   }
 
+  /** 首屏定位且实时通道就绪后，过程与底部状态栏才对新到达的思考字播放渐显。 */
+  const liveReasoning = historyPositioned && props.state.transportState === 'ready';
+
   const renderTranscriptTurnRow = (row: TranscriptViewportRow): ReactNode => {
     if (row.kind === 'system_message')
       return (
@@ -1593,7 +1596,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             <section className="session-turn-process-stage" data-current={row.live && projectedTurnWorkKeyByTurn.get(row.turnId) === row.key && segmentIndex === row.segments.length - 1 ? true : undefined} key={segment.key}>
               {summary ? (
                 <div className="session-turn-stage-summary">
-                  {renderTranscriptRow(summary, transcriptRowRenderOptions(renderProps, items, false, motionFocus, lastUserKey, 'inline', enteringItemIds, maintainLatestPosition, responseAnnotationsByItemId))}
+                  {renderTranscriptRow(summary, transcriptRowRenderOptions(renderProps, items, false, motionFocus, lastUserKey, 'inline', enteringItemIds, maintainLatestPosition, responseAnnotationsByItemId, liveReasoning))}
                 </div>
               ) : null}
               {rows.map((child) => {
@@ -1610,6 +1613,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
                     enteringItemIds,
                     maintainLatestPosition,
                     responseAnnotationsByItemId,
+                    liveReasoning,
                   ),
                 );
                 return active ? (
@@ -1724,7 +1728,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     /** 只剩用户输入的结束轮次仍先显示输入，随后显示其耗时。 */
     const opensWithUserMessage = itemRole(lastRowItem) === 'user';
     /** 同一消息仅渲染一次，根据消息角色决定它与轮次摘要的先后关系。 */
-    const content = renderTranscriptRow(row, transcriptRowRenderOptions(renderProps, items, showActiveStatus, motionFocus, lastUserKey, 'detail', enteringItemIds, maintainLatestPosition, responseAnnotationsByItemId));
+    const content = renderTranscriptRow(row, transcriptRowRenderOptions(renderProps, items, showActiveStatus, motionFocus, lastUserKey, 'detail', enteringItemIds, maintainLatestPosition, responseAnnotationsByItemId, liveReasoning));
     return (
       <>
         {opensWithUserMessage ? content : null}
@@ -1895,7 +1899,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
                 kind={activeStatusKind}
                 compaction={props.state.queue?.contextCompaction}
                 reasoningItem={currentReasoningItem}
-                liveReasoning={historyPositioned && props.state.transportState === 'ready'}
+                liveReasoning={liveReasoning}
                 reconnectAttempt={props.state.providerReconnectAttempt || props.state.reconnectAttempt}
                 reconnectAttempts={props.state.providerReconnectAttempt > 0 ? props.state.providerReconnectAttempts : 5}
               />
@@ -2616,6 +2620,7 @@ interface TranscriptRowRenderOptions {
   enteringItemIds: ReadonlySet<string>;
   onVisibleContentChange: () => void;
   responseAnnotationsByItemId: ReadonlyMap<string, ConversationResponseAnnotation[]>;
+  liveReasoning: boolean;
 }
 
 /** 所有正文行共享当前运行提示与动效归属，避免重复占位。 */
@@ -2629,8 +2634,9 @@ function transcriptRowRenderOptions(
   enteringItemIds: ReadonlySet<string>,
   onVisibleContentChange: () => void,
   responseAnnotationsByItemId: ReadonlyMap<string, ConversationResponseAnnotation[]>,
+  liveReasoning: boolean,
 ): TranscriptRowRenderOptions {
-  return { props, items, showActiveStatus, motionFocus, lastUserKey, activityPresentation, enteringItemIds, onVisibleContentChange, responseAnnotationsByItemId };
+  return { props, items, showActiveStatus, motionFocus, lastUserKey, activityPresentation, enteringItemIds, onVisibleContentChange, responseAnnotationsByItemId, liveReasoning };
 }
 
 /** 按消息种类复用展示组件；阶段摘要保持原顺序，操作列表与命令详情分别按需展开。 */
@@ -2683,6 +2689,7 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
           status={reasoningSummaryStatus(row.item, options.props.state)}
           motionActive={row.item.key === options.motionFocus?.itemKey}
           historyOnly={options.props.historyOnly}
+          liveReasoning={options.liveReasoning}
         />
       </TranscriptV2ContentBoundary>
     );
@@ -2710,7 +2717,7 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
         item={row.item}
         activeReasoning={
           !options.props.historyOnly &&
-          options.props.state.transportState === 'ready' &&
+          options.liveReasoning &&
           row.item.status === 'in_progress' &&
           normalizeItemType(row.item.type) === 'reasoning' &&
           reasoningSummaryStatus(row.item, options.props.state) === 'active'

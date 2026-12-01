@@ -30,6 +30,7 @@ import { ConversationGeneratedImage, ConversationPendingAttachmentImages, Conver
 import { ResponseSelectionActions } from './ResponseSelectionActions.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { ConversationMarkdown, ConversationImageResourcesContext, conversationMarkdownPhaseForStatus, type StructuredMessageToken } from './ConversationMarkdown.js';
+import { SessionStreamdownMarkdown } from './SessionStreamdownMarkdown.js';
 import { ResourceLoading } from '../ui/ResourceLoading.js';
 import { pendingResourceDisplayName } from '../ui/pendingResourcePolicy.js';
 import { McpAppFrame, type McpAppToolCall, type McpAppToolResult } from './McpAppFrame.js';
@@ -711,7 +712,7 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
         <SessionReasoningText className="session-commentary-flow session-reasoning-original" text={itemText} streaming={Boolean(props.activeReasoning && streamActive)} />
       ) : commentary && (visibleText || (streamActive && itemText)) ? (
         <div className="session-commentary-flow" data-streaming={streamActive || undefined}>
-          <ConversationMarkdown
+          <SessionStreamdownMarkdown
             text={visibleText}
             streamId={`thread-item:${props.item.key}`}
             phase={markdownPhase}

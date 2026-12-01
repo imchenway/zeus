@@ -1,6 +1,3 @@
-import { ArrowElbowDownLeftIcon as ArrowElbowDownLeft } from '@phosphor-icons/react/dist/csr/ArrowElbowDownLeft';
-import { ArrowLineRightIcon as ArrowLineRight } from '@phosphor-icons/react/dist/csr/ArrowLineRight';
-import { CodeIcon as Code } from '@phosphor-icons/react/dist/csr/Code';
 import { CopyIcon as Copy } from '@phosphor-icons/react/dist/csr/Copy';
 import type { ConversationFileLocation, ConversationOpenTarget, ConversationResource, ConversationResourcePreview } from '@zeus/shared';
 import { conversationFileLocationFromReference, conversationMarkdownReferences, enableConversationCjkStrong, filePreviewLimits, normalizeConversationResourceReference } from '@zeus/shared';
@@ -11,6 +8,7 @@ import './conversationMermaid.css';
 import 'katex/dist/katex.min.css';
 import { memo, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { ConversationInlineResource, ConversationMarkdownImage, ConversationResourceCard, ConversationResourceVideo, isImageResource, isVideoResource } from './ConversationResources.js';
+import { SessionCodeBlock, SessionMarkdownTable } from './SessionMarkdownBlocks.js';
 import { MessageCheckIcon } from './SessionMessageIcons.js';
 import { MarkdownDocumentOutline } from './MarkdownDocumentOutline.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
@@ -475,49 +473,19 @@ function SourcePreviewImage(props: { url: string; label: string; language: Sessi
   );
 }
 
-/** 普通代码块共用标题与操作；仅改变显示换行，不改写或执行源码。 */
+/** 普通代码块复用共享高亮组件，支持 36 语言语法着色、换行与长度保护。 */
 function SecureCodeBlockNode(props: NodeComponentProps<MarkstreamNode>) {
-  /** 所有 Markdown 展示入口共享同一语言上下文。 */
   const runtime = useContext(MarkdownRuntimeContext);
-  /** 独立渲染时保持原有英文回退。 */
-  const language = runtime?.language ?? 'en-US';
-  /** 标题、换行与复制提示使用相同语言。 */
-  const languageLabels = labels[language];
-  /** 原始代码仅接受解析器提供的字符串。 */
   const sourceCode = typeof props.node.code === 'string' ? props.node.code : '';
-  /** 文件代码按纯文本完整显示，会话仍保留单块长度限制。 */
-  const codeTruncated = !runtime?.documentMode && sourceCode.length > MAX_CONVERSATION_MARKDOWN_CODE_CHARACTERS;
-  /** 显示与复制共用同一份源码，换行不会插入额外字符。 */
-  const code = codeTruncated ? sourceCode.slice(0, MAX_CONVERSATION_MARKDOWN_CODE_CHARACTERS) : sourceCode;
-  /** 只清理语言标记的首尾空白，其余语言名称保留原文。 */
-  const codeLanguage = typeof props.node.language === 'string' ? props.node.language.trim() : '';
-  /** 无语言标记及不区分大小写的纯文本别名共用同一显示规则。 */
-  const isPlainText = ['', 'text', 'plain', 'plaintext'].includes(codeLanguage.toLowerCase());
-  /** 纯文本使用本地化标题，其他块显示原有语言名称。 */
-  const title = isPlainText ? languageLabels.plainText : codeLanguage;
-  /** 手动切换只作用于当前块，流式更新时保留选择。 */
-  const [wrapPreference, setWrapPreference] = useState<boolean>();
-  /** 手动切换前，纯文本按当前语言标记默认软换行。 */
-  const wrap = wrapPreference ?? isPlainText;
-  /** 按钮与全局悬停提示共用下一步操作文案。 */
-  const wrapLabel = wrap ? languageLabels.disableWordWrap : languageLabels.enableWordWrap;
+  const codeLanguage = typeof props.node.language === 'string' ? props.node.language : '';
   return (
-    <div className="session-code-block session-markdown-code-block" data-language={codeLanguage || undefined} data-wrap={wrap} aria-busy={props.node.loading || undefined}>
-      <div className="session-code-toolbar">
-        <span className="session-code-title">
-          <Code aria-hidden="true" weight="regular" />
-          <span>{title}</span>
-        </span>
-        <Button unstyled type="button" aria-label={wrapLabel} aria-pressed={wrap} data-icon-tooltip={wrapLabel} onClick={() => setWrapPreference((current) => !(current ?? isPlainText))}>
-          {wrap ? <ArrowElbowDownLeft aria-hidden="true" weight="regular" /> : <ArrowLineRight aria-hidden="true" weight="regular" />}
-        </Button>
-        <ConversationMarkdownCopyButton label={languageLabels.copyCode} copiedLabel={languageLabels.copied} text={code} />
-      </div>
-      <pre>
-        <code>{code}</code>
-      </pre>
-      {codeTruncated ? <small className="session-markdown-code-truncated">{languageLabels.codeTruncated}</small> : null}
-    </div>
+    <SessionCodeBlock
+      code={sourceCode}
+      language={codeLanguage}
+      uiLanguage={runtime?.language ?? 'en-US'}
+      loading={Boolean(props.node.loading)}
+      maxCharacters={runtime?.documentMode ? undefined : MAX_CONVERSATION_MARKDOWN_CODE_CHARACTERS}
+    />
   );
 }
 
@@ -1019,10 +987,37 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
   );
 }
 
-/** 表格沿用原生渲染与横向滚动；复制可重新解析的 Markdown，保留对齐和内联格式。 */
+/** 供 Streamdown 等其他会话 Markdown 入口复用现有的手绘 Mermaid 渲染与交互能力。 */
+export const ConversationMermaidBlock = memo(function ConversationMermaidBlock(props: { code: string; language: SessionUiLanguage; phase: ConversationMarkdownPhase; loading?: boolean }) {
+  const runtime = useMemo<MarkdownRuntimeContextValue>(
+    () => ({
+      language: props.language,
+      phase: props.phase,
+      resources: EMPTY_RESOURCES,
+    }),
+    [props.language, props.phase],
+  );
+  const node = useMemo(
+    () =>
+      ({
+        type: 'code_block',
+        language: 'mermaid',
+        code: props.code,
+        raw: props.code,
+        loading: Boolean(props.loading),
+      }) as ComponentProps<typeof MermaidBlockNode>['node'],
+    [props.code, props.loading],
+  );
+  return (
+    <MarkdownRuntimeContext.Provider value={runtime}>
+      <ConversationMermaidNode node={node} {...MERMAID_OPTIONS} />
+    </MarkdownRuntimeContext.Provider>
+  );
+});
+
+/** 表格沿用原生渲染并复用共享限高与多格式导出，保留对齐和内联格式。 */
 function ConversationTableNode(props: ComponentProps<typeof TableNode>) {
-  /** 跟随会话语言提供明确的复制格式说明。 */
-  const languageLabels = labels[useContext(MarkdownRuntimeContext)?.language ?? 'en-US'];
+  const language = useContext(MarkdownRuntimeContext)?.language ?? 'en-US';
   /** 解析器会移除分隔行和竖线转义，按单元格重建完整表格语法。 */
   const header: MarkstreamNode[] = props.node.header?.cells ?? [];
   /** 单元格原文保留内联格式；恢复被表格解析器消耗的竖线转义。 */
@@ -1032,10 +1027,9 @@ function ConversationTableNode(props: ComponentProps<typeof TableNode>) {
   /** 空表头尚未完成时不提供无效的复制内容。 */
   const markdown = header.length ? [rows[0], separator, ...rows.slice(1)].join('\n') : '';
   return (
-    <div className="session-code-block session-markdown-table-block">
-      <ConversationMarkdownCopyButton label={languageLabels.copyTable} copiedLabel={languageLabels.copied} text={markdown} />
+    <SessionMarkdownTable language={language} markdown={markdown}>
       <TableNode {...props} />
-    </div>
+    </SessionMarkdownTable>
   );
 }
 

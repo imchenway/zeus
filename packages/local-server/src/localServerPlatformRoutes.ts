@@ -1393,7 +1393,8 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         return runMaintenance(async () => {
           const adapter = await runtimeQueries.checkAdapter('codex');
           if (adapter.available) return adapter;
-          const commandPath = adapter.resolvedCommandPath;
+          // 首次安装前受管程序尚未落地，resolvedCommandPath 按契约为空，需回退到受管安装目标路径。
+          const commandPath = adapter.resolvedCommandPath ?? readManagedCodexStandalone().commandPath;
           if (!commandPath || adapter.installationIssue !== 'not_found' || !isManagedCodexStandalone(commandPath, dependencies.codexHome)) {
             throw nativeApiError('ZEUS_CODEX_INSTALL_NOT_AVAILABLE', '当前程序不能作为首次安装处理，请重新检测或查看官方安装指南。');
           }

@@ -7,14 +7,26 @@ import { SessionReasoningText } from './SessionReasoningText.js';
 export type ReasoningSummaryStatus = 'active' | 'waiting' | 'completed' | 'failed' | 'interrupted';
 
 /** 过程中的摘要和底部执行状态共用同一种文字渐显。 */
-export const SessionReasoningSummary = memo(function SessionReasoningSummary(props: { item: NativeSessionItemBuffer; language: SessionUiLanguage; status: ReasoningSummaryStatus; motionActive?: boolean; historyOnly?: boolean }) {
+export const SessionReasoningSummary = memo(function SessionReasoningSummary(props: {
+  item: NativeSessionItemBuffer;
+  language: SessionUiLanguage;
+  status: ReasoningSummaryStatus;
+  motionActive?: boolean;
+  historyOnly?: boolean;
+  /** 首屏定位且实时通道就绪后才启用逐字渐显，与底部状态栏口径一致。 */
+  liveReasoning?: boolean;
+}) {
   const sourceText = reasoningSummaryText(props.item);
   if (!sourceText) return null;
   const statusLabel = reasoningStatusLabel(props.status, props.language);
 
   return (
     <div className="session-reasoning-summary" data-status={props.status} data-motion-active={props.motionActive || undefined} aria-label={`${statusLabel}：${sourceText}`}>
-      <SessionReasoningText className="zeus-fidelity-text" text={sourceText} streaming={!props.historyOnly && props.status === 'active' && props.item.payload.v2SnapshotContentComplete !== true} />
+      <SessionReasoningText
+        className="zeus-fidelity-text"
+        text={sourceText}
+        streaming={props.liveReasoning !== false && !props.historyOnly && props.status === 'active' && props.item.payload.v2SnapshotContentComplete !== true}
+      />
     </div>
   );
 });

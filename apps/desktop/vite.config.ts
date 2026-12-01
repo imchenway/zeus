@@ -47,6 +47,13 @@ export default defineConfig(({ command }) => ({
               maxSize: 2 * 1024 * 1024,
             },
             {
+              // Streamdown 与 unified/mdast/unist 存在模块顶层初始化依赖，必须保持同一分块，避免按体积切分形成循环依赖。
+              name: 'streamdown-runtime',
+              test: /node_modules[\\/](?:streamdown|remend|marked|tailwind-merge|unified|vfile(?:-[^\\/]+)?|trough|bail|zwitch|devlop|ccount|extend|is-plain-obj|longest-streak|markdown-table|parse5|property-information|web-namespaces|hastscript|html-url-attributes|html-void-elements|inline-style-parser|style-to-object|trim-lines|comma-separated-tokens|space-separated-tokens|decode-named-character-reference|escape-string-regexp|estree-util-[^\\/]+|remark(?:-[^\\/]+)?|rehype(?:-[^\\/]+)?|mdast-util-[^\\/]+|hast-util-[^\\/]+|unist-util-[^\\/]+|micromark(?:-[^\\/]+)?)[\\/]/u,
+              priority: 93,
+              maxSize: 4 * 1024 * 1024,
+            },
+            {
               // CodeMirror 与 Lezer 存在双向运行时引用，必须保持同一分块，避免体积拆分后构造器尚未初始化。
               name: 'code-editor-runtime',
               test: /node_modules[\\/](?:codemirror|@codemirror[\\/][^/]+|@lezer[\\/][^/]+|crelt|style-mod|w3c-keyname)[\\/]/u,

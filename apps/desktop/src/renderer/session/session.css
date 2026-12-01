@@ -5882,8 +5882,18 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   white-space: inherit;
 }
 
+.session-codex-parity-v1 .session-streamdown-root {
+  min-inline-size: 0;
+}
+
+.session-codex-parity-v1 .session-streamdown-root > :last-child {
+  margin-block-end: 0;
+}
+
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
-  .session-codex-parity-v1 .session-reasoning-stream [data-sd-animate] {
+  .session-codex-parity-v1 .session-reasoning-stream [data-sd-animate],
+  .session-codex-parity-v1 .session-streamdown-markdown [data-sd-animate],
+  .session-codex-parity-v1 .session-streamdown-markdown [data-sd-animate-marker]::marker {
     animation: none;
   }
 }
@@ -12064,6 +12074,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 
 /* ZEUS-0274：过程说明与顶层过程行共用正文尺寸，活动状态不得改变阅读层级。 */
 .session-codex-parity-v1 .session-commentary-flow .session-markdown,
+.session-codex-parity-v1 .session-reasoning-original,
 .session-codex-parity-v1 .session-reasoning-summary,
 .session-codex-parity-v1 .session-activity-live,
 .session-codex-parity-v1 .session-activity-item-title,
@@ -12077,7 +12088,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 /* 过程正文与 app-server 阶段说明共用正文行距。 */
-.session-codex-parity-v1 .session-commentary-flow .session-markdown {
+.session-codex-parity-v1 .session-commentary-flow .session-markdown,
+.session-codex-parity-v1 .session-reasoning-original {
   font-weight: 400;
   line-height: 1.58;
 }
@@ -14332,18 +14344,82 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   object-fit: contain;
 }
 
-/* 表格复用代码块的悬停复制图标，外层承接间距以保证按钮贴合表头。 */
+/* 表格外层统一承载单层边框与导出顶栏，内层按高度限幅滚动并吸顶表头。 */
 .session-codex-parity-v1 .session-conversation-markdown .session-markdown-table-block {
+  background: var(--session-canvas);
+  border: 1px solid var(--session-line-soft);
+  border-radius: 10px;
   margin-block: 14px 18px;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+.session-codex-parity-v1 .session-conversation-markdown .session-markdown-table-block .session-table-toolbar {
+  align-items: center;
+  background: color-mix(in srgb, var(--session-control-hover) 50%, var(--session-canvas));
+  border-block-end: 1px solid var(--session-line-soft);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: flex-end;
+  min-block-size: 34px;
+  padding: 4px 8px;
+}
+
+.session-codex-parity-v1 .session-conversation-markdown .session-markdown-table-block .session-table-action {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--session-text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 11px;
+  font-weight: 560;
+  gap: 4px;
+  line-height: 1;
+  min-block-size: 26px;
+  padding: 4px 8px;
+}
+
+.session-codex-parity-v1 .session-conversation-markdown .session-markdown-table-block .session-table-action-icon {
+  inline-size: 26px;
+  justify-content: center;
+  padding: 0;
+}
+
+.session-codex-parity-v1 .session-conversation-markdown .session-markdown-table-block .session-table-action > svg {
+  block-size: 14px;
+  flex-shrink: 0;
+  inline-size: 14px;
+}
+
+.session-codex-parity-v1 .session-conversation-markdown .session-markdown-table-block .session-table-action:hover:not(:disabled),
+.session-codex-parity-v1 .session-conversation-markdown .session-markdown-table-block .session-table-action[data-copied='true'] {
+  background: var(--session-control-hover);
+  color: var(--session-text);
+}
+
+.session-codex-parity-v1 .session-conversation-markdown .session-markdown-table-block .session-table-action:focus-visible {
+  outline: 2px solid var(--session-focus-outline);
+  outline-offset: 2px;
 }
 
 .session-codex-parity-v1 .session-conversation-markdown .session-markdown-table-block .table-node-wrapper {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
   margin-block: 0;
+  max-block-size: 360px;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
-/* 表头末列为复制按钮留出点击空间，不让图标压住列名。 */
-.session-codex-parity-v1 .session-conversation-markdown .session-markdown-table-block th:last-child {
-  padding-inline-end: 48px;
+.session-codex-parity-v1 .session-conversation-markdown .session-markdown-table-block table.table-node thead th {
+  inset-block-start: 0;
+  position: sticky;
+  z-index: 1;
 }
 
 .session-conversation-workspace-icon {
