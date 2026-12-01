@@ -2236,6 +2236,12 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     return saved === snapshot ? saved : null;
   }
 
+  /** 将结构化执行清单写入当前活跃轮次，并沿统一计划事件通道广播。 */
+  function persistTurnPlan(run: PiRunContext, plan: Parameters<ConversationTurnRepository['updatePlan']>[1], updatedAt: string): void {
+    options.db.durableTransactionSync(() => options.turns.updatePlan(run.turnId, plan, updatedAt));
+    publish('conversation.turn.plan.updated', run.conversationId, { threadId: run.providerThreadId, turnId: run.providerTurnId, updatedAt, plan });
+  }
+
   /** 处理运行时事实或本地会话持久化失败后的恢复事件。 */
   async function handleRuntimeEvent(event: AgentRuntimeEvent, recoveringFromWriteFailure = false): Promise<void> {
     if (!event.nativeRunId) return;
@@ -2276,6 +2282,15 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         });
         if (saved) publish('conversation.provider.token_usage.updated', run.conversationId, { ...saved });
       });
+      return;
+    }
+    if (event.type === 'turn_plan') {
+      /** 计划模式禁止将执行清单写入 plan_json，避免快照把步骤清单误判为正式计划书。 */
+      if (contexts.get(run.providerThreadId)?.workMode === 'plan') return;
+      const plan = runtimeTurnPlanFrom(payload.plan);
+      const turn = plan ? options.turns.getById(run.turnId) : undefined;
+      if (!plan || interruptedRuns.has(run.providerTurnId) || !turn || turn.completedAt || !['dispatching', 'running', 'waiting'].includes(turn.status)) return;
+      persistTurnPlan(run, plan, event.createdAt);
       return;
     }
     if (event.type === 'auto_retry_start' || event.type === 'auto_retry_end') {
@@ -3011,9 +3026,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       /** 同一份结构化计划同时用于持久存储与现有进度面板。 */
       const plan = developmentPlanFrom(request.args);
       /** 工具返回前提交真实状态，再沿用界面的事件合并与广播通道。 */
-      const updatedAt = options.now();
-      options.db.durableTransactionSync(() => options.turns.updatePlan(turn.id, plan, updatedAt));
-      publish('conversation.turn.plan.updated', context.conversationId, { threadId: activeRun.providerThreadId, turnId: activeRun.providerTurnId, updatedAt, plan });
+      persistTurnPlan(activeRun, plan, options.now());
       return { text: `开发计划已更新，共 ${plan.steps.length} 步。` };
     }
     if (request.toolName === 'submit_plan') {
@@ -4364,6 +4377,24 @@ function developmentPlanFrom(value: Record<string, unknown>): Parameters<Convers
   });
   if (steps.filter((step) => step.status === 'inProgress').length > 1) {
     throw piError('ZEUS_DEVELOPMENT_PLAN_INVALID', '开发计划最多只能有一个进行中的步骤。');
+  }
+  return { explanation, steps };
+}
+
+/** 校验运行时上报的轮次计划载荷，避免异常结构落盘或广播给前端。 */
+function runtimeTurnPlanFrom(value: unknown): Parameters<ConversationTurnRepository['updatePlan']>[1] | null {
+  if (!isRecord(value) || !(value.explanation === null || typeof value.explanation === 'string') || !Array.isArray(value.steps) || value.steps.length === 0 || value.steps.length > 20) {
+    return null;
+  }
+  const explanation = typeof value.explanation === 'string' ? value.explanation.trim() || null : null;
+  if (explanation && explanation.length > 1_000) return null;
+  const steps: Array<{ step: string; status: 'pending' | 'inProgress' | 'completed' }> = [];
+  for (const candidate of value.steps) {
+    if (!isRecord(candidate) || typeof candidate.step !== 'string') return null;
+    const step = candidate.step.trim();
+    const status = candidate.status;
+    if (!step || step.length > 400 || (status !== 'pending' && status !== 'inProgress' && status !== 'completed')) return null;
+    steps.push({ step, status });
   }
   return { explanation, steps };
 }

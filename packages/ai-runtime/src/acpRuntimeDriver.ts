@@ -20,7 +20,7 @@ import type {
   StartAgentRunInput,
 } from './agentRuntimeContracts.js';
 import { acpError, type AcpConnection } from './acpConnection.js';
-import { acpPermissionOptions, acpQuestionContent, acpQuestions, acpRecord as record, acpToolProgress, mergeAcpTool, readAcpTool, type AcpInteraction } from './acpInteractions.js';
+import { acpPermissionOptions, acpQuestionContent, acpQuestions, acpRecord as record, acpToolProgress, acpTurnPlan, isAcpPlanTool, mergeAcpTool, readAcpTool, type AcpInteraction } from './acpInteractions.js';
 import { acpHistoryWindow, acpHistoryBatches, estimateAcpTextTokens } from './acpPortableHistory.js';
 import type { CodexWireId as RpcId, CodexWireMessage as RpcMessage } from './codexAppServerProtocol.js';
 import type { PiPortableHistoryImportInput, PiPortableHistoryImportResult, PiZeusToolRequest } from './piSdkRuntimeDriver.js';
@@ -95,6 +95,8 @@ interface SessionBinding {
     abort: AbortController;
     /** 包含已完成调用，重复终态和迟到的增量沿用同一身份。 */
     tools: Map<string, Record<string, unknown>>;
+    /** 已转为 turn_plan 的步骤更新工具及其上次快照，避免过程流重复展示与重复广播。 */
+    planTools: Map<string, string>;
     /** 当前连续的原生思考摘要与其过程身份。 */
     thought?: { id: string; text: string };
     /** 本轮是否至少输出过一段可见正文，避免工具全部失败后静默结束。 */
@@ -360,6 +362,7 @@ export abstract class AcpRuntimeDriver {
       pendingNotice: '',
       abort: new AbortController(),
       tools: new Map(),
+      planTools: new Map(),
       emittedText: false,
       deniedInteraction: false,
       contextSize: contextWindow ?? undefined,
@@ -697,6 +700,9 @@ export abstract class AcpRuntimeDriver {
         this.appendMessage(session, run, run.pendingNotice);
         run.pendingNotice = '';
       }
+    } else if (update.sessionUpdate === 'plan') {
+      const plan = acpTurnPlan(update);
+      if (plan) this.emit(session, 'turn_plan', { plan });
     } else if (typeof update.toolCallId === 'string' && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')) {
       this.projectTool(session, run, update.toolCallId, update);
     }
@@ -713,6 +719,29 @@ export abstract class AcpRuntimeDriver {
       this.endMessage(session, 'toolUse');
     }
     run.tools.set(id, call);
+    if (run.planTools.has(id) || (!previous && isAcpPlanTool(call) && call.status !== 'failed')) {
+      if (call.status === 'failed') {
+        run.planTools.delete(id);
+        this.emit(session, 'tool_execution_end', { ...acpToolProgress(call, this.name), isError: true });
+        return call;
+      }
+      const plan = acpTurnPlan(call);
+      if (plan) {
+        const snapshot = JSON.stringify(plan);
+        if (run.planTools.get(id) !== snapshot) {
+          run.planTools.set(id, snapshot);
+          this.emit(session, 'turn_plan', { plan });
+        }
+        return call;
+      }
+      // 首次声明可能尚未携带步骤参数；仅在完成后仍无有效步骤时回落为普通工具条。
+      if (call.status !== 'completed') {
+        if (!run.planTools.has(id)) run.planTools.set(id, '');
+        return call;
+      }
+      if (run.planTools.get(id)) return call;
+      run.planTools.delete(id);
+    }
     const terminal = call.status === 'completed' || call.status === 'failed';
     this.emit(session, terminal ? 'tool_execution_end' : previous ? 'tool_execution_update' : 'tool_execution_start', { ...acpToolProgress(call, this.name), ...(terminal ? { isError: call.status === 'failed' } : {}) });
     return call;
@@ -829,7 +858,7 @@ export abstract class AcpRuntimeDriver {
     run.abort.abort();
     this.endThought(session, run);
     for (const [id, tool] of run.tools) {
-      if (tool.status === 'completed' || tool.status === 'failed') continue;
+      if (tool.status === 'completed' || tool.status === 'failed' || run.planTools.has(id)) continue;
       const outcome = cancelled ? 'cancelled' : 'outcome_unknown';
       if (!cancelled && !error) session.unfinished.set(id, { runId: run.id, call: tool });
       this.emit(session, 'tool_execution_end', { ...acpToolProgress(tool, this.name), toolCallId: id, status: outcome, outcome, isError: true, summary: cancelled ? '轮次已停止，未收到工具结果。' : '轮次结束前未收到工具结果。' });

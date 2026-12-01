@@ -17,6 +17,12 @@ export interface AcpTool {
 /** 宿主在对应的原生请求上等待界面答复，delivered 表示该答复已写入 CLI。 */
 export type AcpInteraction = ({ kind: 'permission'; tool: AcpTool; decisions: AcpDecision[] } | { kind: 'question'; questions: CanonicalRequestUserInputQuestion[] }) & { delivered: Promise<boolean> };
 
+/** ACP 进度工具或标准 plan 通知收敛后的轮次步骤，沿用 Zeus 既有三态进度合同。 */
+export interface AcpTurnPlan {
+  explanation: null;
+  steps: Array<{ step: string; status: 'pending' | 'inProgress' | 'completed' }>;
+}
+
 /** ACP 的部分更新只带变化字段。 */
 export function acpRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -225,4 +231,33 @@ export function acpQuestionContent(plans: NativeQuestion[], response: unknown): 
     if (values.length) content[question.id] = question.multiple ? values : values[0]!;
   }
   return content;
+}
+
+/** 识别 ACP 侧仅用于更新任务清单的内置工具，避免与底部步骤进度条重复展示。 */
+export function isAcpPlanTool(call: Record<string, unknown>): boolean {
+  const name = textField(call.title, call.kind)?.trim().toLowerCase();
+  return name === 'update_steps' || name === 'run update_steps';
+}
+
+/** 从 ACP 标准 plan 通知或 update_steps 工具参数中提取结构化步骤清单。 */
+export function acpTurnPlan(source: Record<string, unknown>): AcpTurnPlan | null {
+  const raw = source.sessionUpdate === 'plan' ? source.entries : acpRecord(source.rawInput).steps;
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const steps: AcpTurnPlan['steps'] = [];
+  for (const entry of raw.slice(0, 20)) {
+    const item = acpRecord(entry);
+    const step = textField(item.title, item.content, item.step)?.trim();
+    const status = acpPlanStepStatus(item.status);
+    if (!step || !status) return null;
+    steps.push({ step: step.slice(0, 400), status });
+  }
+  return { explanation: null, steps };
+}
+
+/** ponytail: skipped/failed 暂降级为 pending 以复用三态进度条；需区分图标时再扩 NativeTurnPlanStepStatus。 */
+function acpPlanStepStatus(value: unknown): AcpTurnPlan['steps'][number]['status'] | null {
+  if (value === 'done' || value === 'completed') return 'completed';
+  if (value === 'in_progress' || value === 'inProgress') return 'inProgress';
+  if (value === 'pending' || value === 'skipped' || value === 'failed') return 'pending';
+  return null;
 }
