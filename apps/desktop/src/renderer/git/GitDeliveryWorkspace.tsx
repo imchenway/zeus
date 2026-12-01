@@ -269,12 +269,17 @@ export function DeliveryRepositoryFileTree(props: {
       <div className="task-git-delivery-file-tree">
         {visibleGroups.length === 0 && !props.taskDirectory?.unavailableRepositories.length ? <p className="task-git-delivery-repository-state">{props.zh ? '当前范围没有变动文件。' : 'No changed files in this scope.'}</p> : null}
         {branchGroups.map((branchGroup) => {
-          /** 分支勾选只覆盖当前分组中的仓库。 */
+          /** 分支勾选只覆盖当前分组中的仓库，并同步反映仓内部分文件勾选状态。 */
           const workspaceIds = branchGroup.repositories.map((group) => group.workspace.id);
-          /** 部分勾选通过复选框的中间状态呈现。 */
-          const selectedCount = workspaceIds.filter((workspaceId) => props.selectedWorkspaceIds.has(workspaceId)).length;
+          const fullySelectedCount = branchGroup.repositories.filter((group) => {
+            if (!props.selectedWorkspaceIds.has(group.workspace.id)) return false;
+            if (props.diffScope !== 'working' || group.files.length === 0) return true;
+            const paths = selectedPathSets.get(group.workspace.id);
+            return group.files.every((file) => paths?.has(file.path));
+          }).length;
+          const anySelected = workspaceIds.some((workspaceId) => props.selectedWorkspaceIds.has(workspaceId));
           /** 空分组不展示全选状态。 */
-          const allSelected = workspaceIds.length > 0 && selectedCount === workspaceIds.length;
+          const allSelected = workspaceIds.length > 0 && fullySelectedCount === workspaceIds.length;
           /** 任务当前会话标记仅使用真实工作区绑定。 */
           const currentConversation = workspaceIds.includes(props.currentConversationWorkspaceId ?? '');
           return (
@@ -286,9 +291,9 @@ export function DeliveryRepositoryFileTree(props: {
                       type="checkbox"
                       checked={allSelected}
                       ref={(element) => {
-                        if (element) element.indeterminate = selectedCount > 0 && !allSelected;
+                        if (element) element.indeterminate = anySelected && !allSelected;
                       }}
-                      aria-checked={selectedCount > 0 && !allSelected ? 'mixed' : allSelected}
+                      aria-checked={anySelected && !allSelected ? 'mixed' : allSelected}
                       onChange={(event) => props.onToggleBranch(workspaceIds, event.target.checked)}
                       disabled={props.disabled}
                     />
@@ -319,12 +324,25 @@ export function DeliveryRepositoryFileTree(props: {
                 const workspaceSelected = props.selectedWorkspaceIds.has(workspaceId);
                 /** 本仓库选中路径供目录与文件共用。 */
                 const selectedPaths = (workspaceSelected && selectedPathSets.get(workspaceId)) || emptyDeliveryPaths;
+                /** 本机未提交页签仅勾选部分文件时，仓库复选框呈现半选态。 */
+                const selectedWorkingCount = props.diffScope === 'working' && group.files.length > 0 ? group.files.filter((file) => selectedPaths.has(file.path)).length : 0;
+                const workspaceChecked = props.diffScope === 'working' && group.files.length > 0 ? workspaceSelected && selectedWorkingCount === group.files.length : workspaceSelected;
+                const workspaceIndeterminate = props.diffScope === 'working' && group.files.length > 0 && workspaceSelected && selectedWorkingCount > 0 && selectedWorkingCount < group.files.length;
                 return (
                   <details open data-file-root={group.localPath} key={workspaceId} className={`task-git-delivery-repository${props.focusedWorkspaceId === workspaceId ? ' is-focused' : ''}`}>
                     <summary onContextMenu={(event) => fileMenu.openMenu(event, group, group.files)} onKeyDown={(event) => fileMenu.onKeyDown(event, group, group.files)}>
                       <label>
                         {!props.committedOnly ? (
-                          <input type="checkbox" checked={workspaceSelected} onChange={(event) => props.onToggleWorkspace(workspaceId, event.target.checked)} disabled={props.disabled || group.workspace.state === 'discarded'} />
+                          <input
+                            type="checkbox"
+                            checked={workspaceChecked}
+                            ref={(element) => {
+                              if (element) element.indeterminate = workspaceIndeterminate;
+                            }}
+                            aria-checked={workspaceIndeterminate ? 'mixed' : workspaceChecked}
+                            onChange={(event) => props.onToggleWorkspace(workspaceId, event.target.checked)}
+                            disabled={props.disabled || group.workspace.state === 'discarded'}
+                          />
                         ) : null}
                         <FileTypeIcon path={group.localPath ?? group.workspace.repositoryRelativePath ?? '.'} kind="directory" />
                         <span>
@@ -831,8 +849,8 @@ export function GitDeliveryActions(props: {
   /** 单步执行和组合交付使用同一个已选合入方式。 */
   onModeChange: (mode: GitDeliveryInput['mode']) => void;
   mergeCount: number;
-  /** 任务交付明确覆盖工作目录全部仓库，独立仓库操作仍使用所选范围。 */
-  mergeAll?: boolean;
+  /** 任务交付沿用来源分支选择和推送已合入成果文案；交付范围统一按左侧勾选生效。 */
+  taskDelivery?: boolean;
   /** 单独合入也携带用户当前选择的成功收尾设置。 */
   onMerge?: (settings: GitDeliverySettings) => void;
   mergeIssues?: ReactNode;
@@ -849,8 +867,8 @@ export function GitDeliveryActions(props: {
   const [followUps, setFollowUps] = useState(() => readGitDeliveryFollowUps(props.projectId, preferences));
   /** 每个仓库都选择有效本地目标后才允许整次合入。 */
   const canMerge = props.mergeTargets.length > 0 && props.mergeTargets.every((target) => target.value && target.branches.includes(target.value)) && !props.mergeDisabled;
-  /** 全目录入口保留用户的合入勾选，目标完整性由 canMerge 决定。 */
-  const settings = { ...preferences, merge: preferences.merge && (props.mergeAll === true || canMerge) };
+  /** 任务入口保留用户的合入勾选，目标完整性由 canMerge 决定。 */
+  const settings = { ...preferences, merge: preferences.merge && (props.taskDelivery === true || canMerge) };
   /** 单步合入和组合交付只携带本入口允许且已勾选的收尾选项。 */
   const executionSettings: GitDeliverySettings = {
     ...settings,
@@ -890,9 +908,7 @@ export function GitDeliveryActions(props: {
   /** 单步按钮和组合选项共用 Git 操作名称。 */
   const commitLabel = gitDeliveryActionLabel('commit', props.zh);
   const mergeLabel = gitDeliveryActionLabel('merge', props.zh, props.mode);
-  const pushLabel = props.mergeAll ? (props.zh ? '推送已合入成果' : 'Push merged results') : gitDeliveryActionLabel('push', props.zh);
-  /** 任务交付的单步合入覆盖整个工作目录。 */
-  const mergeButtonLabel = props.mergeAll ? `${mergeLabel} ${props.zh ? '全目录' : 'all'}` : mergeLabel;
+  const pushLabel = props.taskDelivery ? (props.zh ? '推送已合入成果' : 'Push merged results') : gitDeliveryActionLabel('push', props.zh);
   /** 选定方式或按 Escape 时关闭菜单并返回触发器。 */
   function closeMergeModeMenu(): void {
     mergeModeMenu.current?.hidePopover();
@@ -974,12 +990,12 @@ export function GitDeliveryActions(props: {
                 <Button
                   variant="secondary"
                   size="compact"
-                  aria-label={`${mergeButtonLabel} (${props.mergeCount}) · ${props.zh ? '所选合入目标分支' : 'Selected merge target branches'}`}
+                  aria-label={`${mergeLabel} (${props.mergeCount}) · ${props.zh ? '所选合入目标分支' : 'Selected merge target branches'}`}
                   busy={props.busyAction === 'merge'}
                   onClick={() => props.onMerge?.(executionSettings)}
                   disabled={busy || !canMerge || props.mergeCount === 0}
                 >
-                  {mergeButtonLabel}
+                  {mergeLabel}
                   {props.mergeCount > 0 ? ` (${props.mergeCount})` : ''}
                 </Button>
                 <Button
@@ -1034,7 +1050,7 @@ export function GitDeliveryActions(props: {
             <div className="task-git-delivery-targets">
               {props.mergeTargets.map((target) => {
                 /** 任务没有已确认来源时，选择的本地分支即本次合入目标。 */
-                const branchLabel = props.mergeAll && !target.value ? (props.zh ? '选择来源分支' : 'Choose source branch') : props.zh ? '选择合入目标分支' : 'Choose merge target branch';
+                const branchLabel = props.taskDelivery && !target.value ? (props.zh ? '选择来源分支' : 'Choose source branch') : props.zh ? '选择合入目标分支' : 'Choose merge target branch';
                 return (
                   <div className="task-git-delivery-source-branch" key={target.repositoryId}>
                     <BranchPicker

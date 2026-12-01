@@ -249,7 +249,7 @@ function DeliveryPreview() {
               mode={mode}
               onModeChange={setMode}
               mergeCount={1}
-              mergeAll
+              taskDelivery
               onMerge={displayAction}
               pushCount={1}
               onPush={displayAction}

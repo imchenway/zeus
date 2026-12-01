@@ -107,14 +107,6 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
     const local = remote && repository.snapshot.remoteBranches.includes(source) ? source.slice(remote.length + 1) : '';
     return repository.snapshot.localBranches.includes(local) ? local : '';
   }
-  /** 单步和组合交付冻结同一组仓库、输入提交和用户目标。 */
-  const deliveryRepositories: GitDeliverySelection[] = (snapshot?.repositories ?? []).map((repository) => ({
-    repositoryId: repository.id,
-    paths: visibleRepositoryFiles(repository, snapshot!.repositories).map((file) => file.path),
-    expectedBranch: repository.snapshot.branch,
-    expectedHeadSha: repository.snapshot.headSha,
-    mergeBranch: mergeTargetBranch(repository),
-  }));
   /** 所有入口都比较当前分支的固定起点，推送和合入不改变已提交成果。 */
   function committedBase(repository: ProjectGitRepositoryWorkbenchItem | undefined): string | undefined {
     return repository?.snapshot.sourceHeadSha || undefined;
@@ -355,8 +347,16 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
   const diffTarget = useMemo(() => (open && focus.repositoryId ? fileDiffTarget(focus.repositoryId, focus.path) : null), [open, focus.repositoryId, focus.path, fileDiffTarget]);
   const fileReview = useGitDeliveryFileDiff(fileDiffReads, diffTarget, diffIdentity);
   useGitDiffReadAhead(fileDiffReads, readAheadTargets, live && busyAction === null && !fileReview.diffLoading);
-  /** 合入与推送仅使用勾选仓库。 */
+  /** 合入、推送与组合交付均严格使用左侧勾选仓库和文件。 */
   const selected = snapshot?.repositories.filter((repository) => selectedIds.includes(repository.id)) ?? [];
+  /** 单步合入与组合交付冻结左侧已勾选的仓库、文件、输入提交和目标分支。 */
+  const deliveryRepositories: GitDeliverySelection[] = selected.map((repository) => ({
+    repositoryId: repository.id,
+    paths: selection[repository.id] ?? [],
+    expectedBranch: repository.snapshot.branch,
+    expectedHeadSha: repository.snapshot.headSha,
+    mergeBranch: mergeTargetBranch(repository),
+  }));
   /** 冲突仓库不能提交，其余仓库仍可交付。 */
   const commitSelection = selected
     .filter((repository) => !repository.snapshot.conflictFiles.length)
@@ -429,9 +429,9 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
     }
   }
 
-  /** 冻结当前合入方式、目标仓库与收尾设置后交给后台执行。 */
+  /** 冻结当前合入方式、已勾选仓库与收尾设置后交给后台执行。 */
   async function mergeSelected(settings: GitDeliverySettings): Promise<void> {
-    if (!props.conversation || busyRef.current) return;
+    if (!props.conversation || busyRef.current || !deliveryRepositories.length) return;
     busyRef.current = 'merge';
     setBusyAction('merge');
     setError(null);
@@ -473,15 +473,14 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
     }
   }
 
-  /** 文件只决定提交范围，重新选文件时同步选中所属仓库。 */
+  /** 文件只决定提交范围，勾选文件同步启用所属仓库；取消到无文件时同步取消所属仓库。 */
   function toggleFiles(id: string, paths: string[], checked: boolean): void {
     selectionEdited.current = true;
-    setSelection((current) => {
-      /** 仓库未选中时不恢复隐藏的旧文件选择。 */
-      const currentPaths = selectedIds.includes(id) ? (current[id] ?? []) : [];
-      return { ...current, [id]: checked ? [...new Set([...currentPaths, ...paths])] : currentPaths.filter((path) => !paths.includes(path)) };
-    });
-    if (checked) setSelectedIds((current) => [...new Set([...current, id])]);
+    /** 仓库未选中时不恢复隐藏的旧文件选择。 */
+    const currentPaths = selectedIds.includes(id) ? (selection[id] ?? []) : [];
+    const nextPaths = checked ? [...new Set([...currentPaths, ...paths])] : currentPaths.filter((path) => !paths.includes(path));
+    setSelection((current) => ({ ...current, [id]: nextPaths }));
+    setSelectedIds((current) => (nextPaths.length > 0 ? [...new Set([...current, id])] : current.filter((candidate) => candidate !== id)));
   }
 
   /** 批量操作复用现有命令入口，分别显示成功、冲突和失败。 */
@@ -714,7 +713,7 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
                 commitCount={commitCount}
                 onCommit={() => commitSelected(selected.filter((repository) => commitSelection.some((item) => item.repositoryId === repository.id)))}
                 commitFeedback={feedback?.action === 'commit' ? <DeliveryFeedbackNotice feedback={feedback} zh={zh} /> : null}
-                mergeTargets={snapshot.repositories.map((repository) => ({
+                mergeTargets={selected.map((repository) => ({
                   repositoryId: repository.id,
                   label: repository.name,
                   value: mergeTargetBranch(repository),
@@ -722,10 +721,10 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
                 }))}
                 onMergeTargetChange={(id, branch) => setSelectedTargetBranches((current) => ({ ...current, [id]: branch }))}
                 onCopyBranch={copyBranchName}
-                mergeDisabled={!props.conversation || snapshot.repositories.some((repository) => repository.snapshot.detached || Boolean(repository.snapshot.integrationState) || repository.snapshot.conflictFiles.length > 0)}
+                mergeDisabled={!props.conversation || selected.length === 0 || selected.some((repository) => repository.snapshot.detached || Boolean(repository.snapshot.integrationState) || repository.snapshot.conflictFiles.length > 0)}
                 mode={mode}
                 onModeChange={setMode}
-                mergeCount={props.conversation ? snapshot.repositories.length : 0}
+                mergeCount={props.conversation ? selected.length : 0}
                 onMerge={(settings) => mergeSelected(settings)}
                 combination={
                   props.conversation ? (

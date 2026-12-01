@@ -18,7 +18,7 @@ export type GitDeliveryScope = { kind: 'task'; taskId: string } | { kind: 'conve
 
 /** 项目级组合偏好；每次运行保存独立快照。 */
 export interface GitDeliverySettings {
-  /** 是否提交本次交付范围内的文件；全目录入口包含全部仓库文件。 */
+  /** 是否提交本次交付范围内勾选的文件。 */
   commit: boolean;
   /** 提交前按所选文件自动生成说明，默认关闭。 */
   generateCommitMessage: boolean;
@@ -103,7 +103,7 @@ export interface GitDeliveryInput {
   };
   /** 本次交付在准备和完成合入时使用的方式。 */
   mode: 'merge' | 'squash';
-  /** 本次冻结的仓库与文件；全目录入口不得因文件树取消勾选而漏掉仓库。 */
+  /** 本次冻结的已勾选仓库与文件，严格遵守左侧文件树选择。 */
   repositories: GitDeliverySelection[];
 }
 

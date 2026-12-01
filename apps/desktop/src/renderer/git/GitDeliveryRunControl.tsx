@@ -301,9 +301,12 @@ export function GitDeliveryRunControl(props: {
     }
   }
 
+  /** 仅提交组合不带入未勾选文件的仓库，避免无待提交文件时仍可启动或误计步数。 */
+  const effectiveRepositories = executionSettings.commit && !executionSettings.merge && !executionSettings.push ? props.input.repositories.filter((repository) => repository.paths.length > 0) : props.input.repositories;
+
   /** 立即隐藏窗口，将固定快照交给后台；接纳失败时恢复原窗口。 */
   async function start(): Promise<void> {
-    if (pending.current || (executionSettings.merge && !canMerge)) return;
+    if (pending.current || (executionSettings.merge && !canMerge) || !effectiveRepositories.length) return;
     pending.current = true;
     setBusy(true);
     setError(null);
@@ -313,6 +316,7 @@ export function GitDeliveryRunControl(props: {
       /** 读取模型前固定文件和设置，接纳重试继续使用同一快照。 */
       const sourceJson = JSON.stringify({
         ...props.input,
+        repositories: effectiveRepositories,
         postPushCommands: executionSettings.push ? (executionSettings.postPushCommandIds ?? []).map((commandId) => ({ commandId, expectedRevision: commands.find((command) => command.id === commandId)?.revision ?? 0 })) : [],
         settings: executionSettings,
       });
@@ -439,8 +443,6 @@ export function GitDeliveryRunControl(props: {
     .map((action) => actionLabel(action, props.zh, props.input.mode))
     .concat(commandCount ? [props.zh ? `命令（${commandCount}）` : `Commands (${commandCount})`] : [])
     .join(' → ');
-  /** 包含任务合入的组合覆盖目录内的所有仓库。 */
-  const runLabel = props.input.scope.kind === 'task' && executionSettings.merge ? `${summary} · ${props.zh ? '全目录' : 'All repositories'}` : summary;
   /** 提交、合入与推送复用同一勾选规则，合入额外要求有效目标分支。 */
   function combinationOption(action: 'commit' | 'merge' | 'push', label: string): ReactNode {
     return (
@@ -463,8 +465,8 @@ export function GitDeliveryRunControl(props: {
         ? createPortal(
             <GitDeliveryCombinationPopover
               zh={props.zh}
-              summary={runLabel}
-              runDisabled={controlsDisabled || (executionSettings.merge && !canMerge) || !props.input.repositories.length || !summary || (commandCount > 0 && !commandsLoaded)}
+              summary={summary}
+              runDisabled={controlsDisabled || (executionSettings.merge && !canMerge) || !effectiveRepositories.length || !summary || (commandCount > 0 && !commandsLoaded)}
               onStart={start}
             >
               <div className="git-delivery-workflow-steps">

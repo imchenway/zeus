@@ -15,7 +15,6 @@ import {
   userFacingErrorCause,
   type CommandDefinition,
   type CommandRun,
-  deliveryWorkspacesForConversationBranch,
   resolveGitDeliveryRootWorkspace,
   gitConflictPreservationInstructions,
   isCodexServiceTierId,
@@ -30,7 +29,6 @@ import {
   CommandDeliveryRepository,
   CommandDefinitionRepository,
   CommandRunRepository,
-  TaskEnvironmentRepository,
   type GitDeliveryRunRecord,
   type GitDeliveryStepRecord,
   type GitDeliveryMergeResult,
@@ -72,7 +70,6 @@ import { AutomationMutationApplication } from './automationMutationApplication.j
 import { matchesConversationRepositoryId, resolveConversationGitWorkspace } from './conversationGitWorkspace.js';
 import { readCommitFingerprint } from './gitCommitContext.js';
 import { buildGitConflictIntentContext } from './taskConflictAi.js';
-import { discoverTaskRepositoryRoots } from './taskRepositoryMembership.js';
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import { workspaceGitCommandTypes, type WorkspaceGitCommandApplication } from './workspaceGitCommandApplication.js';
 
@@ -398,7 +395,7 @@ export class GitDeliveryExecution {
             }
           }
         }
-        await this.assertDirectoryCoverage(input);
+        await this.assertTaskRepositorySelections(input);
         for (const selection of input.postPushCommands ?? []) names[selection.commandId] = this.requirePostPushCommand(request.params.projectId, selection).title;
         const taskId = input.scope.kind === 'task' ? input.scope.taskId : this.options.conversations.getRecordById(input.scope.conversationId)?.taskId;
         const task = taskId ? this.options.tasks.getById(taskId) : null;
@@ -1454,10 +1451,10 @@ export class GitDeliveryExecution {
     this.options.publish('conversation.queue.changed', { conversationId, queueDispatchRequested: false });
   }
 
-  /** 接纳前核对原工作目录的全部仓库，客户端漏传仓库时拒绝把局部操作当作整次交付。 */
-  private async assertDirectoryCoverage(input: GitDeliveryInput): Promise<void> {
+  /** 接纳前核对已选任务仓库的归属、工作树有效性与开发线唯一性，允许按左侧勾选交付部分仓库。 */
+  private async assertTaskRepositorySelections(input: GitDeliveryInput): Promise<void> {
     if (input.scope.kind !== 'task') return;
-    /** 所有来源关系限定为本任务，冲突开发线回到原环境进行范围核对。 */
+    /** 所有来源关系限定为本任务，冲突开发线回到原仓库核对开发线唯一性。 */
     const workspaces = this.options.taskWorkspaces.listByTask(input.scope.taskId);
     /** 每个原任务仓库只允许一个交付开发线，避免原分支与冲突分支互相覆盖。 */
     const roots = new Map<string, (typeof workspaces)[number]>();
@@ -1470,40 +1467,12 @@ export class GitDeliveryExecution {
       if (!root) throw deliveryError('原工作目录关联缺失，请刷新交付范围后继续。');
       if (roots.has(root.id)) throw deliveryError('同一仓库存在多条待交付开发线，请在对应会话中交付，不能同时合入祖先与冲突开发线。');
       roots.set(root.id, root);
-    }
-    /** 每个原工作目录单独核对，其他环境中登记的同一仓库不能代替本目录新增的工作树。 */
-    const directories = new Map<string, typeof workspaces>();
-    for (const root of roots.values()) {
-      /** 同一原工作目录中的全部仓库都必须出现在本次输入。 */
-      const missing = deliveryWorkspacesForConversationBranch(workspaces, root.id).filter((workspace) => workspace.state !== 'discarded' && !roots.has(workspace.id));
-      if (missing.length) throw deliveryError(`交付范围不完整，尚缺仓库：${missing.map((workspace) => workspace.repositoryName || workspace.repositoryRelativePath).join('、')}。请刷新后交付全部仓库。`);
-      /** 环境目录来自持久记录，客户端不能扩大到任意目录。 */
-      const environment = root.environmentId ? new TaskEnvironmentRepository(this.options.db).getById(root.environmentId) : undefined;
-      /** 旧单仓工作区沿用自身目录，已回收且没有原目录时不能宣称完整扫描。 */
-      const directory = environment?.rootPath ?? root.worktreePath;
-      if (!directory) throw deliveryError('原工作目录已回收，无法核对全部仓库，请从仍有效的工作目录发起交付。');
-      const path = await realpath(directory);
-      const members = directories.get(path);
-      if (members) members.push(root);
-      else directories.set(path, [root]);
-    }
-    for (const [directory, members] of directories) {
-      /** 交付采用严格扫描，断开的工作树和中途加入的独立仓库都要核对。 */
-      const repositories = await discoverTaskRepositoryRoots(directory);
-      const discovered = new Map<string, string>();
-      for (const repository of repositories) discovered.set(repository.localPath, await getGitCommonDirectory(repository.localPath));
-      /** 已回收工作树仍可引用其成果；就绪工作树必须在原目录中匹配登记的 Git 身份。 */
-      const commonDirectories = new Set<string>();
-      for (const member of members) {
-        const commonDirectory = await getGitCommonDirectory(member.repositoryPath || this.options.projects.getById(member.projectId)!.localPath);
-        if (member.state === 'ready' && (!member.worktreePath || discovered.get(await realpath(member.worktreePath).catch(() => '')) !== commonDirectory)) {
-          throw deliveryError(`仓库 ${member.repositoryRelativePath || member.repositoryName} 的工作树不可用，请恢复后再交付整个目录。`);
-        }
-        commonDirectories.add(commonDirectory);
-      }
-      for (const repository of repositories) {
-        if (!commonDirectories.has(discovered.get(repository.localPath)!)) {
-          throw deliveryError(`当前工作目录还有未纳入交付的仓库：${repository.relativePath}。请重新读取代码交付页以核对仓库范围。`);
+      if (workspace.state === 'ready') {
+        /** 就绪工作树必须仍指向登记的 Git 公共目录，避免失效工作树进入后台执行。 */
+        const commonDirectory = await getGitCommonDirectory(workspace.repositoryPath || this.options.projects.getById(workspace.projectId)!.localPath);
+        const worktreeCommonDirectory = workspace.worktreePath ? await getGitCommonDirectory(workspace.worktreePath).catch(() => null) : null;
+        if (worktreeCommonDirectory !== commonDirectory) {
+          throw deliveryError(`仓库 ${workspace.repositoryRelativePath || workspace.repositoryName} 的工作树不可用，请恢复后再交付。`);
         }
       }
     }

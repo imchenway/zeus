@@ -264,32 +264,36 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
     () => Object.fromEntries((workspaceIndex?.items ?? []).map((workspace) => [workspace.id, selectedTargetBranches[workspace.id] ?? workspace.sourceBranch])),
     [workspaceIndex?.items, selectedTargetBranches],
   );
-  /** 整次交付覆盖当前目录全部仓库，文件勾选仅控制单独提交操作。 */
-  const directoryWorkspaceIds = visibleWorkspaceItems.filter((workspace) => workspace.state !== 'discarded').map((workspace) => workspace.id);
-  /** 已证明无改动的仓库仍纳入范围，它无需选择合入来源。 */
-  const mergeWorkspaceIds = directoryWorkspaceIds.filter((id) => {
+  /** 所有交付操作均严格覆盖左侧已勾选的非放弃仓库与文件。 */
+  const selectedDeliveryWorkspaceIds = visibleWorkspaceItems.filter((workspace) => workspace.state !== 'discarded' && selectedWorkspaceIds.includes(workspace.id)).map((workspace) => workspace.id);
+  /** 已证明无改动的已选仓库仍纳入范围，它无需选择合入来源。 */
+  const mergeWorkspaceIds = selectedDeliveryWorkspaceIds.filter((id) => {
     const workspace = workspaceDetails[id];
     return !workspace || !canSkipTaskMergeWithoutSource(workspace, workspace.review, workspace.branchComparison?.taskHeadSha);
   });
-  /** 缺失仓库详情不能从请求中被 flatMap 静默排除。 */
-  const directoryUnavailable = unavailableRepositories.length > 0 || !directoryWorkspaceIds.length || directoryWorkspaceIds.some((id) => !workspaceDetails[id] || workspaceDetails[id].reviewError || workspaceDetails[id].comparisonError);
-  /** 全目录交付冻结全部文件和各仓库当前选择的目标分支。 */
-  const directoryInput: Omit<GitDeliveryInput, 'settings'> = {
-    scope: { kind: 'task', taskId: props.task.id },
-    message,
-    mode,
-    repositories: directoryWorkspaceIds.map((id) => {
-      /** 读取失败时保留仓库身份，接纳前由 directoryUnavailable 阻止执行。 */
-      const workspace = workspaceDetails[id];
-      return {
-        repositoryId: id,
-        paths: collectWorkingFiles(workspace).map((file) => file.path),
-        expectedBranch: workspace?.branchName ?? '',
-        expectedHeadSha: workspace?.review?.headSha ?? workspace?.branchComparison?.taskHeadSha ?? workspace?.headSha ?? '',
-        mergeBranch: mergeWorkspaceIds.includes(id) ? (targetBranchesByWorkspace[id] ?? '') : '',
-      };
-    }),
-  };
+  /** 已勾选仓库详情缺失时阻止执行，未勾选的失效仓库不阻断其他已选仓库。 */
+  const selectionUnavailable = selectedDeliveryWorkspaceIds.some((id) => !workspaceDetails[id] || workspaceDetails[id].reviewError || workspaceDetails[id].comparisonError);
+  /** 冻结本次选定仓库的勾选文件及当前选择的目标分支。 */
+  function buildDeliveryInput(workspaceIds: string[]): Omit<GitDeliveryInput, 'settings'> {
+    return {
+      scope: { kind: 'task', taskId: props.task.id },
+      message,
+      mode,
+      repositories: workspaceIds.map((id) => {
+        /** 读取失败时保留仓库身份，接纳前由 selectionUnavailable 阻止执行。 */
+        const workspace = workspaceDetails[id];
+        const skipMerge = Boolean(workspace && canSkipTaskMergeWithoutSource(workspace, workspace.review, workspace.branchComparison?.taskHeadSha));
+        return {
+          repositoryId: id,
+          paths: selectedPathsByWorkspace[id] ?? [],
+          expectedBranch: workspace?.branchName ?? '',
+          expectedHeadSha: workspace?.review?.headSha ?? workspace?.branchComparison?.taskHeadSha ?? workspace?.headSha ?? '',
+          mergeBranch: skipMerge ? '' : (targetBranchesByWorkspace[id] ?? ''),
+        };
+      }),
+    };
+  }
+  const deliveryInput = buildDeliveryInput(selectedDeliveryWorkspaceIds);
   /** 接纳结果未知时，同一份完整输入继续使用原幂等身份。 */
   const directoryRequest = useRef<{ json: string; key: string } | null>(null);
   /** 提前列出目标分支不可用或仍有其他目标待办的仓库，不能静默跳过。 */
@@ -799,13 +803,13 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
   }
 
   /** 合入使用同一持久交付执行器，逐仓处理冲突，关闭窗口不会中断其他仓库。 */
-  async function mergeSelected(settings?: GitDeliverySettings): Promise<void> {
+  async function mergeSelected(settings?: GitDeliverySettings, requiredWorkspaceId?: string): Promise<void> {
     if (!interactionOpen || !props.client) return;
     setBusyAction('merge');
     setError(null);
     try {
       /** 单独合入完成后应用当前收尾选择，不附带提交或推送。 */
-      const input = directoryMergeInput(undefined, undefined, settings);
+      const input = selectedMergeInput(undefined, undefined, settings, requiredWorkspaceId);
       /** 相同输入的未知接纳结果不能产生第二次运行。 */
       const json = JSON.stringify(input);
       if (directoryRequest.current?.json !== json) directoryRequest.current = { json, key: crypto.randomUUID() };
@@ -819,14 +823,17 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
     }
   }
 
-  /** 主合入与冲突接管均冻结整个工作目录；已有来源关系不因文件选择而缩小。 */
-  function directoryMergeInput(permissionMode?: TaskIntegrationConflictPermissionMode, skillId?: string, selectedSettings?: GitDeliverySettings): GitDeliveryInput {
-    if (directoryUnavailable) throw new Error(zh ? '尚有仓库详情未读取，请刷新后交付全部仓库。' : 'Repository details are incomplete. Refresh before delivering all repositories.');
-    if (permissionMode && permissionMode !== 'auto' && permissionMode !== 'full-access') throw new Error(zh ? '全部仓库冲突处理需要选择自动或完全访问权限。' : 'Choose Auto or Full access to resolve all repositories.');
+  /** 主合入与冲突接管均严格冻结左侧已勾选仓库；冲突页收尾时保底包含当前冲突仓。 */
+  function selectedMergeInput(permissionMode?: TaskIntegrationConflictPermissionMode, skillId?: string, selectedSettings?: GitDeliverySettings, requiredWorkspaceId?: string): GitDeliveryInput {
+    const workspaceIds = requiredWorkspaceId && !selectedDeliveryWorkspaceIds.includes(requiredWorkspaceId) ? [...selectedDeliveryWorkspaceIds, requiredWorkspaceId] : selectedDeliveryWorkspaceIds;
+    if (!workspaceIds.length) throw new Error(zh ? '请先在左侧勾选要合入的仓库。' : 'Select at least one repository to merge.');
+    if (workspaceIds.some((id) => !workspaceDetails[id] || workspaceDetails[id].reviewError || workspaceDetails[id].comparisonError))
+      throw new Error(zh ? '所选仓库详情尚未读取完整，请刷新后再试。' : 'Selected repository details are incomplete. Refresh and try again.');
+    if (permissionMode && permissionMode !== 'auto' && permissionMode !== 'full-access') throw new Error(zh ? '冲突处理需要选择自动或完全访问权限。' : 'Choose Auto or Full access to resolve conflicts.');
     /** 冲突接管只复用权限；直接合入使用用户当前明确选择的收尾状态。 */
     const settings = selectedSettings ?? readGitDeliverySettings(props.task.projectId);
     return {
-      ...directoryInput,
+      ...buildDeliveryInput(workspaceIds),
       settings: {
         ...settings,
         commit: false,
@@ -958,8 +965,8 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
     setError(null);
     try {
       const idempotencyKey = crypto.randomUUID();
-      /** 冲突页确认一次权限后，其他仓库使用同一完整交付快照继续处理。 */
-      const deliveryInput = directoryMergeInput(permissionMode, skillId);
+      /** 冲突页确认一次权限后，其余已选仓库使用同一交付快照继续处理。 */
+      const deliveryInput = selectedMergeInput(permissionMode, skillId, undefined, activeConflict.workspaceId);
       if (props.executionReady === false) {
         if (!props.onQueueConflictAiStart) throw new Error(zh ? '当前操作暂时无法进入准备队列。' : 'This operation cannot be queued yet.');
         const cancel = props.onQueueConflictAiStart({
@@ -1000,9 +1007,9 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
     }
   }
 
-  /** 手工解决一个仓库后仍回到整次交付，其他仓库不会随当前冲突页关闭而遗留。 */
+  /** 手工解决当前冲突后继续完成已选仓库的合入。 */
   async function finalize(): Promise<void> {
-    await mergeSelected();
+    await mergeSelected(undefined, activeConflict?.workspaceId);
   }
 
   /** 并发更新后按原合入目标与方式重建，不改回检出来源。 */
@@ -1093,17 +1100,15 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
     }
   }
 
-  /** 文件与目录共用一次选择更新；勾选文件会同时启用所属仓库。 */
+  /** 文件与目录共用一次选择更新；勾选文件同步启用所属仓库，取消到无文件时同步取消所属仓库。 */
   function toggleFileSelection(nextId: string, paths: string[], selected: boolean): void {
     // 文件勾选优先于尚未完成的默认选择初始化。
     selectionEdited.current = true;
-    setSelectedPathsByWorkspace((current) => {
-      // 仓库未勾选时旧选择不参与提交，重新勾选目录只纳入该目录。
-      const currentPaths = selectedWorkspaceIdSet.has(nextId) ? (current[nextId] ?? []) : [];
-      const nextPaths = selected ? Array.from(new Set([...currentPaths, ...paths])) : currentPaths.filter((candidate) => !paths.includes(candidate));
-      return { ...current, [nextId]: nextPaths };
-    });
-    if (selected) setSelectedWorkspaceIds((current) => Array.from(new Set([...current, nextId])));
+    // 仓库未勾选时旧选择不参与提交，重新勾选目录只纳入该目录。
+    const currentPaths = selectedWorkspaceIdSet.has(nextId) ? (selectedPathsByWorkspace[nextId] ?? []) : [];
+    const nextPaths = selected ? Array.from(new Set([...currentPaths, ...paths])) : currentPaths.filter((candidate) => !paths.includes(candidate));
+    setSelectedPathsByWorkspace((current) => ({ ...current, [nextId]: nextPaths }));
+    setSelectedWorkspaceIds((current) => (nextPaths.length > 0 ? Array.from(new Set([...current, nextId])) : current.filter((candidate) => candidate !== nextId)));
   }
 
   /** 独立窗口直接携带任务工作区身份，不能用项目默认仓库代替任务分支。 */
@@ -1314,11 +1319,11 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
                   }))}
                   onMergeTargetChange={(id, branch) => setSelectedTargetBranches((current) => ({ ...current, [id]: branch }))}
                   onCopyBranch={copyBranchName}
-                  mergeDisabled={directoryUnavailable}
+                  mergeDisabled={selectionUnavailable}
                   mode={mode}
                   onModeChange={setMode}
-                  mergeCount={directoryUnavailable ? 0 : mergeWorkspaceIds.length}
-                  mergeAll
+                  mergeCount={selectionUnavailable ? 0 : mergeWorkspaceIds.length}
+                  taskDelivery
                   onMerge={(settings) => mergeSelected(settings)}
                   mergeIssues={
                     <>
@@ -1327,15 +1332,15 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
                           <strong>
                             {detachedRepositories.length === unavailableRepositories.length
                               ? zh
-                                ? `${detachedRepositories.length} 个仓库处于游离 HEAD，已暂停整目录交付`
+                                ? `${detachedRepositories.length} 个仓库处于游离 HEAD，暂不可参与交付`
                                 : detachedRepositories.length === 1
-                                  ? '1 repository is in detached HEAD; full-directory delivery is paused'
-                                  : `${detachedRepositories.length} repositories are in detached HEAD; full-directory delivery is paused`
+                                  ? '1 repository is in detached HEAD and unavailable for delivery'
+                                  : `${detachedRepositories.length} repositories are in detached HEAD and unavailable for delivery`
                               : zh
-                                ? `${unavailableRepositories.length} 个仓库不可用${detachedRepositories.length > 0 ? `（含 ${detachedRepositories.length} 个游离 HEAD）` : ''}，已暂停整目录交付`
+                                ? `${unavailableRepositories.length} 个仓库不可用${detachedRepositories.length > 0 ? `（含 ${detachedRepositories.length} 个游离 HEAD）` : ''}，暂不可参与交付`
                                 : unavailableRepositories.length === 1
-                                  ? '1 repository is unavailable; full-directory delivery is paused'
-                                  : `${unavailableRepositories.length} repositories are unavailable${detachedRepositories.length > 0 ? ` (${detachedRepositories.length} detached HEAD)` : ''}; full-directory delivery is paused`}
+                                  ? '1 repository is unavailable for delivery'
+                                  : `${unavailableRepositories.length} repositories are unavailable for delivery${detachedRepositories.length > 0 ? ` (${detachedRepositories.length} detached HEAD)` : ''}`}
                           </strong>
                           {detachedRepositories.length > 0 && recoveryBranchName && props.client ? (
                             <div className="task-git-delivery-target-issue-actions">
@@ -1391,7 +1396,7 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
                       ) : null}
                     </>
                   }
-                  combination={props.client ? <GitDeliveryRunControl client={props.client} projectId={props.task.projectId} zh={zh} disabled={busy || directoryUnavailable} input={directoryInput} onAccepted={props.onClose} /> : null}
+                  combination={props.client ? <GitDeliveryRunControl client={props.client} projectId={props.task.projectId} zh={zh} disabled={busy || selectionUnavailable} input={deliveryInput} onAccepted={props.onClose} /> : null}
                   pushCount={selectedPushCandidateCount}
                   onPush={() => openPush()}
                 />
