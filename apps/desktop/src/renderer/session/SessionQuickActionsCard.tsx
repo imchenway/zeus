@@ -4,8 +4,9 @@ import { HugeiconsIcon, type HugeiconsIconName } from '../ui/HugeiconsIcon.js';
 import { Collapsible } from '../ui/Collapsible.js';
 import { MotionPresence } from '../ui/MotionPresence.js';
 import { useMotionPresence } from '../ui/useMotionPresence.js';
-import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 import { FileTypeIcon } from '../code/FileTypeIcon.js';
 import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { ShareNetworkIcon as ShareNetwork } from '@phosphor-icons/react/dist/csr/ShareNetwork';
@@ -117,6 +118,8 @@ function SessionBranchCard(props: { kind: 'source' | 'current'; zh: boolean; bra
 }
 
 export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
+  /** 保留槽位在后台时暂停环境查询、交付监听和浮动层键盘事件。 */
+  const retainedVisible = useContext(ConversationVisibilityContext);
   const zh = props.language === 'zh-CN';
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -232,8 +235,8 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   const persistent = hasPersistentSpace && !props.forceCollapsed;
   /** 保留常驻布局的位置语义，收起时直接释放占位。 */
   const cardMounted = persistent ? !props.environmentCollapsed : !props.suppressed && open;
-  /** 卡片离开后停止读取环境状态和交付进度。 */
-  const cardVisible = !props.suppressed && cardMounted;
+  /** 卡片离开或所属保留槽位隐藏后停止读取环境状态和交付进度。 */
+  const cardVisible = !props.suppressed && cardMounted && retainedVisible;
   /** 工具栏入口的提示随开合变化。 */
   const toggleLabel = cardVisible ? (zh ? '收起环境卡片' : 'Collapse environment card') : zh ? '展开环境卡片' : 'Expand environment card';
   /** 进度沿用点击交付时的真实范围，冲突会话继续指向来源交付。 */
@@ -246,7 +249,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
     void window.zeus?.openTaskGitDeliveryWindow?.({ ...JSON.parse(deliveryTargetKey), preload: true }).catch(() => undefined);
   }, [props.suppressed, canOpenDelivery, deliveryTargetKey]);
   useEffect(() => {
-    if (props.suppressed || !canOpenDelivery || !window.zeus?.openTaskGitDeliveryWindow) return;
+    if (!retainedVisible || props.suppressed || !canOpenDelivery || !window.zeus?.openTaskGitDeliveryWindow) return;
     /** 首屏渲染后只准备当前会话，真实点击仍负责显示和报告失败。 */
     const idle = window.requestIdleCallback(preloadDelivery, { timeout: 500 });
     window.addEventListener('focus', preloadDelivery);
@@ -254,7 +257,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
       window.cancelIdleCallback(idle);
       window.removeEventListener('focus', preloadDelivery);
     };
-  }, [props.suppressed, canOpenDelivery, preloadDelivery]);
+  }, [retainedVisible, props.suppressed, canOpenDelivery, preloadDelivery]);
   /** 项目级单步交付没有组合运行，不读取其他会话的组合进度。 */
   const deliveryScopeId = deliveryTarget.taskId ?? deliveryTarget.conversationId ?? null;
   /** 只在卡片可见时订阅交付事件，不增加 Git 文件变化订阅。 */
@@ -286,12 +289,18 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   }, [props.conversation.id]);
 
   /** 切换范围先清除旧状态，不把上个工作区的更改状态带入当前会话。 */
+  const previousSummaryScopeRef = useRef<{ client?: DashboardClient; key: string } | null>(null);
   useLayoutEffect(() => {
     /** 缓存按客户端与持久范围隔离，绝不借用上个会话的目录或状态。 */
     const cached = gitClient ? environmentStatusCache.get(gitClient)?.get(summaryKey) : undefined;
-    setSummary(cached ?? null);
-    setWorkspaceState(cached ? 'ready' : 'idle');
-    setWorkspaceError(null);
+    if (previousSummaryScopeRef.current?.client === gitClient && previousSummaryScopeRef.current?.key === summaryKey) return;
+    previousSummaryScopeRef.current = { client: gitClient, key: summaryKey };
+    setSummary((current) => (current === (cached ?? null) ? current : (cached ?? null)));
+    setWorkspaceState((current) => {
+      const next = cached ? 'ready' : 'idle';
+      return current === next ? current : next;
+    });
+    setWorkspaceError((current) => (current === null ? current : null));
   }, [gitClient, summaryKey]);
 
   /** 打开卡片、轮次切换、Git 操作完成或窗口恢复焦点后按需读取。 */
@@ -308,7 +317,8 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
       controller = new AbortController();
       /** 每次读取保留自身取消信号，迟到结果不得覆盖后续读取。 */
       const { signal } = controller;
-      setWorkspaceState('loading');
+      // 命中缓存时后台静默校准，不把分支和状态闪回 loading 触发卡片高度跳动。
+      if (!environmentStatusCache.get(gitClient)?.has(summaryKey)) setWorkspaceState('loading');
       setWorkspaceError(null);
       void gitClient
         .loadGitEnvironmentStatus(props.conversation.projectId, scope, signal)
@@ -335,9 +345,11 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
     });
     /** 项目内签出分支后复用已有的操作完成通知。 */
     const unsubscribeGitChanged = subscribeProjectGitChanged(props.conversation.projectId, refreshStatus);
-    refreshStatus();
+    // 错开 180ms 待切会话入场动画稳定后再发起 Git 子进程探测。
+    const initialRefreshTimer = window.setTimeout(refreshStatus, 180);
     window.addEventListener('focus', refreshStatus);
     return () => {
+      window.clearTimeout(initialRefreshTimer);
       controller?.abort();
       unsubscribeDelivery?.();
       unsubscribeGitChanged();
@@ -377,10 +389,12 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
     if (!card) return;
 
     const updateAvailableHeight = (): void => {
+      const rect = card.getBoundingClientRect();
+      // 槽位隐藏或尚未进入布局时不写入异常高度。
+      if (rect.width === 0 && rect.height === 0) return;
       const viewport = window.visualViewport;
       const viewportBottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
-      const cardTop = card.getBoundingClientRect().top;
-      card.style.setProperty('--session-quick-actions-available-height', `${Math.max(0, Math.floor(viewportBottom - cardTop - 16))}px`);
+      card.style.setProperty('--session-quick-actions-available-height', `${Math.max(0, Math.floor(viewportBottom - rect.top - 16))}px`);
     };
 
     const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateAvailableHeight);
@@ -418,9 +432,10 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
       window.removeEventListener('resize', updateAvailableHeight);
       window.visualViewport?.removeEventListener('resize', updateAvailableHeight);
       window.visualViewport?.removeEventListener('scroll', updateAvailableHeight);
-      card.style.removeProperty('--session-quick-actions-available-height');
+      // 仅在卡片真正收起时移除高度变量，保留页隐藏期间维持上次高度避免切回抖动。
+      if (!cardMounted) card.style.removeProperty('--session-quick-actions-available-height');
     };
-  }, [cardVisible, persistent, props.persistentHost]);
+  }, [cardMounted, cardVisible, persistent, props.persistentHost]);
 
   /** 同一个按钮统一打开原生交付窗口，任务范围保留现有工作区定位。 */
   async function openDelivery(): Promise<void> {

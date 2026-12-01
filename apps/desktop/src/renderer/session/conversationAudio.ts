@@ -1,4 +1,5 @@
-import { useEffect, type RefObject } from 'react';
+import { useContext, useEffect, type RefObject } from 'react';
+import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 
 /** The desktop bridge carries measurements only. */
 type Spectrum = { hzPerBin: number; rms: number; powers: string };
@@ -55,9 +56,11 @@ function powerAt(prefix: Float64Array, edge: number): number {
 
 /** Attach independent frequency motion to the existing session navigation buttons. */
 export function useConversationAudio(railRef: RefObject<HTMLElement | null>, buttonsRef: RefObject<Map<string, HTMLButtonElement>>, entries: readonly { rowKey: string }[]): void {
+  /** 隐藏保留页不订阅音频频谱，切回前台再恢复。 */
+  const retainedVisible = useContext(ConversationVisibilityContext);
   useEffect(() => {
     const rail = railRef.current;
-    if (!rail || entries.length === 0) return;
+    if (!rail || entries.length === 0 || !retainedVisible) return;
     const ticks = entries.map((entry) => buttonsRef.current.get(entry.rowKey));
     const levels = new Float32Array(ticks.length);
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -127,5 +130,5 @@ export function useConversationAudio(railRef: RefObject<HTMLElement | null>, but
       release?.();
       reset();
     };
-  }, [buttonsRef, entries, railRef]);
+  }, [buttonsRef, entries, railRef, retainedVisible]);
 }

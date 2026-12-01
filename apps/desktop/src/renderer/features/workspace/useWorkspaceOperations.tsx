@@ -1741,6 +1741,16 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     target.addEventListener('lostpointercapture', cancelProjectSidebarResize);
   }
 
+  /** 稳定化会话工作区 Git 上下文引用，避免父层重绘触发子卡片无谓重载。 */
+  const sessionGitContext = useMemo(
+    () => (props.commandClient && selectedProject ? { client: props.commandClient, project: selectedProject } : undefined),
+    [props.commandClient, selectedProject],
+  );
+  /** 稳定化模型设置入口回调，避免每次渲染重建引用。 */
+  const openSessionAiSettings = useCallback((section: 'runtime' | 'models') => {
+    window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: section === 'runtime' ? 'codex' : 'choose' }));
+  }, []);
+
   /** 任务详情由左栏显示团队状态，独立会话页保留原进展入口。 */
   function renderNativeConversationWorkspace(onOpenTaskDetail: (taskId: string) => void, embeddedInTask = false): ReactNode {
     /** 原会话阅读与输入保持同一控制器，不因后台团队状态重读重新创建。 */
@@ -1859,16 +1869,14 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           onStartProjectConversation={startProjectConversation}
           onLoadSkills={props.nativeConversationClient.loadSkills}
           onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
-          onOpenAiSettings={(section) => {
-            window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: section === 'runtime' ? 'codex' : 'choose' }));
-          }}
+          onOpenAiSettings={openSessionAiSettings}
           onOpenComputerSettings={() => {
             setSettingsCategory('browser');
             handleMainNavigate('settings');
           }}
           onOpenTaskDetail={onOpenTaskDetail}
           onTaskManagementStatusChange={(taskId, status) => updateTaskManagementStatus(taskId, status)}
-          gitContext={props.commandClient && selectedProject ? { client: props.commandClient, project: selectedProject } : undefined}
+          gitContext={sessionGitContext}
           onOpenTaskGitDelivery={(taskId, workspaceId) => openTaskGitDelivery(taskId, workspaceId)}
           onLatestContentVisibilityChange={setLatestConversationContentVisible}
         />
@@ -1916,23 +1924,19 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           embeddedInTask={embeddedInTask}
           taskManagementStatusChangeBusy={updatingTaskBusy}
           onChooseAttachments={props.onChooseConversationResources ? chooseNativeConversationAttachments : undefined}
-          onStateChange={(conversationId, state) => {
-            recordNativeConversationRuntimeState(conversationId, state);
-          }}
+          onStateChange={recordNativeConversationRuntimeState}
           onStartConversation={startNativeConversation}
           onStartProjectConversation={startProjectConversation}
           onLoadSkills={props.nativeConversationClient.loadSkills}
           onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
-          onOpenAiSettings={(section) => {
-            window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: section === 'runtime' ? 'codex' : 'choose' }));
-          }}
+          onOpenAiSettings={openSessionAiSettings}
           onOpenComputerSettings={() => {
             setSettingsCategory('browser');
             handleMainNavigate('settings');
           }}
           onOpenTaskDetail={onOpenTaskDetail}
           onTaskManagementStatusChange={(taskId, status) => updateTaskManagementStatus(taskId, status)}
-          gitContext={props.commandClient && selectedProject ? { client: props.commandClient, project: selectedProject } : undefined}
+          gitContext={sessionGitContext}
           onOpenTaskGitDelivery={(taskId, workspaceId) => openTaskGitDelivery(taskId, workspaceId)}
           onLatestContentVisibilityChange={setLatestConversationContentVisible}
         />
@@ -1982,9 +1986,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           onLoadCapabilities: props.nativeConversationClient?.loadCodexConversationCapabilities ? loadNewConversationCapabilities : undefined,
           onLoadSkills: props.nativeConversationClient?.loadSkills,
           onLoadDigitalEmployees: props.commandClient?.loadProjectDigitalEmployees,
-          onOpenAiSettings: (section) => {
-            window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: section === 'runtime' ? 'codex' : 'choose' }));
-          },
+          onOpenAiSettings: openSessionAiSettings,
           onOpenComputerSettings: () => {
             setSettingsCategory('browser');
             handleMainNavigate('settings');

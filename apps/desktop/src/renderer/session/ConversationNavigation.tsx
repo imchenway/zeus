@@ -1,9 +1,10 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useId, useRef, useState, type RefObject } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useId, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { ConversationNavigationEntry, ConversationNavigationSnapshot } from '@zeus/shared';
 import { useMotionPresence } from '../ui/useMotionPresence.js';
 import { Button } from '../ui/Button.js';
 import { useConversationAudio } from './conversationAudio.js';
+import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 
 /** 目录条目附带当前正文行身份；未加载的条目使用同一身份占位。 */
 export interface TranscriptNavigationEntry extends ConversationNavigationEntry {
@@ -218,6 +219,12 @@ export const ConversationNavigation = memo(function ConversationNavigation(props
     },
     [cancelClose],
   );
+
+  /** 保留槽位退到后台时立即关闭挂在 body 上的预览浮层。 */
+  const retainedVisible = useContext(ConversationVisibilityContext);
+  useEffect(() => {
+    if (!retainedVisible) hide(true);
+  }, [hide, retainedVisible]);
 
   useEffect(
     () => () => {

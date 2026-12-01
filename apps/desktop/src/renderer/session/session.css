@@ -3309,11 +3309,12 @@
   justify-self: center;
 }
 
-/* 已完成且离开视口的长历史交给浏览器跳过绘制，活动内容和键盘焦点始终完整渲染。 */
+/* 已完成且离开视口的长历史交给浏览器跳过绘制，活动、悬停和键盘焦点内容始终完整渲染。 */
 .session-codex-parity-v1
   .session-transcript
-  > :where(.session-thread-item, .session-activity-group, .session-reasoning-summary, .session-plan-summary, .session-turn-change-card, .session-turn-process, .session-turn-process-control, .session-answered-request) {
-  contain-intrinsic-block-size: auto 96px;
+  > :where(.session-thread-item, .session-activity-group, .session-reasoning-summary, .session-plan-summary, .session-turn-change-card, .session-turn-process, .session-turn-process-control, .session-answered-request),
+.session-codex-parity-v1 .session-transcript-window > .session-transcript-window-row {
+  contain-intrinsic-block-size: auto 132px;
   content-visibility: auto;
 }
 
@@ -3323,11 +3324,88 @@
     [data-motion-active='true'],
     [data-active='true'],
     [data-open='true'],
+    :hover,
     :focus-within,
     .is-entering
+  ),
+.session-codex-parity-v1
+  .session-transcript-window
+  > .session-transcript-window-row:where(
+    [data-pinned='true'],
+    :hover,
+    :focus-within,
+    :has(:where([data-motion-active='true'], [data-active='true'], [data-open='true'], .is-entering))
   ) {
   contain-intrinsic-block-size: none;
   content-visibility: visible;
+}
+
+/* 驻留会话叠放容器：隐藏槽位通过 content-visibility 休眠，切出与切入仅走合成层过渡。 */
+.conversation-workspace-cache {
+  block-size: 100%;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  inline-size: 100%;
+  isolation: isolate;
+  min-block-size: 0;
+  min-inline-size: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.conversation-workspace-slot {
+  display: flex;
+  flex-direction: column;
+  inset: 0;
+  min-block-size: 0;
+  min-inline-size: 0;
+  position: absolute;
+}
+
+.conversation-workspace-slot[data-visibility='hidden'] {
+  animation: none;
+  content-visibility: hidden;
+  pointer-events: none;
+  visibility: hidden;
+  z-index: 0;
+}
+
+.conversation-workspace-slot[data-visibility='exiting'] {
+  animation: conversation-slot-exit 120ms var(--zeus-motion-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) forwards;
+  pointer-events: none;
+  will-change: opacity, transform;
+  z-index: 1;
+}
+
+.conversation-workspace-slot[data-visibility='visible'] {
+  z-index: 2;
+}
+
+.conversation-workspace-slot[data-visibility='visible'][data-switched='true'] {
+  animation: conversation-slot-enter var(--zeus-motion-duration-workspace, 160ms) var(--zeus-motion-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
+}
+
+@keyframes conversation-slot-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes conversation-slot-exit {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -3px, 0);
+  }
 }
 
 @keyframes session-title-flow-in {
@@ -3343,9 +3421,12 @@
 
 @media (prefers-reduced-motion: reduce) {
   .session-codex-parity-v1 .session-thread-title-copy[data-conversation-transition='true'],
-  .session-codex-parity-v1 .session-transcript-loading[data-visible='true'] {
+  .session-codex-parity-v1 .session-transcript-loading[data-visible='true'],
+  .conversation-workspace-slot[data-visibility='exiting'],
+  .conversation-workspace-slot[data-visibility='visible'][data-switched='true'] {
     animation: none;
     transform: none;
+    will-change: auto;
   }
 
   .session-codex-parity-v1 .session-transcript-shell > .session-transcript,

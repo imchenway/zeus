@@ -28,6 +28,7 @@ import type { SessionUiLanguage } from './ThreadItemView.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import type { CodexApiClient } from '../features/codex/codexApiClient.js';
 import { Button } from '../ui/Button.js';
+import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 
 /** 会话及其子线程共用当前连接的技能清单读取入口。 */
 export const ActivitySkillCatalogContext = createContext<CodexApiClient['loadSkills'] | undefined>(undefined);
@@ -617,6 +618,8 @@ export function isActiveSessionTurn(turn: NativeTurnSnapshot): boolean {
 
 /** 耗时沿用轮次计时与等待扣除规则，可直接嵌入处理过程按钮。 */
 export function SessionTurnDuration(props: { turn: NativeTurnSnapshot; requests: NativePendingRequest[]; language: SessionUiLanguage; fallback?: string; /** 正文可见后显示用时，真实轮次结束前继续沿用现有计时。 */ replyVisible?: boolean }) {
+  /** 隐藏保留页暂停每秒计时器，切回可见时再立即校准。 */
+  const retainedVisible = useContext(ConversationVisibilityContext);
   /** 只有活动轮次需要刷新当前时间。 */
   const [now, setNow] = useState(() => Date.now());
   /** 终态停止计时，回看历史时不继续增长。 */
@@ -624,11 +627,12 @@ export function SessionTurnDuration(props: { turn: NativeTurnSnapshot; requests:
   /** 过程展示随正文切换，后台轮次的终态和结束时间继续由真实事件决定。 */
   const processing = active && !props.replyVisible;
   useEffect(() => {
-    if (!active) return;
+    if (!active || !retainedVisible) return;
+    setNow(Date.now());
     /** 沿用每秒刷新频率。 */
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
-  }, [active]);
+  }, [active, retainedVisible]);
   /** 无有效起止时间时保留原有过程入口文案，不虚构耗时。 */
   const duration = useMemo(() => turnDurationMs(props.turn, props.requests, now), [now, props.requests, props.turn]);
   if (duration === null) return props.fallback ?? null;

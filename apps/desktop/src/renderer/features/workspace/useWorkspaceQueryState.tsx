@@ -1143,10 +1143,13 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   );
   /** 项目和真实会话共同决定正文回执归属。 */
   const visibleConversationIdentity = selectedNativeConversation ? JSON.stringify([selectedNativeConversation.projectId, selectedNativeConversation.id]) : null;
-  // 切换工作面即丢弃旧阅读事实，返回同一会话也必须等待正文重新报告。
-  if (latestConversationContentVisibility.ownerIdentity !== visibleConversationIdentity) {
-    setLatestConversationContentVisibility({ ownerIdentity: visibleConversationIdentity, turnsByIdentity: {} });
-  }
+  useEffect(() => {
+    // 切页后在副作用中清理旧阅读回执，避免 render 期 setState 强迫整个工作区同步二次重绘；
+    // 渲染期间下方所有派生值均按 ownerIdentity === visibleConversationIdentity 实时隔离。
+    setLatestConversationContentVisibility((current) =>
+      current.ownerIdentity === visibleConversationIdentity ? current : { ownerIdentity: visibleConversationIdentity, turnsByIdentity: {} },
+    );
+  }, [visibleConversationIdentity]);
   /** 拒绝已经卸载会话的迟到可见回调。 */
   const currentVisibleConversationIdentity = useRef(visibleConversationIdentity);
   currentVisibleConversationIdentity.current = visibleConversationIdentity;

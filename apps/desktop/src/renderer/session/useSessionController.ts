@@ -6,7 +6,7 @@ import { asyncMessageQuestions, formatAsyncQuestionAnswer, validateCanonicalRequ
 import { conversationSnapshotV2StructureGeneration, reasoningTextSource, userFacingErrorCause } from '@zeus/shared';
 import type { ConversationTranscriptEnvelope, ConversationTranscriptPlacementBatch, ConversationNavigationSnapshot } from '@zeus/shared';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ConversationControllerRetentionContext } from './ConversationWorkspaceCache.js';
+import { ConversationControllerRetentionContext, ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 import { mergeBrowserSubmissions, serializeBrowserComments, type ConversationContextDraft, emptyConversationContextDraft, hasConversationContext, serializeConversationContext, type ZeusBrowserPreparedSubmission } from '@zeus/shared';
 import { createInitialSessionState, durableUserMessageIdentity, sessionReducer, sessionTranscriptEntryId } from './sessionReducer.js';
 import {
@@ -4358,6 +4358,8 @@ export interface UseSessionControllerResult {
 export function useSessionControllerInstance(options: CreateSessionControllerOptions): SessionController {
   /** 只将主页面的真实会话交给页面缓存，子会话关闭时仍立即释放。 */
   const retention = useContext(ConversationControllerRetentionContext);
+  /** 保留槽位重新切回前台时才补齐后台状态，隐藏态不主动发起刷新。 */
+  const retainedVisible = useContext(ConversationVisibilityContext);
   /** 导航别名和子会话身份不能冒用主页面的控制器所有权。 */
   const retainedOwner = retention?.conversationId === options.conversationId ? retention : null;
   /** 页面恢复时使用最新显示缓存，普通更新只改变初始输入，不重建活动控制器。 */
@@ -4414,19 +4416,19 @@ export function useSessionControllerInstance(options: CreateSessionControllerOpt
   /** 当前 render 使用已交接的控制器，选择器会重新订阅其持久状态。 */
   const controller = lifecycle.controller;
   useEffect(() => {
-    if (!retainedOwner || options.enabled === false) return;
+    if (!retainedOwner || options.enabled === false || !retainedVisible) return;
     if (!lifecycle.shown) {
       lifecycle.shown = true;
       return;
     }
-    /** 先显示已保留界面，再按当前查看方式补齐缺失的实时或历史事实。 */
+    /** 先完成切入首帧动画，再按当前查看方式补齐缺失的实时或历史事实。 */
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
         controller.refreshAfterReveal(latest.current.realtimePolicy !== 'lazy');
       });
     });
     return () => cancelAnimationFrame(frame);
-  }, [controller, lifecycle, retainedOwner, options.enabled]);
+  }, [controller, lifecycle, retainedOwner, retainedVisible, options.enabled]);
   useEffect(() => {
     if (options.enabled === false) return;
     // 浏览器订阅属于可选宿主能力；桥接对象存在时也可能没有此接口。

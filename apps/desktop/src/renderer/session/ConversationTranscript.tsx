@@ -10,7 +10,8 @@ import { asyncQuestionAnswerHistory, AsyncQuestionMessage } from './AsyncQuestio
 import { classifyAssistantMessage, conversationNavigationExcerpt, conversationQuestionNavigationExcerpt, type ConversationNavigationSnapshot, type AsyncQuestionAnswer } from '@zeus/shared';
 import type { UserFacingErrorCause } from '@zeus/shared';
 import { describeUserFacingError, userFacingErrorCause } from '@zeus/shared';
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 import { activityCategory, isActiveSessionTurn, isLiveActivityItem, isOperationalActivityItem, type SessionActivityCategory, SessionActivityGroup, SessionTurnDuration, SessionTurnProcessDisclosure } from './SessionActivity.js';
 import { itemRole, type SessionUiLanguage, ThreadItemView, transcriptItemText, visibleThreadItemError } from './ThreadItemView.js';
 import { PlanSummary } from './PlanSummary.js';
@@ -325,6 +326,8 @@ interface TranscriptReadingPosition {
 
 /** 渲染会话正文、渐进资源、完整目录和历史定位。 */
 function ConversationTranscriptContent(props: ConversationTranscriptProps) {
+  /** 保留槽位位于后台时暂停视口测量、观察器与非首屏补读。 */
+  const retainedVisible = useContext(ConversationVisibilityContext);
   /** 只保存手动翻阅的历史位置；没有记录时直接跟随最新消息。 */
   const savedReading = useReadingSnapshot<TranscriptReadingPosition>('viewport');
   /** 首次恢复的目标不随本次阅读过程中的保存而变化。 */
@@ -465,10 +468,10 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   if (!historyPositioned && hasLocalSubmission) initialLocalSubmissionRef.current = true;
   /** 本地首帧直接可见；定位完成后保持可见，不随服务端身份接管重新隐藏。 */
   const historyReady = historyPositioned || hasLocalSubmission;
-  /** 首帧计时以真实正文就绪为准，保留界面恢复时也记录，不等待后台快照请求。 */
+  /** 首帧计时以真实正文就绪为准，保留界面重新切回前台时也立即记录，不等待后台快照请求。 */
   useLayoutEffect(() => {
-    if (historyReady && historyHydrated && props.state.projectId && props.state.conversationId) markConversationNavigationRenderReady(props.state.projectId, props.state.conversationId);
-  }, [historyReady, historyHydrated, props.state.projectId, props.state.conversationId]);
+    if (retainedVisible && historyReady && historyHydrated && props.state.projectId && props.state.conversationId) markConversationNavigationRenderReady(props.state.projectId, props.state.conversationId);
+  }, [retainedVisible, historyReady, historyHydrated, props.state.projectId, props.state.conversationId]);
   /** 最新轮次取实时状态，不能等待旧首屏快照刷新后才开放重试。 */
   const latestTurn = useMemo(
     () =>
@@ -501,8 +504,16 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     .filter(isAnsweredUserInputRequest)
     .map((request) => `${request.id}:${request.resolvedAt}`)
     .join('|')}`;
+  /** 首次打开待正文首帧落位后再请求全历史目录，避免与首屏快照争抢单线程服务。 */
+  const [navigationArmed, setNavigationArmed] = useState(false);
+  useEffect(() => {
+    if (!historyHydrated || !retainedVisible) return;
+    if (navigationArmed) return;
+    const frame = requestAnimationFrame(() => setNavigationArmed(true));
+    return () => cancelAnimationFrame(frame);
+  }, [historyHydrated, navigationArmed, retainedVisible]);
   /** 完整目录覆盖深历史，但不能与首屏正文争抢 Core 的同步读取。 */
-  const navigation = useConversationNavigation({ scopeKey: props.state.conversationId, refreshKey: navigationRefreshKey, load: historyHydrated ? props.onLoadNavigation : undefined });
+  const navigation = useConversationNavigation({ scopeKey: props.state.conversationId, refreshKey: navigationRefreshKey, load: historyHydrated && navigationArmed ? props.onLoadNavigation : undefined });
   useEffect(() => {
     if (!navigation.error) return;
     /** 后台目录失败只写诊断，不能打断已加载正文的阅读。 */
@@ -831,6 +842,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   );
   const viewportVirtualizer = useTranscriptViewportVirtualizer({
     scopeKey: props.navigationId ?? props.state.conversationId,
+    visible: retainedVisible,
     rowKeys: turnRowKeys,
     rowLayoutSignature,
     pinnedRowKeys,
@@ -926,12 +938,19 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     [itemsNeedingInlineResources],
   );
   const assistantDeliverablesAvailable = Boolean(props.state.snapshot?.snapshotV2?.collections.resources.assistantDeliverablesAvailable);
+  /** 最新保留页可见标记，供异步回调在读取布局前立即判断。 */
+  const retainedVisibleRef = useRef(retainedVisible);
+  retainedVisibleRef.current = retainedVisible;
+
   useEffect(() => {
     const loadTurnArtifacts = renderProps.onLoadTurnArtifacts;
-    if (props.state.transportState !== 'ready' || !loadTurnArtifacts) return;
-    // 最近完成轮次彼此独立；较旧轮次或会话资源较慢时，不能挡住当前轮文件卡。
-    void Promise.allSettled(closedTurnChangeSetIds.map(loadTurnArtifacts));
-  }, [closedTurnChangeSetIds, props.state.conversationId, props.state.transportState, renderProps.onLoadTurnArtifacts]);
+    if (!retainedVisible || props.state.transportState !== 'ready' || !loadTurnArtifacts || closedTurnChangeSetIds.length === 0) return;
+    // 最近完成轮次彼此独立；延后一帧避免与首屏排版及切换动画争抢资源。
+    const frame = requestAnimationFrame(() => {
+      void Promise.allSettled(closedTurnChangeSetIds.map(loadTurnArtifacts));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [closedTurnChangeSetIds, props.state.conversationId, props.state.transportState, renderProps.onLoadTurnArtifacts, retainedVisible]);
   useEffect(() => {
     const loadTurnArtifacts = renderProps.onLoadTurnArtifacts;
     const loadConversationResources: ConversationTranscriptProps['onLoadConversationResources'] =
@@ -950,7 +969,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     }
     // 渐进水合会先投影可读正文，再发布完整交互快照。若在 hydrating 阶段读取，
     // 连接代次切换会丢弃该页且相同正文不会再触发一次；必须等权威水合完成。
-    if (props.state.transportState !== 'ready' || !loadConversationResources || !resourcePaging || resourcePaging.loading) return;
+    if (!retainedVisible || props.state.transportState !== 'ready' || !loadConversationResources || !resourcePaging || resourcePaging.loading) return;
     // 正文取得权威身份或进入终态后允许补齐迟到资源；资源页返回本身不触发重复读取。
     const attemptKey = `${props.state.conversationId}:${assistantDeliverablesAvailable ? 'assistant-deliverables' : 'ordinary-resources'}:${inlineResourceSignature}`;
     if (automaticResourceLoadAttemptRef.current === attemptKey) return;
@@ -969,6 +988,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     renderProps.onLoadTurnArtifacts,
     resourcePaging,
     resourceRecoveryEntryIds,
+    retainedVisible,
   ]);
   /** 浏览器在滚动偏移为零时不锚定，只有顶端前插需要保存阅读点。 */
   const loadEarlierHistory = useCallback(async (): Promise<void> => {
@@ -1007,14 +1027,17 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   const publishLatestContentVisibility = useCallback(() => {
     const container = containerRef.current;
     const { turnId, rowKey, waiting } = attentionTargetRef.current;
-    /** 结果轮次使用已挂载的目标行，审批和待答问题使用正文末尾。 */
-    const target = turnId && !waiting ? (rowKey ? container?.querySelector<HTMLElement>('[data-transcript-attention-target]') : null) : latestContentMarkerRef.current;
+    /** 隐藏保留页直接回报不可见，避免读取隐藏容器布局。 */
     let visible = false;
-    if (latestContentReadyRef.current && container && target && container.clientHeight > 0) {
-      /** 视口从滚动区边框内侧开始，与目标使用同一组 CSS 像素坐标。 */
-      const viewportTop = container.getBoundingClientRect().top + container.clientTop;
-      const targetBounds = target.getBoundingClientRect();
-      visible = targetBounds.height > 0 && targetBounds.bottom > viewportTop && targetBounds.top < viewportTop + container.clientHeight;
+    if (retainedVisibleRef.current && latestContentReadyRef.current && container) {
+      /** 结果轮次使用已挂载的目标行，审批和待答问题使用正文末尾。 */
+      const target = turnId && !waiting ? (rowKey ? container.querySelector<HTMLElement>('[data-transcript-attention-target]') : null) : latestContentMarkerRef.current;
+      if (target && container.clientHeight > 0) {
+        /** 视口从滚动区边框内侧开始，与目标使用同一组 CSS 像素坐标。 */
+        const viewportTop = container.getBoundingClientRect().top + container.clientTop;
+        const targetBounds = target.getBoundingClientRect();
+        visible = targetBounds.height > 0 && targetBounds.bottom > viewportTop && targetBounds.top < viewportTop + container.clientHeight;
+      }
     }
     if (lastReportedLatestVisibilityRef.current === visible && lastReportedAttentionTurnRef.current === turnId) return;
     lastReportedLatestVisibilityRef.current = visible;
@@ -1031,8 +1054,16 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   }, [publishLatestContentVisibility]);
 
   useLayoutEffect(() => {
-    // 即使底部位置未变化，加载完成或会话身份变化后也必须重新报告可见事实。
+    // 即使底部位置未变化，加载完成、可见性切换或会话身份变化后也必须重新报告可见事实。
     lastReportedLatestVisibilityRef.current = null;
+    if (!retainedVisible) {
+      if (latestVisibilityFrameRef.current !== null) {
+        cancelAnimationFrame(latestVisibilityFrameRef.current);
+        latestVisibilityFrameRef.current = null;
+      }
+      publishLatestContentVisibility();
+      return;
+    }
     scheduleLatestContentVisibility();
   }, [
     attentionTurnId,
@@ -1044,6 +1075,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     props.state.transportState,
     props.state.conversationId,
     props.onLatestContentVisibilityChange,
+    publishLatestContentVisibility,
+    retainedVisible,
     scheduleLatestContentVisibility,
   ]);
 
@@ -1118,8 +1151,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   }, [navigationTargetKey, navigationEntries, expandedRowKeys, viewportVirtualizer.projection, scheduleLatestContentVisibility]);
 
   useLayoutEffect(() => {
-    if (containerRef.current) updateVisibleReadingRow(containerRef.current);
-  }, [viewportVirtualizer.projection, updateVisibleReadingRow]);
+    if (retainedVisible && containerRef.current) updateVisibleReadingRow(containerRef.current);
+  }, [retainedVisible, viewportVirtualizer.projection, updateVisibleReadingRow]);
 
   useEffect(() => {
     navigationRequestRef.current += 1;
@@ -1204,6 +1237,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   maintainLatestPositionRef.current = maintainLatestPosition;
 
   useEffect(() => {
+    if (!retainedVisible) return;
     const container = containerRef.current;
     const marker = latestContentMarkerRef.current;
     if (!container || !marker || typeof IntersectionObserver === 'undefined') {
@@ -1224,16 +1258,17 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     observer.observe(marker);
     scheduleLatestContentVisibility();
     return () => observer.disconnect();
-  }, [isFollowingLatest, maintainLatestPosition, scheduleLatestContentVisibility]);
+  }, [isFollowingLatest, maintainLatestPosition, retainedVisible, scheduleLatestContentVisibility]);
 
   useEffect(() => {
+    if (!retainedVisible) return;
     window.addEventListener('pointerup', finishUserScrollPointerIntent);
     window.addEventListener('pointercancel', finishUserScrollPointerIntent);
     return () => {
       window.removeEventListener('pointerup', finishUserScrollPointerIntent);
       window.removeEventListener('pointercancel', finishUserScrollPointerIntent);
     };
-  }, [finishUserScrollPointerIntent]);
+  }, [finishUserScrollPointerIntent, retainedVisible]);
 
   useEffect(
     () => () => {
@@ -1390,21 +1425,20 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   }, [activeTurnId, historyHydrated, latestSubmittedMessageId, maintainLatestPosition, positionLatest, scrollController]);
 
   useLayoutEffect(() => {
-    maintainLatestPosition();
-  }, [historyHydrated, maintainLatestPosition, props.creationStatus?.error, props.creationStatus?.state, props.historyLoading, props.state.transcriptRevision]);
+    if (retainedVisible) maintainLatestPosition();
+  }, [historyHydrated, maintainLatestPosition, props.creationStatus?.error, props.creationStatus?.state, props.historyLoading, props.state.transcriptRevision, retainedVisible]);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const container = containerRef.current;
-    if (!container || !historyHydrated || typeof MutationObserver !== 'function') return;
+    if (!container || !historyHydrated || !retainedVisible || typeof MutationObserver !== 'function') return;
     // 会话切换时，快照行可以先以稳定 key 进入虚拟窗口，Markdown 再在后续
     // 微任务中补入正文。此时 transcriptRevision、行 key 和初次尺寸都可能不变，
     // 仅靠 React effect / ResizeObserver 会漏掉这次内容水合。DOM 正文变化只负责
     // 唤醒统一的按帧调度器；是否贴底仍由 scroll controller 的两态决定。
     const observer = new MutationObserver(() => maintainLatestPosition());
     observer.observe(container, { childList: true, characterData: true, subtree: true });
-    maintainLatestPosition();
     return () => observer.disconnect();
-  }, [historyHydrated, maintainLatestPosition, props.state.conversationId]);
+  }, [historyHydrated, maintainLatestPosition, props.state.conversationId, retainedVisible]);
 
   /** 用户主动展开过程时进入静态阅读，避免内容增高后的自动贴底移动入口。 */
   const beginProcessReading = useCallback(() => {

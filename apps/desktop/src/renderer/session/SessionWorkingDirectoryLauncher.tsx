@@ -8,6 +8,30 @@ import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { Button } from '../ui/Button.js';
 import { useAsyncAction } from '../ui/useAsyncAction.js';
 
+/** 本机已安装编辑器在进程内短时共享，避免每次切换会话重复跨进程探测。 */
+const WORKING_DIRECTORY_TARGETS_TTL_MS = 60_000;
+let cachedOpenTargets: { targets: ConversationResourceOpenTarget[]; loadedAt: number } | null = null;
+let inFlightOpenTargets: Promise<ConversationResourceOpenTarget[]> | null = null;
+
+/** 读取本机可用编辑器列表，优先复用 60 秒内缓存与在途请求。 */
+function loadWorkingDirectoryOpenTargets(): Promise<ConversationResourceOpenTarget[]> {
+  if (cachedOpenTargets && Date.now() - cachedOpenTargets.loadedAt < WORKING_DIRECTORY_TARGETS_TTL_MS) {
+    return Promise.resolve(cachedOpenTargets.targets);
+  }
+  if (!inFlightOpenTargets) {
+    inFlightOpenTargets = window.zeus!
+      .listWorkingDirectoryOpenTargets!()
+      .then((targets) => {
+        cachedOpenTargets = { targets, loadedAt: Date.now() };
+        return targets;
+      })
+      .finally(() => {
+        inFlightOpenTargets = null;
+      });
+  }
+  return inFlightOpenTargets;
+}
+
 /** 工作目录始终可以交给本机文件管理器，无需等候编辑器检测。 */
 function systemFileManager(): ConversationResourceOpenTarget {
   return { id: 'file_manager', label: isMacOSPlatform() ? 'Finder' : 'File Explorer', available: true, exactLocation: false };
@@ -39,8 +63,8 @@ export function SessionWorkingDirectoryLauncher(props: { projectId: string; conv
       return null;
     }
   });
-  /** 空列表时可使用本机记录或系统文件管理器。 */
-  const [applications, setApplications] = useState<ConversationResourceOpenTarget[]>([]);
+  /** 空列表时可使用本机记录或系统文件管理器，命中进程缓存时首帧直接就绪。 */
+  const [applications, setApplications] = useState<ConversationResourceOpenTarget[]>(() => cachedOpenTargets?.targets ?? []);
   /** 探测失败只影响编辑器选项。 */
   const [discoveryError, setDiscoveryError] = useState<unknown>(null);
   /** 打开失败归属当前目录，下一次操作清除原来的反馈。 */
@@ -50,19 +74,30 @@ export function SessionWorkingDirectoryLauncher(props: { projectId: string; conv
     if (!props.visible || !window.zeus?.listWorkingDirectoryOpenTargets) return;
     /** 退场或换会话后的结果不再更新当前面板。 */
     let visible = true;
-    setDiscoveryError(null);
-    void window.zeus.listWorkingDirectoryOpenTargets().then(
-      (targets) => {
-        if (visible) setApplications(targets);
-      },
-      (error: unknown) => {
-        if (!visible) return;
-        setApplications([]);
-        setDiscoveryError(error);
-      },
-    );
+    const readTargets = (): void => {
+      setDiscoveryError(null);
+      void loadWorkingDirectoryOpenTargets().then(
+        (targets) => {
+          if (visible) setApplications(targets);
+        },
+        (error: unknown) => {
+          if (!visible) return;
+          setApplications([]);
+          setDiscoveryError(error);
+        },
+      );
+    };
+    if (cachedOpenTargets && Date.now() - cachedOpenTargets.loadedAt < WORKING_DIRECTORY_TARGETS_TTL_MS) {
+      readTargets();
+      return () => {
+        visible = false;
+      };
+    }
+    // 编辑器探测不阻塞切会话首帧与入场动画。
+    const timer = window.setTimeout(readTargets, 180);
     return () => {
       visible = false;
+      window.clearTimeout(timer);
     };
   }, [props.visible]);
 

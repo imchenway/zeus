@@ -145,6 +145,7 @@ import { reconcileTokens, selectionFromTokens, StructuredComposerInput, type Str
 import { isSessionTerminalShortcut, SessionTerminalPanel, type SessionTerminalClient } from './SessionTerminal.js';
 import { useSessionTerminalVisibility } from './useSessionTerminalVisibility.js';
 import { createSideQuestionState, replaceArchivedSideQuestion, restoreSideQuestionWorkspace, useSessionContextWorkspace, type SessionContextWorkspace } from './useSessionContextWorkspace.js';
+import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 
 export interface SessionWorkspaceTaskManagementStatus {
   id: string;
@@ -568,6 +569,9 @@ export function cacheCodexConversationCapabilities(client: SessionControllerClie
 }
 
 export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps) {
+  /** 保留槽位位于后台时视为不可见，暂停子代理轮询与提醒刷新。 */
+  const retainedVisible = useContext(ConversationVisibilityContext);
+  const effectiveContentVisible = props.contentVisible !== false && retainedVisible;
   /** 订阅登录完成后刷新已打开的模型选择器。 */
   const capabilitiesRevision = useCodexCapabilitiesRevision();
   const controllerEnabled = props.controllerEnabled !== false;
@@ -617,12 +621,12 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
   /** 使用目录中的轮次身份，避免用缓存中的旧正文确认新结果。 */
   const attentionTurnStatus = hasUnreadAttention && attentionTurnId ? (state.turnsByProviderId[attentionTurnId] ?? Object.values(state.turnsByProviderId).find((turn) => turn.id === attentionTurnId))?.status : undefined;
   useEffect(() => {
-    if (!controllerEnabled || props.contentVisible === false || !hasUnreadAttention || !attentionTurnId || state.transportState !== 'ready') return;
+    if (!controllerEnabled || !effectiveContentVisible || !hasUnreadAttention || !attentionTurnId || state.transportState !== 'ready') return;
     if (attentionTurnStatus && (attentionKind === 'unread' || attentionTurnStatus === attentionKind)) return;
     if (attentionRefresh.current?.controller === controller && attentionRefresh.current.revision === attentionRevision) return;
     attentionRefresh.current = { controller, revision: attentionRevision };
     controller.refreshAfterReveal(false);
-  }, [controller, controllerEnabled, props.contentVisible, hasUnreadAttention, attentionTurnId, attentionTurnStatus, attentionKind, attentionRevision, state.transportState]);
+  }, [controller, controllerEnabled, effectiveContentVisible, hasUnreadAttention, attentionTurnId, attentionTurnStatus, attentionKind, attentionRevision, state.transportState]);
   /** 同一选区交给控制器后，父页面刷新不能再次派发。 */
   const handledExplanationId = useRef<string | null>(null);
   useEffect(() => {
@@ -678,12 +682,15 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
     return `${projectSubagentActivity(items).revision}|${completedItems.join('|')}`;
   }, [state.items]);
   /** 只刷新当前露出的真实会话。 */
-  const readSubagents = controllerEnabled && Boolean(props.client.loadNativeSubagents) && props.conversation.transportKind === 'codex_native' && props.contentVisible !== false;
+  const readSubagents = controllerEnabled && Boolean(props.client.loadNativeSubagents) && props.conversation.transportKind === 'codex_native' && effectiveContentVisible;
   const operationAgentRunning = props.conversation.operationAgentRunning === true;
   /** 父轮次可以先结束，子任务列表继续刷新到子任务完成为止。 */
   const pollSubagents = readSubagents && (operationAgentRunning || Boolean(subagentListSnapshot?.items.some((item) => activeNativeSubagentStatuses.has(item.status))));
   useEffect(() => {
-    if (readSubagents) void loadSubagentList().catch(() => undefined);
+    if (!readSubagents) return;
+    // 子代理列表延后到切入动画之后补读，避免与首屏正文争抢服务端。
+    const timer = window.setTimeout(() => void loadSubagentList().catch(() => undefined), 180);
+    return () => window.clearTimeout(timer);
   }, [readSubagents, loadSubagentList, subagentReadRevision, operationAgentRunning]);
   useEffect(() => {
     if (!pollSubagents) return;
@@ -699,24 +706,38 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
     const projectId = props.conversation.projectId;
     let active = true;
     const cached = props.initialCapabilities ?? readCachedCodexConversationCapabilities(props.client, projectId);
-    if (cached) setCapabilitiesScope({ projectId, value: cached });
-    void refreshCodexConversationCapabilities(props.client, projectId, capabilitiesRevision > 0)
-      .then((snapshot) => {
-        if (active && snapshot) setCapabilitiesScope({ projectId, value: snapshot });
-      })
-      .catch(() => {
-        // 已有能力保持可见；后台刷新失败不能让输入区和模型选择器闪回空态。
-      });
+    if (cached) setCapabilitiesScope((current) => (current.projectId === projectId && current.value === cached ? current : { projectId, value: cached }));
+    const refresh = (): void => {
+      void refreshCodexConversationCapabilities(props.client, projectId, capabilitiesRevision > 0)
+        .then((snapshot) => {
+          if (active && snapshot) setCapabilitiesScope((current) => (current.projectId === projectId && current.value === snapshot ? current : { projectId, value: snapshot }));
+        })
+        .catch(() => {
+          // 已有能力保持可见；后台刷新失败不能让输入区和模型选择器闪回空态。
+        });
+    };
+    if (cached && capabilitiesRevision === 0) {
+      const timer = window.setTimeout(refresh, 200);
+      return () => {
+        active = false;
+        window.clearTimeout(timer);
+      };
+    }
+    refresh();
     return () => {
       active = false;
     };
   }, [props.client, props.conversation.projectId, props.initialCapabilities, capabilitiesRevision]);
+  /** 保持回调最新引用，避免外层匿名函数变更触发控制器反复重订与上报。 */
+  const onStateChangeRef = useRef(props.onStateChange);
+  onStateChangeRef.current = props.onStateChange;
+  const hasStateChange = Boolean(props.onStateChange);
   useEffect(() => {
-    if (!controllerEnabled || !props.onStateChange) return;
-    const publish = (): void => props.onStateChange?.(props.conversation.id, controller.getState());
+    if (!controllerEnabled || !hasStateChange) return;
+    const publish = (): void => onStateChangeRef.current?.(props.conversation.id, controller.getState());
     publish();
     return controller.subscribe(publish);
-  }, [controller, controllerEnabled, props.conversation.id, props.onStateChange]);
+  }, [controller, controllerEnabled, props.conversation.id, hasStateChange]);
   useEffect(() => {
     if (!controllerEnabled || !props.localState) return;
     // 权威会话已经接管后，创建期 localState 只能作为历史展示，不能再把旧草稿写回真实会话。
@@ -1071,7 +1092,7 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
                     onArchivedSideQuestion={(state) => onChange((current) => replaceArchivedSideQuestion(current, conversation.id, state))}
                     embeddedInTask
                     quickActionsSuppressed
-                    contentVisible={props.contentVisible !== false && visible}
+                    contentVisible={effectiveContentVisible && visible}
                   />
                 )}
               />
@@ -1080,7 +1101,7 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
       }
       focusComposerRequest={props.sideQuestionDisabled ? (props.pendingCodeComments?.at(-1)?.id ?? props.pendingResponseAnnotations?.at(-1)?.id ?? props.conversation.id) : undefined}
       asyncQuestionNavigation={
-        props.contentVisible !== false && props.asyncQuestionNavigation?.target.projectId === props.conversation.projectId && props.asyncQuestionNavigation.target.conversationId === props.conversation.id
+        effectiveContentVisible && props.asyncQuestionNavigation?.target.projectId === props.conversation.projectId && props.asyncQuestionNavigation.target.conversationId === props.conversation.id
           ? props.asyncQuestionNavigation
           : undefined
       }
@@ -1108,7 +1129,7 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
       transcriptLoading={transcriptLoading}
       creationStatus={displayedCreationStatus}
       onLatestContentVisibilityChange={props.onLatestContentVisibilityChange}
-      contentVisible={props.contentVisible}
+      contentVisible={effectiveContentVisible}
       actions={workspaceActions}
     />
   );
@@ -2179,6 +2200,9 @@ function LegacyConversationTranscript(props: { label: string; children: ReactNod
 }
 
 export function SessionWorkspace(props: SessionWorkspaceProps) {
+  /** 保留槽位在后台时暂停全局快捷键、终端显示与尺寸回流。 */
+  const retainedVisible = useContext(ConversationVisibilityContext);
+  const effectiveContentVisible = props.contentVisible !== false && retainedVisible;
   const copy = labels[props.language];
   const actions = props.actions ?? {};
   const owner: SessionConversationOwner | undefined = props.owner ?? (props.task ? { kind: 'task', projectId: props.task.projectId, projectName: props.task.projectId, taskId: props.task.id, taskTitle: props.task.title } : undefined);
@@ -2306,9 +2330,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const reportLatestContentVisibility = useCallback(
     (visible: boolean, turnId?: string | null): void => {
       if (!contentProjectId || !contentConversationId) return;
-      props.onLatestContentVisibilityChange?.(contentProjectId, contentConversationId, visible && props.contentVisible !== false && !contextCoversConversation, turnId);
+      props.onLatestContentVisibilityChange?.(contentProjectId, contentConversationId, visible && effectiveContentVisible && !contextCoversConversation, turnId);
     },
-    [contentProjectId, contentConversationId, contextCoversConversation, props.contentVisible, props.onLatestContentVisibilityChange],
+    [contentProjectId, contentConversationId, contextCoversConversation, effectiveContentVisible, props.onLatestContentVisibilityChange],
   );
   useLayoutEffect(() => () => reportLatestContentVisibility(false), [reportLatestContentVisibility]);
   /** 通用文件同属审阅，原生焦点通知继续沿用源码类别。 */
@@ -2480,7 +2504,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   /** 面板中的实际选择用于点亮对应的轮次入口。 */
   const [selectedSubagentThreadId, setSelectedSubagentThreadId] = useState<string | null>(null);
 
+  /** 仅在同一工作面实例真正切换到另一导航身份时重置局部态，避免首次挂载触发额外同步二刷。 */
+  const previousNavigationIdRef = useRef(navigationId);
   useLayoutEffect(() => {
+    if (previousNavigationIdRef.current === navigationId) return;
+    previousNavigationIdRef.current = navigationId;
     contextReturnFocusRef.current = null;
     setComposerRuntimeSettings(
       readConversationNextTurnSettings(browserConversationStorage(), props.conversation?.projectId ?? '', props.conversation?.id ?? '') ?? composerRuntimeSettingsFromState(props.state, props.capabilities, props.conversation),
@@ -2556,18 +2584,23 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     setComposerRuntimeSettings(settings);
   }
 
+  /** 首次测量完成后记录宽度，热切回交由 ResizeObserver 异步校宽，避免同步回流。 */
+  const browserLayoutWidthRef = useRef(0);
+  browserLayoutWidthRef.current = browserLayoutWidth;
   useLayoutEffect(() => {
     const split = browserSplitRef.current;
-    if (!split) return;
+    if (!split || !retainedVisible) return;
     const updateWidth = (): void => {
       const width = split.getBoundingClientRect().width;
+      // 保留槽位在隐藏或退场态可能读取到零宽，维持上次有效宽度避免环境卡误收起。
+      if (width < 1) return;
       setBrowserLayoutWidth((current) => (Math.abs(current - width) < 0.5 ? current : width));
     };
     const observer = new ResizeObserver(updateWidth);
     observer.observe(split);
-    updateWidth();
+    if (browserLayoutWidthRef.current < 1) updateWidth();
     return () => observer.disconnect();
-  }, [props.conversation?.id, sessionReady]);
+  }, [props.conversation?.id, retainedVisible, sessionReady]);
 
   useEffect(() => {
     const bridge = window.zeus;
@@ -2612,6 +2645,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   }, [props.conversation?.id, props.state?.conversationId, setContextFullWidth, setContextWorkspace]);
 
   useEffect(() => {
+    if (!retainedVisible) return;
     const handleShortcut = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || !props.conversation || !(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'b' || legacy) return;
       event.preventDefault();
@@ -2622,10 +2656,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [legacy, props.conversation, projectTools.open, setContextWorkspace, contextClosing]);
+  }, [legacy, props.conversation, projectTools.open, retainedVisible, setContextWorkspace, contextClosing]);
 
   useEffect(() => {
-    if (!terminalAvailable || projectTools.open) return;
+    if (!terminalAvailable || projectTools.open || !retainedVisible) return;
     const handleShortcut = (event: KeyboardEvent): void => {
       if (event.target instanceof Element && event.target.closest('.session-workspace-root') !== workspaceRootRef.current) return;
       if (event.repeat || !isSessionTerminalShortcut(event)) return;
@@ -2642,17 +2676,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     };
     window.addEventListener('keydown', handleShortcut, { capture: true });
     return () => window.removeEventListener('keydown', handleShortcut, { capture: true });
-  }, [closeSessionTerminal, setTerminalOpen, terminalAvailable, terminalOpen, projectTools.open]);
+  }, [closeSessionTerminal, retainedVisible, setTerminalOpen, terminalAvailable, terminalOpen, projectTools.open]);
 
   useEffect(() => {
-    if (!contextOpen) {
+    if (retainedVisible && !contextOpen) {
       window.zeus?.notifySessionContextActivity?.({ active: false, kind: 'none' });
     }
-  }, [contextOpen]);
+  }, [contextOpen, retainedVisible]);
 
   useEffect(() => {
     const bridge = window.zeus;
-    if (!bridge?.onNativeCloseActiveContextTab) return;
+    if (!bridge?.onNativeCloseActiveContextTab || !retainedVisible) return;
     return bridge.onNativeCloseActiveContextTab((ownerConversationId) => {
       /** 原生关闭命令只作用于当前焦点所在的右侧面板。 */
       const owner = ownerConversationId ?? document.activeElement?.closest('[data-context-owner]')?.getAttribute('data-context-owner');
@@ -2661,7 +2695,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       if (projectTools.open || current.kind === 'none' || current.kind === 'browser' || current.kind === 'source') return;
       closeContextWorkspace();
     });
-  }, [props.conversation?.id, projectTools.open]);
+  }, [props.conversation?.id, projectTools.open, retainedVisible]);
 
   useEffect(
     () => () => {
@@ -3986,7 +4020,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
           key={props.conversation.projectId}
           client={props.terminalClient}
           language={props.language}
-          visible={terminalOpen}
+          visible={terminalOpen && retainedVisible}
           projectId={props.conversation.projectId}
           projectName={owner?.projectName ?? props.conversation.projectId}
           conversationId={props.conversation.id}

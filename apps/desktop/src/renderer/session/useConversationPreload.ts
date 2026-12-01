@@ -181,14 +181,16 @@ export function useConversationPreload(options: {
         // 预取失败不掩盖错误；用户打开时仍走原有权威读取与错误反馈。
       } finally {
         inFlight = undefined;
-        // 连续输出期间两次后台读取至少间隔 500 毫秒，不与每个流式增量一一对应。
-        if (!cancellation.signal.aborted) timer ??= setTimeout(() => void preload(), 500);
+        // 悬停候选等待补取时快速续跑，其余流式后台刷新保持 500 毫秒节流间隔。
+        const nextDelay = preferredConversationId && dirty.has(preferredConversationId) ? 40 : 500;
+        if (!cancellation.signal.aborted) timer ??= setTimeout(() => void preload(), nextDelay);
       }
     }
 
     /** 列表变化只唤醒队列；流式事件在有界工作集中合并，重连补读漏失内容。 */
     scheduleRef.current = (event, preferred): void => {
-      if (preferred && preferred !== latest.current.selectedConversationId) preferredConversationId = preferred;
+      const preferredHover = Boolean(preferred && preferred !== latest.current.selectedConversationId);
+      if (preferredHover) preferredConversationId = preferred;
       if (!event) backgroundChoices = candidates();
       if (event?.type === 'server.connected') {
         for (const choice of backgroundChoices) dirty.add(choice.id);
@@ -204,7 +206,18 @@ export function useConversationPreload(options: {
         dirty.add(inFlight.conversationId);
         inFlight.controller.abort();
       }
-      if (!inFlight) timer ??= setTimeout(() => void preload(), event ? 500 : 150);
+      if (!inFlight) {
+        if (preferredHover && preferred && !cache.get(preferred)?.state.snapshot) {
+          // 鼠标悬停或键盘聚焦未命中热缓存的会话时，抢占低优先级定时器尽快预热首屏。
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+          timer = setTimeout(() => void preload(), 40);
+        } else {
+          timer ??= setTimeout(() => void preload(), event ? 500 : 150);
+        }
+      }
     };
     scheduleRef.current();
     return () => {

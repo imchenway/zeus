@@ -228,7 +228,8 @@ export const ConversationMarkdown = memo(function ConversationMarkdown(props: Co
   const onVisibleContentChangeRef = useRef(props.onVisibleContentChange);
   /** 回调更新不影响当前正文的渲染状态。 */
   const onRenderSettledChangeRef = useRef(props.onRenderSettledChange);
-  const [settled, setSettled] = useState(false);
+  const [settled, setSettled] = useState(() => props.phase === 'final');
+  const lastReportedSettledRef = useRef<boolean | null>(null);
   const languageLabels = labels[props.language];
   onVisibleContentChangeRef.current = props.onVisibleContentChange;
   onRenderSettledChangeRef.current = props.onRenderSettledChange;
@@ -275,17 +276,35 @@ export const ConversationMarkdown = memo(function ConversationMarkdown(props: Co
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
-    /** 正文标记和依赖选区的操作使用同一次渲染检查。 */
+    /** 正文标记和依赖选区的操作使用同一次渲染检查，避免重复触发同值重绘。 */
     const reportSettled = (ready: boolean) => {
-      setSettled(ready);
-      onRenderSettledChangeRef.current?.(ready);
+      setSettled((current) => (current === ready ? current : ready));
+      if (lastReportedSettledRef.current !== ready) {
+        lastReportedSettledRef.current = ready;
+        onRenderSettledChangeRef.current?.(ready);
+      }
     };
+    if (props.phase !== 'final') {
+      reportSettled(false);
+      return;
+    }
+    // 绝大多数历史正文无占位节点，首帧同步确认稳定后直接结束，避免全列表二次重绘和常驻 MutationObserver。
+    if (!root.querySelector('.node-placeholder')) {
+      reportSettled(true);
+      return () => {
+        if (lastReportedSettledRef.current) {
+          lastReportedSettledRef.current = false;
+          onRenderSettledChangeRef.current?.(false);
+        }
+      };
+    }
     reportSettled(false);
-    if (props.phase !== 'final') return;
     let frame = 0;
     const inspect = () => {
       frame = 0;
-      reportSettled(!root.querySelector('.node-placeholder'));
+      const ready = !root.querySelector('.node-placeholder');
+      reportSettled(ready);
+      if (ready) observer.disconnect();
     };
     const scheduleInspect = () => {
       if (!frame) frame = requestAnimationFrame(inspect);
@@ -296,7 +315,10 @@ export const ConversationMarkdown = memo(function ConversationMarkdown(props: Co
     return () => {
       observer.disconnect();
       if (frame) cancelAnimationFrame(frame);
-      onRenderSettledChangeRef.current?.(false);
+      if (lastReportedSettledRef.current) {
+        lastReportedSettledRef.current = false;
+        onRenderSettledChangeRef.current?.(false);
+      }
     };
   }, [bounded.text, props.phase, props.streamId]);
 

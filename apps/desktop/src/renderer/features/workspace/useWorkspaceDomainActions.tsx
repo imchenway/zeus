@@ -1822,9 +1822,8 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     let sideQuestion: NativeConversationChoice | undefined;
     if (conversation.sourceConversationId && !conversation.archived) {
       /** 父会话即使未进入当前筛选结果，也按稳定身份读取，不能用标题猜测。 */
-      const source =
-        state.nativeConversationChoices.find((choice) => choice.id === conversation.sourceConversationId && choice.projectId === conversation.projectId) ??
-        (await props.nativeConversationClient?.loadNativeConversationChoice(conversation.projectId, conversation.sourceConversationId));
+      const cachedSource = state.nativeConversationChoices.find((choice) => choice.id === conversation.sourceConversationId && choice.projectId === conversation.projectId);
+      const source = cachedSource ?? (await props.nativeConversationClient?.loadNativeConversationChoice(conversation.projectId, conversation.sourceConversationId));
       if (selectionRevision !== nativeConversationSelectionRevision.current) return false;
       if (!source || source.id === conversation.id || source.projectId !== conversation.projectId || source.taskId !== conversation.taskId) throw new Error('侧边栏会话的来源无法读取。');
       /** 只有可进入普通会话页的未归档来源才恢复交互侧栏。 */
@@ -1833,12 +1832,19 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         conversation = source;
       }
     }
-    /** 自动化会话可能早于项目和任务目录到达，先并行补读其真实归属。 */
-    const [targetProject, task] = await Promise.all([
-      snapshot.projects.find((candidate) => candidate.id === conversation.projectId) ?? props.onLoadProject?.(conversation.projectId) ?? props.commandClient?.loadProject(conversation.projectId),
-      conversation.taskId ? (snapshot.tasks.find((candidate) => candidate.id === conversation.taskId) ?? props.onLoadTask?.(conversation.taskId) ?? props.commandClient?.loadTask(conversation.taskId)) : undefined,
-    ]);
-    if (selectionRevision !== nativeConversationSelectionRevision.current) return false;
+    /** 项目与任务均已命中本地快照时走零 await 同步路径，点击当帧即可提交切页。 */
+    let targetProject = snapshot.projects.find((candidate) => candidate.id === conversation.projectId);
+    let task = conversation.taskId ? snapshot.tasks.find((candidate) => candidate.id === conversation.taskId) : undefined;
+    if (!targetProject || (conversation.taskId && !task)) {
+      /** 自动化会话可能早于项目和任务目录到达，缺失时再并行补读其真实归属。 */
+      const [loadedProject, loadedTask] = await Promise.all([
+        targetProject ?? props.onLoadProject?.(conversation.projectId) ?? props.commandClient?.loadProject(conversation.projectId),
+        conversation.taskId ? (task ?? props.onLoadTask?.(conversation.taskId) ?? props.commandClient?.loadTask(conversation.taskId)) : undefined,
+      ]);
+      if (selectionRevision !== nativeConversationSelectionRevision.current) return false;
+      targetProject = loadedProject;
+      task = loadedTask;
+    }
     if (!targetProject || targetProject.id !== conversation.projectId) throw new Error('原会话所属项目无法读取。');
     if (conversation.taskId && (!task || task.id !== conversation.taskId || task.projectId !== targetProject.id)) throw new Error('原会话所属任务无法读取。');
     /** 已有推送工作面继续使用稳定导航身份，重复选择不重播切换动画。 */
@@ -1879,6 +1885,11 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       setPendingAsyncQuestion(question ?? null);
       setFocusedArchivedConversation(conversation.archived ? conversation : null);
       setConversationDraftOpen(false);
+      if (conversation.transportKind === 'codex_native') {
+        // 原生会话切页时同步清理旧版会话错误状态，避免切页后再触发一轮微任务更新。
+        setNativeLegacyMessageLoadState('empty');
+        setNativeLegacyMessageError(null);
+      }
       if (navigation === 'page') {
         setActiveNavTarget('conversations');
         setActiveProjectSection('sessions');
@@ -1888,11 +1899,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     if (selectedNativeConversationIdRef.current === navigationId) applySelection();
     else await transitionConversation(applySelection);
     if (selectionRevision !== nativeConversationSelectionRevision.current) return false;
-    if (conversation.transportKind === 'codex_native') {
-      setNativeLegacyMessageLoadState('empty');
-      setNativeLegacyMessageError(null);
-      return true;
-    }
+    if (conversation.transportKind === 'codex_native') return true;
     const sourceConversationId = conversation.legacySourceConversationId ?? conversation.id;
     if (nativeLegacyMessages[sourceConversationId]?.length) {
       setNativeLegacyMessageLoadState('empty');
