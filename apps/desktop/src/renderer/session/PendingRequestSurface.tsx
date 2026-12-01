@@ -431,16 +431,7 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
                     {props.busy ? copy.responding : copy.accept}
                   </Button>
                 ) : (
-                  <Button
-                    unstyled
-                    ref={menuTriggerRef}
-                    type="button"
-                    className="session-request-grant-menu-trigger"
-                    aria-controls={menuId}
-                    aria-expanded={menuOpen}
-                    aria-haspopup="menu"
-                    popoverTarget={menuId}
-                  >
+                  <Button unstyled ref={menuTriggerRef} type="button" className="session-request-grant-menu-trigger" aria-controls={menuId} aria-expanded={menuOpen} aria-haspopup="menu" popoverTarget={menuId}>
                     {copy.grantOptions}
                     <CaretDown aria-hidden="true" size={12} weight="bold" />
                   </Button>

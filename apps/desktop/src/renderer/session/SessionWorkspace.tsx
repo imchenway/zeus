@@ -3802,11 +3802,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                       }}
                       onKeyDown={handleBrowserResizeKeyDown}
                     />
-                    <div
-                      className="session-browser-pane"
-                      data-environment-open={(browserPresent && quickActionsPopoverOpen) || undefined}
-                      data-environment-stacked={resolvedBrowserTargetWidth < 760 || undefined}
-                    >
+                    <div className="session-browser-pane" data-environment-open={(browserPresent && quickActionsPopoverOpen) || undefined} data-environment-stacked={resolvedBrowserTargetWidth < 760 || undefined}>
                       <ReadingStateScope id={JSON.stringify([props.conversation.projectId, navigationId])}>
                         {sideQuestionState && props.renderSideQuestion
                           ? props.renderSideQuestion(sideQuestionState, setSideQuestionState, contextWorkspace.kind === 'question', contextFullWidth, setContextFullWidth, closeContextWorkspace, contextToolbarHost)

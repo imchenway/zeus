@@ -2906,9 +2906,7 @@ function resolveActiveStatusPresentation(
 
   const latestReply = activeItems[latestReplyIndex]!;
   const reasoningItem = rawReasoningItem && isItemStrictlyAfter(rawReasoningItem, latestReply, itemOrder) ? rawReasoningItem : null;
-  const hasLaterWork =
-    Boolean(reasoningItem) ||
-    activeItems.slice(latestReplyIndex + 1).some((item) => !isHiddenTranscriptProcessItem(item) && isItemStrictlyAfter(item, latestReply, itemOrder));
+  const hasLaterWork = Boolean(reasoningItem) || activeItems.slice(latestReplyIndex + 1).some((item) => !isHiddenTranscriptProcessItem(item) && isItemStrictlyAfter(item, latestReply, itemOrder));
   /** 早于正文启动且仍未结束的操作（如超时转入后台的命令）会阻塞轮次结束，需在正文下方明示。 */
   const backgroundOperationCount = !hasLaterWork
     ? activeItems.slice(0, latestReplyIndex).filter((item) => !isHiddenTranscriptProcessItem(item) && isOperationalActivityItem(item) && normalizeItemType(item.type) !== 'contextcompaction' && isLiveActivityItem(item)).length
@@ -2975,11 +2973,7 @@ function TranscriptActiveStatus(props: {
     statusLabel = props.language === 'zh-CN' ? `正在整理历史（第 ${compaction.batch}/${compaction.totalBatches} 批）` : `Organizing history (${compaction.batch}/${compaction.totalBatches})`;
   } else if ((props.kind === 'executing' || props.kind === 'cached_summary') && backgroundOperationCount > 0) {
     statusLabel =
-      props.language === 'zh-CN'
-        ? `仍有 ${backgroundOperationCount} 项后台操作运行中`
-        : backgroundOperationCount === 1
-          ? '1 background operation still running'
-          : `${backgroundOperationCount} background operations still running`;
+      props.language === 'zh-CN' ? `仍有 ${backgroundOperationCount} 项后台操作运行中` : backgroundOperationCount === 1 ? '1 background operation still running' : `${backgroundOperationCount} background operations still running`;
   }
   return (
     <div className="session-transcript-thinking" role="status" aria-live="polite">

@@ -715,12 +715,7 @@ function readMetricValues(provider: UsageProviderSummary, language: Language, ra
     {
       label: equivalentCost ? text.equivalentCost : text.cost,
       // 只要当前范围已有已计价费用即展示，不完整或部分缺价时统一标明“部分”。
-      value:
-        local.apiEquivalentUsd !== null && local.priceCoverage
-          ? formatIncompleteUsd(local.apiEquivalentUsd, complete && local.priceCoverage === 1, language)
-          : complete
-            ? text.noPrice
-            : '—',
+      value: local.apiEquivalentUsd !== null && local.priceCoverage ? formatIncompleteUsd(local.apiEquivalentUsd, complete && local.priceCoverage === 1, language) : complete ? text.noPrice : '—',
       detail: costBreakdown.length ? { kind: 'cost', label: equivalentCost ? text.equivalentCostDetail : text.costDetail, entries: costBreakdown, equivalentCost } : undefined,
     },
     { label: text.cacheHit, value: cacheAvailable ? formatPercent(local.cacheHitRate, language, '—') : text.cacheUnsupported },
