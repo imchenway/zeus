@@ -1,4 +1,4 @@
-import { userFacingErrorCause, type UserFacingErrorCause } from '@zeus/shared';
+import { gitPushRejectionCause, userFacingErrorCause, type UserFacingErrorCause } from '@zeus/shared';
 import { createHash } from 'node:crypto';
 import { canonicalCommandInputJson, CommandEnvelopeError, parseCommandEnvelope, type CommandEnvelope, type CommandScopeKind } from '@zeus/shared';
 import { ArtifactStore, CommandDeliveryRepository, CommandDeliveryStoreError, type ArtifactRef, type CommandDeliveryOutcome, type CommandDeliveryReceiptRecord, type CommandOutboxRecord, type ZeusDatabase } from '@zeus/storage';
@@ -194,8 +194,17 @@ export class WorkspaceGitCommandApplication {
         });
       });
       return { commandId: input.parsed.command.commandId, operationIdentity: input.parsed.operationIdentity, replayed: false, result };
-    } catch (error) {
-      const explicitlyRejected = writeStarted && (input.isExplicitRejection?.(error) ?? false);
+    } catch (failure) {
+      /** 单个 Push 可以凭引用状态确认拒绝；批量推送可能已写入其他仓库。 */
+      const { commandType } = input.parsed.command;
+      const push =
+        commandType === workspaceGitCommandTypes.taskWorkspacePush ||
+        commandType === workspaceGitCommandTypes.taskIntegrationPush ||
+        ((commandType === workspaceGitCommandTypes.deliveryRepositoryAction || commandType === workspaceGitCommandTypes.workbenchAction) && (input.parsed.input as { type?: unknown }).type === 'push');
+      const pushFailure = writeStarted && push ? failure : undefined;
+      const pushRejection = pushFailure instanceof Error && 'code' in pushFailure && pushFailure.code === 'ZEUS_TASK_REMOTE_DIVERGED' ? userFacingErrorCause(pushFailure) : gitPushRejectionCause(pushFailure);
+      const error = pushRejection ? Object.assign(new Error(pushRejection.message), pushRejection, { statusCode: 409 }) : failure;
+      const explicitlyRejected = writeStarted && (Boolean(pushRejection) || (input.isExplicitRejection?.(error) ?? false));
       const outcome: Exclude<CommandDeliveryOutcome, 'accepted'> = explicitlyRejected ? 'explicitly_rejected' : writeStarted ? 'outcome_unknown_after_write' : 'failed_before_write';
       try {
         this.options.db.durableTransactionSync(() => {

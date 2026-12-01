@@ -10,7 +10,9 @@ import {
   conversationDispatchWireCommandTypes,
   canonicalCommandInputJson,
   canSkipTaskMergeWithoutSource,
+  gitPushRejectionCause,
   normalizeCommandRunParameters,
+  userFacingErrorCause,
   type CommandDefinition,
   type CommandRun,
   deliveryWorkspacesForConversationBranch,
@@ -573,7 +575,19 @@ export class GitDeliveryExecution {
     ))
       this.options.conversations.attachDeliveryConflictTask(row.id);
     for (const run of this.repository.unfinished()) {
-      for (const step of run.steps) if (step.state === 'running') this.repository.updateStep(step, { state: 'unknown', message: '宿主已重启，请继续以核对原命令结果。' });
+      for (const step of run.steps) {
+        if (step.action === 'push' && step.commandId && (step.state === 'running' || step.state === 'unknown')) {
+          /** 原命令保留了 Git 拒绝的证据时，可在启动时恢复失败原因。 */
+          const receipt = this.options.commands.inspectOutcome(step.commandId)?.attempts.at(-1)?.receipt;
+          const evidence = receipt?.evidenceJson ? (JSON.parse(receipt.evidenceJson) as { error?: unknown }) : undefined;
+          const rejection = receipt?.outcome === 'explicitly_rejected' && evidence?.error ? userFacingErrorCause(evidence.error) : gitPushRejectionCause(evidence?.error);
+          if (rejection) {
+            this.repository.updateStep(step, { state: 'attention', message: rejection.message });
+            continue;
+          }
+        }
+        if (step.state === 'running') this.repository.updateStep(step, { state: 'unknown', message: '宿主已重启，请继续以核对原命令结果。' });
+      }
       this.repository.updateState(run.id, 'attention');
     }
     // 事件遗漏时只核对已授权运行的 AI 和命令状态，不扫描 Git 或重复推进仍在等待的运行。

@@ -1801,17 +1801,8 @@ async function pushBranchHead(cwd: string, remoteName: string, remoteBranch: str
       throw gitCoreError('ZEUS_TASK_REMOTE_DIVERGED', `Remote branch ${remoteName}/${remoteBranch} contains commits that are not in local HEAD.`);
     }
   }
-  try {
-    await runGit(cwd, ['push', remoteName, `${headSha}:refs/heads/${remoteBranch}`]);
-  } catch (error) {
-    await fetchGitRemote(cwd, remoteName);
-    const latestRemoteHead = await readCommitIfPresent(cwd, trackingRef);
-    if (latestRemoteHead && latestRemoteHead !== headSha) {
-      const { remoteOnly } = await compareCommits(cwd, latestRemoteHead, headSha);
-      if (remoteOnly > 0) throw gitCoreError('ZEUS_TASK_REMOTE_DIVERGED', `Remote branch ${remoteName}/${remoteBranch} advanced before the push completed.`);
-    }
-    throw error;
-  }
+  // 保留原推送回执，后续读取到的分支变化无法证明这次推送被拒绝。
+  await runGit(cwd, ['push', remoteName, `${headSha}:refs/heads/${remoteBranch}`]);
   const remoteHeadSha = await readRemoteHead(cwd, remoteName, remoteBranch);
   if (remoteHeadSha !== headSha) {
     throw gitCoreError('ZEUS_TASK_REMOTE_VERIFICATION_FAILED', `Remote ${remoteName}/${remoteBranch} does not match local HEAD after push.`);

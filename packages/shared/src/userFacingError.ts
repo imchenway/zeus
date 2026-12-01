@@ -1270,9 +1270,24 @@ export function offlineNetworkNotice(language: UserFacingErrorLanguage): string 
   return language === 'zh-CN' ? '您的网络环境太差了，村里没通网就一边儿歇着吧～' : 'You’re offline. Retry when you’re back online.';
 }
 
+/** Git 的拒绝状态确认引用未写入；有引用已更新或远端未报告状态时仍需核对。 */
+export function gitPushRejectionCause(error: unknown): UserFacingErrorCause | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const { code, details, interrupted } = error as { code?: unknown; details?: unknown; interrupted?: boolean };
+  if (code !== 'ZEUS_GIT_COMMAND_FAILED' || interrupted || typeof details !== 'string' || !/^git push [^\r\n]+\r?\n退出码：1\r?\n/u.test(details)) return undefined;
+  /** 只识别 Git 的引用状态行，远端附带的文本说明不能证明拒绝。 */
+  const statuses = details.match(/^ [- !+*=] \S[^\r\n]*/gmu) ?? [];
+  const rejected = statuses.find((line) => line.startsWith(' ! '));
+  if (!rejected || statuses.some((line) => !/^ (?:= |! \[(?:remote )?rejected\] )/u.test(line))) return undefined;
+  /** 远端有本地缺少的提交时复用既有的拉取提示。 */
+  const reason = / \((.+)\)$/u.exec(rejected)?.[1];
+  const diverged = rejected.startsWith(' ! [rejected] ') && (reason === 'fetch first' || reason === 'non-fast-forward');
+  return userFacingErrorCause({ code: diverged ? 'ZEUS_TASK_REMOTE_DIVERGED' : 'ZEUS_GIT_PUSH_REJECTED', message: `Push rejected: ${reason ?? rejected.trim()}`, details });
+}
+
 /** 优先解释已知原因；页面可提供未知错误简述，避免把原始诊断当作首屏摘要。 */
 export function describeUserFacingError(error: unknown, language: UserFacingErrorLanguage = 'zh-CN', fallbackMessage?: string): UserFacingErrorDescription {
-  const root = userFacingErrorCause(error);
+  const root = gitPushRejectionCause(error) ?? userFacingErrorCause(error);
   const chain: UserFacingErrorCause[] = [];
   for (let item: UserFacingErrorCause | undefined = root; item; item = item.cause) chain.push(item);
   // 已解释过的字符串仍可切换语言，避免再次格式化时丢失原因。
