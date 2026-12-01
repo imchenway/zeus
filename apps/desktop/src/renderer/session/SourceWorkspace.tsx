@@ -15,7 +15,6 @@ import { listConversationResourceOpenTargetsInMain } from '../appShellBridge.js'
 import { FilePreview, FileReviewContent, FileSourceEditButton, PreviewImage } from '../code/FilePreview.js';
 import { FileFindButton, fileFindShortcut, openFileFindIn } from '../code/fileFind.js';
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction, type RefObject } from 'react';
-import { ResourceLoading } from '../ui/ResourceLoading.js';
 import { createPortal } from 'react-dom';
 import { ArrowsInIcon as ArrowsIn } from '@phosphor-icons/react/dist/csr/ArrowsIn';
 import { ArrowsOutIcon as ArrowsOut } from '@phosphor-icons/react/dist/csr/ArrowsOut';
@@ -65,8 +64,8 @@ export function defaultSourceWorkspaceViewMode(preview: SourceWorkspacePreview):
 export interface SourceWorkspaceState {
   /** 已处理的打开请求，恢复面板时不重新选择旧请求。 */
   requestedPreview: SourceWorkspacePreview;
-  /** 每个标签保留自己的阅读模式，reviewRequest 指向等待 Git 信息的那一版正文。 */
-  tabs: { preview: SourceWorkspacePreview; mode: SourceWorkspaceViewMode; reviewRequest?: ConversationResourcePreview }[];
+  /** 每个标签保留自己的阅读模式。 */
+  tabs: { preview: SourceWorkspacePreview; mode: SourceWorkspaceViewMode }[];
   /** 当前文件标签标识独立于消息中的资源记录。 */
   activeId: string;
 }
@@ -81,12 +80,12 @@ function openSourceTab(current: SourceWorkspaceState | null, request: SourceWork
   const location = request.kind === 'image' ? undefined : request.location;
   const loaded = request.kind === 'loading' && existing?.preview.kind !== 'loading' ? existing?.preview : undefined;
   const preview = loaded?.kind === 'source' && location ? { ...loaded, location } : (loaded ?? request);
-  const tab = { preview, mode: location?.line ? ('source' as const) : (existing?.mode ?? mode), reviewRequest: loaded ? existing?.reviewRequest : undefined };
+  const tab = { preview, mode: location?.line ? ('source' as const) : (existing?.mode ?? mode) };
   return { requestedPreview: request, tabs: existing ? tabs.map((entry) => (entry === existing ? tab : entry)) : [...tabs, tab], activeId: sourceWorkspaceTabId(preview) };
 }
 
 /** 只更新发起读取的那一份标签。发现已有同一真实文件时保留原标签的位置。 */
-function replaceSourceTab(current: SourceWorkspaceState | null, previous: SourceWorkspacePreview, preview: ConversationResourcePreview, readReview = false): SourceWorkspaceState | null {
+function replaceSourceTab(current: SourceWorkspaceState | null, previous: SourceWorkspacePreview, preview: ConversationResourcePreview): SourceWorkspaceState | null {
   const original = current?.tabs.find((tab) => tab.preview === previous);
   if (!current || !original) return current;
   const id = sourceWorkspaceTabId(preview);
@@ -95,12 +94,24 @@ function replaceSourceTab(current: SourceWorkspaceState | null, previous: Source
   const tabs = duplicate ? current.tabs.filter((tab) => tab !== original) : current.tabs;
   /** 合并到已有标签时保留它的阅读模式，行号链接优先显示源码。 */
   const target = duplicate ?? original;
-  const updated = { preview, mode: previous.kind === 'loading' && previous.location?.line ? ('source' as const) : target.mode, reviewRequest: readReview ? preview : undefined };
+  const updated = { preview, mode: previous.kind === 'loading' && previous.location?.line ? ('source' as const) : target.mode };
   return {
     ...current,
     activeId: selected ? id : current.activeId,
     tabs: tabs.map((tab) => (tab === target && (!duplicate || selected) ? updated : tab)),
   };
+}
+
+/** 将晚于正文返回的 Git 差异按标签身份与文件修订合入，保留最新行号定位。 */
+function mergeSourceTabReview(current: SourceWorkspaceState | null, tabId: string, fileRevision: string | undefined, review: FileReview | undefined): SourceWorkspaceState | null {
+  if (!current || !review) return current;
+  let changed = false;
+  const tabs = current.tabs.map((tab) => {
+    if (tab.preview.kind !== 'source' || sourceWorkspaceTabId(tab.preview) !== tabId || tab.preview.fileRevision !== fileRevision) return tab;
+    changed = true;
+    return { ...tab, preview: { ...tab.preview, review } };
+  });
+  return changed ? { ...current, tabs } : current;
 }
 
 /** 同一会话保留已打开文件，关闭当前标签后回到相邻文件。 */
@@ -112,7 +123,7 @@ export function SourceWorkspace(
     onStateChange: Dispatch<SetStateAction<SourceWorkspaceState | null>>;
     /** 重新读取资源正文与 Git 状态，不触发打开、导航或焦点变化。 */
     onLoadPreview?: (resource: ConversationResource) => Promise<ConversationResourcePreview>;
-    /** Git 状态在正文可读后更新，失败仅影响差异工具。 */
+    /** Git 状态与正文并行读取，失败仅影响差异工具。 */
     onLoadReview?: (resource: ConversationResource) => Promise<FileReview | null>;
   },
 ) {
@@ -131,7 +142,7 @@ export function SourceWorkspace(
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<{ id: string; error: unknown } | null>(null);
   const { onLoadPreview, onLoadReview, onStateChange } = props;
-  /** 首次读取和文件刷新共用授权入口；正文一到就结束加载，Git 结果只补回同一版本。 */
+  /** 首次读取和文件刷新共用授权入口；正文与 Git 差异并行发起，减少工具栏二段闪跳。 */
   const readPreview = useCallback(
     async (preview: SourceWorkspacePreview): Promise<void> => {
       if (!onLoadPreview) return;
@@ -139,42 +150,46 @@ export function SourceWorkspace(
       const revision = ++readRevision.current;
       setRefreshingId(id);
       setRefreshError(null);
+      /** 差异查询与正文独立并行，先到则随正文合并提交，后到则无阻塞补入。 */
+      const settledReview: { value?: FileReview } = {};
+      const reviewPromise =
+        preview.resource.kind === 'file' && onLoadReview
+          ? onLoadReview(preview.resource)
+              .then((review) => review ?? undefined)
+              .catch((cause: unknown): FileReview => ({ error: cause instanceof Error ? cause.message : String(cause) }))
+              .then((value) => {
+                settledReview.value = value;
+                return value;
+              })
+          : null;
       try {
         const refreshed = await onLoadPreview(preview.resource);
         if (revision !== readRevision.current) return;
-        const next = refreshed.kind === 'source' && preview.kind !== 'image' ? { ...refreshed, location: preview.location ?? refreshed.location } : refreshed;
-        onStateChange((current) => replaceSourceTab(current, preview, next, next.kind === 'source' && next.resource.kind === 'file' && !next.review));
+        const withLocation = refreshed.kind === 'source' && preview.kind !== 'image' ? { ...refreshed, location: preview.location ?? refreshed.location } : refreshed;
+        const readyReview = withLocation.kind === 'source' ? (withLocation.review ?? settledReview.value) : undefined;
+        const next: ConversationResourcePreview = withLocation.kind === 'source' && readyReview ? { ...withLocation, review: readyReview } : withLocation;
+        onStateChange((current) => replaceSourceTab(current, preview, next));
+        if (reviewPromise && withLocation.kind === 'source' && !readyReview) {
+          const nextTabId = sourceWorkspaceTabId(next);
+          const nextFileRevision = withLocation.fileRevision;
+          void reviewPromise.then((review) => {
+            if (revision !== readRevision.current) return;
+            onStateChange((current) => mergeSourceTabReview(current, nextTabId, nextFileRevision, review));
+          });
+        }
       } catch (error) {
         if (revision === readRevision.current) setRefreshError({ id, error });
       } finally {
         if (revision === readRevision.current) setRefreshingId(null);
       }
     },
-    [onLoadPreview, onStateChange],
+    [onLoadPreview, onLoadReview, onStateChange],
   );
   useEffect(() => {
     if (active.preview.kind !== 'loading' || !onLoadPreview) return;
     if (active.mode === 'source') void loadSourceViewer().catch(() => undefined);
     void readPreview(active.preview);
   }, [active.preview, active.mode, readPreview, onLoadPreview]);
-  /** 工具栏在正文挂载后补读差异，重新定位到该文件的其他行可以接收同一回执。 */
-  const reviewRequest = active.reviewRequest;
-  useEffect(() => {
-    if (!reviewRequest || !onLoadReview) return;
-    let visible = true;
-    void onLoadReview(reviewRequest.resource)
-      .catch((cause: unknown) => ({ error: cause instanceof Error ? cause.message : String(cause) }))
-      .then((review) => {
-        if (!visible) return;
-        onStateChange((current) => {
-          const tab = current?.tabs.find((entry) => entry.reviewRequest === reviewRequest);
-          return tab?.preview.kind === 'source' ? replaceSourceTab(current, tab.preview, { ...tab.preview, review: review ?? undefined }) : current;
-        });
-      });
-    return () => {
-      visible = false;
-    };
-  }, [reviewRequest, onLoadReview, onStateChange]);
   /** 刷新按钮和磁盘监听只重读当前标签。 */
   function refreshPreview(): Promise<void> {
     return readPreview(active.preview);
@@ -387,6 +402,9 @@ function SourceWorkspaceView(props: {
     if (!titleRef.current?.closest('[inert]')) titleRef.current?.focus({ preventScroll: true });
   }, [props.preview.resource.id, clickedLocation]);
 
+  /** 首帧延迟列表尚未填满时先用已打开标签兜底，避免顶栏加号按钮晚一帧弹跳。 */
+  const menuResources = props.resources?.length ? props.resources : (props.tabs ?? [props.preview]).map((item) => item.resource);
+
   /** 顶栏展示文件名与预览操作，正文从文件信息行直接开始。 */
   const header = (
     <header className="session-context-workspace-header session-source-header">
@@ -429,7 +447,7 @@ function SourceWorkspaceView(props: {
             </div>
           )}
         />
-        {props.onOpenFile && props.resources?.length ? (
+        {props.onOpenFile ? (
           <div className="session-source-add-tab-shell">
             <Plus aria-hidden="true" />
             <select
@@ -438,12 +456,12 @@ function SourceWorkspaceView(props: {
               value=""
               data-icon-tooltip={zh ? '打开本会话中的文件' : 'Open a file from this conversation'}
               onChange={(event) => {
-                const resource = props.resources?.find((candidate) => candidate.id === event.currentTarget.value);
+                const resource = menuResources.find((candidate) => candidate.id === event.currentTarget.value);
                 if (resource) return Promise.resolve(props.onOpenFile?.(resource)).catch(setOpenError);
               }}
             >
               <option value="">{zh ? '打开文件…' : 'Open file…'}</option>
-              {props.resources?.map((resource) => (
+              {menuResources.map((resource) => (
                 <option key={resource.id} value={resource.id}>
                   {resource.displayName}
                 </option>
@@ -467,7 +485,7 @@ function SourceWorkspaceView(props: {
     </header>
   );
 
-  /** 加载、失败与正文共用同一个文件标签和关闭入口。 */
+  /** 加载、失败与正文共用同一个文件标签、路径栏和关闭入口，避免首帧整块白屏。 */
   const toolbar = props.toolbarHost ? createPortal(header, props.toolbarHost) : header;
   if (props.preview.kind === 'loading') {
     return (
@@ -483,7 +501,25 @@ function SourceWorkspaceView(props: {
             ) : null}
           </p>
         ) : (
-          <ResourceLoading label={zh ? '正在读取文件…' : 'Reading file…'} />
+          <>
+            <FileWorkspaceToolbar path={displayPath} fileNameInTab zh={zh} onRevealDirectory={props.preview.resource.kind === 'file' ? (path) => fileAction('reveal-directory', path) : undefined}>
+              {props.onRefresh ? (
+                <Button unstyled type="button" aria-label={zh ? '刷新文件' : 'Refresh file'} aria-busy="true" disabled>
+                  <ArrowClockwise aria-hidden="true" />
+                </Button>
+              ) : null}
+              <Button unstyled type="button" aria-label={copyLabel} disabled>
+                <Copy aria-hidden="true" />
+              </Button>
+              <div className="session-source-open-group">
+                <Button unstyled type="button" disabled aria-label={openLabel}>
+                  <AppWindow aria-hidden="true" />
+                  <span className="file-toolbar-action-label">{openLabel}</span>
+                </Button>
+              </div>
+            </FileWorkspaceToolbar>
+            <SourceCodeSkeleton label={zh ? '正在读取文件…' : 'Reading file…'} />
+          </>
         )}
       </section>
     );
@@ -606,7 +642,7 @@ function SourceWorkspaceView(props: {
           ) : renderedMarkdown ? (
             <ConversationMarkdown text={props.preview.content} streamId={`source-preview:${tabId}`} phase="final" language={props.language} documentMode />
           ) : (
-            <Suspense fallback={<ResourceLoading label={zh ? '正在打开源码…' : 'Opening source…'} />}>
+            <Suspense fallback={<SourceCodeSkeleton label={zh ? '正在打开源码…' : 'Opening source…'} />}>
               <CommentableSourceCodePreview
                 key={tabId}
                 identity={tabId}
@@ -628,6 +664,23 @@ function SourceWorkspaceView(props: {
         </div>
       </FileReviewContent>
     </section>
+  );
+}
+
+/** 源码加载期占位行宽占比（百分比），模拟常见代码缩进结构。 */
+const SOURCE_SKELETON_ROWS = [38, 66, 54, 78, 48, 72, 60, 42, 68];
+
+/** 源码读取与编辑器懒加载期间展示轻量代码行骨架，替代整片白屏。 */
+function SourceCodeSkeleton(props: { label: string }) {
+  return (
+    <div className="session-source-loading-skeleton" role="status" aria-live="polite" aria-label={props.label}>
+      {SOURCE_SKELETON_ROWS.map((width, index) => (
+        <span key={index} className="session-source-loading-row" aria-hidden="true">
+          <span className="session-source-loading-gutter" />
+          <span className="session-source-loading-bar" style={{ inlineSize: `${width}%` }} />
+        </span>
+      ))}
+    </div>
   );
 }
 

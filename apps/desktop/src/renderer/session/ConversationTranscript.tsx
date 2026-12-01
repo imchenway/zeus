@@ -15,6 +15,7 @@ import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 import { activityCategory, isActiveSessionTurn, isLiveActivityItem, isOperationalActivityItem, type SessionActivityCategory, SessionActivityGroup, SessionTurnDuration, SessionTurnProcessDisclosure } from './SessionActivity.js';
 import { itemRole, type SessionUiLanguage, ThreadItemView, transcriptItemText, visibleThreadItemError } from './ThreadItemView.js';
 import { PlanSummary } from './PlanSummary.js';
+import { ArrowDownIcon } from '@phosphor-icons/react/dist/csr/ArrowDown';
 import { WifiHighIcon } from '@phosphor-icons/react/dist/csr/WifiHigh';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { CircleNotchIcon } from '@phosphor-icons/react/dist/csr/CircleNotch';
@@ -1923,6 +1924,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
           className="session-return-latest"
           data-visible={returnToLatestVisible || undefined}
           aria-hidden={!returnToLatestVisible}
+          aria-label={props.language === 'zh-CN' ? '返回最新消息' : 'Return to latest'}
+          data-icon-tooltip={props.language === 'zh-CN' ? '返回最新消息' : 'Return to latest'}
           tabIndex={returnToLatestVisible ? 0 : -1}
           onClick={() => {
             const container = containerRef.current;
@@ -1935,7 +1938,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             maintainLatestPosition();
           }}
         >
-          {props.language === 'zh-CN' ? '返回最新消息' : 'Return to latest'}
+          <ArrowDownIcon size={16} weight="bold" aria-hidden="true" />
         </Button>
         <TranscriptHistoryLoading
           visible={!historyReady && (Boolean(props.historyLoading) || (!props.creationStatus && props.state.transportState !== 'failed'))}

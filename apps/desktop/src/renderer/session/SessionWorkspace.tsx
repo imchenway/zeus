@@ -2378,17 +2378,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   }, [legacy, legacyMessages.length, props.loadState, props.conversation?.id, props.onLatestContentVisibilityChange, reportLatestContentVisibility]);
   // 终端只依赖稳定的项目与会话身份；会话快照重水合期间短暂为空不能关闭仍存活的 PTY 面板。
   const terminalAvailable = Boolean(props.terminalClient && props.conversation && props.projectPath && !legacy);
-  /** 工具收起后恢复可见入口；环境卡因布局变化收起时返回其顶部按钮。 */
+  /** 工具收起后恢复可见入口；环境卡因布局变化收起时返回其顶部按钮，禁用自动滚屏避免破坏阅读位置。 */
   const restoreToolFocus = useCallback((target: HTMLElement | null): void => {
     requestAnimationFrame(() => {
       if (target?.isConnected && target.getClientRects().length && !target.closest('[inert], [hidden], [aria-hidden="true"]')) {
-        target.focus();
+        target.focus({ preventScroll: true });
         return;
       }
       /** 只在当前会话内查找折叠入口，避免将焦点移到另一个会话。 */
       const environmentTrigger = target ? browserSplitRef.current?.closest('.session-workspace-root')?.querySelector<HTMLButtonElement>('.session-quick-actions-trigger') : null;
-      if (environmentTrigger?.getClientRects().length) environmentTrigger.focus();
-      else composerRef.current?.focus();
+      if (environmentTrigger?.getClientRects().length) environmentTrigger.focus({ preventScroll: true });
+      else composerRef.current?.focus({ preventScroll: true });
     });
   }, []);
   /** 收起面板保留终端进程，再将焦点交还会话内的可见入口。 */

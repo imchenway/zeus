@@ -91,16 +91,17 @@
   flex: 0 0 auto;
   min-width: 0;
 }
-/* 先压缩单个名称，其最小宽度不足时在路径段之间换行。 */
+/* 单行定高展示路径，空间不足时由组件折叠中间祖先目录，避免两行占高与残片截断。 */
 .session-source-breadcrumbs {
   display: flex;
   flex: 1 1 0;
-  min-inline-size: min(100%, 9rem);
-  flex-wrap: wrap;
-  gap: 0 8px;
+  min-inline-size: min(100%, 7rem);
+  flex-wrap: nowrap;
+  gap: 0 6px;
   align-items: center;
   box-sizing: border-box;
   min-height: 40px;
+  overflow: hidden;
   padding: 4px 12px;
   border: 0;
   border-radius: 999px;
@@ -109,41 +110,43 @@
 }
 .session-source-breadcrumbs > span {
   display: inline-flex;
+  flex: 0 0 auto;
   max-inline-size: 100%;
   min-inline-size: 0;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   color: var(--session-text-muted, var(--zeus-control-muted-text));
+  white-space: nowrap;
 }
-.session-source-breadcrumbs > span[data-abbreviate] {
-  flex: 1 1 0;
-  min-inline-size: min(100%, 6ch);
-  max-inline-size: max-content;
+/* 极窄空间连末级目录都装不下时，只允许最后一段按单行省略号兜底，不破坏同行操作区。 */
+.session-source-breadcrumbs > span.file-path-segment:last-child {
+  flex: 0 1 auto;
 }
 .session-source-breadcrumbs > span[aria-current='page'] {
   color: var(--session-text, var(--zeus-control-text));
 }
-/* 原文保留在 DOM 中，仅当起始文本被压缩时显示省略号。 */
+.session-source-breadcrumbs .file-path-separator {
+  flex: 0 0 auto;
+  opacity: 0.7;
+}
+.session-source-breadcrumbs .file-path-ellipsis {
+  cursor: default;
+  user-select: none;
+}
 .file-path-label {
-  display: inline-flex;
+  display: block;
   min-inline-size: 0;
   max-inline-size: 100%;
-}
-.file-path-label > span {
-  min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.file-path-label > span + span {
-  flex: 0 0 auto;
-  max-inline-size: 50%;
 }
 /* 目录保留路径字号，悬停和键盘焦点提供明确的操作反馈。 */
 .session-source-breadcrumbs .file-path-directory {
   appearance: none;
   display: inline-flex;
   min-inline-size: 0;
+  max-inline-size: 100%;
   border: 0;
   border-radius: 4px;
   padding: 4px 0;
