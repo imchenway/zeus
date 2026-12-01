@@ -359,6 +359,8 @@ export interface UpsertCodexUsageLedgerInput {
 }
 
 export interface ListCodexUsageLedgerInput {
+  /** 只读取尚无原生逐请求明细、仍可从来源补齐的轮次。 */
+  missingRequestDetails?: boolean;
   providerId?: string | null;
   providerThreadId?: string | null;
   accountScopeId?: string | null;
@@ -2324,6 +2326,7 @@ export class CodexUsageLedgerRepository {
   list(input: ListCodexUsageLedgerInput = {}): CodexUsageLedgerRecord[] {
     const clauses: string[] = [];
     const values: SQLInputValue[] = [];
+    if (input.missingRequestDetails) clauses.push("COALESCE(json_array_length(estimate_json, '$.requests'), 0) = 0");
     if (input.providerId) {
       clauses.push('provider_id = ?');
       values.push(input.providerId);
@@ -3282,7 +3285,8 @@ export function validateTokenUsageBreakdown(value: unknown): asserts value is To
   if (Object.values(value).some((entry) => typeof entry !== 'number' || !Number.isSafeInteger(entry) || entry < 0)) throw new Error('Invalid token usage breakdown');
 }
 
-function validateCodexUsageEstimate(value: unknown): asserts value is CodexUsageEstimate {
+/** 核对已保存的原币金额、逐请求用量及价格快照。 */
+export function validateCodexUsageEstimate(value: unknown): asserts value is CodexUsageEstimate {
   if (!isPlainRecord(value) || !isPlainRecord(value.rateSnapshot)) throw new Error('Invalid Codex usage estimate');
   validateEstimatedMoney(value.costs);
   if (value.reportedTokenFields !== undefined && !isReportedTokenFields(value.reportedTokenFields)) throw new Error('Invalid reported token fields');

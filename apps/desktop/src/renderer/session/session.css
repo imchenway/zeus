@@ -4711,6 +4711,99 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   font-weight: 550;
   margin-top: 4px;
 }
+/* 多模型使用同一组列，宽度只影响已取得模型明细的会话。 */
+.session-information-popover[data-by-model] {
+  container-type: inline-size;
+  inline-size: min(520px, calc(100vw - 32px));
+}
+.session-model-usage {
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  inline-size: calc(100% - 32px);
+  margin: 0 16px 14px;
+  table-layout: fixed;
+}
+.session-model-usage :is(th, td) {
+  overflow-wrap: anywhere;
+  padding: 8px 0 8px 8px;
+  text-align: end;
+  vertical-align: top;
+}
+.session-model-usage th:first-child {
+  inline-size: 30%;
+  padding-inline-start: 0;
+  text-align: start;
+}
+.session-model-usage thead th,
+.session-model-usage small,
+.session-model-usage-unknown,
+.session-model-rate-unit {
+  color: var(--session-text-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+.session-model-usage thead th {
+  border-bottom: 1px solid var(--session-line-soft);
+  vertical-align: bottom;
+}
+.session-model-usage tbody th {
+  font-weight: 500;
+}
+.session-model-usage small {
+  display: block;
+  margin-top: 2px;
+}
+.session-model-usage tfoot :is(th, td) {
+  border-top: 1px solid var(--session-line);
+  font-weight: 600;
+}
+/* 窄浮层按模型换行，四项指标和缺价说明都能直接读到。 */
+@container (max-width: 428px) {
+  .session-model-usage,
+  .session-model-usage :is(tbody, tfoot) {
+    display: block;
+  }
+  .session-model-usage thead {
+    clip-path: inset(50%);
+    block-size: 1px;
+    inline-size: 1px;
+    overflow: hidden;
+    position: absolute;
+  }
+  .session-model-usage tr {
+    border-bottom: 1px solid var(--session-line-soft);
+    display: grid;
+    gap: 6px 8px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 10px 0;
+  }
+  .session-model-usage tr > :is(th, td) {
+    border: 0;
+    padding: 0;
+    text-align: start;
+  }
+  .session-model-usage th[scope='row'] {
+    grid-column: 1 / -1;
+    inline-size: auto;
+  }
+  .session-model-usage td::before {
+    color: var(--session-text-muted);
+    content: attr(data-label);
+    display: block;
+    font-size: 10px;
+    font-weight: 400;
+  }
+  .session-model-usage tfoot tr {
+    border: 0;
+    padding-block-end: 0;
+  }
+}
+@container (max-width: 280px) {
+  .session-model-usage tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .session-information-identities {
   border-top: 1px solid var(--session-line-soft);
   display: grid;

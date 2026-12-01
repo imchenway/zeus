@@ -5,6 +5,9 @@ import { conversationResourceRecoveryBatchLimit, userFacingErrorCause, type Conv
 interface ConversationOwnershipRecord {
   id: string;
   projectId: string;
+  /** 仅使用服务端已绑定的当前线程定位其原生文件。 */
+  agentKind?: string | null;
+  nativeSessionId?: string | null;
 }
 
 interface ConversationSnapshotV2ApiOptions {
@@ -12,6 +15,8 @@ interface ConversationSnapshotV2ApiOptions {
   repository: ConversationSnapshotV2Repository;
   projectExists: (projectId: string) => boolean;
   getConversation: (conversationId: string) => ConversationOwnershipRecord | undefined;
+  /** 仅连接本机运行时的服务可读取 agy 的原生会话目录。 */
+  readAntigravitySessionFile?: (sessionId: string) => string | null;
   /** 重新读取已授权的持久正文并通过原归档入口补登记。 */
   recoverResources?: (conversationId: string, entryIds: readonly string[]) => Promise<void>;
   readExecutionContext?: (conversationId: string) => Promise<ConversationSnapshotV2ExecutionContext>;
@@ -162,9 +167,14 @@ export function registerConversationSnapshotV2Api(options: ConversationSnapshotV
 
   // 完整费用与资源清单按需读取，使用相同的项目和会话归属检查。
   server.get('/api/projects/:projectId/conversations/:conversationId/information', async (request: FastifyRequest<{ Params: ConversationParams }>, reply) => {
-    if (!hasConversationAccess(options, request.params)) return conversationNotFound(reply);
+    const conversation = authorizedConversation(options, request.params);
+    if (!conversation) return conversationNotFound(reply);
+    markV2Response(reply);
     try {
-      return repository.readSessionInformation(request.params.conversationId);
+      const information = repository.readSessionInformation(conversation.id);
+      if (conversation.agentKind !== 'antigravity' || !conversation.nativeSessionId) return information;
+      const path = options.readAntigravitySessionFile?.(conversation.nativeSessionId);
+      return path ? { ...information, nativeSessionFile: { sessionId: conversation.nativeSessionId, path } } : information;
     } catch (error) {
       return sendSnapshotV2Error(reply, error);
     }
@@ -377,9 +387,14 @@ function pageInput(conversationId: string, query: PageQuery): { conversationId: 
 }
 
 function hasConversationAccess(options: ConversationSnapshotV2ApiOptions, params: ConversationParams): boolean {
-  if (!options.projectExists(params.projectId)) return false;
+  return Boolean(authorizedConversation(options, params));
+}
+
+/** 文件身份和会话详情沿用与快照相同的项目归属校验。 */
+function authorizedConversation(options: ConversationSnapshotV2ApiOptions, params: ConversationParams): ConversationOwnershipRecord | undefined {
+  if (!options.projectExists(params.projectId)) return undefined;
   const conversation = options.getConversation(params.conversationId);
-  return Boolean(conversation && conversation.id === params.conversationId && conversation.projectId === params.projectId);
+  return conversation?.id === params.conversationId && conversation.projectId === params.projectId ? conversation : undefined;
 }
 
 function parseProcessKind(value: string): ProcessKind {

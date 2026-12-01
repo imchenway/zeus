@@ -1,16 +1,40 @@
 import { estimateModelUsageWithSnapshot, splitMeteredRequestCosts, sumEstimatedCosts, type EstimatedMoney, type UsageRequestPriceSnapshot } from './modelPricing.js';
 import type { CodexUsageEstimate } from './codexUsage.js';
 
+/** 会话合计和各模型使用相同的累计、计价和测速口径。 */
+export interface ConversationUsageFigures {
+  /** 有记录的累计 Token；未报告时为空。 */
+  totalTokens: number | null;
+  /** 输入包含缓存读写，供累计用量明细显示。 */
+  inputTokens: number | null;
+  /** 输出包含推理 Token。 */
+  outputTokens: number | null;
+  /** 按请求当时的费率和原币合计。 */
+  costs: EstimatedMoney[];
+  /** 已计价 Token 占可计费用量的比例，无分母时为空。 */
+  priceCoverage: number | null;
+  /** 各轮次是否都有完整的用量记录，与是否有价格独立。 */
+  historyComplete: boolean;
+  /** 可见输出 Token 间隔总数除以有效生成秒数。 */
+  outputTokensPerSecond: number | null;
+  /** 缓存命中的输入 Token 占总输入的比例。 */
+  cacheHitRate: number | null;
+}
+
 /** 会话浮层按需读取的信息，不参与消息首屏和实时事件的加载。 */
 export interface ConversationInformation {
+  /** 原生运行时已核对归属的会话文件；切换线程后不能复用其路径。 */
+  nativeSessionFile?: { sessionId: string; path: string };
   /** 输入包含缓存读写，按次计费单独保留。 */
   cost: { input: EstimatedMoney[]; output: EstimatedMoney[]; perRequest: EstimatedMoney[]; complete: boolean };
+  /** 多模型会话的合计与模型行取自同一次读取；缺少模型身份的历史用量单列。 */
+  modelUsage?: { total: ConversationUsageFigures; models: (ConversationUsageFigures & { model: string | null })[] };
   /** 空数组代表已采集且未使用，null 代表缺少采集证据。 */
   resources: { mcp: string[] | null; skills: string[] | null };
 }
 
 /** 按每次请求冻结的费率拆分，不使用当前模型价格或 Token 比例分摊。 */
-export function conversationCostBreakdown(requests: UsageRequestPriceSnapshot[]): ConversationInformation['cost'] {
+export function conversationCostBreakdown(requests: readonly Pick<UsageRequestPriceSnapshot, 'usage' | 'estimate' | 'meteredUsage'>[]): ConversationInformation['cost'] {
   /** 各计费类别分别聚合，币种之间不相加。 */
   const parts: Record<'input' | 'output' | 'perRequest', CodexUsageEstimate[]> = { input: [], output: [], perRequest: [] };
   /** 空账本没有完整的费用依据。 */

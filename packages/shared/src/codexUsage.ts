@@ -239,6 +239,8 @@ export interface UsageProviderSummary {
   kind: UsageProviderKind;
   deleted: boolean;
   cacheUsageAvailable: boolean;
+  /** 当前订阅的本地费用来自公开 API 费率。 */
+  equivalentCost?: boolean;
   planType: string | null;
   officialState: CodexOfficialUsageSnapshot['state'] | null;
   rateLimitWindows: CodexOfficialRateWindow[];
@@ -263,6 +265,11 @@ export interface UsageProviderSummary {
 /** 菜单栏仅对 Codex 订阅使用等价费用口径，API 认证和其他供应商保持原展示。 */
 export function isCodexSubscriptionUsage(provider: Pick<UsageProviderSummary, 'providerId' | 'kind' | 'officialState'>): boolean {
   return provider.providerId === 'codex' && provider.kind === 'subscription' && provider.officialState !== 'unsupported';
+}
+
+/** 订阅用量展示等价费用，官方额度仍由各自的账号能力决定。 */
+export function hasEquivalentUsageCost(provider: Pick<UsageProviderSummary, 'providerId' | 'kind' | 'officialState' | 'equivalentCost'>): boolean {
+  return provider.equivalentCost === true || isCodexSubscriptionUsage(provider);
 }
 
 /** 官方点数余额仅展示有限正数，零值、缺失和非法值不占位。 */
@@ -506,6 +513,17 @@ export function emptyTokenUsageBreakdown(): TokenUsageBreakdown {
 
 export function calculateCacheHitRate(usage: Pick<TokenUsageBreakdown, 'inputTokens' | 'cachedInputTokens'>): number | null {
   return usage.inputTokens > 0 ? Math.min(1, Math.max(0, usage.cachedInputTokens / usage.inputTokens)) : null;
+}
+
+/** 缓存分项必须齐全；旧快照如把普通输入当作总输入，也不能用于计算命中率。 */
+export function hasReportedCacheUsage(usage: TokenUsageBreakdown, fields?: readonly (keyof TokenUsageBreakdown)[]): boolean {
+  if (!fields) return true;
+  return fields.includes('inputTokens') && fields.includes('cachedInputTokens') && (!fields.includes('totalTokens') || !fields.includes('outputTokens') || usage.totalTokens === usage.inputTokens + usage.outputTokens);
+}
+
+/** 全部有用量的记录使用同一输入口径后，按总量计算缓存命中率。 */
+export function ledgerCacheHitRate(total: TokenUsageBreakdown, rows: readonly { usage: TokenUsageBreakdown; estimate: CodexUsageEstimate }[]): number | null {
+  return rows.every((row) => hasReportedCacheUsage(row.usage, row.estimate.reportedTokenFields)) ? calculateCacheHitRate(total) : null;
 }
 
 /** 未命中输入包含普通输入，不重复计算已经单列的缓存读取和缓存写入。 */

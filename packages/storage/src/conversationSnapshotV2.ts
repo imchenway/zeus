@@ -6,7 +6,6 @@ import {
   conversationProcessPresentation,
   type ConversationReasoningTextProjection,
   conversationUsedResources,
-  conversationCostBreakdown,
   type ConversationInformation,
   conversationNavigationExcerpt,
   conversationQuestionNavigationExcerpt,
@@ -33,14 +32,21 @@ import {
 } from '@zeus/shared';
 import type { ZeusDatabasePort } from './databasePort.js';
 import { type ArtifactRef, type ArtifactStore, artifactStoreGeneration } from './artifactStore.js';
-import { conversationResourceCapturePrefix, conversationSchemaGeneration, type ConversationSessionMetricsSnapshot, modelHistoryContentWithToolProjectionSql, readConversationSessionMetrics } from './conversationExecutionStore.js';
+import {
+  conversationResourceCapturePrefix,
+  conversationSchemaGeneration,
+  type ConversationSessionMetricsSnapshot,
+  modelHistoryContentWithToolProjectionSql,
+  readConversationSessionMetrics,
+  readConversationUsageInformation,
+} from './conversationExecutionStore.js';
 import { ConversationTranscriptRepository, modelHistoryVisibleInTranscriptSql, providerFacet } from './conversationTranscriptStore.js';
 import { createHash } from 'node:crypto';
 import { inputSuggestionUserTurnSql } from './inputSuggestionStore.js';
 import { ConversationSystemMessageRepository } from './conversationSystemMessageStore.js';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { conversationDialogueWhitespaceSql, conversationImageAttachmentRef, CodexUsageLedgerRepository } from './conversationStore.js';
+import { conversationDialogueWhitespaceSql, conversationImageAttachmentRef } from './conversationStore.js';
 
 export { conversationSnapshotV2StructureGeneration };
 
@@ -1463,8 +1469,6 @@ export class ConversationSnapshotV2Repository {
   readSessionInformation(conversationIdValue: string): ConversationInformation {
     /** 所有查询严格限制在同一个已授权会话内。 */
     const conversationId = requiredIdentity(conversationIdValue, 'conversationId');
-    /** 账本入口校验金额与请求费率，已有汇总请求不重复累加。 */
-    const requests = new CodexUsageLedgerRepository(this.db).list({ conversationId }).flatMap((row) => row.estimate.requests ?? [{ id: row.id, occurredAt: row.occurredAt, usage: row.usage, estimate: row.estimate }]);
     /** 队列中尚未被接受的技能不计入使用清单。 */
     const selectedSkills = this.db.select<{ input_json: string }>(`SELECT input_json FROM conversation_submissions WHERE conversation_id = ? AND accepted_at IS NOT NULL ORDER BY created_at, id`, [conversationId]).flatMap((row) => {
       /** 持久化输入只用于提取技能，不访问当前磁盘目录。 */
@@ -1490,7 +1494,7 @@ export class ConversationSnapshotV2Repository {
          ON capture.id = ? || observed_turns.turn_id AND capture.conversation_id = ? AND capture.event_kind = 'resource_usage_captured'`,
       [conversationId, conversationId, conversationResourceCapturePrefix, conversationId],
     );
-    return { cost: conversationCostBreakdown(requests), resources: conversationUsedResources(items, selectedSkills, capture?.complete === 1) };
+    return { ...readConversationUsageInformation(this.db, conversationId), resources: conversationUsedResources(items, selectedSkills, capture?.complete === 1) };
   }
 
   /** 有界核对当前已加载显示身份的位置和显式删除状态。 */

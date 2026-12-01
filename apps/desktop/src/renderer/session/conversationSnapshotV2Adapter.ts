@@ -124,7 +124,10 @@ export function adaptConversationSnapshotV2(input: ConversationSnapshotV2Bootstr
       capabilitySnapshotId: null,
     },
     model: choice.model ?? { sourceId: null, id: snapshot.conversation.providerModel },
-    nativeSession: choice.nativeSession ?? { id: snapshot.openSegment?.nativeSessionId ?? null, path: null },
+    // 快照中的当前线程优先，列表保留的文件路径只属于原来的线程。
+    nativeSession: snapshot.openSegment?.nativeSessionId
+      ? { id: snapshot.openSegment.nativeSessionId, path: choice.nativeSession?.id === snapshot.openSegment.nativeSessionId ? choice.nativeSession.path : null }
+      : (choice.nativeSession ?? { id: null, path: null }),
     createdAt: snapshot.conversation.createdAt,
     updatedAt: snapshot.conversation.updatedAt,
     archived: snapshot.conversation.archived,

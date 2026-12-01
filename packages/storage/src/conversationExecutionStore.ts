@@ -1,9 +1,20 @@
-import { tokenUsageFields } from '@zeus/shared';
+import {
+  calculateCacheHitRate,
+  conversationCostBreakdown,
+  estimateCodexUsageWithRateSnapshot,
+  hasReportedCacheUsage,
+  tokenUsageFields,
+  unavailableRateSnapshot,
+  type ConversationInformation,
+  type ConversationUsageFigures,
+  type UsageRequestPriceSnapshot,
+} from '@zeus/shared';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { randomId } from './randomId.js';
 import type { ArtifactRef } from './artifactStore.js';
 import type { ZeusDatabasePort } from './databasePort.js';
+import { validateCodexUsageEstimate } from './conversationStore.js';
 import { conversationProcessProviderItemId, splitEstimatedUsageCosts, sumEstimatedCosts, type CodexUsageEstimate, type ConversationTurnUsage, type TokenUsageBreakdown } from '@zeus/shared';
 import { ConversationTranscriptRepository, hashConversationTranscriptContent, modelHistoryVisibleInTranscriptSql, providerEntryId } from './conversationTranscriptStore.js';
 
@@ -2627,10 +2638,27 @@ function mapConfigEvidence(row: ConfigEvidenceRow): ConversationConfigEvidenceRe
   };
 }
 
+/** 实时事件与详情使用相同的轮次归属；实时用量无须读取逐请求费率。 */
 export function readConversationUsageSnapshot(db: ZeusDatabasePort, conversationId: string, turnId?: string | null): ConversationUsageSnapshot {
-  const rows = db.select<ModelRequestRow>(`SELECT * FROM conversation_model_requests WHERE conversation_id = ? ORDER BY request_sequence`, [conversationId]);
-  // 压缩请求自身的 token 用量不是当前产品会话上下文规模，不能覆盖最新 inference/tool continuation 基线。
-  const latest = [...rows].reverse().find((row) => row.request_kind !== 'context_compaction');
+  return readSessionUsage(db, conversationId, turnId, readSessionLedger(db, conversationId, false)).usage;
+}
+
+/** 合计和模型行只取未被轮次回执覆盖的请求；没有用量的回执不能遮住请求。 */
+function readSessionUsageSources(db: ZeusDatabasePort, conversationId: string, ledger: readonly SessionLedgerTurn[]) {
+  const rows = db.select<ModelRequestRow>(`SELECT * FROM conversation_model_requests WHERE conversation_id = ? ORDER BY occurred_at DESC, request_sequence DESC`, [conversationId]);
+  /** 已记账的轮次使用回执，历史或进行中尚未记账的轮次仍使用其请求。 */
+  const receipts = ledger.filter((row) => row.estimate.reportedTokenFields?.length !== 0);
+  const billedTurns = new Set(receipts.map((row) => row.turn_id));
+  const requestOnly = receipts.length ? rows.filter((row) => !row.turn_id || !billedTurns.has(row.turn_id)) : rows;
+  return { rows, receipts, requestOnly };
+}
+
+/** 同一轮的回执和逐请求记录只计一次；尚无回执的请求也保留原有用量与金额。 */
+function readSessionUsage(db: ZeusDatabasePort, conversationId: string, turnId: string | null | undefined, ledger: readonly SessionLedgerTurn[]) {
+  const { rows, receipts, requestOnly } = readSessionUsageSources(db, conversationId, ledger);
+  const totals = [...requestOnly, ...receipts.map(ledgerUsageForTotals)];
+  // 历史补录不会改写当前上下文；按请求发生时间定位最近的实际生成。
+  const latest = rows.find((row) => row.request_kind !== 'context_compaction');
   const estimateRow = db
     .select<ConfigEvidenceRow>(
       `SELECT * FROM conversation_config_evidence
@@ -2646,11 +2674,14 @@ export function readConversationUsageSnapshot(db: ZeusDatabasePort, conversation
     [conversationId],
   );
   return {
-    conversationTotal: aggregateUsage(rows),
-    turnTotal: turnId ? aggregateUsage(rows.filter((row) => row.turn_id === turnId)) : emptyNullableUsage(),
-    latestModelRequest: latest ? mapModelRequest(latest) : null,
-    preflightEstimate: estimateRow ? parsePreflightEstimate(estimateRow) : null,
-    latestContextCompaction: latestCompaction ? mapContextCompactionStatus(latestCompaction) : null,
+    requestOnly,
+    usage: {
+      conversationTotal: aggregateUsage(totals),
+      turnTotal: turnId ? aggregateUsage(totals.filter((row) => row.turn_id === turnId)) : emptyNullableUsage(),
+      latestModelRequest: latest ? mapModelRequest(latest) : null,
+      preflightEstimate: estimateRow ? parsePreflightEstimate(estimateRow) : null,
+      latestContextCompaction: latestCompaction ? mapContextCompactionStatus(latestCompaction) : null,
+    },
   };
 }
 
@@ -2724,37 +2755,45 @@ function stringOrNull(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
-export function readConversationSessionMetrics(db: ZeusDatabasePort, conversationId: string, turnId?: string | null): ConversationSessionMetricsSnapshot {
-  const usage = readConversationUsageSnapshot(db, conversationId, turnId);
-  const providerUsage = readProviderUsageMetrics(db, conversationId);
-  /** 本会话全部可测速请求共用菜单栏的筛选与请求级样本口径，再按总间隔和总时长聚合。 */
-  const outputRateTotals = db
+/** 会话和各模型共用同一批排除交互等待的正文测速样本。 */
+function readSessionOutputRateSamples(db: ZeusDatabasePort, conversationId: string) {
+  return db
     .select<{
+      model_id: string;
       output_tokens: number;
       reasoning_output_tokens: number;
       first_text_output_at: string;
       completed_at: string;
     }>(
-      `SELECT r.output_tokens, r.reasoning_output_tokens, r.first_text_output_at, r.completed_at
+      `SELECT r.model_id, r.output_tokens, r.reasoning_output_tokens, r.first_text_output_at, r.completed_at
          FROM conversation_model_requests r
         WHERE r.conversation_id = ? AND ${outputRateMeasurementCondition}
         ORDER BY r.request_sequence`,
       [conversationId],
     )
-    .reduce(
-      (totals, row) => {
-        /** 单个请求仍使用统一的可见输出 Token 间隔和真实生成时长。 */
-        const sample = outputRateSample(row.output_tokens, row.reasoning_output_tokens, row.first_text_output_at, row.completed_at);
-        if (sample) {
-          totals.outputTokenIntervals += sample.outputTokenIntervals;
-          totals.durationMs += sample.durationMs;
-        }
-        return totals;
-      },
-      { outputTokenIntervals: 0, durationMs: 0 },
-    );
-  /** 会话速率按总间隔除以总时长计算，不直接平均各请求速率。 */
-  const outputTokensPerSecond = outputRateTotals.durationMs > 0 ? (outputRateTotals.outputTokenIntervals * 1_000) / outputRateTotals.durationMs : null;
+    .flatMap((row) => {
+      const sample = outputRateSample(row.output_tokens, row.reasoning_output_tokens, row.first_text_output_at, row.completed_at);
+      return sample ? [{ model: row.model_id, ...sample }] : [];
+    });
+}
+
+/** 可见输出速率按各次请求的总间隔数和总毫秒数加权。 */
+function sessionOutputRate(samples: ReturnType<typeof readSessionOutputRateSamples>): number | null {
+  let intervals = 0;
+  let durationMs = 0;
+  for (const sample of samples) {
+    intervals += sample.outputTokenIntervals;
+    durationMs += sample.durationMs;
+  }
+  return durationMs > 0 ? (intervals * 1_000) / durationMs : null;
+}
+
+/** 会话累计覆盖所有运行分段，费率来自当时保存的用量记录。 */
+export function readConversationSessionMetrics(db: ZeusDatabasePort, conversationId: string, turnId?: string | null): ConversationSessionMetricsSnapshot {
+  const ledger = readSessionLedger(db, conversationId);
+  const { usage, requestOnly } = readSessionUsage(db, conversationId, turnId, ledger);
+  const providerUsage = readSessionCost(db, conversationId, ledger, requestOnly);
+  const outputTokensPerSecond = sessionOutputRate(readSessionOutputRateSamples(db, conversationId));
   const latestTurn = db.get<{ id: string; started_at: string | null }>(`SELECT id, started_at FROM conversation_turns WHERE conversation_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, [conversationId]);
   const latestFirstVisibleAt = latestTurn
     ? (db.get<{ first_visible_output_at: string | null }>(
@@ -2799,7 +2838,7 @@ export function readConversationSessionMetrics(db: ZeusDatabasePort, conversatio
   );
   return {
     usage,
-    turnUsage: readConversationTurnUsage(db, conversationId),
+    turnUsage: groupConversationTurnUsage(ledger),
     cost: providerUsage,
     performance: {
       latestOutputTokensPerSecond: outputTokensPerSecond,
@@ -2816,56 +2855,206 @@ export function readConversationSessionMetrics(db: ZeusDatabasePort, conversatio
       complete: true,
     },
     changeSummary,
-    updatedAt: latestIsoTimestamp(updatedAtCandidates ? Object.values(updatedAtCandidates) : []),
+    updatedAt: latestIsoTimestamp([...Object.values(updatedAtCandidates ?? {}), ...ledger.map((row) => row.updated_at)]),
   };
 }
 
 /** 按会话、线程及轮次关联账本，在存储层拆分输入输出费用，只向正文传输汇总。 */
 export function readConversationTurnUsage(db: Pick<ZeusDatabasePort, 'select'>, conversationId: string): Record<string, ConversationTurnUsage> {
-  /** 账本已在写入时校验；金额保留原币，缺价与免费严格区分。 */
-  const rows = db.select<{
-    turn_id: string;
-    provider_turn_id: string;
-    total_tokens: number;
-    /** 账本中的本轮输入总量。 */
-    input_tokens: number;
-    /** 输入中已单列的缓存读取 Token。 */
-    cached_input_tokens: number;
-    /** 输入中已单列的缓存写入 Token。 */
-    cache_write_input_tokens: number;
-    /** 账本中的本轮输出总量。 */
-    output_tokens: number;
-    /** 输出中已包含的推理 Token，不额外计费。 */
-    reasoning_output_tokens: number;
-    usage_complete: number;
-    /** 历史整轮与逐请求价格快照，只在此处用于费用投影。 */
-    estimate_json: string;
-  }>(
-    `SELECT t.id AS turn_id, l.provider_turn_id, l.total_tokens, l.input_tokens, l.output_tokens, l.usage_complete,
-            l.cached_input_tokens, l.cache_write_input_tokens, l.reasoning_output_tokens, l.estimate_json
+  return groupConversationTurnUsage(readSessionLedger(db, conversationId));
+}
+
+/** 原生线程与轮次共同确定归属；只剩账本的旧记录仍可计入会话累计。 */
+interface SessionLedgerTurn {
+  turn_id: string | null;
+  provider_id: string;
+  provider_turn_id: string;
+  /** 无逐请求快照的历史回执使用当轮记录的模型。 */
+  model: string;
+  usage: TokenUsageBreakdown;
+  usage_complete: number;
+  estimate: CodexUsageEstimate;
+  updated_at: string;
+}
+
+/** 一次读取会话所有运行分段的账本，费用只解析一次。 */
+function readSessionLedger(db: Pick<ZeusDatabasePort, 'select'>, conversationId: string, includeRequestPrices = true): SessionLedgerTurn[] {
+  /** 只有轮次费用明细需要将全部逐请求价格传给应用层。 */
+  const price = includeRequestPrices ? 'l.estimate_json' : "json_remove(l.estimate_json, '$.requests')";
+  return db
+    .select<
+      Pick<SessionLedgerTurn, 'turn_id' | 'provider_id' | 'provider_turn_id' | 'model' | 'usage_complete' | 'updated_at'> & {
+        total_tokens: number;
+        input_tokens: number;
+        cached_input_tokens: number;
+        cache_write_input_tokens: number;
+        output_tokens: number;
+        reasoning_output_tokens: number;
+        estimate_json: string;
+      }
+    >(
+      `SELECT t.id AS turn_id, l.provider_id, l.provider_turn_id, l.model, l.total_tokens, l.input_tokens, l.output_tokens, l.usage_complete, l.updated_at,
+            l.cached_input_tokens, l.cache_write_input_tokens, l.reasoning_output_tokens, ${price} AS estimate_json
        FROM codex_usage_ledger l
-       JOIN conversation_turns t ON t.conversation_id = l.conversation_id
+       LEFT JOIN conversation_turns t ON t.conversation_id = l.conversation_id
         AND t.provider_thread_id = l.provider_thread_id AND t.provider_turn_id = l.provider_turn_id
       WHERE l.conversation_id = ?`,
-    [conversationId],
-  );
+      [conversationId],
+    )
+    .map((row) => ({
+      turn_id: row.turn_id,
+      provider_id: row.provider_id,
+      provider_turn_id: row.provider_turn_id,
+      model: row.model,
+      usage_complete: row.usage_complete,
+      updated_at: row.updated_at,
+      estimate: JSON.parse(row.estimate_json) as CodexUsageEstimate,
+      usage: {
+        totalTokens: row.total_tokens,
+        inputTokens: row.input_tokens,
+        cachedInputTokens: row.cached_input_tokens,
+        cacheWriteInputTokens: row.cache_write_input_tokens,
+        outputTokens: row.output_tokens,
+        reasoningOutputTokens: row.reasoning_output_tokens,
+      },
+    }));
+}
+
+/** 与逐请求记录共用的累计字段；缺失的分类不能作为零计入命中率。 */
+type UsageTotalsRow = Pick<ModelRequestRow, 'turn_id' | 'total_tokens' | 'input_tokens' | 'cached_input_tokens' | 'cache_write_input_tokens' | 'output_tokens' | 'reasoning_output_tokens' | 'estimated_usd' | 'usage_complete'>;
+
+/** 使用可核对的总量保留旧回执，截断的缓存数等到原生分类恢复后才参与统计。 */
+function ledgerUsageForTotals(row: SessionLedgerTurn): UsageTotalsRow {
+  const fields = row.estimate.reportedTokenFields;
+  const count = (field: keyof TokenUsageBreakdown) => (!fields || fields.includes(field) ? row.usage[field] : null);
+  const total = count('totalTokens');
+  const output = count('outputTokens');
+  const input = count('inputTokens');
+  return {
+    turn_id: row.turn_id,
+    total_tokens: total,
+    output_tokens: output,
+    input_tokens: row.provider_id === 'antigravity' && input !== null && total !== null && output !== null && total >= output ? total - output : input,
+    cached_input_tokens: hasReportedCacheUsage(row.usage, fields) ? count('cachedInputTokens') : null,
+    cache_write_input_tokens: count('cacheWriteInputTokens'),
+    reasoning_output_tokens: count('reasoningOutputTokens'),
+    estimated_usd: row.estimate.apiEquivalentUsd,
+    usage_complete: row.usage_complete,
+  };
+}
+
+/** 费用按每轮已保存的费率和原币合计，可计价比例使用实际 Token 加权。 */
+function sessionLedgerCost(rows: readonly SessionLedgerTurn[], requestOnly: readonly ModelRequestRow[]): ConversationSessionMetricsSnapshot['cost'] {
+  const estimates = rows.map((row) => row.estimate);
+  /** 旧请求可单独保留美元等价金额；其他币种仍以原币展示。 */
+  const amounts = [...estimates, ...requestOnly.map((row) => ({ apiEquivalentUsd: row.estimated_usd }))];
+  const costs = sumEstimatedCosts(amounts);
+  const billable = estimates.reduce((sum, estimate) => sum + estimate.billableTokens, 0) + requestOnly.reduce((sum, row) => sum + (row.total_tokens ?? 0), 0);
+  const priced = estimates.reduce((sum, estimate) => sum + estimate.pricedTokens, 0) + requestOnly.reduce((sum, row) => sum + (row.estimated_usd !== null ? (row.total_tokens ?? 0) : 0), 0);
+  const priceCoverage = billable ? priced / billable : null;
+  const historyComplete = rows.every((row) => row.usage_complete === 1) && requestOnly.every((row) => row.usage_complete === 1 && row.total_tokens !== null);
+  return {
+    costs,
+    apiEquivalentUsd: amounts.reduce<number | null>((sum, amount) => (amount.apiEquivalentUsd === null ? sum : (sum ?? 0) + amount.apiEquivalentUsd), null),
+    priceCoverage,
+    pricingCatalogDate:
+      estimates
+        .map((estimate) => estimate.rateSnapshot.catalogDate)
+        .filter((date) => date !== 'unavailable')
+        .sort()
+        .at(-1) ?? null,
+    pricingSourceUrls: [...new Set(estimates.flatMap((estimate) => estimate.rateSnapshot.sourceUrls))],
+    historyComplete,
+    complete: costs.length > 0 && priceCoverage === 1 && historyComplete,
+  };
+}
+
+/** 老会话可能只有供应商合计，也可能只在请求上保存了金额。 */
+function readSessionCost(db: ZeusDatabasePort, conversationId: string, ledger: readonly SessionLedgerTurn[], requests: readonly ModelRequestRow[]): ConversationSessionMetricsSnapshot['cost'] {
+  const cost = sessionLedgerCost(ledger, requests);
+  // 单一供应商的累计快照不能覆盖多个模型的逐请求合计。
+  if (ledger.length || new Set(requests.map((row) => row.model_id)).size > 1) return cost;
+  const provider = readProviderUsageMetrics(db, conversationId);
+  return provider.costs?.length || provider.apiEquivalentUsd !== null || !requests.length ? provider : cost;
+}
+
+/** 每个请求保留当时的模型、用量和费率；只有整轮回执时才按轮归属。 */
+function ledgerByRequestModel(row: SessionLedgerTurn): (SessionLedgerTurn & Pick<UsageRequestPriceSnapshot, 'meteredUsage'>)[] {
+  const requests = row.estimate.requests;
+  if (!requests?.length) return [row];
+  /** 累计通知可能包含没有逐请求快照的用量，差额无法归给某个模型。 */
+  const remainder = { ...row.usage };
+  const entries = requests.map((request) => {
+    for (const field of tokenUsageFields) remainder[field] = Math.max(0, remainder[field] - request.usage[field]);
+    const estimate = request.estimate;
+    return {
+      ...row,
+      model: estimate.rateSnapshot.model,
+      usage: request.usage,
+      estimate: { ...estimate, reportedTokenFields: estimate.reportedTokenFields ?? row.estimate.reportedTokenFields },
+      meteredUsage: request.meteredUsage,
+    };
+  });
+  if (!remainder.totalTokens) return entries;
+  const estimate = estimateCodexUsageWithRateSnapshot(remainder, unavailableRateSnapshot(''));
+  estimate.billableTokens = Math.max(estimate.billableTokens, remainder.totalTokens);
+  estimate.reportedTokenFields = row.estimate.reportedTokenFields;
+  return [...entries, { ...row, model: '', usage: remainder, estimate }];
+}
+
+/** 会话行和模型行都先累计输入、缓存与计时，再计算比率。 */
+function sessionUsageFigures(ledger: readonly SessionLedgerTurn[], requests: readonly ModelRequestRow[], samples: ReturnType<typeof readSessionOutputRateSamples>, cost = sessionLedgerCost(ledger, requests)): ConversationUsageFigures {
+  const usage = aggregateUsage([...requests, ...ledger.filter((row) => row.estimate.reportedTokenFields?.length !== 0).map(ledgerUsageForTotals)]);
+  return {
+    totalTokens: usage.totalTokens,
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    costs: cost.costs?.length ? cost.costs : sumEstimatedCosts([{ apiEquivalentUsd: cost.apiEquivalentUsd }]),
+    priceCoverage: cost.priceCoverage,
+    historyComplete: cost.historyComplete,
+    outputTokensPerSecond: sessionOutputRate(samples),
+    cacheHitRate: usage.inputTokens !== null && usage.cachedInputTokens !== null ? calculateCacheHitRate({ inputTokens: usage.inputTokens, cachedInputTokens: usage.cachedInputTokens }) : null,
+  };
+}
+
+/** 仅在打开会话信息时按模型归集，同一轮的账本、请求和测速记录不会重复计费。 */
+export function readConversationUsageInformation(db: ZeusDatabasePort, conversationId: string): Pick<ConversationInformation, 'cost' | 'modelUsage'> {
+  const ledger = readSessionLedger(db, conversationId);
+  for (const row of ledger) validateCodexUsageEstimate(row.estimate);
+  const { requestOnly } = readSessionUsageSources(db, conversationId, ledger);
+  const samples = readSessionOutputRateSamples(db, conversationId);
+  const entries = ledger.flatMap(ledgerByRequestModel);
+  const groups = new Map<string, { receipts: SessionLedgerTurn[]; requests: ModelRequestRow[]; timings: typeof samples }>();
+  /** 三种记录共用实际模型身份，只有计时或没有账本的模型也能显示。 */
+  function group(model: string) {
+    let record = groups.get(model);
+    if (!record) {
+      record = { receipts: [], requests: [], timings: [] };
+      groups.set(model, record);
+    }
+    return record;
+  }
+  for (const entry of entries) group(entry.model).receipts.push(entry);
+  for (const request of requestOnly) group(request.model_id).requests.push(request);
+  for (const sample of samples) group(sample.model).timings.push(sample);
+  const cost = conversationCostBreakdown(entries);
+  // 只有请求总金额的旧记录无法进一步拆成输入与输出费用。
+  if (requestOnly.length) cost.complete = false;
+  if (groups.size < 2) return { cost };
+  const models = Array.from(groups, ([model, rows]) => ({ model: model || null, ...sessionUsageFigures(rows.receipts, rows.requests, rows.timings) }));
+  return { cost, modelUsage: { models, total: sessionUsageFigures(ledger, requestOnly, samples, readSessionCost(db, conversationId, ledger, requestOnly)) } };
+}
+
+/** 历史轮次和正在显示的供应商轮次共用一份用量摘要。 */
+function groupConversationTurnUsage(rows: readonly SessionLedgerTurn[]): Record<string, ConversationTurnUsage> {
   /** 同一轮可能包含多个供应源账本，按币种合并后供两种身份复用。 */
   const usageByTurn: Record<string, ConversationTurnUsage> = Object.create(null);
   for (const row of rows) {
     /** 金额与费率来自同一条已校验账本，不读取当前模型价格。 */
-    const estimate = JSON.parse(row.estimate_json) as CodexUsageEstimate;
-    if (estimate.reportedTokenFields?.length === 0) continue;
+    const { estimate, usage: tokens } = row;
+    if (!row.turn_id || estimate.reportedTokenFields?.length === 0) continue;
     /** 已有美元账本沿用原金额，不从当前价格反推历史费用。 */
     const costs = sumEstimatedCosts([estimate]);
-    /** 旧整轮账本拆分时也保留缓存和推理分类，避免重复计费。 */
-    const tokens: TokenUsageBreakdown = {
-      totalTokens: row.total_tokens,
-      inputTokens: row.input_tokens,
-      cachedInputTokens: row.cached_input_tokens,
-      cacheWriteInputTokens: row.cache_write_input_tokens,
-      outputTokens: row.output_tokens,
-      reasoningOutputTokens: row.reasoning_output_tokens,
-    };
     /** 新账本逐请求拆分，汇总结果保留各侧缺价状态。 */
     const breakdown = splitEstimatedUsageCosts(tokens, estimate);
     /** 每个账本的覆盖状态独立保留，不能用已定价部分冒充全部。 */
@@ -2877,9 +3066,9 @@ export function readConversationTurnUsage(db: Pick<ZeusDatabasePort, 'select'>, 
       ...(estimate.reportedTokenFields || previous?.reportedTokenFields
         ? { reportedTokenFields: [...new Set([...(previous ? (previous.reportedTokenFields ?? tokenUsageFields) : []), ...(estimate.reportedTokenFields ?? tokenUsageFields)])] }
         : {}),
-      totalTokens: (previous?.totalTokens ?? 0) + row.total_tokens,
-      inputTokens: (previous?.inputTokens ?? 0) + row.input_tokens,
-      outputTokens: (previous?.outputTokens ?? 0) + row.output_tokens,
+      totalTokens: (previous?.totalTokens ?? 0) + tokens.totalTokens,
+      inputTokens: (previous?.inputTokens ?? 0) + tokens.inputTokens,
+      outputTokens: (previous?.outputTokens ?? 0) + tokens.outputTokens,
       usageComplete: (previous?.usageComplete ?? true) && complete,
       costs: sumEstimatedCosts([
         { costs: previous?.costs ?? [], apiEquivalentUsd: null },
@@ -3046,7 +3235,7 @@ function unitInterval(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null;
 }
 
-function aggregateUsage(rows: ModelRequestRow[]): NullableUsage {
+function aggregateUsage(rows: readonly UsageTotalsRow[]): NullableUsage {
   if (rows.length === 0) return emptyNullableUsage();
   const fields = ['input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens', 'reasoning_output_tokens', 'total_tokens', 'estimated_usd'] as const;
   const totals = Object.fromEntries(

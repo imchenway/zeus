@@ -292,6 +292,19 @@ export class ConversationProviderItemRepository {
     return this.db.select<ProviderItemRow>(`SELECT * FROM conversation_provider_item_states WHERE conversation_id = ? ORDER BY updated_at, id`, [conversationId]).map(mapRow);
   }
 
+  /** 读取本轮完整正文及实际收发时间，长回复从同一条已保存的消息取原文。 */
+  listCompletedTextTimings(conversationId: string, turnId: string): { text: string; startedAt: string; completedAt: string }[] {
+    return this.db.select(
+      `SELECT COALESCE(CASE WHEN i.projection_truncated = 1 THEN
+          (SELECT m.content FROM conversation_messages m WHERE m.conversation_id = i.conversation_id
+             AND m.provider_thread_id = i.provider_thread_id AND m.provider_turn_id = i.provider_turn_id AND m.provider_item_id = i.provider_item_id LIMIT 1)
+        END, i.text_projection) AS text, i.started_at AS startedAt, i.completed_at AS completedAt
+       FROM conversation_provider_item_states i WHERE i.conversation_id = ? AND i.turn_id = ? AND i.item_type = 'agentMessage'
+         AND i.status = 'completed' AND i.started_at IS NOT NULL AND i.completed_at > i.started_at`,
+      [conversationId, turnId],
+    );
+  }
+
   /** 找出正文已摄取但未进入确认历史的已结束轮次，供 Provider 分页读取原文后补齐。 */
   listTurnsMissingMessageHistory(conversationId: string, providerThreadId: string): string[] {
     return this.db

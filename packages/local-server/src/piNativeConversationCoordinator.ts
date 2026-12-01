@@ -1,4 +1,6 @@
 import { modelResponseRetryPolicy } from '@zeus/ai-runtime';
+import { antigravityTextHash, readAntigravityRequests, type AntigravityRequestUsage } from './antigravityRequestUsage.js';
+import { estimateAntigravityTurn, estimateAntigravityUsage, repairAntigravityTurn } from './antigravityUsagePricing.js';
 import { piSdkBinaryVersion } from '@zeus/ai-runtime';
 import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
 import { taskWorkAssignmentApproval } from './taskWorkAssignmentApproval.js';
@@ -41,12 +43,13 @@ import {
   buildTaskPushInputParts,
   conversationProcessPresentation,
   conversationProcessProviderItemId,
-  calculateCacheHitRate,
+  ledgerCacheHitRate,
   type CodexUsageEstimate,
   emptyTokenUsageBreakdown,
   tokenUsageFields,
   estimateModelPrice,
   aggregateRequestPrices,
+  estimateCodexUsageWithRateSnapshot,
   sumEstimatedCosts,
   type ModelPricingCatalog,
   type UsageRequestPriceSnapshot,
@@ -72,6 +75,8 @@ import type {
   ConversationTranscriptRepository,
   ConversationTurnRepository,
   UpsertCodexUsageLedgerInput,
+  CodexUsageLedgerRecord,
+  ZeusConversationTurnRecord,
   ZeusConversationServerRequestRecord,
   ZeusConversationItemRecord,
   ZeusConversationSubmissionRecord,
@@ -2040,6 +2045,124 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     };
   }
 
+  /** 原生请求合计与同一轮 ACP 回执相符后，保存每笔费率和可验证的正文计时。调用方统一提交事务。 */
+  function applyAntigravityRequests(row: UpsertCodexUsageLedgerInput, turn: ZeusConversationTurnRecord, requests: readonly AntigravityRequestUsage[], backfilledAt?: string): UpsertCodexUsageLedgerInput | null {
+    const fields = row.estimate.reportedTokenFields;
+    if (!requests.length || turn.conversationId !== row.conversationId || turn.agentKind !== 'antigravity' || !fields?.includes('totalTokens')) return null;
+    const usage = emptyTokenUsageBreakdown();
+    for (const request of requests) addUsage(usage, request.usage);
+    /** 旧账本的输入列保存普通输入；测量来源必须能还原同一份回执。 */
+    const oldInput = fields.includes('inputTokens') && row.usage.inputTokens !== usage.inputTokens;
+    const cacheRead = oldInput ? Math.min(row.usage.inputTokens, usage.cachedInputTokens) : usage.cachedInputTokens;
+    const cacheWrite = oldInput ? Math.min(row.usage.inputTokens - cacheRead, usage.cacheWriteInputTokens) : usage.cacheWriteInputTokens;
+    if (
+      (oldInput && row.usage.inputTokens !== usage.inputTokens - usage.cachedInputTokens - usage.cacheWriteInputTokens) ||
+      (fields.includes('cachedInputTokens') && row.usage.cachedInputTokens !== cacheRead) ||
+      (fields.includes('cacheWriteInputTokens') && row.usage.cacheWriteInputTokens !== cacheWrite)
+    )
+      return null;
+    if (
+      !usage.totalTokens ||
+      usage.totalTokens !== row.usage.totalTokens ||
+      (fields.includes('outputTokens') && usage.outputTokens !== row.usage.outputTokens) ||
+      (fields.includes('reasoningOutputTokens') && usage.reasoningOutputTokens !== row.usage.reasoningOutputTokens)
+    )
+      return null;
+    const segment = options.execution.segmentByNativeSession(row.providerThreadId, row.conversationId);
+    const replies = options.providerItems.listCompletedTextTimings(row.conversationId, turn.id).map(({ text, ...times }) => ({ ...times, hash: antigravityTextHash(text) }));
+    const prices = requests.map((request, index): UsageRequestPriceSnapshot => {
+      const model = request.model ?? row.model;
+      /** 已按同一模型固定单价结算的轮次拆成请求时，保留当时冻结的单价。 */
+      const frozen = row.estimate.rateSnapshot;
+      const estimate =
+        row.estimate.apiEquivalentUsd !== null && request.model !== null && frozen.normalizedModel === request.model && frozen.usdPerMillion
+          ? estimateCodexUsageWithRateSnapshot(request.usage, { ...frozen })
+          : estimateAntigravityUsage(model, request.usage, request.startedAt, request.model !== null);
+      if (backfilledAt && estimate.apiEquivalentUsd !== null) estimate.rateSnapshot.backfilledAt = backfilledAt;
+      const until = requests[index + 1]?.startedAt ?? row.occurredAt;
+      const matches = request.textHashes.length ? replies.filter((reply) => request.textHashes.includes(reply.hash) && reply.startedAt >= request.startedAt && reply.completedAt <= until) : [];
+      const reply = matches.length === 1 && request.model ? matches[0] : undefined;
+      if (segment)
+        options.execution.observeModelRequest({
+          conversationId: row.conversationId,
+          turnId: turn.id,
+          segmentId: segment.id,
+          modelId: model,
+          contextWindow: null,
+          requestKind: index === 0 ? 'inference' : 'tool_continuation',
+          observationIdentity: `${row.providerTurnId}:${request.id}`,
+          ...request.usage,
+          usageComplete: true,
+          estimatedUsd: estimate.apiEquivalentUsd,
+          providerRequestId: request.responseId ?? request.id,
+          firstVisibleOutputAt: reply && request.firstVisibleAt && request.firstVisibleAt < reply.startedAt ? request.firstVisibleAt : (reply?.startedAt ?? null),
+          firstTextOutputAt: reply?.startedAt ?? null,
+          completedAt: reply?.completedAt ?? request.completedAt,
+          measurementComplete: Boolean(reply),
+          occurredAt: request.completedAt,
+        });
+      return { id: request.id, responseId: request.responseId, startedAt: request.startedAt, occurredAt: request.completedAt, usage: request.usage, estimate };
+    });
+    return { ...row, usage, usageComplete: true, estimate: { ...aggregateRequestPrices(prices), reportedTokenFields: [...tokenUsageFields] } };
+  }
+
+  /** 按原生会话一次读取旧轮次，下次刷新可继续补齐暂未写完或被锁定的文件。 */
+  async function backfillAntigravityUsage(): Promise<void> {
+    const groups = new Map<string, { row: CodexUsageLedgerRecord; turn: ZeusConversationTurnRecord }[]>();
+    for (const row of options.usageLedger.list({ providerId: 'antigravity', missingRequestDetails: true })) {
+      const turn = options.turns.getByProvider(row.providerThreadId, row.providerTurnId);
+      if (!turn?.startedAt || !turn.completedAt || !row.usage.totalTokens || turn.conversationId !== row.conversationId) continue;
+      const group = groups.get(row.providerThreadId) ?? [];
+      group.push({ row, turn });
+      groups.set(row.providerThreadId, group);
+    }
+    for (const [sessionId, group] of groups) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      recordConversationUsage(group[0]!.row.conversationId, () => {
+        const requests = readAntigravityRequests(sessionId, group[0]!.turn.startedAt!, group.at(-1)!.row.occurredAt);
+        const changed = new Set<string>();
+        let cursor = 0;
+        options.db.durableTransactionSync(() => {
+          for (const { row, turn } of group) {
+            while (cursor < requests.length && requests[cursor]!.startedAt < turn.startedAt!) cursor++;
+            const start = cursor;
+            while (cursor < requests.length && requests[cursor]!.completedAt <= row.occurredAt) cursor++;
+            const current = options.usageLedger.findByProviderTurn('antigravity', sessionId, row.providerTurnId);
+            if (!current || current.estimate.requests?.length) continue;
+            const backfilledAt = options.now();
+            const observed = requests.slice(start, cursor);
+            const repaired = applyAntigravityRequests(current, turn, observed, backfilledAt) ?? (observed.every((request) => request.model === current.model) ? repairAntigravityTurn(current, turn.startedAt, backfilledAt) : null);
+            if (!repaired) continue;
+            options.usageLedger.upsert(repaired);
+            changed.add(row.conversationId);
+          }
+          for (const conversationId of changed) {
+            const previous = options.conversations.getProviderTokenUsageSnapshot(conversationId);
+            const rows = options.usageLedger.list({ conversationId });
+            const latest = rows.at(-1);
+            if (!previous || latest?.providerId !== 'antigravity' || latest.providerThreadId !== previous.generationId) continue;
+            const last = latest.estimate.requests?.at(-1);
+            const snapshot = buildPiUsageSnapshot({
+              rows,
+              last: last?.usage ?? previous.last,
+              lastEstimate: last?.estimate ?? unavailablePriceEstimate(latest.model, 0),
+              modelContextWindow: previous.modelContextWindow,
+              generationId: previous.generationId,
+              sequence: previous.sequence + 1,
+            });
+            options.conversations.upsertProviderTokenUsageSnapshot(conversationId, { ...previous, ...snapshot }, 'native_session');
+          }
+        });
+        for (const conversationId of changed) {
+          options.publish('usage.changed', { providerId: 'antigravity', conversationId, updatedAt: options.now() });
+          publish('conversation.sessionMetrics.changed', conversationId, {});
+          const snapshot = options.conversations.getProviderTokenUsageSnapshot(conversationId);
+          if (snapshot) publish('conversation.provider.token_usage.updated', conversationId, { ...snapshot });
+        }
+      });
+    }
+  }
+
   /** 写入失败按实际请求记录，成功补写与清除提示共同提交。 */
   function writeConversationUsage<T>(identity: Pick<UpsertCodexUsageLedgerInput, 'providerId' | 'providerThreadId' | 'providerTurnId' | 'conversationId' | 'projectId' | 'model' | 'occurredAt'>, write: () => T): T {
     /** 缺失记录与账本使用同一组键，重放或中途写入不会产生多条提示。 */
@@ -2217,7 +2340,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
               phase: 'prework',
               payload: itemPayload,
               textContent: pending.textContent,
-              startedAt: pending.startedAt,
+              startedAt: runtimeKind === 'antigravity' ? (pending.firstTextOutputAt ?? pending.startedAt) : pending.startedAt,
               updatedAt: event.createdAt,
               agentKind: runtimeKind,
               nativeItemId: run.currentStageId,
@@ -2571,20 +2694,35 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         recordConversationUsage(run.conversationId, () => {
           /** 账本与统计快照在自己的事务内提交，任一失败都不影响已确认终态。 */
           const usageIdentity = runUsageIdentity(run, event.createdAt);
+          const nativeRequests = runtimeKind === 'antigravity' && existingTurn?.startedAt ? readAntigravityRequests(run.providerThreadId, existingTurn.startedAt, event.createdAt) : [];
           /** 缺失提示随账本与统计快照一起结清。 */
           const usageSnapshot = writeConversationUsage(usageIdentity, () => {
-            const estimate = turnAccounting ? { ...unavailablePriceEstimate(run.modelId, run.usage.totalTokens), reportedTokenFields: turnUsage?.fields ?? [] } : aggregateRequestPrices(run.priceRequests);
-            options.usageLedger.upsert({
+            const fields = turnUsage?.fields ?? [];
+            const entry = {
               ...usageIdentity,
               usage: run.usage,
               usageComplete: run.usageComplete,
-              estimate,
-            });
+              estimate:
+                runtimeKind === 'antigravity'
+                  ? estimateAntigravityTurn(run.modelId, run.usage, fields, run.usageComplete && nativeRequests.every((request) => request.model === run.modelId), existingTurn?.startedAt ?? null, event.createdAt)
+                  : turnAccounting
+                    ? { ...unavailablePriceEstimate(run.modelId, run.usage.totalTokens), reportedTokenFields: fields }
+                    : aggregateRequestPrices(run.priceRequests),
+            };
+            const previous = turnAccounting ? options.usageLedger.findByProviderTurn(usageIdentity.providerId, run.providerThreadId, run.providerTurnId) : undefined;
+            const receipt = previous?.usageComplete && !entry.usageComplete ? previous : entry;
+            const detailed = existingTurn && !previous?.estimate.requests?.length ? applyAntigravityRequests(receipt, existingTurn, nativeRequests) : null;
+            const saved = previous?.estimate.requests?.length ? previous : options.usageLedger.upsert(detailed ?? receipt);
+            if (turnAccounting) {
+              run.usage = saved.usage;
+              run.usageComplete = saved.usageComplete;
+            }
+            const last = saved.estimate.requests?.at(-1);
             const snapshot = buildPiUsageSnapshot({
               rows: options.usageLedger.list({ conversationId: run.conversationId }),
               // last 只包含最后一次真实请求，轮次级回执不能当作单次请求用量。
-              last: turnAccounting ? emptyTokenUsageBreakdown() : (run.lastRequestUsage ?? run.usage),
-              lastEstimate: run.priceRequests.at(-1)?.estimate ?? estimate,
+              last: turnAccounting ? (last?.usage ?? emptyTokenUsageBreakdown()) : (run.lastRequestUsage ?? run.usage),
+              lastEstimate: last?.estimate ?? (turnAccounting ? unavailablePriceEstimate(run.modelId, 0) : saved.estimate),
               modelContextWindow: run.contextWindow,
               generationId: options.conversations.getById(run.conversationId)?.nativeSessionId ?? 'pi-sdk',
               sequence: eventSequence + 1,
@@ -3559,6 +3697,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     stopOwnedProcesses: (conversationId: string) => options.processes.stopOwned(conversationId),
     /** 当前会话运行时所使用的官方账号目录。 */
     antigravityDriver,
+    backfillAntigravityUsage,
     async recoverRuntime() {
       return driver.recoverRuntime({ reason: 'explicit_user_action' });
     },
@@ -3904,7 +4043,7 @@ function buildPiUsageSnapshot(input: {
     ...(input.rows.some((row) => row.estimate.reportedTokenFields !== undefined) ? { reportedTokenFields: [...new Set(input.rows.flatMap((row) => row.estimate.reportedTokenFields ?? tokenUsageFields))] } : {}),
     last: input.last,
     modelContextWindow: input.modelContextWindow,
-    cacheHitRate: calculateCacheHitRate(total),
+    cacheHitRate: ledgerCacheHitRate(total, input.rows),
     estimatedCredits: credits.length > 0 ? credits.reduce((sum, value) => sum + value, 0) : null,
     apiEquivalentUsd: usd.length > 0 ? usd.reduce((sum, value) => sum + value, 0) : null,
     lastApiEquivalentUsd: input.lastEstimate.apiEquivalentUsd,

@@ -7,8 +7,10 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { PopoverSurface } from '../ui/MotionPresence.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import type { NativeRuntimeDetailsSnapshot, NativeRuntimeFact } from './sessionTypes.js';
-import { copyText, type SessionUiLanguage } from './ThreadItemView.js';
+import { copyText } from '../ui/clipboard.js';
+import type { SessionUiLanguage } from './ThreadItemView.js';
 import { formatRuntimeCosts, formatTokenCount } from './tokenUsageFormat.js';
+import { SessionModelUsageTable } from './SessionModelUsageTable.js';
 import { Button } from '../ui/Button.js';
 
 /** 主会话和智能体共用信息浮层，环境字段保留各自已有的入口。 */
@@ -45,7 +47,18 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
     loadRef.current = props.onLoadInformation;
   });
   /** 请求完成或工具数量变化时，已打开的明细重新核对。 */
-  const revision = `${numberFact(props.runtime.usage.totalTokens)}:${numberFact(props.runtime.activity.toolOrCommandCount)}`;
+  const thread = props.runtime.environment.nativeSessionId;
+  const revision = JSON.stringify([
+    thread.state === 'available' ? thread.value : null,
+    numberFact(props.runtime.usage.totalTokens),
+    props.runtime.usage.costs,
+    numberFact(props.runtime.usage.priceCoverage),
+    props.runtime.usage.historyComplete,
+    numberFact(props.runtime.usage.cacheHitRate),
+    numberFact(props.runtime.performance.latestOutputTokensPerSecond),
+    numberFact(props.runtime.activity.modelRequestCount),
+    numberFact(props.runtime.activity.toolOrCommandCount),
+  ]);
   useEffect(() => {
     if (!open || !loadRef.current) return;
     /** 关闭和切换后不让旧结果回写新会话。 */
@@ -68,10 +81,19 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
   const title = zh ? '会话信息' : 'Conversation information';
   /** 价格合计沿用已有币种与历史完整性口径。 */
   const costs = props.runtime.usage.costs?.length ? props.runtime.usage.costs : props.runtime.usage.apiEquivalentUsd.state === 'available' ? [{ currency: 'USD', amount: props.runtime.usage.apiEquivalentUsd.value }] : [];
-  /** 缺价或历史不完整不能被展示为完整账单。 */
-  const complete = props.runtime.usage.priceCoverage.state === 'available' && props.runtime.usage.priceCoverage.value === 1 && props.runtime.usage.historyComplete.state === 'available' && props.runtime.usage.historyComplete.value;
+  /** 单模型直接显示估算；遇到缺价或历史用量缺失时，标签说明金额范围。 */
+  const coverage = numberFact(props.runtime.usage.priceCoverage);
+  const unpriced = coverage !== null && coverage < 1;
+  const incompleteHistory = props.runtime.usage.historyComplete.state !== 'available' || !props.runtime.usage.historyComplete.value;
+  const costLabel = costs.length && unpriced ? (zh ? '已计价小计' : 'Priced subtotal') : costs.length && incompleteHistory ? (zh ? '已记录费用' : 'Recorded cost') : zh ? '估算费用' : 'Estimated cost';
+  /** 模型明细与会话合计取自同一响应，避免刷新时混入新旧两套数字。 */
+  const modelUsage = information?.modelUsage && information.modelUsage.models.length > 1 ? information.modelUsage : null;
   /** 明细区只显示当前会话可确认的使用记录。 */
   const resources = information?.resources ?? props.resources;
+  /** 按当前线程取原生文件；模型切换期间保留各自的文件身份。 */
+  const file = information?.nativeSessionFile;
+  const filePath: NativeRuntimeFact<string> = file && thread.state === 'available' && file.sessionId === thread.value ? { state: 'available', value: file.path } : props.runtime.environment.nativeSessionPath;
+  const fileLabel = filePath.state === 'available' && /\.db$/iu.test(filePath.value) ? 'SQLite' : filePath.state === 'available' && /\.jsonl$/iu.test(filePath.value) ? 'JSONL' : zh ? '会话文件' : 'Session file';
   /** 读取失败由现有详情提示说明，资源项保持未知。 */
   const resourceReadFailed = Boolean(error && !resources);
   /** 简短提示同时供鼠标和键盘读取。 */
@@ -101,6 +123,7 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
         role="dialog"
         aria-labelledby={`${id}-title`}
         className="session-information-popover"
+        data-by-model={modelUsage ? true : undefined}
         style={{ positionAnchor: anchor }}
         onToggle={(event) => setOpen(event.currentTarget.matches(':popover-open'))}
       >
@@ -110,30 +133,34 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
             <X aria-hidden="true" />
           </Button>
         </header>
-        <dl className="session-information-metrics">
-          <RuntimeUsageRow label={props.scope === 'subagent' ? (zh ? '智能体累计 Token' : 'Agent tokens') : zh ? '累计 Token' : 'Session tokens'} value={tokenText(props.runtime.usage.totalTokens, props.language)} hint={tokenHint} />
-          <RuntimeUsageRow label={zh ? '费用' : 'Cost'} value={costs.length ? `${formatRuntimeCosts(costs, props.language)}${complete ? '' : zh ? ' · 部分' : ' · partial'}` : '—'} hint={costHint} />
-          <RuntimeUsageRow
-            label={zh ? '输出速率' : 'Output rate'}
-            value={
-              numberFact(props.runtime.performance.latestOutputTokensPerSecond) === null
-                ? '—'
-                : `${new Intl.NumberFormat(props.language, { maximumFractionDigits: 1 }).format(numberFact(props.runtime.performance.latestOutputTokensPerSecond)!)} tokens / s`
-            }
-          />
-          <RuntimeUsageRow
-            label={zh ? '缓存命中率' : 'Cache hit rate'}
-            value={numberFact(props.runtime.usage.cacheHitRate) === null ? '—' : new Intl.NumberFormat(props.language, { style: 'percent', maximumFractionDigits: 1 }).format(numberFact(props.runtime.usage.cacheHitRate)!)}
-          />
-        </dl>
+        {modelUsage ? (
+          <SessionModelUsageTable usage={modelUsage} language={props.language} costHint={costHint} />
+        ) : (
+          <dl className="session-information-metrics">
+            <RuntimeUsageRow label={props.scope === 'subagent' ? (zh ? '智能体累计 Token' : 'Agent tokens') : zh ? '累计 Token' : 'Session tokens'} value={tokenText(props.runtime.usage.totalTokens, props.language)} hint={tokenHint} />
+            <RuntimeUsageRow label={costLabel} value={costs.length ? formatRuntimeCosts(costs, props.language) : unpriced ? (zh ? '未计价' : 'Unpriced') : '—'} hint={costHint} />
+            <RuntimeUsageRow
+              label={zh ? '输出速率' : 'Output rate'}
+              value={
+                numberFact(props.runtime.performance.latestOutputTokensPerSecond) === null
+                  ? '—'
+                  : `${new Intl.NumberFormat(props.language, { maximumFractionDigits: 1 }).format(numberFact(props.runtime.performance.latestOutputTokensPerSecond)!)} tokens / s`
+              }
+            />
+            <RuntimeUsageRow
+              label={zh ? '缓存命中率' : 'Cache hit rate'}
+              value={numberFact(props.runtime.usage.cacheHitRate) === null ? '—' : new Intl.NumberFormat(props.language, { style: 'percent', maximumFractionDigits: 1 }).format(numberFact(props.runtime.usage.cacheHitRate)!)}
+            />
+          </dl>
+        )}
         <dl className="session-information-identities">
           <RuntimeUsageRow
             label={zh ? '线程 ID' : 'Thread ID'}
             value={<RuntimeCode fact={props.runtime.environment.nativeSessionId} language={props.language} copyLabel={zh ? '复制线程 ID' : 'Copy thread ID'} copiedLabel={zh ? '线程 ID 已复制' : 'Thread ID copied'} />}
           />
           <RuntimeUsageRow
-            label="JSONL"
-            value={<RuntimeCode fact={props.runtime.environment.nativeSessionPath} language={props.language} copyLabel={zh ? '复制 JSONL 路径' : 'Copy JSONL path'} copiedLabel={zh ? 'JSONL 路径已复制' : 'JSONL path copied'} />}
+            label={fileLabel}
+            value={<RuntimeCode fact={filePath} language={props.language} copyLabel={zh ? '复制会话文件路径' : 'Copy session file path'} copiedLabel={zh ? '会话文件路径已复制' : 'Session file path copied'} />}
           />
           {props.scope === 'subagent' ? (
             <>
@@ -228,7 +255,7 @@ function costBreakdownText(cost: ConversationInformation['cost'], language: Sess
     `${zh ? '输入（含缓存）' : 'Input (including cache)'}: ${cost.input.length ? formatRuntimeCosts(cost.input, language) : '—'}`,
     `${zh ? '输出' : 'Output'}: ${cost.output.length ? formatRuntimeCosts(cost.output, language) : '—'}`,
     ...(cost.perRequest.length ? [`${zh ? '按次费用' : 'Per-request cost'}: ${formatRuntimeCosts(cost.perRequest, language)}`] : []),
-    ...(cost.complete ? [] : [zh ? '部分用量缺少价格，明细不完整' : 'Some usage has no price; breakdown is incomplete']),
+    ...(cost.complete ? [] : [zh ? '缺少可拆分的费用记录' : 'Itemized costs are unavailable for some usage']),
   ].join('\n');
 }
 

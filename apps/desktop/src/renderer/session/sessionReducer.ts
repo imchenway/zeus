@@ -743,6 +743,11 @@ function hydrateSnapshot(state: NativeSessionState, incomingSnapshot: NativeConv
       : null;
   /** 仅活动轮次保留连接提示；权威终态快照也能清除漏收结束事件留下的进度。 */
   const retainProviderRetry = state.providerThreadId === snapshot.providerThreadId && snapshot.turns.some((turn) => turn.providerTurnId === state.providerReconnectTurnId && ['running', 'waiting'].includes(turn.status));
+  /** 同一会话的轻量首屏省略统计时，保留已从独立接口或实时事件取得的结果。 */
+  const deferredMetrics = state.conversationId === snapshot.id && snapshot.snapshotV2?.sessionMetrics === null;
+  const sessionMetrics = snapshot.sessionMetrics ?? (deferredMetrics ? state.sessionMetrics : null);
+  /** 供应商回执还包含当前线程的上下文，切换模型分段后必须重新读取。 */
+  const tokenUsage = snapshot.tokenUsage ?? (deferredMetrics && state.providerThreadId === snapshot.providerThreadId ? state.tokenUsage : null);
   return {
     ...state,
     systemMessages: mergeSystemMessages(state.conversationId === snapshot.id ? state.systemMessages : undefined, snapshot.systemMessages?.items ?? []),
@@ -756,7 +761,7 @@ function hydrateSnapshot(state: NativeSessionState, incomingSnapshot: NativeConv
     activeTurnId,
     startedTurnId: activeTurnId,
     currentReasoningItem: reconcileCurrentReasoningItem(state.conversationId === snapshot.id ? state.currentReasoningItem : null, currentReasoningItem, activeTurnId && !terminalTurnIds[activeTurnId] ? activeTurnId : null),
-    snapshot: { ...snapshot, turns: retainedTurns, changeSets: Object.values(changeSetsByProviderId) },
+    snapshot: { ...snapshot, ...(sessionMetrics ? { sessionMetrics, usage: sessionMetrics.usage } : {}), turns: retainedTurns, changeSets: Object.values(changeSetsByProviderId) },
     turnsByProviderId,
     changeSetsByProviderId,
     terminalTurnIds,
@@ -767,9 +772,9 @@ function hydrateSnapshot(state: NativeSessionState, incomingSnapshot: NativeConv
     pendingRequests,
     planImplementationRequests: snapshot.planImplementationRequests ?? [],
     providerSettings: snapshot.providerSettings ?? null,
-    tokenUsage: snapshot.tokenUsage ?? null,
-    unifiedUsage: snapshot.sessionMetrics?.usage ?? snapshot.usage,
-    sessionMetrics: snapshot.sessionMetrics ?? null,
+    tokenUsage,
+    unifiedUsage: sessionMetrics?.usage ?? snapshot.usage,
+    sessionMetrics,
     rateLimits: snapshot.rateLimits ?? null,
     mcpStartup: snapshot.mcpStartup ?? null,
     conversationState: requestConversationState(pendingRequests) ?? conversationStateFromSnapshot(snapshot),

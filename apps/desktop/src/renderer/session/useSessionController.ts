@@ -426,6 +426,8 @@ export interface SessionController {
   dispose(): void;
   subscribe(listener: () => void): () => void;
   getState(): NativeSessionState;
+  /** 信息浮层可以独立补读已记账的历史统计，无需重连正文。 */
+  refreshSessionMetrics(): Promise<void>;
   /** 只读、有界且不含正文的实时同步诊断，用于现场确认 fail-closed 与恢复水位。 */
   getDiagnostics(): SessionControllerDiagnostics;
   setDraft(draft: string): void;
@@ -4293,6 +4295,7 @@ export function createSessionController(options: CreateSessionControllerOptions)
     loadNavigationTurn,
     loadTurnProcess: loadTurnProcessV2,
     loadConversationResources: loadConversationResourcesV2,
+    refreshSessionMetrics: () => hydrateSessionMetrics(options.conversationId),
     loadTurnArtifacts: loadTurnArtifactsV2,
     loadV2Content: loadCompleteContentV2,
     /** 每次只读取一个有界输出页，命令反复折叠共享已读页与在途请求。 */

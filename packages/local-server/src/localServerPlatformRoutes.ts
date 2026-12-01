@@ -1,4 +1,5 @@
 import { registerAntigravityAccountRoutes } from './antigravityAccountRoutes.js';
+import { antigravitySessionFile } from './antigravityRequestUsage.js';
 import { invokeWorkflowPluginTool } from './workflowToolAdapter.js';
 import { GitDeliveryExecution } from './gitDeliveryExecution.js';
 import { GitEnvironmentSummaryService } from './gitEnvironmentSummary.js';
@@ -1692,6 +1693,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     repository: conversationSnapshotV2,
     projectExists: (projectId) => Boolean(projects.getById(projectId)),
     getConversation: (conversationId) => conversations.getRecordById(conversationId),
+    ...(!readOnlyValidation ? { readAntigravitySessionFile: antigravitySessionFile } : {}),
     recoverResources: recoverConversationResources,
     /** 首屏沿用变更集的只读摘要视图。 */
     readTurnChangeSummary: (conversationId, turnId) => turnChangeSetService.getByTurn(conversationId, turnId, 'summary'),

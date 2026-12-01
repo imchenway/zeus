@@ -13,6 +13,8 @@ export interface AgentRuntimeUsageProvider {
   showInAnalytics?: boolean;
   /** 运行时支持缓存 Token 时，可在首次命中前显示该指标。 */
   cacheUsageAvailable?: boolean;
+  /** 订阅账号按模型公开的 API 单价展示等价费用。 */
+  equivalentCost?: boolean;
   /** 供应商提供官方额度时，使用最近一次已读取的账户快照。 */
   official?: CodexOfficialUsageSnapshot;
 }

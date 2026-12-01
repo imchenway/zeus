@@ -42,6 +42,7 @@ import { TargetIcon as Target } from '@phosphor-icons/react/dist/csr/Target';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import {
   faultReportContext,
+  hasReportedCacheUsage,
   isConversationSourcePreviewable,
   filePreviewMime,
   mergeBrowserSubmissions,
@@ -890,7 +891,15 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
             },
           }
         : {}),
-      ...(props.client.loadNativeConversationInformation ? { onLoadConversationInformation: (signal: AbortSignal) => props.client.loadNativeConversationInformation!(projectId, conversationId, signal) } : {}),
+      ...(props.client.loadNativeConversationInformation
+        ? {
+            onLoadConversationInformation: (signal: AbortSignal) => {
+              // 冷打开或历史会话按实际会话编号补读统计；正文、费用明细和资源列表各自可用。
+              if (!controller.getState().sessionMetrics || historySnapshotOnly) void controller.refreshSessionMetrics();
+              return props.client.loadNativeConversationInformation!(projectId, conversationId, signal);
+            },
+          }
+        : {}),
       ...(props.client.loadNativeSubagents && props.client.loadNativeSubagentThread
         ? {
             onLoadSubagents: loadSubagentList,
@@ -3331,7 +3340,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const conversationInformation =
     !legacy && props.state ? (
       <SessionRuntimeDetails
-        key={`information:${navigationId ?? props.state.conversationId}`}
+        key={`information:${props.state.conversationId ?? navigationId}`}
         state={props.state}
         conversation={props.conversation}
         language={props.language}
@@ -5289,16 +5298,21 @@ function SessionRuntimeDetails(props: {
   const unifiedUsage = metrics?.usage ?? props.state.unifiedUsage;
   const conversationUsage = unifiedUsage?.conversationTotal ?? null;
   const latestRequest = unifiedUsage?.latestModelRequest ?? null;
-  /** ACP 只提供整轮用量，合并账本可覆盖同一会话早先的其他引擎。 */
+  /** 会话累计涵盖所有已记账的运行分段；只在尚无会话统计时使用实时回执。 */
+  const sessionTotal = metrics && conversationUsage && (conversationUsage.totalTokens !== null || conversationUsage.inputTokens !== null || conversationUsage.outputTokens !== null) ? conversationUsage : null;
   const usageCount = (field: 'totalTokens' | 'inputTokens' | 'outputTokens' | 'reasoningOutputTokens' | 'cachedInputTokens') =>
-    usage?.reportedTokenFields ? (usage.reportedTokenFields.includes(field) ? usage.total[field] : null) : (conversationUsage?.[field] ?? usage?.total[field] ?? null);
+    sessionTotal ? sessionTotal[field] : usage?.reportedTokenFields ? (usage.reportedTokenFields.includes(field) ? usage.total[field] : null) : (conversationUsage?.[field] ?? usage?.total[field] ?? null);
   const totalTokens = usageCount('totalTokens');
   const inputTokens = usageCount('inputTokens');
   const outputTokens = usageCount('outputTokens');
   const reasoningTokens = usageCount('reasoningOutputTokens');
-  const cacheHitRate = usage?.reportedTokenFields
-    ? nullableCacheHitRate(inputTokens, usageCount('cachedInputTokens'))
-    : (nullableCacheHitRate(conversationUsage?.inputTokens ?? null, conversationUsage?.cachedInputTokens ?? null) ?? usage?.cacheHitRate ?? null);
+  const cacheHitRate = sessionTotal
+    ? nullableCacheHitRate(sessionTotal.inputTokens, sessionTotal.cachedInputTokens)
+    : usage?.reportedTokenFields
+      ? hasReportedCacheUsage(usage.total, usage.reportedTokenFields)
+        ? usage.cacheHitRate
+        : null
+      : (nullableCacheHitRate(conversationUsage?.inputTokens ?? null, conversationUsage?.cachedInputTokens ?? null) ?? usage?.cacheHitRate ?? null);
   const cost = metrics?.cost ?? {
     costs: usage?.costs,
     apiEquivalentUsd: usage?.apiEquivalentUsd ?? null,

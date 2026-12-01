@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { formatZeusDateTime, formatCodexCredits, hasPositiveCodexCredits, isCodexSubscriptionUsage } from '@zeus/shared';
+import { formatZeusDateTime, formatCodexCredits, hasPositiveCodexCredits, hasEquivalentUsageCost, isCodexSubscriptionUsage } from '@zeus/shared';
 import type { CodexOfficialRateWindow, KiloAccountUsage, UsageModelCostBreakdown, UsageModelOutputRateBreakdown, UsageOverviewRange, UsageOverviewSnapshot, UsageProviderSummary } from '@zeus/shared';
 import type { AppShellSettings, DashboardClient } from '../apiClient.js';
 import { compareModelNames } from '../modelOptionPresentation.js';
@@ -566,7 +566,7 @@ function AllProviders(props: { providers: UsageProviderSummary[]; fullCoverage: 
         const tokenValue = formatIncompleteTokens(usage.local.totalTokens, usage.complete, language);
         /** 完整价格覆盖时才展示估算，部分金额仍可在详情查看。 */
         const costValue = usage.complete && usage.local.priceCoverage === 1 ? formatUsd(usage.local.apiEquivalentUsd, usage.local.priceCoverage, language, '') : '';
-        const costLabel = isCodexSubscriptionUsage(provider) ? text.equivalentCost : text.cost;
+        const costLabel = hasEquivalentUsageCost(provider) ? text.equivalentCost : text.cost;
         /** 近七日柱高按当前供应商的本机用量峰值缩放，最后一格为当天。 */
         const slots = buildDailySlots(provider, 'tokens', 'local');
         const peak = Math.max(...slots.map((slot) => slot.value ?? 0));
@@ -734,8 +734,8 @@ function readMetricValues(provider: UsageProviderSummary, language: Language, ra
   const local = summary.local;
   const complete = summary.complete === true;
   const cacheAvailable = provider.cacheUsageAvailable;
-  /** 等价费用口径只影响 Codex 订阅，不改变 API 供应商文案。 */
-  const equivalentCost = isCodexSubscriptionUsage(provider);
+  /** 费用标签沿用当前供应商的计价依据。 */
+  const equivalentCost = hasEquivalentUsageCost(provider);
   /** 今日范围无需重复解释单价周期，只隐藏周期，不改变费用聚合结果。 */
   const costBreakdown = range === 'today' ? summary.costBreakdown.map((entry) => ({ ...entry, pricePeriod: null })) : summary.costBreakdown;
   return [
@@ -866,8 +866,8 @@ function DailyBars(props: { provider: UsageProviderSummary; language: Language }
   /** Codex 才显示来源选择，首次打开固定使用 Zeus 本地统计。 */
   const text = copy[props.language];
   const sourceSelectable = props.provider.providerId === 'codex';
-  /** Codex 订阅趋势和按钮与概览使用同一等价费用文案。 */
-  const costLabel = isCodexSubscriptionUsage(props.provider) ? text.equivalentCost : text.cost;
+  /** 趋势与概览显示同一供应商的费用口径。 */
+  const costLabel = hasEquivalentUsageCost(props.provider) ? text.equivalentCost : text.cost;
   const [source, setSource] = useState<ChartSource>('local');
   /** 本地维度单独保存；切到账户来源时不丢失用户之前选择的费用维度。 */
   const [localDimension, setLocalDimension] = useState<ChartDimension>(readStoredChartDimension);
@@ -878,7 +878,15 @@ function DailyBars(props: { provider: UsageProviderSummary; language: Language }
   const costDimension = dimension === 'cost';
   const label = costDimension ? costLabel : accountSource ? text.accountUsage : sourceSelectable ? text.zeusLocalUsage : text.recentUsage;
   /** 图注口径随维度切换，避免两种数据源被当成同一份统计。 */
-  const sourceHint = accountSource ? text.accountUsageHint : sourceSelectable ? (isCodexSubscriptionUsage(props.provider) ? text.equivalentCostHint : text.zeusLocalUsageHint) : costDimension ? text.costEstimateHint : null;
+  const sourceHint = accountSource
+    ? text.accountUsageHint
+    : hasEquivalentUsageCost(props.provider) && (sourceSelectable || costDimension)
+      ? text.equivalentCostHint
+      : sourceSelectable
+        ? text.zeusLocalUsageHint
+        : costDimension
+          ? text.costEstimateHint
+          : null;
   /** 维度偏好写入本地存储，重开浮窗保持一致。 */
   const selectDimension = (next: ChartDimension) => {
     setLocalDimension(next);

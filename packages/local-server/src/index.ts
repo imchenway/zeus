@@ -2273,6 +2273,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
           ] as Array<[string, () => Promise<unknown>]>)
         : []),
       ['kilo', () => modelConnections.kiloUsage.refreshDue(maxAgeMs)],
+      ['antigravity-usage', () => antigravityNativeCoordinator.backfillAntigravityUsage()],
       ...(codexAppServerManager.getState().type === 'ready' ? ([['codex', () => codexUsageService.refreshOfficialUsage(maxAgeMs)]] as Array<[string, () => Promise<unknown>]>) : []),
     ];
     for (const [scope, read] of sources) {

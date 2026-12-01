@@ -73,7 +73,7 @@ export function createAntigravityRuntimeRegistration(readAccount: () => Antigrav
   return {
     kind: antigravityIdentity.kind,
     readDescriptor: () => describeAntigravityRuntime(isActive()),
-    readUsageProvider: () => ({ name: antigravityIdentity.displayName, kind: 'subscription', active: isActive() }),
+    readUsageProvider: () => ({ name: antigravityIdentity.displayName, kind: 'subscription', active: isActive(), equivalentCost: true, cacheUsageAvailable: true }),
   };
 }
 
@@ -1012,6 +1012,17 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
 
   /** 按原生会话与轮次的稳定身份提交事件。 */
   private emit(session: SessionBinding, type: string, payload: unknown, nativeRunId = session.run?.id ?? null, turnUsage?: AgentTurnUsage): void {
+    /** 只有正常结束、工具身份可辨且结果已交付，空清单才可显示为零。 */
+    const captureComplete =
+      type === 'agent_settled' &&
+      session.run?.stopReason === 'end_turn' &&
+      [...session.run.tools.values()].every((call) => {
+        if (call.status !== 'completed' && call.status !== 'failed') return false;
+        const tool = readAcpTool(call);
+        if (tool.args.ServerName || tool.args.ToolName) return typeof tool.args.ServerName === 'string' && Boolean(tool.args.ServerName.trim()) && typeof tool.args.ToolName === 'string' && Boolean(tool.args.ToolName.trim());
+        if (tool.kind === 'read') return tool.paths.length === 1;
+        return ['execute', 'edit', 'delete', 'move', 'search', 'fetch', 'think', 'switch_mode'].includes(tool.kind);
+      });
     for (const listener of this.listeners)
       listener({
         agentKind: this.kind,
@@ -1022,12 +1033,13 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
         type,
         payload,
         ...(turnUsage ? { turnUsage } : {}),
+        ...(captureComplete ? { resourceCaptureComplete: true } : {}),
         createdAt: this.now(),
       });
   }
 }
 
-/** ACP 的输入和输出包含缓存与推理子项，只有明确收到的分类才标为已知。 */
+/** agy 分列普通输入、缓存读取和缓存写入；共享账本的输入包含三项，输出已含推理。 */
 function readAntigravityTurnUsage(value: unknown): AgentTurnUsage | undefined {
   const raw = record(value);
   /** Token 计数必须是非负整数，兼容 ACP 字段的两种命名方式。 */
@@ -1035,27 +1047,41 @@ function readAntigravityTurnUsage(value: unknown): AgentTurnUsage | undefined {
   const total = count(raw.totalTokens) ?? count(raw.total_tokens);
   const nativeInput = count(raw.inputTokens) ?? count(raw.input_tokens);
   const nativeOutput = count(raw.outputTokens) ?? count(raw.output_tokens);
-  const input = nativeInput ?? (total !== null && nativeOutput !== null && total >= nativeOutput ? total - nativeOutput : null);
-  const output = nativeOutput ?? (total !== null && nativeInput !== null && total >= nativeInput ? total - nativeInput : null);
   const cacheRead = count(raw.cachedReadTokens) ?? count(raw.cached_read_tokens);
   const cacheWrite = count(raw.cachedWriteTokens) ?? count(raw.cached_write_tokens);
   const thought = count(raw.thoughtTokens) ?? count(raw.thought_tokens);
-  /** 只有输入、输出均已知时，才可从两者推导总量。 */
-  const complete = input !== null && output !== null;
-  const observed = { totalTokens: total ?? (complete ? input + output : null), inputTokens: input, outputTokens: output, cachedInputTokens: cacheRead, cacheWriteInputTokens: cacheWrite, reasoningOutputTokens: thought };
+  const cache = (cacheRead ?? 0) + (cacheWrite ?? 0);
+  const countedInput = nativeInput === null ? null : nativeInput + cache;
+  if (!Number.isSafeInteger(cache) || (countedInput !== null && !Number.isSafeInteger(countedInput))) return undefined;
+  const input = total !== null && nativeOutput !== null && total >= nativeOutput ? total - nativeOutput : countedInput;
+  const output = nativeOutput ?? (total !== null && input !== null && total >= input ? total - input : null);
+  /** 总量与分类矛盾时保留原始总数，并将冲突的分类留空。 */
+  const cacheFits = input === null || cache <= input;
+  const reasoningFits = thought === null || output === null || thought <= output;
+  /** 有总数时兼容已含缓存的输入回执；两种输入口径均不相符时保留缺报状态。 */
+  const consistentInput = nativeInput === null || cacheRead === null || cacheWrite === null || nativeInput === input || countedInput === input;
+  const complete = input !== null && output !== null && cacheFits && reasoningFits && consistentInput && (total === null || total === input + output);
+  const observed = {
+    totalTokens: total ?? (complete ? input + output : null),
+    inputTokens: input,
+    outputTokens: output,
+    cachedInputTokens: cacheFits ? cacheRead : null,
+    cacheWriteInputTokens: cacheFits ? cacheWrite : null,
+    reasoningOutputTokens: reasoningFits ? thought : null,
+  };
   const fields = tokenUsageFields.filter((field) => observed[field] !== null);
   if (!fields.length) return undefined;
   const inputTokens = input ?? (cacheRead ?? 0) + (cacheWrite ?? 0);
   const outputTokens = output ?? thought ?? 0;
-  const cachedInputTokens = Math.min(inputTokens, cacheRead ?? 0);
+  if (total === null && !Number.isSafeInteger(inputTokens + outputTokens)) return undefined;
   return {
     usage: {
       totalTokens: total ?? inputTokens + outputTokens,
       inputTokens,
       outputTokens,
-      cachedInputTokens,
-      cacheWriteInputTokens: Math.min(inputTokens - cachedInputTokens, cacheWrite ?? 0),
-      reasoningOutputTokens: Math.min(outputTokens, thought ?? 0),
+      cachedInputTokens: observed.cachedInputTokens ?? 0,
+      cacheWriteInputTokens: observed.cacheWriteInputTokens ?? 0,
+      reasoningOutputTokens: observed.reasoningOutputTokens ?? 0,
     },
     fields,
     complete,

@@ -1,4 +1,4 @@
-import { formatZeusDateTime, formatCodexCredits, formatEstimatedCosts, hasPositiveCodexCredits, isCodexSubscriptionUsage } from '@zeus/shared';
+import { formatZeusDateTime, formatCodexCredits, formatEstimatedCosts, hasPositiveCodexCredits, hasEquivalentUsageCost } from '@zeus/shared';
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { calculateUncachedInputTokens, type CodexLocalUsageDay, type CodexLocalUsageGroup, type CodexOfficialUsageSnapshot, type CodexUsageRange, type UsageAnalyticsSnapshot, type UsageProviderAnalytics } from '@zeus/shared';
@@ -309,7 +309,7 @@ function AllProvidersOverview(props: { providers: UsageProviderAnalytics[]; lang
                       {analytics.provider.name}
                     </strong>
                     <small>
-                      {isCodexSubscriptionUsage(analytics.provider) ? (analytics.provider.planType ?? copy.subscription) : 'API'}
+                      {hasEquivalentUsageCost(analytics.provider) ? (analytics.provider.planType ?? copy.subscription) : 'API'}
                       <span aria-hidden="true"> →</span>
                     </small>
                   </Button>
@@ -917,9 +917,9 @@ function usageFilterOptions(providers: UsageProviderAnalytics[], field: 'models'
   );
 }
 
-/** Codex 订阅使用等价费用口径，其他供应商使用普通费用估算。 */
+/** 用量详情与菜单栏共用供应商的费用口径。 */
 function usageCostLabel(provider: UsageProviderAnalytics['provider'], language: Language): string {
-  return isCodexSubscriptionUsage(provider) ? (language === 'zh-CN' ? '等价费用' : 'Equivalent cost') : language === 'zh-CN' ? '费用估算' : 'Estimated cost';
+  return hasEquivalentUsageCost(provider) ? (language === 'zh-CN' ? '等价费用' : 'Equivalent cost') : language === 'zh-CN' ? '费用估算' : 'Estimated cost';
 }
 
 /** 费用保留原币，常规数值两位小数，小额保留四位且不舍入成零。 */

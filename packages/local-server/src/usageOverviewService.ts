@@ -1,6 +1,6 @@
 import { codexPricingUrl } from './codexUsagePricing.js';
 import {
-  calculateCacheHitRate,
+  ledgerCacheHitRate,
   emptyTokenUsageBreakdown,
   normalizeCodexPricingServiceTier,
   sumEstimatedCosts,
@@ -228,7 +228,9 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
               ? (pricingStatus.error ? `价格同步未完整完成：${pricingStatus.error}。` : '') +
                 'Credits 与 API 等价美元均为估算，不是实际账单；缺价会自动获取官方价格。' +
                 (filteredRows.some((row) => row.estimate.rateSnapshot.backfilledAt) ? '历史缺价记录使用已确认的公开费率补算。' : '')
-              : '费用为供应商费率估算；未知模型或未返回费率的轮次不会计入估算。',
+              : provider.equivalentCost
+                ? '等价费用按模型公开的 API 单价估算。实际扣费以账号账单为准。'
+                : '费用为供应商费率估算；未知模型或未返回费率的轮次不会计入估算。',
           },
         };
       })
@@ -313,6 +315,7 @@ function buildProviderSummary(input: {
     sourceId,
     name: nativeProvider?.name ?? connection?.name ?? sourceId,
     kind: nativeProvider?.kind ?? (kiloAccount?.pass ? 'subscription' : 'api'),
+    ...(nativeProvider?.equivalentCost ? { equivalentCost: true } : {}),
     deleted: isConnection && !connection,
     cacheUsageAvailable: nativeProvider?.cacheUsageAvailable === true || connection?.templateId === 'deepseek' || rows.some((row) => row.usage.cachedInputTokens > 0 || row.usage.cacheWriteInputTokens > 0),
     planType: official?.planType ?? (kiloAccount?.pass ? 'Kilo Pass' : null),
@@ -430,7 +433,7 @@ function aggregateRows(rows: readonly CodexUsageLedgerRecord[], outputRateByTurn
     hasBackfilledPricing: rows.some((row) => Boolean(row.estimate.rateSnapshot.backfilledAt)),
     conversationCount: new Set(rows.map((row) => row.conversationId)).size,
     turnCount: rows.length,
-    cacheHitRate: calculateCacheHitRate(usage),
+    cacheHitRate: ledgerCacheHitRate(usage, rows),
     outputTokensPerSecond: outputRateTotals.durationMs > 0 ? (outputRateTotals.outputTokenIntervals * 1_000) / outputRateTotals.durationMs : null,
     estimatedCredits: creditValues.length > 0 ? creditValues.reduce((sum, value) => sum + value, 0) : null,
     apiEquivalentUsd: usdValues.length > 0 ? usdValues.reduce((sum, value) => sum + value, 0) : null,
