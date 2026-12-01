@@ -164,7 +164,7 @@ import { ConversationQueueDispatchScheduler, mustWaitForInProcessRuntimeTurn, sh
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import { isObjectLike } from './conversationResourcePreview.js';
 import { syncConversationResources } from './conversationResources.js';
-import { appendConversationResourceContext, readNativeSubmissionSkills } from './nativeConversationSubmissionInputs.js';
+import { appendConversationResourceContext, readNativeSubmissionSkills, readNativeSubmissionTaskPushLayout } from './nativeConversationSubmissionInputs.js';
 import { ConversationSyncProtocol } from './conversationSyncProtocol.js';
 import { type ConversationRealtimeSocket } from './conversationSyncRoutes.js';
 import { classifyConversationEventDurability, conversationEventFlowBudgets, ConversationEventFlowControl } from './eventFlowControl.js';
@@ -2452,7 +2452,9 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       /** 只有服务端接纳的显式续跑才能恢复同会话的工作。 */
       if (persisted.internalOperation === true && head.idempotencyKey.startsWith('connection-retry:')) await resumeFailedAgentWork?.(head);
       const content = typeof persisted.text === 'string' ? persisted.text : '';
+      const displayText = typeof persisted.displayText === 'string' ? persisted.displayText : undefined;
       const attachments = Array.isArray(persisted.attachments) ? persisted.attachments : [];
+      const taskPushLayout = readNativeSubmissionTaskPushLayout(head);
       const browserComments = Array.isArray(persisted.browserComments) ? persisted.browserComments.filter(isNativeApiRecord) : [];
       const browserCommentContent = typeof persisted.browserCommentContent === 'string' ? persisted.browserCommentContent : undefined;
       const conversationContext = isNativeApiRecord(persisted.conversationContext) ? persisted.conversationContext : undefined;
@@ -2593,8 +2595,9 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         },
         userHistoryContent: {
           text: content,
-          ...(typeof persisted.displayText === 'string' ? { displayText: persisted.displayText } : {}),
+          ...(displayText ? { displayText } : {}),
           attachments,
+          ...(taskPushLayout ? { taskPushLayout } : {}),
           browserComments,
           ...(conversationContext ? { conversationContext } : {}),
         },
@@ -2612,6 +2615,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
             conversationTitle: conversation.title,
             cwd: executionRoot,
             prompt: content,
+            ...(displayText ? { displayText } : {}),
             ...(typeof persisted.goalObjective === 'string' ? { goalObjective: persisted.goalObjective } : {}),
             model: { sourceId: isAcpAgentKind(frozen.runtimeKind) ? frozen.runtimeKind : frozen.connectionId, modelId: frozen.modelId, displayName: null },
             ...(frozen.effort ? { thinkingLevel: frozen.effort } : {}),
@@ -2620,6 +2624,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
             idempotencyKey: head.idempotencyKey,
             clientUserMessageId: head.clientMessageId,
             attachments,
+            ...(taskPushLayout ? { taskPushLayout } : {}),
             allowedAttachmentRoots: [executionRoot, ...trustedConversationAttachmentRoots],
             browserComments,
             ...(browserCommentContent ? { browserCommentContent } : {}),
@@ -2632,6 +2637,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
             conversation,
             submissionId: head.id,
             content,
+            ...(displayText ? { displayText } : {}),
             model: { sourceId: isAcpAgentKind(frozen.runtimeKind) ? frozen.runtimeKind : frozen.connectionId, modelId: frozen.modelId, displayName: null },
             ...(frozen.effort ? { thinkingLevel: frozen.effort } : {}),
             permissionMode: frozen.permissionMode as 'read-only' | 'auto' | 'auto-review' | 'full-access',

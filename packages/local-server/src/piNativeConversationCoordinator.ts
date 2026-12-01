@@ -695,19 +695,14 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       input = { ...input, cwd: executionContext.projectLocalPath, writableRoots: executionContext.writableRoots ?? [executionContext.projectLocalPath] };
     }
     const orderedAttachments = input.taskPushLayout ? orderPiTaskPushAttachments(input.taskPushLayout, input.attachments ?? []) : (input.attachments ?? []);
-    const rawPathReferences = orderedAttachments.flatMap((attachment) => (attachment.localPath ? [{ name: attachment.name, path: attachment.localPath }] : []));
     let selectedSkills = input.skills ?? (input.skill ? [input.skill] : []);
     const skillRoots = selectedSkills.map(resolveSkillResourceRoot);
     /** 新会话优先使用服务端冻结目录，普通会话仍只允许 cwd。 */
     const writableRoots = uniquePaths(input.writableRoots ?? [input.cwd]);
     /** 可读范围合并项目、附件与 Skill，写范围仍单独受策略约束。 */
     const allowedResourceRoots = uniquePaths([...(input.allowedAttachmentRoots ?? []), ...writableRoots, ...skillRoots]);
-    let providerPrompt = appendConversationResourceContext(
-      input.taskPushLayout ? renderPiTaskPushPrompt(input.taskPushLayout, orderedAttachments) : appendPiAttachmentReferences(input.prompt, rawPathReferences),
-      input.browserCommentContent,
-      input.browserComments,
-      input.conversationContext,
-    );
+    // 持久化提交只保留原始用户输入；附件路径与资源上下文在真正发给模型前再拼装，避免污染气泡和二次拼接。
+    let providerPrompt = input.prompt;
     if (input.holdDispatch || input.deferInitialDispatch) {
       if (!existingConversation) {
         (input.createRecord ?? options.conversations.create.bind(options.conversations))({
@@ -749,7 +744,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         requestedDelivery: 'queue',
         status: 'queued',
         input: {
-          text: providerPrompt,
+          text: input.prompt,
           ...(input.pluginReferences?.length ? { pluginReferences: input.pluginReferences } : {}),
           ...(input.displayText ? { displayText: input.displayText } : {}),
           ...(orderedAttachments.length > 0 ? { attachments: orderedAttachments } : {}),
@@ -785,7 +780,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       await input.providerWriteLifecycle?.markPrepared(input.submissionId);
       return { conversationId: input.conversationId, submissionId: submission.id, providerThreadId: null, providerTurnId: null, status: 'queued' as const };
     }
-    let attachmentInput: PiAttachmentResolution = { attachments: orderedAttachments, images: [], pathReferences: rawPathReferences, allowedRoots: allowedResourceRoots };
+    let attachmentInput: PiAttachmentResolution = { attachments: orderedAttachments, images: [], pathReferences: [], allowedRoots: allowedResourceRoots };
     if (!existingConversation) {
       (input.createRecord ?? options.conversations.create.bind(options.conversations))({
         contextCapacityTokens: input.contextCapacityTokens ?? null,
@@ -832,7 +827,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         requestedDelivery: 'queue',
         status: 'queued',
         input: {
-          text: providerPrompt,
+          text: input.prompt,
           ...(input.pluginReferences?.length ? { pluginReferences: input.pluginReferences } : {}),
           ...(input.displayText ? { displayText: input.displayText } : {}),
           ...(attachmentInput.attachments.length > 0 ? { attachments: attachmentInput.attachments } : {}),
