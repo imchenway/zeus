@@ -3523,8 +3523,9 @@ a {
 .project-git-changed-files header {
   padding: 4px 6px 7px;
 }
-.project-git-changed-files button {
+.project-git-commit-file-tree button {
   align-items: center;
+  appearance: none;
   background: transparent;
   border: 0;
   border-radius: 5px;
@@ -3535,23 +3536,24 @@ a {
   gap: 6px;
   grid-template-columns: 14px minmax(0, 1fr) auto auto;
   min-height: 25px;
+  padding-right: 6px;
   text-align: left;
   width: 100%;
 }
-.project-git-changed-files button:hover:not(:disabled):not([aria-disabled='true']),
-.project-git-changed-files button.is-current {
+.project-git-commit-file-tree button:hover:not(:disabled):not([aria-disabled='true']),
+.project-git-commit-file-tree button.is-current {
   background: var(--zeus-source-list-hover);
 }
-.project-git-changed-files button span {
+.project-git-commit-file-tree button span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.project-git-changed-files em {
+.project-git-commit-file-tree em {
   color: var(--zeus-code-addition-text);
   font-style: normal;
 }
-.project-git-changed-files i {
+.project-git-commit-file-tree i {
   color: var(--zeus-control-danger-text);
   font-style: normal;
 }
@@ -3591,6 +3593,10 @@ a {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.project-git-commit-file-folder > summary small {
+  color: var(--zeus-product-muted);
+  flex: 0 0 auto;
 }
 
 .project-git-diff-preview {

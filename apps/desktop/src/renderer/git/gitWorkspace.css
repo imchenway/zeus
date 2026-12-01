@@ -728,6 +728,7 @@
   outline-offset: -2px;
 }
 .macos-ai-app.zeus-shell .project-git-workbench .project-git-browser-layout[data-single-pane='true'] {
+  grid-template-areas: 'content';
   grid-template-columns: minmax(0, 1fr);
 }
 .project-git-browser-layout[data-single-pane='true'] > :is(.project-git-navigator, .git-separator-navigation) {
@@ -825,6 +826,30 @@
   padding: 10px 14px;
   border-bottom: 1px solid var(--zeus-product-line);
 }
+/* Git 工作台与历史弹窗内的扁平操作按钮统一清除原生边框与底色。 */
+.git-log-picker-list button,
+.git-rebase-plan > div > button,
+.git-revision-browser > aside button,
+.git-log-show-branches,
+.git-tab-file-row,
+.git-console-actions button {
+  appearance: none;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+:is(
+  .git-log-picker-list button,
+  .git-rebase-plan > div > button,
+  .git-revision-browser > aside button,
+  .git-log-show-branches,
+  .git-tab-file-row,
+  .git-console-actions button
+):hover:not(:disabled):not([aria-disabled='true']):not([aria-pressed='true']) {
+  background: var(--zeus-source-list-hover);
+}
 .git-log-picker-list {
   max-height: min(45vh, 360px);
   overflow: auto;
@@ -835,6 +860,15 @@
   align-items: center;
   gap: 6px;
   min-height: 25px;
+}
+.git-log-picker-list button {
+  width: 100%;
+  min-width: 0;
+  padding: 2px 6px;
+  text-align: left;
+}
+.git-log-picker-list button[aria-pressed='true'] {
+  background: var(--zeus-source-list-selected);
 }
 .git-log-picker-list details > summary > label {
   display: inline-flex;
@@ -857,6 +891,13 @@
   align-items: center;
   min-height: 30px;
   gap: 5px;
+}
+.git-rebase-plan > div > button {
+  display: grid;
+  place-items: center;
+  inline-size: 23px;
+  block-size: 23px;
+  padding: 0;
 }
 .git-rebase-plan > div > span {
   overflow: hidden;
@@ -887,7 +928,22 @@
   margin-inline-start: 12px;
 }
 .git-revision-browser > aside button {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 24px;
+  padding: 2px 6px;
+  font-size: 12px;
+  text-align: left;
+}
+.git-revision-browser > aside button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.git-revision-browser > aside button[aria-pressed='true'] {
+  background: var(--zeus-source-list-selected);
 }
 .git-revision-browser .file-preview {
   min-width: 0;
@@ -919,16 +975,20 @@
 .git-log-file-actions > i {
   flex: 1;
 }
-.git-log-inspector-tree details > summary,
-.git-workbench-tab-body summary {
+.git-log-inspector-tree details:not(.project-git-commit-file-folder) > summary,
+.git-workbench-tab-body details:not(.project-git-commit-file-folder) > summary {
   padding-block: 4px;
+  font-size: 12px;
   list-style-position: inside;
   cursor: pointer;
 }
 .git-log-inspector-tree > details > summary {
   padding-inline: 6px;
 }
-.git-log-inspector-tree :is(summary, button) > small {
+:is(.git-log-inspector-tree, .git-workbench-tab-body) summary > .git-log-root-color {
+  margin-inline-end: 6px;
+}
+:is(.git-log-inspector-tree, .git-workbench-tab-body) :is(summary, button) > small {
   color: var(--zeus-product-muted);
   margin-inline-start: 5px;
 }
@@ -951,6 +1011,7 @@
 }
 
 .git-log-show-branches {
+  padding: 0 2px;
   margin-inline-start: 6px;
   color: var(--zeus-product-accent);
 }
@@ -995,14 +1056,22 @@
   overflow: auto;
   padding: 5px 8px;
 }
-.git-workbench-tab-body details > details {
+.git-workbench-tab-body details:not(.project-git-commit-file-folder) > details:not(.project-git-commit-file-folder) {
   margin-inline-start: 12px;
+}
+.git-workbench-tab-body pre {
+  margin: 6px 0 0;
+  font: 11px/1.5 var(--zeus-font-mono, monospace);
+  color: var(--zeus-product-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .git-workbench-tab-body.git-workbench-tab-surface {
   display: block;
 }
 .git-tab-file-row {
   display: flex;
+  width: 100%;
   min-width: 0;
   align-items: center;
   min-height: 26px;
@@ -1014,12 +1083,19 @@
 .git-tab-file-row[aria-pressed='true'] {
   background: var(--zeus-source-list-selected);
 }
-.git-tab-file-row > :is(svg, small) {
+.git-tab-file-row > :is(svg, code, small) {
   flex: none;
 }
+.git-tab-file-row > code {
+  font-size: 11px;
+  color: var(--zeus-product-muted);
+}
 .git-tab-file-row > span {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Shelf 和本地更改使用独立勾选，不占用文件的打开动作。 */
@@ -1076,7 +1152,7 @@
   place-items: center;
   min-height: 26px;
   min-width: 26px;
-  border-radius: 5px;
+  padding: 0;
   color: var(--zeus-product-muted);
 }
 .git-console-actions button[aria-pressed='true'] {
