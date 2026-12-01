@@ -46,7 +46,7 @@ import type {
   StartAgentRunInput,
   SteerAgentRunInput,
 } from './agentRuntimeContracts.js';
-import { type ConfiguredModelDefinition, type ModelAuthenticationScheme, type ModelConnectionRecord, modelConnectionRuntimeBaseUrl, modelProtocolApi, reasoningLevelMap, resolvePiThinkingLevel } from './modelConnectionCatalog.js';
+import { type ConfiguredModelDefinition, type ModelAuthenticationScheme, type ModelConnectionRecord, modelConnectionRuntimeBaseUrl, modelProtocolApi, reasoningLevelMap, resolveClaudeReasoningSettings, resolvePiThinkingLevel } from './modelConnectionCatalog.js';
 import { openAiImageGenerationApi } from './openAiImageGeneration.js';
 import { buildProviderCacheDiagnostic } from './providerCacheDiagnostics.js';
 import { PiHeadlessResourceLoader, type PiPluginSkillResource } from './piHeadlessResourceLoader.js';
@@ -339,7 +339,7 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
               'openai-completions': withModelTransport(openAICompletionsApi(), authenticationSchemes, observePayload, projectToolImages, observeCompactionRequest),
               'openai-responses': withModelTransport(openAIResponsesApi(), authenticationSchemes, observePayload, projectToolImages, observeCompactionRequest),
               'openai-images': withModelTransport(openAiImageGenerationApi, authenticationSchemes, observePayload, projectToolImages, observeCompactionRequest, false),
-              'anthropic-messages': withModelTransport(anthropicMessagesApi(), authenticationSchemes, observePayload, projectToolImages, observeCompactionRequest),
+              'anthropic-messages': withModelTransport(configuredAnthropicMessagesApi(), authenticationSchemes, observePayload, projectToolImages, observeCompactionRequest),
             },
           }),
         );
@@ -1307,6 +1307,8 @@ export function toPiModel(model: ConfiguredModelDefinition, providerId: string, 
   const thinkingLevelMap = reasoningLevelMap(model.capability.reasoning);
   const anthropicMessages = model.protocolFamily === 'anthropic_messages';
   const openAIResponses = model.protocolFamily === 'openai_responses';
+  // Pi 把 null 当作禁用该档。省略 off 映射可选中关闭思考，并发送 thinking.type=disabled。
+  if (anthropicMessages && reasoningOptions.some((option) => option.piLevel === 'off')) delete thinkingLevelMap.off;
   return {
     id: model.id,
     name: model.displayName,
@@ -1322,8 +1324,12 @@ export function toPiModel(model: ConfiguredModelDefinition, providerId: string, 
     maxTokens: model.maxTokens,
     ...(anthropicMessages
       ? {
-          // 保留全量历史请求，使缓存诊断与发给供应商的消息继续一致。
-          compat: { supportsMessageThreads: false },
+          compat: {
+            // 保留全量历史请求，使缓存诊断与发给供应商的消息继续一致。
+            supportsMessageThreads: false,
+            // 自适应型号由 Pi 发送 thinking.type=adaptive 和对应的 output_config.effort。
+            forceAdaptiveThinking: resolveClaudeReasoningSettings(model.id)?.mode === 'adaptive',
+          },
         }
       : openAIResponses
         ? {
@@ -1345,6 +1351,34 @@ export function toPiModel(model: ConfiguredModelDefinition, providerId: string, 
               supportsStrictMode: false,
             },
           }),
+  };
+}
+
+/** Opus 4.5 使用手动思考预算，另通过 output_config.effort 接收所选档位。 */
+export function configuredAnthropicMessagesApi(): ProviderStreams {
+  /** 复用 Pi 对 Anthropic 认证、思考预算和流式响应的处理。 */
+  const streams = anthropicMessagesApi();
+  return {
+    ...streams,
+    streamSimple(model, context, options) {
+      /** 手动思考预算由 Pi 根据 reasoning 计算。effort 使用档位清单定义的请求值。 */
+      const effort = options?.reasoning ? model.thinkingLevelMap?.[options.reasoning] : null;
+      if (typeof effort !== 'string' || resolveClaudeReasoningSettings(model.id)?.mode !== 'budget_with_effort') {
+        return streams.streamSimple(model, context, options);
+      }
+      return streams.streamSimple(model, context, {
+        ...options,
+        async onPayload(payload, observedModel) {
+          /** 只补充 effort，保留 SDK 已构造的思考预算和其他输出参数。 */
+          const request = asUnknownRecord(payload);
+          /** 调用方的记录与替换回调应收到带 effort 的请求。 */
+          const updated = { ...request, output_config: { ...asUnknownRecord(request.output_config), effort } };
+          /** undefined 表示调用方使用传入的请求体。 */
+          const replacement = await options?.onPayload?.(updated, observedModel);
+          return replacement === undefined ? updated : replacement;
+        },
+      });
+    },
   };
 }
 

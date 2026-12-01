@@ -3,7 +3,7 @@ import type { ConversationProcessGroup } from '@zeus/shared';
 import { restoreSessionViewCache } from './sessionHotCache.js';
 import { attachV2ResourcesToSnapshot } from './conversationResourceProjection.js';
 import { asyncMessageQuestions, formatAsyncQuestionAnswer, validateCanonicalRequestUserInputAnswers, type AsyncQuestionAnswer, type AsyncQuestionResponse } from '@zeus/shared';
-import { userFacingErrorCause } from '@zeus/shared';
+import { conversationSnapshotV2StructureGeneration, reasoningTextSource, userFacingErrorCause } from '@zeus/shared';
 import type { ConversationTranscriptEnvelope, ConversationTranscriptPlacementBatch, ConversationNavigationSnapshot } from '@zeus/shared';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ConversationControllerRetentionContext } from './ConversationWorkspaceCache.js';
@@ -1014,6 +1014,7 @@ export function createSessionController(options: CreateSessionControllerOptions)
     /** 连接就绪不能等待正文位置，否则续发会读到旧连接状态并失去唤醒；本地输入同样不依赖持久位置。 */
     const immediateAction =
       action.type === 'transport_changed' ||
+      action.type === 'reasoning_text_page' ||
       action.type === 'draft_changed' ||
       action.type === 'attachments_changed' ||
       action.type === 'browser_submission_changed' ||
@@ -3261,11 +3262,40 @@ export function createSessionController(options: CreateSessionControllerOptions)
     return request;
   }
 
-  /** 按不可变句柄完整读取模型正文或用户展开的过程详情。 */
+  /** 按已读码点续读正在增长的 AGY 原文，实时更新和短暂重连都保留已收到的前缀。 */
+  async function loadReasoningTextPages(key: string, handle: string): Promise<void> {
+    const load = options.client.loadNativeConversationContentV2;
+    if (!load) throw new Error('当前会话不支持 Snapshot V2 内容分页。');
+    let retryAttempt = 0;
+    while (!disposed) {
+      const source = reasoningTextSource(state.items[key]?.payload ?? {});
+      if (!source || source.handle !== handle || source.readCharacters >= source.totalCharacters) return;
+      const offset = source.readCharacters;
+      const generation = connectionToken;
+      try {
+        const page = await load(options.projectId, options.conversationId, handle, { offset, byteLimit: 64 * 1024 });
+        if (disposed) return;
+        if (generation !== connectionToken) continue;
+        if (page.schemaVersion !== 2 || page.structureGeneration !== conversationSnapshotV2StructureGeneration || page.conversationId !== options.conversationId || page.kind !== 'reasoning_text' || page.offset !== offset)
+          throw new Error('思考正文分页与当前条目不匹配。');
+        const nextOffset = page.nextOffset ?? page.totalCharacters;
+        if (!Number.isSafeInteger(page.totalCharacters) || !Number.isSafeInteger(nextOffset) || nextOffset <= offset || nextOffset > page.totalCharacters || (!page.redacted && Array.from(page.text).length !== nextOffset - offset))
+          throw new Error('思考正文分页位置无效。');
+        dispatch({ type: 'reasoning_text_page', conversationId: options.conversationId, key, handle, offset, nextOffset, totalCharacters: page.totalCharacters, text: page.text });
+        retryAttempt = 0;
+      } catch {
+        if (!disposed && generation === connectionToken) await waitForCompleteContentRetry(++retryAttempt);
+      }
+    }
+  }
+
+  /** 实时状态和历史正文对同一个句柄只发起一次分页读取。 */
   function loadCompleteContentV2(handle: string): Promise<void> {
     const existing = completeContentLoads.get(handle);
     if (existing) return existing;
     const request = (async () => {
+      const thought = Object.values(state.items).find((item) => reasoningTextSource(item.payload)?.handle === handle);
+      if (thought) return loadReasoningTextPages(thought.key, handle);
       let retryAttempt = 0;
       // 正文属于本地不可变历史记录。瞬时连接、超时或 host 换代只影响读取过程，
       // 不应把失败状态交给用户；每轮从第一页重新读取并重新执行完整性校验。

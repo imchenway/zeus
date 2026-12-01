@@ -1,4 +1,4 @@
-import { redactUserFacingErrorDetails } from '@zeus/shared';
+import { reasoningTextSource, redactUserFacingErrorDetails } from '@zeus/shared';
 import { markConversationNavigationRenderReady } from '../performanceTraceContext.js';
 import type { ConversationSystemMessage, ConversationSystemMessageInput, ConversationTranscriptEnvelope } from '@zeus/shared';
 import { systemMessageScope, useConversationSystemMessages, recordSystemMessage, recoverSystemMessage, setSystemMessageAnchor } from './conversationSystemMessages.js';
@@ -1844,14 +1844,16 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
           ) : null}
           {showCreationStatus && props.creationStatus ? <SessionCreationNotice key={props.state.conversationId} status={props.creationStatus} language={props.language} /> : null}
           {showActiveStatus && activeStatusKind && !(operationSummaryVisible && activeTurnId && isPendingOperationTurn(activeTurnId)) ? (
-            <TranscriptActiveStatus
-              key={props.state.providerReconnectTurnId ?? activeTurnId ?? props.state.conversationId}
-              language={props.language}
-              kind={activeStatusKind}
-              summaryText={props.state.currentReasoningItem?.turnId === activeTurnId ? latestReasoningSummaryText(props.state.currentReasoningItem) : undefined}
-              reconnectAttempt={props.state.providerReconnectAttempt || props.state.reconnectAttempt}
-              reconnectAttempts={props.state.providerReconnectAttempt > 0 ? props.state.providerReconnectAttempts : 5}
-            />
+            <TranscriptV2ContentBoundary item={props.state.currentReasoningItem?.turnId === activeTurnId ? props.state.currentReasoningItem : null} onLoadContent={renderProps.onLoadV2Content}>
+              <TranscriptActiveStatus
+                key={props.state.providerReconnectTurnId ?? activeTurnId ?? props.state.conversationId}
+                language={props.language}
+                kind={activeStatusKind}
+                summaryText={props.state.currentReasoningItem?.turnId === activeTurnId ? latestReasoningSummaryText(props.state.currentReasoningItem) : undefined}
+                reconnectAttempt={props.state.providerReconnectAttempt || props.state.reconnectAttempt}
+                reconnectAttempts={props.state.providerReconnectAttempt > 0 ? props.state.providerReconnectAttempts : 5}
+              />
+            </TranscriptV2ContentBoundary>
           ) : null}
           {!showActiveStatus && waitingForOperation && !operationSummaryVisible ? <TranscriptActiveStatus language={props.language} kind="executing" reconnectAttempt={0} reconnectAttempts={0} /> : null}
           {!props.historyOnly && props.state.transportState === 'failed' && props.state.error?.code === 'ZEUS_SESSION_CONNECTION_RETRIES_EXHAUSTED' ? (
@@ -2686,23 +2688,23 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
   );
 }
 
-function TranscriptV2ContentBoundary(props: { item: NativeSessionItemBuffer; onLoadContent?: (handle: string) => Promise<void>; children: ReactNode }): ReactNode {
-  const handle = typeof props.item.payload.v2ContentHandle === 'string' && props.item.payload.v2ContentHandle ? props.item.payload.v2ContentHandle : null;
+/** 正文首次可见或 AGY 继续追加时自动补读，等待期间仍显示已有文字。 */
+function TranscriptV2ContentBoundary(props: { item?: NativeSessionItemBuffer | null; onLoadContent?: (handle: string) => Promise<void>; children: ReactNode }): ReactNode {
+  const payload = props.item?.payload;
+  const source = payload && reasoningTextSource(payload);
+  const handle = source?.handle ?? (typeof payload?.v2ContentHandle === 'string' ? payload.v2ContentHandle : null);
   // 过程展开后规则与思考正文共用全文加载，长规则不截断为预览或要求第二次展开。
-  const truncated = (props.item.payload.v2ContentKind === 'model_history' || isReasoningProcessText(props.item) || normalizeItemType(props.item.type) === 'contextupdate') && props.item.payload.v2ContentTruncated === true;
-  const canLoad = Boolean(handle && props.onLoadContent);
-  const attemptedHandleRef = useRef<string | null>(null);
+  const truncated = source
+    ? source.readCharacters < source.totalCharacters
+    : props.item && (payload?.v2ContentKind === 'model_history' || isReasoningProcessText(props.item) || normalizeItemType(props.item.type) === 'contextupdate') && payload?.v2ContentTruncated === true;
+  /** AGY 同一条原文还会增长；新总长即使沿用句柄也须接着加载。 */
+  const totalCharacters = source?.totalCharacters;
 
   useEffect(() => {
-    if (!truncated) {
-      attemptedHandleRef.current = null;
-      return;
-    }
-    if (!canLoad || !handle || !props.onLoadContent || attemptedHandleRef.current === handle) return;
-    attemptedHandleRef.current = handle;
+    if (!truncated || !handle || !props.onLoadContent) return;
     // 完整正文恢复由 Controller 持续收敛；消息组件不把本地读取失败转嫁成用户操作。
     void props.onLoadContent(handle).catch(() => undefined);
-  }, [canLoad, handle, props.onLoadContent, truncated]);
+  }, [handle, props.onLoadContent, totalCharacters, truncated]);
 
   return props.children;
 }

@@ -154,3 +154,34 @@ function processRecord(value: unknown): Record<string, unknown> {
 function processString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value : null;
 }
+
+/** 同一 AGY 思考块只追加文字。游标按原文的 Unicode 码点计数，脱敏不会改变下次读取的位置。 */
+export interface ConversationReasoningTextSource {
+  handle: string;
+  totalCharacters: number;
+  readCharacters: number;
+}
+
+/** 实时事件和历史过程页共用当前可读的原文及其续读位置。 */
+export interface ConversationReasoningTextProjection {
+  text: string;
+  source: ConversationReasoningTextSource;
+}
+
+/** 只接纳属于有效正文范围的分页进度。 */
+export function reasoningTextSource(payload: Record<string, unknown>): ConversationReasoningTextSource | null {
+  const source = processRecord(payload.reasoningTextSource);
+  const { handle, totalCharacters, readCharacters } = source;
+  if (
+    typeof handle !== 'string' ||
+    !handle ||
+    typeof totalCharacters !== 'number' ||
+    !Number.isSafeInteger(totalCharacters) ||
+    typeof readCharacters !== 'number' ||
+    !Number.isSafeInteger(readCharacters) ||
+    readCharacters < 0 ||
+    readCharacters > totalCharacters
+  )
+    return null;
+  return { handle, totalCharacters, readCharacters };
+}

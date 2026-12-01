@@ -1,5 +1,5 @@
 import { classifyAssistantMessage, isReportedTokenFields, type AsyncQuestionAnswer, type AsyncQuestionResponse, type TurnChangeSet } from '@zeus/shared';
-import { userFacingErrorCause } from '@zeus/shared';
+import { reasoningTextSource, userFacingErrorCause } from '@zeus/shared';
 import type {
   ConversationState,
   NativeConversationAttachment,
@@ -51,6 +51,8 @@ export type NativeSessionAction =
   | { type: 'snapshot_hydrated'; snapshot: NativeConversationSnapshot }
   | { type: 'snapshot_v2_page_merged'; snapshot: NativeConversationSnapshot }
   | { type: 'v2_content_loaded'; conversationId: string; handle: string; text: string; redacted: boolean }
+  /** 只把本页接到同一 AGY 思考块已读位置。 */
+  | { type: 'reasoning_text_page'; conversationId: string; key: string; handle: string; offset: number; nextOffset: number; totalCharacters: number; text: string }
   /** 差异全文是按需读取结果，不复用已经消费过的实时事件身份。 */
   | { type: 'turn_change_set_loaded'; changeSet: TurnChangeSet }
   | { type: 'session_metrics_hydrated'; conversationId: string; sessionMetrics: NativeSessionMetricsSnapshot }
@@ -211,6 +213,8 @@ export function sessionReducer(state: NativeSessionState, action: NativeSessionA
       return mergeSnapshotV2Page(state, action.snapshot);
     case 'v2_content_loaded':
       return mergeCompleteContent(state, action);
+    case 'reasoning_text_page':
+      return appendReasoningTextPage(state, action);
     case 'turn_change_set_loaded':
       return mergeTurnChangeSet(state, action.changeSet);
     case 'execution_context_hydrated':
@@ -732,7 +736,11 @@ function hydrateSnapshot(state: NativeSessionState, incomingSnapshot: NativeConv
   const reasoningBuffer = reasoningSnapshot ? Object.values(stableItems).find((item) => item.localItemId === reasoningSnapshot.id) : undefined;
   /** 旧快照不能覆盖比它更新的实时摘要。 */
   const currentReasoningItem =
-    reasoningSnapshot && reasoningBuffer ? { ...reasoningBuffer, text: reasoningSnapshot.text, payload: reasoningSnapshot.payload, transcript: reasoningSnapshot.transcript, updatedAt: reasoningSnapshot.updatedAt } : null;
+    reasoningSnapshot && reasoningBuffer
+      ? reasoningTextSource(reasoningSnapshot.payload)
+        ? reasoningBuffer
+        : { ...reasoningBuffer, text: reasoningSnapshot.text, payload: reasoningSnapshot.payload, transcript: reasoningSnapshot.transcript, updatedAt: reasoningSnapshot.updatedAt }
+      : null;
   /** 仅活动轮次保留连接提示；权威终态快照也能清除漏收结束事件留下的进度。 */
   const retainProviderRetry = state.providerThreadId === snapshot.providerThreadId && snapshot.turns.some((turn) => turn.providerTurnId === state.providerReconnectTurnId && ['running', 'waiting'].includes(turn.status));
   return {
@@ -848,6 +856,25 @@ function preserveCompleteContentPayload(payload: Record<string, unknown>, comple
     v2ContentTruncated: false,
     v2ContentCompleteHandle: completeContent.payload.v2ContentCompleteHandle,
     v2ContentRedacted: completeContent.payload.v2ContentRedacted === true || payload.v2ContentRedacted === true,
+  };
+}
+
+/** 将续页接到原文末尾，较晚返回的页不能覆盖已收到的实时文字。 */
+function appendReasoningTextPage(state: NativeSessionState, action: Extract<NativeSessionAction, { type: 'reasoning_text_page' }>): NativeSessionState {
+  const item = state.items[action.key];
+  const source = item && reasoningTextSource(item.payload);
+  if (state.conversationId !== action.conversationId || !source || source.handle !== action.handle || source.readCharacters !== action.offset) return state;
+  const nextSource = { ...source, readCharacters: action.nextOffset, totalCharacters: Math.max(source.totalCharacters, action.totalCharacters) };
+  const text = item.text + action.text;
+  const next = { ...item, text, payload: { ...item.payload, reasoningTextSource: nextSource } };
+  const snapshot = state.snapshot;
+  const snapshotItem = snapshot?.items.find((entry) => reasoningTextSource(entry.payload)?.handle === action.handle);
+  return {
+    ...state,
+    items: { ...state.items, [action.key]: next },
+    currentReasoningItem: reasoningTextSource(state.currentReasoningItem?.payload ?? {})?.handle === action.handle ? next : state.currentReasoningItem,
+    snapshot: snapshot && snapshotItem ? { ...snapshot, items: snapshot.items.map((entry) => (entry === snapshotItem ? { ...entry, text, payload: { ...entry.payload, reasoningTextSource: nextSource } } : entry)) } : snapshot,
+    transcriptRevision: state.transcriptRevision + 1,
   };
 }
 

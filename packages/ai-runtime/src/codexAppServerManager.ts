@@ -957,21 +957,20 @@ export function createCodexAppServerManager(options: CreateCodexAppServerManager
   async function readAvailableModelCatalog(generationId: string, includeGoals: boolean): Promise<Pick<CodexCapabilitiesSnapshot, 'models' | 'goals'>> {
     /** 模型目录提供当前连接声明的可用模型和速度档位。 */
     const catalog = await readModelCatalogPages(generationId);
-    /** 只在目录提供超快或需要目标能力时读取功能开关。 */
-    const advertisesUltrafast = catalog.some((model) => model.serviceTiers.some((tier) => tier.id === 'ultrafast'));
+    /** 目录提供服务档位时需要读取当前账号配置生效的功能开关。 */
+    const hasServiceTiers = catalog.some((model) => model.serviceTiers.length > 0);
     /** 同一份开关快照同时用于目标能力和服务档位。 */
-    const features = includeGoals || advertisesUltrafast ? await readExperimentalFeatures(generationId) : [];
-    /** 官方客户端还要求本地 Codex 开启 ultrafast_mode。 */
-    const ultrafastEnabled = features.some((feature) => feature.name === 'ultrafast_mode' && feature.enabled === true);
+    const features = includeGoals || hasServiceTiers ? await readExperimentalFeatures(generationId) : [];
+    /** app-server 已解析本地配置和管理员策略，只有启用的功能才用于选择与派发。 */
+    const enabledFeatures = new Set(features.filter((feature) => feature.enabled === true).map((feature) => feature.name));
+    /** 与 Codex 的 service_tier_enabled 一致：Flex 独立可用，超快和其他加速档位分别受对应开关控制。 */
+    const tierEnabled = (id: string): boolean => id === 'flex' || enabledFeatures.has(id === 'ultrafast' ? 'ultrafast_mode' : 'fast_mode');
     return {
-      models:
-        advertisesUltrafast && !ultrafastEnabled
-          ? catalog.map((model) => ({
-              ...model,
-              serviceTiers: model.serviceTiers.filter((tier) => tier.id !== 'ultrafast'),
-              ...(model.defaultServiceTier === 'ultrafast' ? { defaultServiceTier: null } : {}),
-            }))
-          : catalog,
+      models: catalog.map((model) => ({
+        ...model,
+        serviceTiers: model.serviceTiers.filter((tier) => tierEnabled(tier.id)),
+        ...(model.defaultServiceTier && !tierEnabled(model.defaultServiceTier) ? { defaultServiceTier: null } : {}),
+      })),
       goals: goalCapability(includeGoals ? features : []),
     };
   }

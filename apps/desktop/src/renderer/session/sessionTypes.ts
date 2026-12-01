@@ -6,6 +6,7 @@ import type { UserFacingErrorCause } from '@zeus/shared';
 import type {
   ConversationContextDraft,
   ConversationResource,
+  ConversationReasoningTextProjection,
   conversationSnapshotV2StructureGeneration,
   ConversationSnapshotV2BoundedContent,
   ConversationSnapshotV2Page as SharedConversationSnapshotV2Page,
@@ -820,6 +821,8 @@ export interface NativeConversationProcessV2Item {
   completedAt: string | null;
   presentation: Record<string, unknown> | null;
   detail: NativeBoundedContentProjection;
+  /** 同一 AGY 思考块的原文和续读位置。 */
+  reasoningText?: ConversationReasoningTextProjection;
   toolResult: NativeConversationModelHistoryV2Item['toolResult'];
   /** 过程条目的持久显示位置和来源修订。 */
   transcript: ConversationTranscriptEnvelope;
@@ -904,7 +907,7 @@ export interface NativeConversationContentV2Page {
   schemaVersion: 2;
   structureGeneration: typeof conversationSnapshotV2StructureGeneration;
   conversationId: string;
-  kind: 'timeline_payload' | 'model_content' | 'process_detail' | 'change_file_diff';
+  kind: 'timeline_payload' | 'model_content' | 'process_detail' | 'change_file_diff' | 'reasoning_text';
   mimeType: string;
   text: string;
   offset: number;

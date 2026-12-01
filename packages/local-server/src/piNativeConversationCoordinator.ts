@@ -78,7 +78,7 @@ import type {
   ZeusConversationWithMessagesRecord,
   ZeusDatabase,
 } from '@zeus/storage';
-import { isQueueMemberStatus, projectConversationTurnFailure } from '@zeus/storage';
+import { isQueueMemberStatus, projectAntigravityReasoningText, projectConversationTurnFailure } from '@zeus/storage';
 import type { ModelConnectionService } from './modelConnectionService.js';
 import type { BrowserAutomationPort } from './browserAutomation.js';
 import type { CreateCodexNativeConversationCoordinatorOptions, NativeConversationAttachmentInput, NativeConversationSkillInput } from './codexNativeConversationContracts.js';
@@ -89,7 +89,7 @@ import type { ManagedConversationToolResultStore } from './conversationPortableC
 import type { ConversationSourceContextReader } from './conversationSourceContext.js';
 import { TurnProcessProjector } from './turnProcessProjector.js';
 import { isDurableConversationEventTooLarge } from './conversationSyncProtocol.js';
-import { boundLiveProcessPayload } from './livePayloadBudget.js';
+import { boundLiveProcessPayload, maximumLivePayloadBytes, maximumLivePayloadStringLength } from './livePayloadBudget.js';
 import type { ContextDispatchEnvelope, ProviderDispatchContextCompiler } from './contextDispatchService.js';
 import { PiProviderCommandApplicationService, type PiProviderCommandAttempt } from './piProviderCommandDelivery.js';
 import { projectLocallyAcceptedUserMessage, readDelegatedTaskText } from './localUserSubmissionProjection.js';
@@ -605,16 +605,18 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       const detail = asRecord(JSON.parse(processItem.detailJson));
       // 与历史回看使用同一转换，实时事件不再另造工具字段和类型。
       const presentation = conversationProcessPresentation(processItem.kind, detail, processItem.completedAt ?? processItem.startedAt);
-      /** 实时载荷先过预算：完整明细已在处理项存储里，推送只带可渲染的摘要。 */
-      const livePayload = boundLiveProcessPayload({
-        ...presentation.payload,
+      /** 同一个 AGY 思考块只推送一份原文；超过传输预算时从已写入的过程项续读。 */
+      const thought = processItem.sourceEventId?.startsWith('antigravity:reasoning:') && typeof detail.text === 'string' ? liveAntigravityReasoningText(run.conversationId, processItem.turnId, processItem.id, detail.text) : null;
+      const fields = {
         processKind: processItem.kind,
         title: processItem.title,
-        ...(processItem.kind === 'warning' ? {} : { detail }),
         protocolFamily: detail.protocolFamily,
         stageId: detail.stageId,
         ...(detail.reasoningPresentation !== undefined ? { reasoningPresentation: detail.reasoningPresentation } : {}),
-      });
+      };
+      const livePayload = thought
+        ? { itemPayload: { ...fields, provider: 'antigravity', reasoningTextSource: thought.source }, truncated: false }
+        : boundLiveProcessPayload({ ...presentation.payload, ...fields, ...(processItem.kind === 'warning' ? {} : { detail }) });
       publish(processItem.status === 'in_progress' ? 'conversation.item.started' : 'conversation.item.completed', run.conversationId, {
         turnId: run.providerTurnId,
         itemId: conversationProcessProviderItemId(processItem.sourceEventId) ?? processItem.id,
@@ -632,7 +634,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         stageId: detail.stageId,
         status: processItem.status,
         phase: 'prework',
-        textContent: processItem.kind === 'warning' ? processItem.title : processText(processItem.title, processItem.detailJson),
+        textContent: thought?.text ?? (processItem.kind === 'warning' ? processItem.title : processText(processItem.title, detail)),
       });
     }
     if (processItems.some((item) => item.status !== 'in_progress' && (item.kind === 'tool' || item.kind === 'command' || item.kind === 'retry'))) {
@@ -4224,8 +4226,20 @@ function stableSha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-function processText(title: string, detailJson: string): string {
-  const detail = asRecord(JSON.parse(detailJson));
+/** 正常长度一次送达，超出事件字节预算时沿 Unicode 码点切分可立即显示的开头。 */
+function liveAntigravityReasoningText(conversationId: string, turnId: string, processId: string, text: string) {
+  if (text.length <= maximumLivePayloadBytes && Buffer.byteLength(JSON.stringify(text)) <= maximumLivePayloadBytes) return projectAntigravityReasoningText(conversationId, turnId, processId, text);
+  let totalCharacters = 0;
+  let prefixEnd = 0;
+  for (const character of text) {
+    if (totalCharacters < maximumLivePayloadStringLength) prefixEnd += character.length;
+    totalCharacters += 1;
+  }
+  return projectAntigravityReasoningText(conversationId, turnId, processId, text.slice(0, prefixEnd), totalCharacters);
+}
+
+/** 读取过程项已有的正文，缺少正文时显示过程标题。 */
+function processText(title: string, detail: Record<string, unknown>): string {
   const block = asRecord(detail.block);
   return typeof detail.text === 'string' ? detail.text : typeof block.text === 'string' ? block.text : typeof block.thinking === 'string' ? block.thinking : title;
 }

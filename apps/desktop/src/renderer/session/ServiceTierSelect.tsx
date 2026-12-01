@@ -12,7 +12,7 @@ const lightningPath = 'M13.6 2.8 5.2 12.2c-.6.7-.1 1.8.8 1.8h4.2l-1 6.1c-.2 1 .9
 /** 前层闪电和它的遮罩使用相同位置。 */
 const frontLightningTransform = 'translate(-.7 2.1) scale(.89)';
 
-/** 单个可用加速档位可以直接切换，多个可用档位使用共享菜单。 */
+/** 当前模型提供加速时显示速度选择器；两个选项直接切换，更多选项使用菜单。 */
 export function ServiceTierSelect(props: {
   language: SessionUiLanguage;
   model: CodexTaskPushModelCapability | null | undefined;
@@ -24,10 +24,13 @@ export function ServiceTierSelect(props: {
   const lightningGapId = useId();
   /** 会话速度菜单使用英文档位名与说明，与输出速率明细一致。 */
   const options = serviceTierOptions(props.model, 'en-US');
+  /** 标准速度在首项；Flex 是经济档，两者都不代表模型可以加速。 */
+  const isAccelerated = (option: (typeof options)[number]): boolean => option !== options[0] && option.value !== 'flex';
+  if (props.model?.available === false || !options.some(isAccelerated)) return null;
   /** 当前有效的速度用于菜单选中状态。 */
   const value = serviceTierPickerValue(props.value, props.model);
   const selected = options.find((option) => option.value === value) ?? options[0]!;
-  const active = selected !== options[0];
+  const active = isAccelerated(selected);
   /** 单闪电用于已选的加速档位，超快沿用已有双闪电。 */
   const ultrafast = active && value === 'ultrafast';
   /** 中英文速度按钮共用图形及点击规则。 */
@@ -55,10 +58,9 @@ export function ServiceTierSelect(props: {
 
   /** 速度提示与下拉选项共用目录名称。 */
   const title = zh ? `速度：${selected.label}` : `Speed: ${selected.label}`;
-  if (options.length <= 2) {
-    /** 没有可用档位时仍可清除之前保存的选择。 */
-    const next = active || (options.length === 1 && props.value.type === 'catalog') ? options[0] : options[1];
-    const accessibleLabel = next ? (zh ? `切换为${next.label}速度` : `Switch to ${next.label} speed`) : zh ? '当前模型没有其他速度档位' : 'No other speeds are available for this model';
+  if (options.length === 2) {
+    /** 单击在标准速度和目录提供的唯一加速档位之间切换。 */
+    const next = options[active ? 0 : 1]!;
     return (
       <IconTooltip label={title}>
         <Button
@@ -66,10 +68,10 @@ export function ServiceTierSelect(props: {
           type="button"
           className="session-service-tier-toggle"
           data-active={active || undefined}
-          aria-label={accessibleLabel}
+          aria-label={zh ? `切换为${next.label}速度` : `Switch to ${next.label} speed`}
           aria-pressed={active}
-          disabled={props.disabled || !next}
-          onClick={() => next && props.onChange(selectionFromEffectiveServiceTier(next.value))}
+          disabled={props.disabled}
+          onClick={() => props.onChange(selectionFromEffectiveServiceTier(next.value))}
         >
           {icon}
         </Button>
@@ -82,7 +84,7 @@ export function ServiceTierSelect(props: {
       label={zh ? '速度' : 'Speed'}
       triggerLabel={title}
       title={title}
-      className="session-service-tier-dropdown"
+      className={active ? 'session-service-tier-dropdown' : undefined}
       hideSelectedLabel
       value={value}
       options={options}

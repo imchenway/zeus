@@ -1,6 +1,7 @@
 import { copyText } from '../ui/clipboard.js';
 export { copyText } from '../ui/clipboard.js';
 import { BrowserCommentPreview } from './BrowserCommentPreview.js';
+import { isAntigravityReasoningText } from './reasoningSummary.js';
 import type { ConversationTurnUsage, ZeusBrowserComment } from '@zeus/shared';
 import { formatRuntimeCosts, formatTokenCount } from './tokenUsageFormat.js';
 import { AnimatedSize } from '../ui/AnimatedSize.js';
@@ -709,6 +710,8 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
         <McpAppFrame value={props.item.payload.app} context={props.item.payload} language={props.language} onCallTool={props.onCallMcpAppTool} />
       ) : command ? (
         <CommandExecutionItem item={props.item} language={props.language} />
+      ) : normalizeType(props.item.type) === 'reasoning' && isAntigravityReasoningText(props.item.payload) ? (
+        <div className="session-commentary-flow session-reasoning-original">{props.item.text}</div>
       ) : commentary && (visibleText || (streamActive && itemText)) ? (
         <div className="session-commentary-flow" data-streaming={streamActive || undefined}>
           <ConversationMarkdown
@@ -1036,6 +1039,7 @@ export function transcriptItemText(item: NativeSessionItemBuffer, language: Sess
   const taskLayout = taskPushMessageLayout(item.payload.taskPushLayout ?? historicalContent?.taskPushLayout);
   if (typeof taskLayout?.displayText === 'string' && taskLayout.displayText.trim()) return taskLayout.displayText;
   if (normalizeType(item.type) === 'reasoning') {
+    if (isAntigravityReasoningText(item.payload)) return item.text;
     if (item.text.trim()) return item.text;
     return transcriptTextFragments(item.payload.summary).join('\n\n');
   }

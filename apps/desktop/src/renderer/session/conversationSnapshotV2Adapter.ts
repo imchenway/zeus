@@ -304,10 +304,12 @@ export function mergeConversationContentV2(snapshot: NativeConversationSnapshot,
     /** 完整读取复用首屏的用户上下文投影，评论无正文时不显示 JSON。 */
     const userPresentation = processDetail ? {} : historicalUserPresentation(content, item.type === 'userMessage');
     const fallback = item.type === 'reasoning' || Object.keys(userPresentation).length ? '' : processDetail ? item.text : text;
+    /** 较早缓存的过程详情仍能从原始 JSON 恢复 AGY 的段落和空白。 */
+    const original = recordValue(content);
     return {
       ...item,
       ...(presentation ? { type: presentation.type } : {}),
-      text: projectionText(content, fallback, false),
+      text: processDetail && item.type === 'reasoning' && original?.provider === 'antigravity' && typeof original.text === 'string' ? original.text : projectionText(content, fallback, false),
       payload: {
         ...item.payload,
         ...presentation?.payload,
@@ -648,11 +650,11 @@ function processItems(items: NativeConversationProcessV2Item[], providerTurnByLo
       item.completedAt ?? item.startedAt,
     );
     const type = presentation.type;
-    const text = processProjectionText(item, detail);
+    const text = item.reasoningText?.text ?? processProjectionText(item, detail);
     return {
       id: item.transcript.placement.entryId,
       turnId: providerTurnByLocalId.get(item.turnId) ?? item.turnId,
-      providerItemId: item.providerItemId,
+      providerItemId: item.providerItemId ?? (item.reasoningText ? item.id : null),
       type,
       status: item.status,
       phase: 'prework',
@@ -665,14 +667,17 @@ function processItems(items: NativeConversationProcessV2Item[], providerTurnByLo
         protocolFamily: item.protocolFamily ?? null,
         stageId: item.stageId ?? null,
         // 旧 Pi 记录同样保留思考正文；稳定来源身份不受预览截断影响，也不会把 Codex 状态摘要改成持久正文。
-        ...(item.kind === 'reasoning' && (item.sourceEventId?.startsWith('pi:block:') || item.protocolFamily === 'anthropic_messages') ? { reasoningPresentation: 'process_text' } : {}),
+        ...(item.kind === 'reasoning' && (item.reasoningText || item.sourceEventId?.startsWith('antigravity:reasoning:') || item.sourceEventId?.startsWith('pi:block:') || item.protocolFamily === 'anthropic_messages')
+          ? { reasoningPresentation: 'process_text' }
+          : {}),
+        ...(item.reasoningText ? { provider: 'antigravity', reasoningTextSource: item.reasoningText.source } : {}),
         processKind: item.kind,
         title: item.title,
         toolResult: item.toolResult ?? presentation.payload.toolResult,
         v2ContentKind: 'process_detail',
         v2Sequence: item.sequence,
-        v2ContentHandle: item.detail.contentHandle,
-        v2ContentTruncated: item.detail.truncated,
+        v2ContentHandle: item.reasoningText ? null : item.detail.contentHandle,
+        v2ContentTruncated: !item.reasoningText && item.detail.truncated,
         v2ContentBytes: item.detail.byteLength,
         v2ContentRedacted: item.detail.redacted,
       },

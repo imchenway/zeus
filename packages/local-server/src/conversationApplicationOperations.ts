@@ -31,6 +31,7 @@ import {
   modelConnectionCredentialSlotId,
   modelRef,
   piRuntimeWorkerProtocolVersion,
+  resolveClaudeReasoningSettings,
   runWithCodexRpcRetryContext,
 } from '@zeus/ai-runtime';
 import { getGitBranchHead, getGitRepositoryContext, readTaskIntegrationConflictPaths, type ProjectGitAction } from '@zeus/git-core';
@@ -265,11 +266,25 @@ export function isNativeApiRecord(value: unknown): value is Record<string, unkno
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Antigravity 的显式档位按原样核验。失效的 GPT 家族预设仍交给默认规则。 */
+/** 已保存的旧 Claude 档位失效时，采用当前型号的菜单默认值。 */
+function resolveRemovedClaudeEffort(model: ConversationCapabilityModel, requested: string | null): string | null {
+  if (
+    model.agentKind === 'pi' &&
+    model.protocolFamily === 'anthropic_messages' &&
+    (requested === 'minimal' || requested === 'off') &&
+    !model.supportedReasoningEfforts.includes(requested) &&
+    resolveClaudeReasoningSettings(model.model)
+  ) {
+    return model.defaultReasoningEffort ?? model.supportedReasoningEfforts[0] ?? null;
+  }
+  return requested;
+}
+
+/** Antigravity 核对显式档位。GPT 和 Claude 已失效的旧预设沿用各自的默认规则。 */
 function requestedEffortForModel(model: ConversationCapabilityModel, requested: string | null): string | null {
   if (model.agentKind === 'antigravity' && requested && !model.supportedReasoningEfforts.includes(requested)) throw nativeApiError('ZEUS_AGY_EFFORT_UNAVAILABLE', 'Antigravity 当前目录未开放所选思考档位。');
   if (model.agentKind === 'pi' && isGptReasoningModelId(model.model) && (model.supportedReasoningEfforts.length === 0 || (requested === 'minimal' && !model.supportedReasoningEfforts.includes(requested)))) return null;
-  return requested;
+  return resolveRemovedClaudeEffort(model, requested);
 }
 
 export function createConversationApplicationOperations(dependencies: ConversationApplicationOperationDependencies) {
@@ -3805,7 +3820,10 @@ export function createConversationApplicationOperations(dependencies: Conversati
         if (selectedModel.available === false) throw nativeApiError('ZEUS_MODEL_NOT_READY', selectedModel.availabilityReason || '所选模型当前不可运行。');
         const requestedServiceTier = readServiceTierOverride(body);
         const serviceTier = normalizeServiceTierForCapability(requestedServiceTier, selectedModel);
-        const selectedEffort = taskStage ? effort || taskStage.effort || '' : effort || selectedModel.defaultReasoningEffort || selectedModel.supportedReasoningEfforts[0] || '';
+        /** 已绑定阶段沿用阶段档位，普通推送沿用菜单默认档位。 */
+        const configuredEffort = taskStage ? effort || taskStage.effort || null : effort || selectedModel.defaultReasoningEffort || selectedModel.supportedReasoningEfforts[0] || null;
+        /** 已移除的旧档位按当前 Claude 型号重新选择。 */
+        const selectedEffort = resolveRemovedClaudeEffort(selectedModel, configuredEffort) ?? '';
         if (selectedEffort && !selectedModel.supportedReasoningEfforts.some((candidate) => candidate === selectedEffort)) {
           throw nativeApiError('ZEUS_CODEX_EFFORT_UNAVAILABLE', `Configured Codex effort is unavailable: ${selectedEffort}`);
         }
@@ -3958,7 +3976,10 @@ export function createConversationApplicationOperations(dependencies: Conversati
         if (body.agentKind !== undefined && body.agentKind !== selectedAgentKind) {
           throw nativeApiError('ZEUS_INVALID_AGENT_KIND', 'The requested review agent does not match the selected model.');
         }
-        const selectedEffort = taskStage ? effort || taskStage.effort || '' : effort || selectedModel.defaultReasoningEffort || selectedModel.supportedReasoningEfforts[0] || '';
+        /** 已绑定阶段沿用阶段档位，普通审查沿用菜单默认档位。 */
+        const configuredEffort = taskStage ? effort || taskStage.effort || null : effort || selectedModel.defaultReasoningEffort || selectedModel.supportedReasoningEfforts[0] || null;
+        /** 已移除的旧档位按当前 Claude 型号重新选择。 */
+        const selectedEffort = resolveRemovedClaudeEffort(selectedModel, configuredEffort) ?? '';
         if (selectedEffort && !selectedModel.supportedReasoningEfforts.some((candidate) => candidate === selectedEffort)) {
           throw nativeApiError('ZEUS_CODEX_EFFORT_UNAVAILABLE', `Configured review effort is unavailable: ${selectedEffort}`);
         }

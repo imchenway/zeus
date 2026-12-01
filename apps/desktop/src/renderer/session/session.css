@@ -5499,7 +5499,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 /* 执行位置也承载多行摘要；长单词在窄窗口内换行，保留模型原有换行。 */
-.session-codex-parity-v1 .session-current-status-text {
+.session-codex-parity-v1 .session-current-status-text,
+.session-codex-parity-v1 .session-reasoning-original {
   min-inline-size: 0;
   overflow-wrap: anywhere;
   white-space: break-spaces;

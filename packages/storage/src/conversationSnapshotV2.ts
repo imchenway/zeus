@@ -4,6 +4,7 @@ import {
   classifyAssistantMessage,
   conversationProcessProviderItemId,
   conversationProcessPresentation,
+  type ConversationReasoningTextProjection,
   conversationUsedResources,
   conversationCostBreakdown,
   type ConversationInformation,
@@ -65,7 +66,7 @@ export const conversationSnapshotV2Limits = {
   },
 } as const;
 
-type ConversationContentKind = 'timeline_payload' | 'model_content' | 'process_detail' | 'change_file_diff';
+type ConversationContentKind = 'timeline_payload' | 'model_content' | 'process_detail' | 'change_file_diff' | 'reasoning_text';
 type ConversationPageKind = ConversationSnapshotV2PageKind;
 /** 历史分页保留规则更新的独立过程身份。 */
 type ConversationProcessKind = 'reasoning' | 'tool' | 'command' | 'retry' | 'context_compaction' | 'context_update' | 'waiting' | 'warning';
@@ -586,6 +587,8 @@ export interface ConversationProcessPageItem {
   completedAt: string | null;
   presentation: Record<string, unknown> | null;
   detail: BoundedContentProjection;
+  /** Google AGY 的原文可在该思考块继续追加时按位置续读。 */
+  reasoningText?: ConversationReasoningTextProjection;
   toolResult: ConversationToolResultDescriptor | null;
   /** 跨快照、实时与分页保持不变的显示身份和位置。 */
   transcript: ConversationTranscriptEnvelope;
@@ -779,7 +782,7 @@ interface ChangeFileCursorPayload {
 interface ContentHandlePayload {
   version: 2;
   type: 'content';
-  kind: ConversationContentKind;
+  kind: Exclude<ConversationContentKind, 'reasoning_text'>;
   conversationId: string;
   identity: string;
   turnId: string | null;
@@ -787,6 +790,9 @@ interface ContentHandlePayload {
   totalCharacters: number;
   totalBytes: number;
 }
+
+/** AGY 在同一过程项中只追加原文，因此正文位置跨更新有效。 */
+type ReasoningTextHandle = Pick<ContentHandlePayload, 'version' | 'type' | 'conversationId' | 'identity'> & { kind: 'reasoning_text'; turnId: string };
 
 interface ResourceOrderKey {
   createdAt: string;
@@ -799,7 +805,7 @@ interface ChangeFileOrderKey {
   id: string;
 }
 
-type CursorPayload = SequenceCursorPayload | ReverseSequenceCursorPayload | ResourceCursorPayload | ChangeFileCursorPayload | ContentHandlePayload;
+type CursorPayload = SequenceCursorPayload | ReverseSequenceCursorPayload | ResourceCursorPayload | ChangeFileCursorPayload | ContentHandlePayload | ReasoningTextHandle;
 
 interface ModelHistoryProjectionRow {
   id: string;
@@ -830,6 +836,15 @@ interface ModelHistoryProjectionRow {
 }
 
 const previewCharacterLimit = 2_048;
+/** 从 AGY 原始过程项读取独立的纯文本，避免使用含有重复摘要的 JSON 预览。 */
+const antigravityReasoningTextSql = "CASE WHEN kind = 'reasoning' AND source_event_id GLOB 'antigravity:reasoning:*' THEN json_extract(detail_json, '$.text') END";
+
+/** 为实时推送和历史过程建立相同的续读位置；游标计量使用脱敏前的原文。 */
+export function projectAntigravityReasoningText(conversationId: string, turnId: string, identity: string, preview: string, totalCharacters?: number): ConversationReasoningTextProjection {
+  const handle = encodeCursor({ version: 2, type: 'content', kind: 'reasoning_text', conversationId, turnId, identity });
+  const readCharacters = Array.from(preview).length;
+  return { text: redactSensitivePreview(preview).text, source: { handle, readCharacters, totalCharacters: totalCharacters ?? readCharacters } };
+}
 const activeTurnItemLimit = 64;
 const maximumCursorLength = 4_096;
 const stableChangeSetStates = new Set(['applied', 'undone', 'conflicted', 'unavailable']);
@@ -1294,9 +1309,34 @@ export class ConversationSnapshotV2Repository {
     const title = redactSensitivePreview(conversation.title);
     const providerSettings = parseProviderSettings(conversation.provider_settings_json);
     const nextTurnSettings = parseNextTurnSettings(conversation.next_turn_settings_json, conversation.permission_mode, conversation.collaboration_mode);
-    const activeItemProjection = activeTurn ? this.activeTurnItems(conversationId, activeTurn.id) : { items: [], truncated: false };
-    const activeItems = [...activeItemProjection.items];
-    let activeItemsTruncated = activeItemProjection.truncated;
+    const activeTurnProjection = activeTurn ? this.activeTurnItems(conversationId, activeTurn.id) : { items: [], truncated: false };
+    const activeItems = [...activeTurnProjection.items];
+    /** AGY 把思考块写入过程表。重连时与正常实时推送共用这条记录和续读位置。 */
+    if (activeTurn && (activeTurn.agent_kind ?? currentSegment?.runtime_kind) === 'antigravity') {
+      const latest = this.listProcessPage({ conversationId, turnId: activeTurn.id, kind: 'reasoning', direction: 'tail', entryLimit: 1 }).items[0];
+      if (latest?.reasoningText) {
+        const { text, source } = latest.reasoningText;
+        const payload = JSON.stringify({ provider: 'antigravity', processKind: 'reasoning', reasoningPresentation: 'process_text', reasoningTextSource: source });
+        activeItems.push({
+          id: latest.transcript.placement.entryId,
+          order: activeItems.length,
+          turnId: activeTurn.id,
+          providerItemId: latest.id,
+          itemType: 'reasoning',
+          status: latest.status === 'in_progress' ? 'in_progress' : latest.status === 'failed' ? 'failed' : 'completed',
+          phase: 'prework',
+          protocolFamily: latest.protocolFamily,
+          stageId: latest.stageId,
+          text: activeItemProjection(text, Buffer.byteLength(text), source.readCharacters < source.totalCharacters),
+          payload: activeItemProjection(payload, Buffer.byteLength(payload), false),
+          startedAt: latest.startedAt,
+          completedAt: latest.completedAt,
+          updatedAt: latest.completedAt ?? latest.startedAt,
+          transcript: latest.transcript,
+        });
+      }
+    }
+    let activeItemsTruncated = activeTurnProjection.truncated;
     const activeTurnSummary = activeTurn ? this.toTurnSummary(conversationId, activeTurn) : null;
     /** 只取最新显式预算证据，不加载整段配置历史或向界面暴露原始回执。 */
     const budgetEvidence = this.db.get<{ layer: string; evidence_json: string; configuration_json: string; observed_at: string }>(
@@ -1395,7 +1435,7 @@ export class ConversationSnapshotV2Repository {
         limits: { ...snapshotBase.limits, responseBytes: 0 },
       });
     let snapshotWithoutMetrics = buildSnapshot();
-    while (snapshotWithoutMetrics.limits.responseBytes > byteLimit && activeItems.length > 0) {
+    while (activeItems.length > activeTurnItemLimit || (snapshotWithoutMetrics.limits.responseBytes > byteLimit && activeItems.length > 0)) {
       /** 响应超预算时先裁普通过程项，不能再次把阶段进展或当前动作挤出首屏。 */
       const removableIndex = activeItems.findIndex((item) => !['agentMessage', 'assistantMessage', 'assistant', 'message', 'commentary', 'analysis'].includes(item.itemType) && item.status !== 'in_progress');
       activeItems.splice(removableIndex < 0 ? 0 : removableIndex, 1);
@@ -1746,6 +1786,8 @@ export class ConversationSnapshotV2Repository {
       detail_preview: string;
       detail_bytes: number;
       detail_characters: number;
+      reasoning_preview: string | null;
+      reasoning_characters: number | null;
       presentation_json: string | null;
       protocol_family: string | null;
       stage_id: string | null;
@@ -1754,6 +1796,8 @@ export class ConversationSnapshotV2Repository {
               source_event_id, started_at, completed_at,
               ${processProtocolFamilySql} AS protocol_family,
               ${processStageIdSql} AS stage_id,
+              substr(${antigravityReasoningTextSql}, 1, ${previewCharacterLimit}) AS reasoning_preview,
+              length(${antigravityReasoningTextSql}) AS reasoning_characters,
               substr(detail_json, 1, ?) AS detail_preview,
               length(CAST(detail_json AS BLOB)) AS detail_bytes,
               length(detail_json) AS detail_characters,
@@ -1804,6 +1848,7 @@ export class ConversationSnapshotV2Repository {
         sourceEventId: row.source_event_id,
         startedAt: row.started_at,
         completedAt: row.completed_at,
+        ...(row.reasoning_preview !== null && row.reasoning_characters !== null ? { reasoningText: projectAntigravityReasoningText(context.conversationId, row.turn_id, row.id, row.reasoning_preview, row.reasoning_characters) } : {}),
         // 独立投影保留工具身份和脱敏诊断，即使正文预览被截断也能查看错误原因。
         presentation:
           row.kind === 'waiting'
@@ -2206,7 +2251,7 @@ export class ConversationSnapshotV2Repository {
     const byteLimit = boundedInteger(input.byteLimit ?? conversationSnapshotV2Limits.content.defaultByteLimit, 'byteLimit', conversationSnapshotV2Limits.content.minimumByteLimit, conversationSnapshotV2Limits.content.maximumByteLimit);
     const row = this.readContentSlice(payload, offset, byteLimit, input.dialogueOnly);
     if (!row) throw snapshotError('ZEUS_CONVERSATION_SNAPSHOT_V2_CONTENT_NOT_FOUND', '正文句柄指向的内容不存在或不属于当前会话。', 404);
-    if (row.total_characters !== payload.totalCharacters || row.total_bytes !== payload.totalBytes || row.revision !== payload.revision) {
+    if (payload.kind !== 'reasoning_text' && (row.total_characters !== payload.totalCharacters || row.total_bytes !== payload.totalBytes || row.revision !== payload.revision)) {
       throw snapshotError('ZEUS_CONVERSATION_SNAPSHOT_V2_CONTENT_CHANGED', '正文在分页期间发生变化，请刷新摘要并使用新句柄读取。', 409);
     }
     if (payload.kind === 'process_detail' && row.transitioning === 1) {
@@ -2224,7 +2269,7 @@ export class ConversationSnapshotV2Repository {
       structureGeneration: conversationSnapshotV2StructureGeneration,
       conversationId,
       kind: payload.kind,
-      mimeType: payload.kind === 'change_file_diff' ? 'text/x-diff; charset=utf-8' : payload.kind === 'model_content' ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8',
+      mimeType: payload.kind === 'change_file_diff' ? 'text/x-diff; charset=utf-8' : payload.kind === 'model_content' || payload.kind === 'reasoning_text' ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8',
       text: redacted.text,
       offset,
       nextOffset,
@@ -2757,7 +2802,7 @@ export class ConversationSnapshotV2Repository {
 
   /** 内容范围在数据库读取前收紧，非对话句柄不进入其他正文分支。 */
   private readContentSlice(
-    payload: ContentHandlePayload,
+    payload: ContentHandlePayload | ReasoningTextHandle,
     offset: number,
     byteLimit: number,
     dialogueOnly = false,
@@ -2765,6 +2810,14 @@ export class ConversationSnapshotV2Repository {
     if (dialogueOnly && payload.kind !== 'model_content') return undefined;
     const sliceStart = offset + 1;
     const sliceCharacters = byteLimit + 1;
+    if (payload.kind === 'reasoning_text') {
+      return this.db.get(
+        `SELECT substr(body, ?, ?) AS content_slice, length(body) AS total_characters, length(CAST(body AS BLOB)) AS total_bytes, '' AS revision, 0 AS transitioning
+           FROM (SELECT ${antigravityReasoningTextSql} AS body FROM conversation_process_items WHERE conversation_id = ? AND turn_id = ? AND id = ?)
+          WHERE typeof(body) = 'text'`,
+        [sliceStart, sliceCharacters, payload.conversationId, payload.turnId, payload.identity],
+      );
+    }
     if (payload.kind === 'timeline_payload') {
       return this.db.get(
         `SELECT substr(payload_json, ?, ?) AS content_slice,
@@ -3435,7 +3488,11 @@ function requireChangeFileCursor(payload: CursorPayload, conversationId: string,
   return payload;
 }
 
-function requireContentHandle(payload: CursorPayload, conversationId: string): ContentHandlePayload {
+function requireContentHandle(payload: CursorPayload, conversationId: string): ContentHandlePayload | ReasoningTextHandle {
+  if (payload.type === 'content' && payload.kind === 'reasoning_text') {
+    if (payload.conversationId === conversationId && typeof payload.identity === 'string' && payload.identity && typeof payload.turnId === 'string' && payload.turnId) return payload;
+    throw snapshotError('ZEUS_CONVERSATION_SNAPSHOT_V2_INVALID_CURSOR', '正文句柄与当前会话不匹配。', 400);
+  }
   if (
     payload.type !== 'content' ||
     payload.conversationId !== conversationId ||

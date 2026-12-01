@@ -1,8 +1,15 @@
 import type { NativeSessionItemBuffer } from './sessionTypes.js';
 import { mergeTranscriptItem } from './transcriptReconciliation.js';
 
-/** 提取 Provider 已提供的最后一段可读摘要，不生成或推测思考内容。 */
+/** AGY 的正文由提供方直接返回，实时与回看均须保留原有段落和标记。 */
+export function isAntigravityReasoningText(payload: Record<string, unknown>): boolean {
+  return payload.provider === 'antigravity' || payload.protocolFamily === 'antigravity_acp';
+}
+
+/** 读取 AGY 的完整原文，其他摘要沿用提供方最近的可读进展。 */
 export function latestReasoningSummaryText(item: Pick<NativeSessionItemBuffer, 'text' | 'payload'>): string {
+  // AGY 的思考块本身就是要显示的原文。旧推送也将完整内容放在 textContent 中。
+  if (isAntigravityReasoningText(item.payload)) return item.text;
   const presentation = recordValue(item.payload.presentation);
   const presentedSegments = stringSegments(presentation.summarySegments);
   const summarySegments = presentedSegments.length > 0 ? presentedSegments : stringSegments(item.payload.summary);

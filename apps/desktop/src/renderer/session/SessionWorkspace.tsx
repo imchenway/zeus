@@ -4990,17 +4990,7 @@ export function NewConversationComposer(props: {
             ) : selectedModel || modelPresentation.options.length > 0 ? (
               <span className="session-composer-runtime-settings">
                 <ContextUsageIndicator contextCapacityTokens={contextCapacityTokens} unifiedUsage={null} language={props.language} />
-                {selectedModel && (selectedModel.serviceTiers.length || serviceTierSelection.type === 'catalog') ? (
-                  <ServiceTierSelect
-                    language={props.language}
-                    model={selectedModel}
-                    value={serviceTierSelection}
-                    disabled={submitting || !props.owner}
-                    onChange={(selection) => {
-                      setServiceTierSelection(selection);
-                    }}
-                  />
-                ) : null}
+                <ServiceTierSelect language={props.language} model={selectedModel} value={serviceTierSelection} disabled={submitting || !props.owner} onChange={setServiceTierSelection} />
                 <ComposerDropdown
                   label={props.language === 'zh-CN' ? '模型' : 'Model'}
                   triggerLabel={`${props.language === 'zh-CN' ? '模型' : 'Model'}：${selectedModelLabel}`}

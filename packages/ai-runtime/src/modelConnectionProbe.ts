@@ -1,11 +1,10 @@
 import { type Api, type AssistantMessage, type Context, type Model, type ProviderStreams, type SimpleStreamOptions, type ThinkingLevel, type Tool } from '@earendil-works/pi-ai';
-import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
 import { Type } from 'typebox';
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript';
 import { userFacingErrorCause } from '@zeus/shared';
-import { applyModelAuthentication, toPiModel } from './piSdkRuntimeDriver.js';
+import { applyModelAuthentication, configuredAnthropicMessagesApi, toPiModel } from './piSdkRuntimeDriver.js';
 import { resolvePiThinkingLevel, type ConfiguredModelCapability, type ConfiguredModelDefinition, type ModelCapabilityEvidence, type ModelCapabilityState, type ModelConnectionRecord, type PiThinkingLevel } from './modelConnectionCatalog.js';
 
 /** 探测单个模型的输入：供应商连接、模型定义、已解密的 API Key。 */
@@ -256,7 +255,7 @@ function probeReasoningEvidence(model: ConfiguredModelDefinition, checkedAt: str
 /** 按协议选择 Pi 的原生流式实现，与运行内核使用同一套适配器。 */
 function streamApiFor(piModel: Model<Api>): ProviderStreams {
   if (piModel.api === 'openai-images') throw new Error('图片协议不支持独立文本生成。');
-  if (piModel.api === 'anthropic-messages') return anthropicMessagesApi();
+  if (piModel.api === 'anthropic-messages') return configuredAnthropicMessagesApi();
   if (piModel.api === 'openai-responses') return openAIResponsesApi();
   return openAICompletionsApi();
 }
@@ -334,6 +333,8 @@ export async function generateConfiguredModelText(
   /** 沿用真实运行的协议与鉴权适配。 */
   const model = toPiModel(input.model, `zeus-text-${input.connection.id}`, input.connection.baseUrl);
   if (input.effort && !input.model.capability.reasoning.options.some((option) => option.id === input.effort)) throw new Error('所选模型不支持此推理深度。');
+  // 后台文本生成未指定档位时沿用上游默认。显式选 off 才发送关闭思考参数。
+  if (model.api === 'anthropic-messages' && !input.effort && model.thinkingLevelMap) model.thinkingLevelMap.off = null;
   /** 厂商档位经既有映射发送，不能把界面名称直接写入供应商请求。 */
   const level = input.effort ? resolvePiThinkingLevel(input.model.capability.reasoning, input.effort) : null;
   /** 关闭推理沿用运行内核的空档位口径。 */

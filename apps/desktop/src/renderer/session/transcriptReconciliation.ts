@@ -1,4 +1,5 @@
 import type { ConversationResource, ConversationTranscriptEnvelope } from '@zeus/shared';
+import { reasoningTextSource } from '@zeus/shared';
 import type { NativeItemSnapshot } from './sessionTypes.js';
 
 /** 一次统一合并的可观察结果，供快照接管决定最小刷新范围。 */
@@ -113,7 +114,20 @@ export function mergeTranscriptItem<T extends TranscriptContent>(previous: T, in
   const incomingComplete = incoming.payload.v2ContentTruncated !== true && incoming.payload.v2PayloadTruncated !== true && incoming.payload.v2TextTruncated !== true;
   const keepContent =
     incomingRevision < previousRevision || (incomingRevision === previousRevision && ((previousComplete && !incomingComplete) || (previous.payload.v2ContentKind === 'process_detail' && incoming.payload.v2ContentKind !== 'process_detail')));
-  const content = keepContent ? previous : incoming;
+  let content = keepContent ? previous : incoming;
+  /** 同一思考块的旧预览可能晚于分页返回；正文和已知总长各自只前进。 */
+  const previousSource = reasoningTextSource(previous.payload);
+  const incomingSource = reasoningTextSource(incoming.payload);
+  if (previousSource && !incomingSource) content = previous;
+  else if (incomingSource && !previousSource) content = incoming;
+  else if (previousSource && incomingSource?.handle === previousSource.handle) {
+    const longest = previousSource.readCharacters > incomingSource.readCharacters ? previous : incoming;
+    const source = longest === previous ? previousSource : incomingSource;
+    const totalCharacters = Math.max(previousSource.totalCharacters, incomingSource.totalCharacters);
+    const status = terminalStatus(content.status, incoming.status);
+    if (content !== longest || source.totalCharacters !== totalCharacters || content.status !== status)
+      content = { ...content, status, text: longest.text, payload: { ...content.payload, reasoningTextSource: { ...source, totalCharacters } } };
+  }
   const placement = newestTranscriptPlacement(previous.transcript, incoming.transcript);
   const transcript = content.transcript && placement ? { ...content.transcript, placement } : (content.transcript ?? incoming.transcript);
   /** 图片归档独立于正文修订，不因采用较新的正文而丢掉迟到资源。 */

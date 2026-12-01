@@ -1,4 +1,5 @@
-import { emptyConversationContextDraft, sessionViewCacheSchemaGeneration } from '@zeus/shared';
+import { emptyConversationContextDraft, reasoningTextSource, sessionViewCacheSchemaGeneration } from '@zeus/shared';
+import { isAntigravityReasoningText } from './reasoningSummary.js';
 import type { NativeSessionState } from './sessionTypes.js';
 import { resumeCachedConversationSnapshot } from './conversationSnapshotV2Adapter.js';
 import { retainResourcesOwnedByItem } from './conversationResourceProjection.js';
@@ -162,6 +163,8 @@ function restorePersistedSessionViewCache(value: unknown, now: number): SessionH
       if (cachedAt === null || cachedAt > now + 60_000 || now - cachedAt > sessionViewCacheMaximumAgeMs) return [];
       const state = sanitizeSessionStateForPersistence(entry.state as unknown as NativeSessionState);
       if (!state || state.projectId !== entry.projectId || state.conversationId !== entry.conversationId || state.snapshot?.projectId !== entry.projectId || state.snapshot.id !== entry.conversationId) return [];
+      /** 旧 AGY 显示缓存可能把截短的摘要标为已加载，须从本地原文重新打开。 */
+      if (Object.values(state.items).some((item) => item.type === 'reasoning' && isAntigravityReasoningText(item.payload) && !reasoningTextSource(item.payload))) return [];
       /** 旧显示副本只有变更标记时，交由可读快照一次重建正文与卡片。 */
       const recentTurns = state.snapshot.snapshotV2?.recentClosedTurns;
       if (Array.isArray(recentTurns) && recentTurns.some((turn) => turn?.changeSetAvailable && !state.changeSetsByProviderId?.[turn.providerTurnId ?? turn.id])) return [];

@@ -1,4 +1,5 @@
 import { getSupportedThinkingLevels, type Api, type Model } from '@earendil-works/pi-ai';
+import { ANTHROPIC_MODELS } from '@earendil-works/pi-ai/providers/anthropic.models';
 import { DEEPSEEK_MODELS } from '@earendil-works/pi-ai/providers/deepseek.models';
 import { MOONSHOTAI_MODELS } from '@earendil-works/pi-ai/providers/moonshotai.models';
 import { OPENCODE_MODELS } from '@earendil-works/pi-ai/providers/opencode.models';
@@ -589,6 +590,40 @@ interface ReasoningPreset {
  */
 const verifiedVendorReasoningProfiles: readonly { keywords: readonly string[]; levels: readonly PiThinkingLevel[]; defaultLevel: PiThinkingLevel }[] = [{ keywords: ['deepseek'], levels: ['low', 'high', 'max'], defaultLevel: 'high' }];
 
+/** Anthropic Messages 按型号公布思考模式和档位上限。 */
+const anthropicReasoningCatalog: Readonly<Record<string, Model<'anthropic-messages'> | undefined>> = ANTHROPIC_MODELS;
+
+/** Claude 档位菜单和请求构造共用的型号能力。 */
+interface ClaudeReasoningSettings {
+  /** 自适应思考使用 effort。手动思考使用 Token 预算，Opus 4.5 同时支持 effort。 */
+  mode: 'adaptive' | 'budget' | 'budget_with_effort';
+  levels: readonly PiThinkingLevel[];
+  defaultLevel: PiThinkingLevel;
+}
+
+/** 从官方 ID 或保留完整型号的网关别名识别 Claude，实际请求仍使用配置的 ID。 */
+export function resolveClaudeReasoningSettings(modelId: string): ClaudeReasoningSettings | undefined {
+  /** 完整版本号先匹配再去掉快照日期，避免将未知小版本误判为已知大版本。 */
+  const id = /(?:^|[^a-z0-9])(claude-(?:(?:opus|sonnet|haiku|fable|mythos)-\d+(?:[.-]\d+)*|mythos-preview))(?=$|[/:_@]|[.-](?!\d))/u
+    .exec(modelId.toLowerCase())?.[1]
+    ?.replaceAll('.', '-')
+    .replace(/-\d{8}$/u, '');
+  if (!id) return undefined;
+  if (id === 'claude-opus-4-5') return { mode: 'budget_with_effort', levels: ['off', 'low', 'medium', 'high'], defaultLevel: 'high' };
+  if (id === 'claude-mythos-preview') return { mode: 'adaptive', levels: ['low', 'medium', 'high', 'max'], defaultLevel: 'high' };
+  /** 官方文档为同版本 Mythos 与 Fable 声明了相同的档位和自适应思考模式。 */
+  const catalogModel = anthropicReasoningCatalog[id] ?? anthropicReasoningCatalog[id.replace(/^claude-mythos-5(?=-|$)/u, 'claude-fable-5')];
+  if (!catalogModel?.reasoning) return undefined;
+  /** SDK 为手动思考提供按档位划分的 Token 预算。 */
+  const levels = getSupportedThinkingLevels(catalogModel);
+  if (catalogModel.compat?.forceAdaptiveThinking !== true) return { mode: 'budget', levels, defaultLevel: 'medium' };
+  return {
+    mode: 'adaptive',
+    levels: levels.filter((level) => level !== 'minimal'),
+    defaultLevel: id === 'claude-opus-5-5' || id === 'claude-haiku-5-5' ? 'medium' : 'high',
+  };
+}
+
 /**
  * 首批内置家族预设。加一行就支持一个新厂商；
  * 用户看到的档位词默认与 Pi 的中转词同名，需要发别的取值时给该档位单独写 wire。
@@ -650,7 +685,7 @@ const officialDeepSeekReasoningOptions = sameNameReasoningOptions(['low', 'high'
 
 /**
  * 判定一个模型该用哪份推理档位清单，命中即止：
- * 用户手工指定 → 官方端点档案 → 厂商档位表 → 内置目录 → 家族预设。
+ * 用户手工指定 → 原生 Claude 型号或官方端点档案 → 厂商档位表 → 内置目录 → 家族预设。
  * 第三方 GPT 匹配 Codex 的具体型号，目录缺项时可沿用之前匹配到的清单。
  */
 function resolveReasoningProfile(model: ConfiguredModelDefinition, route: ReasoningRoute, codexCatalog?: ReadonlyMap<string, CodexReasoningCatalogEntry>): ConfiguredReasoningProfile {
@@ -659,6 +694,24 @@ function resolveReasoningProfile(model: ConfiguredModelDefinition, route: Reason
   const observedAt = stored.checkedAt;
   if (stored.basis === 'user' && stored.options.length > 0) return { ...stored, state: 'supported' };
   const normalizedId = route.modelId.toLowerCase();
+  if (route.protocolFamily === 'anthropic_messages') {
+    /** Claude 的档位取决于具体型号和原生 Messages 协议。 */
+    const claude = resolveClaudeReasoningSettings(normalizedId);
+    if (claude) {
+      return {
+        state: 'supported',
+        options: claude.levels.map((level) => ({ id: level, piLevel: level, label: null, wire: level === 'off' ? null : level })),
+        defaultId: claude.defaultLevel,
+        thinkingFormat: route.thinkingFormat,
+        basis: 'vendor_docs',
+        checkedAt: observedAt,
+      };
+    }
+    // 无法识别型号时，保留上游默认行为和手工设置入口。
+    if (/(?:^|[^a-z0-9])(?:claude|fable|mythos)(?:$|[^a-z0-9])/u.test(normalizedId)) {
+      return { state: 'unverified', options: [], defaultId: null, thinkingFormat: route.thinkingFormat, basis: 'unidentified', checkedAt: observedAt };
+    }
+  }
   if (isOfficialDeepSeekApiConnection(route)) {
     return {
       state: 'supported',
