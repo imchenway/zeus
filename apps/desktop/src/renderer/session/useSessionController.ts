@@ -4442,18 +4442,21 @@ export function useSessionControllerInstance(options: CreateSessionControllerOpt
   return controller;
 }
 
-/** useSyncExternalStore 的有缓存 selector；未命中的 store 更新不会触发该组件 commit。 */
+/** useSyncExternalStore 的有缓存 selector；未命中的 store 更新不会触发该组件 commit，后台隐藏槽位暂停响应流式刷新。 */
 export function useSessionControllerSelector<Selection>(controller: SessionController, selector: (state: NativeSessionState) => Selection, isEqual: (left: Selection, right: Selection) => boolean = Object.is): Selection {
+  const retainedVisible = useContext(ConversationVisibilityContext);
   const selectionCache = useMemo<{ state: NativeSessionState | null; selection?: Selection }>(() => ({ state: null }), [controller, selector, isEqual]);
+  const subscribe = useCallback((listener: () => void) => (retainedVisible ? controller.subscribe(listener) : () => undefined), [controller, retainedVisible]);
   const getSnapshot = useCallback(() => {
+    if (!retainedVisible && selectionCache.selection !== undefined) return selectionCache.selection;
     const nextState = controller.getState();
     if (selectionCache.state === nextState && selectionCache.selection !== undefined) return selectionCache.selection;
     const nextSelection = selector(nextState);
     if (selectionCache.selection === undefined || !isEqual(selectionCache.selection, nextSelection)) selectionCache.selection = nextSelection;
     selectionCache.state = nextState;
     return selectionCache.selection;
-  }, [controller, isEqual, selectionCache, selector]);
-  return useSyncExternalStore(controller.subscribe, getSnapshot, getSnapshot);
+  }, [controller, isEqual, retainedVisible, selectionCache, selector]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 const selectCompleteSessionState = (state: NativeSessionState): NativeSessionState => state;

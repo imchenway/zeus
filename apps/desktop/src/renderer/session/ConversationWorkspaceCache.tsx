@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ordinarySessionHotCacheLimit } from './sessionHotCache.js';
 import type { SessionController } from './useSessionController.js';
 
@@ -68,17 +68,27 @@ export function ConversationWorkspaceCache(props: {
   const recency = useRef<string[]>([]);
   /** 超出最近会话数量时，在绘制前移除最旧页面及其 DOM。 */
   const [, refreshViews] = useState(0);
+  /** 切会话首帧优先让侧栏选中态立刻绘制，右侧槽位切换延后到可中断过渡渲染提交。 */
+  const activeKey = useDeferredValue(props.conversationKey);
+  const switching = activeKey !== props.conversationKey;
+  /** 记录最近已提交的当前槽位内容，供切换首帧在未换槽前维持原视图引用。 */
+  const committedView = useRef<{ conversationId?: string; content: ReactNode }>({
+    conversationId: props.conversationId,
+    content: props.children,
+  });
+  const activeConversationId = switching ? (activeKey ? views.current.get(activeKey)?.conversationId : committedView.current.conversationId) : props.conversationId;
+  const activeContent = switching ? (activeKey ? (views.current.get(activeKey)?.content ?? committedView.current.content) : committedView.current.content) : props.children;
   /** 跟踪当前可见页与唯一退场页；连续点击会立即打断上一次载出，避免动画堆积。 */
   const [transition, setTransition] = useState<{ activeKey?: string; exitingKey: string | null; switched: boolean }>({
-    activeKey: props.conversationKey,
+    activeKey,
     exitingKey: null,
     switched: false,
   });
-  if (transition.activeKey !== props.conversationKey) {
+  if (transition.activeKey !== activeKey) {
     const previousKey = transition.activeKey;
     const exitingKey = previousKey && views.current.has(previousKey) && !prefersReducedMotion() ? previousKey : null;
     setTransition({
-      activeKey: props.conversationKey,
+      activeKey,
       exitingKey,
       switched: Boolean(previousKey || views.current.size > 0),
     });
@@ -100,12 +110,15 @@ export function ConversationWorkspaceCache(props: {
   }, [exitingKey, finishExit]);
 
   useLayoutEffect(() => {
-    if (!props.conversationKey) return;
-    views.current.set(props.conversationKey, { content: props.children, conversationId: props.conversationId });
-    recency.current = [...recency.current.filter((key) => key !== props.conversationKey), props.conversationKey];
+    // 切换首帧仍停留在旧槽位，待过渡渲染真正切入目标槽位后再写入缓存。
+    if (switching) return;
+    committedView.current = { conversationId: activeConversationId, content: activeContent };
+    if (!activeKey) return;
+    views.current.set(activeKey, { content: activeContent, conversationId: activeConversationId });
+    recency.current = [...recency.current.filter((key) => key !== activeKey), activeKey];
     if (views.current.size > ordinarySessionHotCacheLimit) {
       // 淘汰最久未访问且既非当前页也非正在载出的槽位。
-      const evictIndex = recency.current.findIndex((key) => key !== props.conversationKey && key !== exitingKey);
+      const evictIndex = recency.current.findIndex((key) => key !== activeKey && key !== exitingKey);
       if (evictIndex >= 0) {
         const [evictedKey] = recency.current.splice(evictIndex, 1);
         if (evictedKey) {
@@ -114,31 +127,31 @@ export function ConversationWorkspaceCache(props: {
         }
       }
     }
-  }, [props.conversationKey, props.conversationId, props.children, exitingKey]);
+  }, [switching, activeKey, activeConversationId, activeContent, exitingKey]);
 
   /** 新目标在当前提交中直接显示，已有页面保持原有 React 身份。 */
   const keys = [...views.current.keys()];
-  if (props.conversationKey && !views.current.has(props.conversationKey)) keys.push(props.conversationKey);
+  if (activeKey && !views.current.has(activeKey)) keys.push(activeKey);
   return (
     <div className="conversation-workspace-cache">
       {keys.map((key) => {
-        const visibility: RetainedViewVisibility = key === props.conversationKey ? 'visible' : key === exitingKey ? 'exiting' : 'hidden';
+        const visibility: RetainedViewVisibility = key === activeKey ? 'visible' : key === exitingKey ? 'exiting' : 'hidden';
         const stored = views.current.get(key);
         return (
           <RetainedConversationView
             key={key}
-            conversationId={key === props.conversationKey ? props.conversationId : stored?.conversationId}
+            conversationId={key === activeKey ? activeConversationId : stored?.conversationId}
             visibility={visibility}
             switched={transition.switched}
             onExitEnd={visibility === 'exiting' ? clearCurrentExit : undefined}
           >
-            {key === props.conversationKey ? props.children : stored?.content}
+            {key === activeKey ? activeContent : stored?.content}
           </RetainedConversationView>
         );
       })}
-      {!props.conversationKey ? (
+      {!activeKey ? (
         <div key="transient-conversation" className="conversation-workspace-slot" data-visibility="visible" data-switched={transition.switched || undefined}>
-          <ConversationVisibilityContext.Provider value={true}>{props.children}</ConversationVisibilityContext.Provider>
+          <ConversationVisibilityContext.Provider value={true}>{activeContent}</ConversationVisibilityContext.Provider>
         </div>
       ) : null}
     </div>

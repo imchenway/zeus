@@ -1,7 +1,7 @@
 import { nativeViewportOccluded, nativeViewportOverlaysChanged, nativeViewportPopoverSelector } from '../ui/nativeViewport.js';
 import { platformShortcutLabel } from '../platform.js';
 import { createPortal } from 'react-dom';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeftIcon as ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
 import { ArrowRightIcon as ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { ArrowUpIcon as ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
@@ -30,6 +30,7 @@ import { Button } from '../ui/Button.js';
 import { MenuSurface } from '../ui/MenuSurface.js';
 import { ModelProviderBadge, modelProviderMenuIcons, useModelProviderAppearanceQuery } from '../modelProviderAppearance.js';
 import { BrowserDownloadsPanel } from './BrowserDownloadsPanel.js';
+import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 
 /** 浏览器正文保持原生视图，标签栏可挂到会话顶栏。 */
 interface BrowserWorkspaceProps {
@@ -157,6 +158,8 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
   const [extensionsAnchor, setExtensionsAnchor] = useState<{ left: number; top: number; button: HTMLButtonElement } | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   /** 标签横向溢出时始终将当前标签带回可见区域。 */
+  /** 保留槽位位于后台时隐藏原生网页并断开全局浮层监听，避免切换会话触发无用截屏。 */
+  const retainedVisible = useContext(ConversationVisibilityContext);
   const activeTabElementRef = useRef<HTMLDivElement | null>(null);
   const focusCursorRef = useRef(0);
   const closedTabIdsRef = useRef(new Set<string>());
@@ -260,6 +263,7 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
   }, [activeTab?.id, activeTab?.url]);
 
   useEffect(() => {
+    if (!retainedVisible) return;
     const tabId = activeTab?.id;
     const annotationMode = activeTab?.annotationMode;
     const handleShortcut = (event: KeyboardEvent): void => {
@@ -278,9 +282,10 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [activeTab?.annotationMode, activeTab?.id, props.conversationId]);
+  }, [activeTab?.annotationMode, activeTab?.id, props.conversationId, retainedVisible]);
 
   useEffect(() => {
+    if (!retainedVisible) return;
     const tabId = activeTab?.id;
     const bridge = window.zeus;
     if (!tabId || !bridge?.onNativeCloseActiveContextTab) return;
@@ -289,7 +294,7 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
       if (!viewportRef.current?.getClientRects().length || viewportRef.current.closest('[hidden], [inert], [data-tool-covered="true"]')) return;
       void closeTab(tabId);
     });
-  }, [activeTab?.id, props.conversationId, snapshot?.tabs.length]);
+  }, [activeTab?.id, props.conversationId, retainedVisible, snapshot?.tabs.length]);
 
   useLayoutEffect(() => {
     // 沿用当前标签的原生布局通道，隐藏期间保留网页实例与页面状态。
@@ -298,15 +303,24 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
     const viewport = viewportRef.current;
     // 本次布局订阅只服务于当前标签，切换时由清理函数解除。
     const tabId = activeTab?.id;
-    if (!bridge?.setBrowserLayout || !viewport || !tabId) return;
+    if (!bridge?.setBrowserLayout || !viewport || !tabId || !retainedVisible) return;
     // 只保留最新一帧的显示请求，弹窗出现时立即取消。
     let frame = 0;
+    let revealFrame = 0;
+    /** 首次切入会话先等新页面完成首帧绘制，再挂载原生网页，避免盖在旧会话上。 */
+    let pendingReveal = true;
     /** 旧标签或旧布局订阅返回的截图不能写入当前工作面。 */
     let disposed = false;
     // 只订阅存活浮层的尺寸，移除后解除观察。
     const popovers = new Set<HTMLElement>();
     /** 与其他原生预览统一处理前台浮层的遮挡。 */
     const isSuspended = (): boolean => nativeViewportOccluded(viewport, popovers);
+    const cancelPendingFrames = (): void => {
+      cancelAnimationFrame(frame);
+      cancelAnimationFrame(revealFrame);
+      frame = 0;
+      revealFrame = 0;
+    };
     // 每次提交都重新读取弹窗状态和尺寸，避免延迟回调把网页重新盖到弹窗上。
     const syncLayout = (): void => {
       if (closedTabIdsRef.current.has(tabId)) return;
@@ -335,11 +349,22 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
           if (!disposed) setError(layoutError);
         });
     };
-    // 隐藏立即提交，显示仍合并到下一帧，并在提交前再次检查遮挡条件。
+    // 隐藏立即提交；切入首帧等两帧确保目标 DOM 先绘制，后续尺寸变化仍按单帧合并。
     const apply = (): void => {
-      cancelAnimationFrame(frame);
-      if (isSuspended()) syncLayout();
-      else frame = requestAnimationFrame(syncLayout);
+      cancelPendingFrames();
+      if (isSuspended()) {
+        pendingReveal = false;
+        syncLayout();
+      } else if (pendingReveal) {
+        frame = requestAnimationFrame(() => {
+          revealFrame = requestAnimationFrame(() => {
+            pendingReveal = false;
+            syncLayout();
+          });
+        });
+      } else {
+        frame = requestAnimationFrame(syncLayout);
+      }
     };
     // 占位区尺寸变化继续复用同一布局入口。
     const observer = new ResizeObserver(apply);
@@ -366,14 +391,21 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
     });
     overlayObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'hidden', 'inert', 'data-motion-state'] });
     observePopovers();
+    // 槽位入场位移动画结束后补校一次原生边界，消除入场位移期间的像素偏差。
+    const slot = viewport.closest<HTMLElement>('.conversation-workspace-slot');
+    const handleSlotAnimationEnd = (event: AnimationEvent): void => {
+      if (event.target === slot) apply();
+    };
+    slot?.addEventListener('animationend', handleSlotAnimationEnd);
     window.addEventListener('resize', apply);
     applyLayoutRef.current = apply;
     apply();
     return () => {
       disposed = true;
-      cancelAnimationFrame(frame);
+      cancelPendingFrames();
       observer.disconnect();
       overlayObserver.disconnect();
+      slot?.removeEventListener('animationend', handleSlotAnimationEnd);
       window.removeEventListener('resize', apply);
       applyLayoutRef.current = null;
       if (closedTabIdsRef.current.has(tabId)) return;
@@ -387,7 +419,7 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
         })
         .catch(() => undefined);
     };
-  }, [activeTab?.id, commentsOpen, props.conversationId]);
+  }, [activeTab?.id, commentsOpen, props.conversationId, retainedVisible]);
 
   useLayoutEffect(() => {
     permissionPromptRef.current = permissionPromptId ? { requestId: permissionPromptId, focus: focusPermissionPrompt } : null;

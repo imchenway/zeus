@@ -1,6 +1,7 @@
-import { memo, useEffect, useRef, useState, type ComponentProps } from 'react';
+import { memo, useContext, useEffect, useRef, useState, type ComponentProps } from 'react';
 import { Streamdown, type AnimateOptions, type StreamdownProps } from 'streamdown';
 import 'streamdown/styles.css';
+import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 
 /** 每字渐显 500 毫秒；一批字最多按 20 毫秒错开，积压时向 250 毫秒的目标收紧。 */
 const reasoningAnimation: AnimateOptions = {
@@ -46,12 +47,20 @@ const reasoningComponents = { span: ReasoningCharacter };
 /** 快照、回看和重连时直接显示原文；实时输出及收尾期间仅让新增部分渐显。 */
 export const SessionReasoningText = memo(function SessionReasoningText(props: { text: string; streaming: boolean; className: string; hidden?: boolean }) {
   const { text, streaming } = props;
+  /** 后台隐藏槽位不运行逐字动画；切回前台时后台累积的文字直接并入静态前缀。 */
+  const retainedVisible = useContext(ConversationVisibilityContext);
   /** 记录上一轮流状态，仅在实时流刚结束时触发短暂收尾，历史首屏直接静态显示。 */
   const [previousStreaming, setPreviousStreaming] = useState(streaming);
+  const [previousVisible, setPreviousVisible] = useState(retainedVisible);
   const [draining, setDraining] = useState(false);
+  const revealedFromHidden = retainedVisible && !previousVisible;
   if (streaming !== previousStreaming) {
     setPreviousStreaming(streaming);
-    setDraining(!streaming);
+    setDraining(retainedVisible && !revealedFromHidden && !streaming);
+  }
+  if (retainedVisible !== previousVisible) {
+    setPreviousVisible(retainedVisible);
+    if (!retainedVisible && draining) setDraining(false);
   }
   useEffect(() => {
     if (!draining) return;
@@ -59,10 +68,10 @@ export const SessionReasoningText = memo(function SessionReasoningText(props: { 
     return () => window.clearTimeout(timer);
   }, [draining]);
 
-  const animating = streaming || draining;
-  /** 暂停或收尾后已显示过的前缀在恢复后仍使用一个静态文本节点。 */
+  const animating = retainedVisible && (streaming || draining);
+  /** 暂停、收尾或从后台恢复后已存在的前缀使用一个静态文本节点，避免一次性挂载大量字符动画节点。 */
   const [settledText, setSettledText] = useState(animating ? '' : text);
-  if (!animating && settledText !== text) setSettledText(text);
+  if ((!animating || revealedFromHidden) && settledText !== text) setSettledText(text);
   const prefix = animating && text.startsWith(settledText) ? settledText : '';
   const tail = animating ? text.slice(prefix.length) : '';
   return (

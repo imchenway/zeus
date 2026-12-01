@@ -1,6 +1,4 @@
-import { flushSync } from 'react-dom';
-
-/** 会话选择在当前事件内提交，直接显示目标页面，不等待浏览器截取旧画面。 */
+/** 会话选择交由 React 正常批处理提交，避免同步 flushSync 堵死侧栏高亮与动画首帧。 */
 export async function transitionConversation(update: () => boolean): Promise<void> {
-  flushSync(update);
+  update();
 }

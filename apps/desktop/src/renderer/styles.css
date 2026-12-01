@@ -10325,9 +10325,15 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
 .macos-ai-app .session-conversation-state-spinner {
   animation: session-conversation-state-spin 900ms linear infinite;
   color: var(--zeus-product-muted);
+  contain: layout paint;
+  will-change: transform;
 }
 
 @keyframes session-conversation-state-spin {
+  from {
+    transform: rotate(0deg);
+  }
+
   to {
     transform: rotate(360deg);
   }
@@ -10644,6 +10650,7 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
   .macos-ai-app .session-conversation-state-spinner,
   .macos-ai-app .session-conversation-more-spinner {
     animation: none;
+    will-change: auto;
   }
 }
 

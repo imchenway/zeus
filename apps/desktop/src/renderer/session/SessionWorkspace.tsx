@@ -2002,19 +2002,21 @@ export interface SessionReadOnlyGate {
 type SessionStateSelectorFactory = () => (state: NativeSessionState) => NativeSessionState;
 
 function useOptionalSessionStateSlice(controller: SessionController | undefined, fallbackState: NativeSessionState, selectorFactory: SessionStateSelectorFactory): NativeSessionState {
+  const retainedVisible = useContext(ConversationVisibilityContext);
   const selector = useMemo(selectorFactory, [controller, selectorFactory]);
   const fallbackRef = useRef(fallbackState);
   fallbackRef.current = fallbackState;
   const cache = useMemo<{ source: NativeSessionState | null; selection: NativeSessionState | null }>(() => ({ source: null, selection: null }), [controller, selector]);
-  const subscribe = useCallback((listener: () => void) => controller?.subscribe(listener) ?? (() => undefined), [controller]);
+  const subscribe = useCallback((listener: () => void) => (retainedVisible ? (controller?.subscribe(listener) ?? (() => undefined)) : () => undefined), [controller, retainedVisible]);
   const getSnapshot = useCallback(() => {
+    if (!retainedVisible && cache.selection !== null) return cache.selection;
     const source = controller?.getState() ?? fallbackRef.current;
     if (cache.source !== source || cache.selection === null) {
       cache.source = source;
       cache.selection = selector(source);
     }
     return cache.selection;
-  }, [cache, controller, selector]);
+  }, [cache, controller, retainedVisible, selector]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
