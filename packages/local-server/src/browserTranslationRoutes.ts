@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
-import { generateConfiguredModelText, modelRef } from '@zeus/ai-runtime';
-import { isFreeBrowserTranslationService, validBrowserTranslationSegments, type BrowserTranslationModel, type BrowserTranslationSegment } from '@zeus/shared';
+import { generateConfiguredModelText, modelRef, parseModelRef, type AntigravityRuntimeDriver } from '@zeus/ai-runtime';
+import { isFreeBrowserTranslationService, validBrowserTranslationSegments, type BrowserTranslationModel, type BrowserTranslationModelSource, type BrowserTranslationSegment } from '@zeus/shared';
 import type { ModelConnectionService } from './modelConnectionService.js';
 import { createCodexTextPool, type CodexTextGenerationOptions } from './gitCommitCodexGeneration.js';
 import { BrowserFreeTranslationError, translateFreeBrowserSegments } from './browserFreeTranslation.js';
@@ -44,9 +44,11 @@ export function registerBrowserTranslationRoutes(options: {
   /** 与其他文本生成功能共用的模型和凭据服务。 */
   modelConnections: ModelConnectionService;
   /** 指定身份时只解析该供应商，完整目录仅用于用户选择。 */
-  loadModels: (selectedModelRef?: string, source?: 'codex' | 'custom') => Promise<{ items: TranslationModel[]; warning: string; codexLoginRequired?: boolean }>;
+  loadModels: (selectedModelRef?: string, source?: BrowserTranslationModelSource) => Promise<{ items: TranslationModel[]; warning: string; codexLoginRequired?: boolean }>;
   /** 复用当前 Zeus 的 Codex 登录身份。 */
   codexOptions: () => CodexTextGenerationOptions;
+  /** Antigravity 译文使用现有 Google 账号的独立文本会话。 */
+  antigravity: Pick<AntigravityRuntimeDriver, 'generateText'> | null;
 }): void {
   /** 翻译拥有独立进程池和临时线程，不复用对话历史。 */
   const pool = createCodexTextPool();
@@ -54,8 +56,9 @@ export function registerBrowserTranslationRoutes(options: {
   options.server.get<{ Querystring: { modelRef?: string; source?: string } }>('/api/browser/translation/models', (request, reply) => {
     if (options.readOnly) return { items: [], warning: '只读验收模式不能连接翻译模型。' };
     if (request.query.modelRef !== undefined && (typeof request.query.modelRef !== 'string' || !request.query.modelRef || request.query.modelRef.length > 2000)) return reply.code(400).send({ message: '翻译模型身份无效。' });
-    if (request.query.source !== undefined && request.query.source !== 'codex' && request.query.source !== 'custom') return reply.code(400).send({ message: '翻译模型类型无效。' });
-    return options.loadModels(request.query.modelRef, request.query.source);
+    const { source } = request.query;
+    if (source !== undefined && source !== 'codex' && source !== 'custom' && source !== 'antigravity') return reply.code(400).send({ message: '翻译模型类型无效。' });
+    return options.loadModels(request.query.modelRef, source);
   });
   options.server.post<{ Body: { serviceId?: unknown; segments?: unknown } }>('/api/browser/translation', { bodyLimit: 100_000 }, async (request, reply) => {
     if (options.readOnly) return reply.code(403).send({ message: '只读验收模式不能调用翻译服务。' });
@@ -90,10 +93,14 @@ export function registerBrowserTranslationRoutes(options: {
       const effort = ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].find((value) => selected.supportedReasoningEfforts?.includes(value));
       /** 只发送片段正文；不发送 Cookie、密码、网址或项目资料。 */
       const prompt = JSON.stringify(input.segments);
-      /** 两种 Provider 最终都必须经过相同的片段校验。 */
+      /** 所有模型的输出都必须经过相同的片段校验。 */
       let result: string;
+      const native = parseModelRef(selectedModelRef);
       if (selectedModelRef.startsWith('codex:')) {
         result = (await pool.generate({ modelRef: selectedModelRef, system: translationInstructions, prompt, effort }, { ...options.codexOptions(), signal, timeoutMs: 80_000, stopOnRetry: true })).text;
+      } else if (native?.sourceId === 'antigravity') {
+        if (!options.antigravity) return reply.code(409).send({ message: 'Antigravity 翻译模型不可用。' });
+        result = (await options.antigravity.generateText({ modelId: native.modelId, system: translationInstructions, prompt, signal })).text;
       } else {
         /** 只加载选中连接的凭据，网页和 Renderer 均接触不到 API Key。 */
         const connections = await options.modelConnections.loadRuntimeConnections(selectedModelRef);

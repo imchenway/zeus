@@ -22,6 +22,9 @@ export interface BrowserTranslationSegment {
   text: string;
 }
 
+/** 原生翻译菜单按模型来源读取目录。 */
+export type BrowserTranslationModelSource = 'codex' | 'custom' | 'antigravity';
+
 /** 翻译模型只公开目录身份和显示名称，凭据留在 Core。 */
 export interface BrowserTranslationModel {
   /** 沿用现有模型目录的完整身份。 */

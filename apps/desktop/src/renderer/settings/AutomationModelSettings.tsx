@@ -58,7 +58,7 @@ export function AutomationModelSettings(props: {
     const controller = new AbortController();
     setLoading(true);
     void props.client
-      .loadInputSuggestionModels(controller.signal)
+      .loadInputSuggestionModels(controller.signal, 'automation')
       .then((result) => {
         if (controller.signal.aborted) return;
         setModels(result.items);

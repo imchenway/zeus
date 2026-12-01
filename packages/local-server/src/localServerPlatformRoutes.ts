@@ -15,7 +15,7 @@ import { resolveConversationGitRepository, resolveConversationGitWorkspace, reso
 import { parseJsonObject, resolveInteractiveRuntimeShell } from './localServerPlatformSupport.js';
 import { missingTaskRepositories } from './taskRepositoryMembership.js';
 import type { UnavailableTaskRepository } from '@zeus/shared';
-import type { AutomationExecutionState, CommandActor, CodexSubscriptionConnectionDiagnostic, FilePreviewIntent, FilePreviewRequest, InputSuggestionModelOption } from '@zeus/shared';
+import type { AutomationExecutionState, BrowserTranslationModelSource, CommandActor, CodexSubscriptionConnectionDiagnostic, FilePreviewIntent, FilePreviewRequest, InputSuggestionModelOption } from '@zeus/shared';
 import { DefectWorkflowRepository, EmployeeMemoryProposalRepository, InputSuggestionJobRepository, migrateEmployeeAutomationsToUnified, WorkArtifactRepository } from '@zeus/storage';
 import { WorkArtifactDelivery } from './workArtifactDelivery.js';
 import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
@@ -202,7 +202,7 @@ import { ContextSourceCatalog } from './contextSourceCatalog.js';
 import { createInputSuggestionDiagnosticLog } from './inputSuggestionDiagnostics.js';
 import { readGitCommitContext, readCommitFingerprint, resolveCommitRepository, resolveTaskCommitRepository } from './gitCommitContext.js';
 import { PassThrough } from 'node:stream';
-import { generateGitCommitMessage } from './gitCommitMessageGeneration.js';
+import { buildGitCommitPrompt, generateGitCommitMessage, normalizeGitCommitMessage } from './gitCommitMessageGeneration.js';
 import { generateReleaseNotesWithDeepSeek } from './releaseNotesGeneration.js';
 import { registerReleaseUpdateApi } from './releaseUpdateApi.js';
 import { compareSemverLike } from './releaseCore.js';
@@ -999,11 +999,17 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     return result;
   });
 
-  /** 提交说明和输入建议共用现有模型目录及登录能力。 */
-  async function loadTextGenerationModels(selectedModelRef?: string, purpose: 'agent' | 'text' = 'agent', source?: 'codex' | 'custom') {
+  /** 独立文本生成使用当前 Core 持有的 Antigravity 账号。 */
+  const antigravity = antigravityNativeCoordinator.antigravityDriver;
+
+  /** 文本功能共用现有账号目录；操作模型仅列出可接入本地工具的来源。 */
+  async function loadTextGenerationModels({ selectedModelRef, purpose = 'agent', source, scope }: { selectedModelRef?: string; purpose?: 'agent' | 'text'; source?: BrowserTranslationModelSource; scope?: 'automation' } = {}) {
+    const selectedSource = selectedModelRef?.startsWith('codex:') ? 'codex' : selectedModelRef?.startsWith('antigravity:') ? 'antigravity' : selectedModelRef ? 'custom' : undefined;
+    if (source && selectedSource && source !== selectedSource) return { items: [], warning: '' };
+    const catalogSource = selectedSource ?? source;
     /** 设置入口和生成服务使用同一份模型能力，不能猜测可用档位。 */
     const items: Array<InputSuggestionModelOption & Pick<CodexModelCapability, 'model' | 'supportedReasoningEfforts' | 'defaultReasoningEffort' | 'serviceTiers'> & { sourceName: string; displayName: string }> = (
-      source === 'codex' || selectedModelRef?.startsWith('codex:') ? [] : await modelConnections.listSelectableModels(selectedModelRef, purpose)
+      !catalogSource || catalogSource === 'custom' ? await modelConnections.listSelectableModels(selectedModelRef, purpose) : []
     )
       .filter((model: SelectableConnectionModel) => model.available && model.enabled)
       .filter((model: SelectableConnectionModel) => !selectedModelRef || model.id === selectedModelRef)
@@ -1020,8 +1026,29 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         defaultReasoningEffort: model.defaultReasoningEffort ?? undefined,
         serviceTiers: model.serviceTiers,
       }));
-    /** API 生成不初始化无关的 Codex 进程或查询其账户。 */
-    if (source === 'custom' || (selectedModelRef && !selectedModelRef.startsWith('codex:'))) return { items, warning: '' };
+    /** 附加在既有来源之后，保留未配置提交模型时的目录顺序。 */
+    const antigravityItems: typeof items = [];
+    if (scope !== 'automation' && (!catalogSource || catalogSource === 'antigravity')) {
+      for (const model of antigravity?.readAvailableModels() ?? []) {
+        const id = modelRef('antigravity', model.id);
+        if (selectedModelRef && id !== selectedModelRef) continue;
+        antigravityItems.push({
+          id,
+          model: model.id,
+          label: `Google Antigravity · ${model.name}`,
+          sourceId: 'antigravity',
+          sourceName: 'Google Antigravity',
+          displayName: model.name,
+          supports1MContext: (model.contextWindow ?? 0) >= 1_000_000,
+          supportedReasoningEfforts: model.supportedReasoningEfforts ?? [],
+          defaultReasoningEffort: model.defaultReasoningEffort ?? undefined,
+          serviceTiers: [],
+        });
+      }
+    }
+    /** 专用模型查找不启动无关供应商，也不查询无关账号。 */
+    if (catalogSource === 'antigravity') return { items: antigravityItems, warning: '' };
+    if (catalogSource === 'custom') return { items, warning: '' };
     /** 设置页面仍完整展示各供应商的可用模型和告警。 */
     let warning = '';
     /** 只有账号查询确认需要认证时才进入订阅登录。 */
@@ -1063,7 +1090,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     } catch (error) {
       warning = redactSensitiveText(error instanceof Error ? error.message : 'Codex 模型加载失败。').text;
     }
-    return { items, warning, codexLoginRequired };
+    return { items: [...items, ...antigravityItems], warning, codexLoginRequired };
   }
 
   const commitCodexPool = createCommitCodexPool();
@@ -1188,6 +1215,23 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
               onText: (text) => emit({ type: 'text', text }),
               onProgress: (stage, elapsedMs) => console.info(JSON.stringify({ event: 'git_commit_generation_stage', requestId: request.id, stage, elapsedMs, prepareMs: Math.round(prepared - started), diffChars: input.stagedDiff.length })),
             });
+          }
+          const native = input.modelRef ? parseModelRef(input.modelRef) : null;
+          if (native?.sourceId === 'antigravity') {
+            if (!input.files.length || !input.stagedDiff.trim()) throw Object.assign(new Error(selection ? '请先勾选需要提交的文件。' : '请先暂存需要提交的改动。'), { statusCode: 400 });
+            if (input.serviceTier) throw Object.assign(new Error('所选模型不支持该加速档位，请使用标准速度。'), { statusCode: 400 });
+            if (!antigravity?.readAvailableModels().some((model) => model.id === native.modelId)) throw Object.assign(new Error('所选 Antigravity 模型不可用，请检查 Google 账号。'), { statusCode: 409 });
+            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(80_000)]);
+            const result = await antigravity.generateText({
+              ...buildGitCommitPrompt(input),
+              modelId: native.modelId,
+              effort: input.effort,
+              signal,
+              onText: (text) => emit({ type: 'text', text: normalizeGitCommitMessage(text) }),
+            });
+            const message = result.text.length <= 10_000 ? normalizeGitCommitMessage(result.text) : '';
+            if (!message) throw Object.assign(new Error('Antigravity 未返回有效的提交说明，请重试。'), { statusCode: 502 });
+            return { message, model: result.model };
           }
           return await generateGitCommitMessage(modelConnections, request.params.projectId, input, controller.signal);
         };
@@ -1618,7 +1662,8 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     server,
     readOnly: readOnlyValidation,
     modelConnections,
-    loadModels: (selectedModelRef, source) => loadTextGenerationModels(selectedModelRef, 'text', source),
+    antigravity,
+    loadModels: (selectedModelRef, source) => loadTextGenerationModels({ selectedModelRef, source, purpose: 'text' }),
     codexOptions: () => ({ commandPath: currentCodexRuntimeCommandPath(), codexHome: options.codexHome ?? dataLayout.codexHome, ...(codexExternalAgentHome ? { externalAgentHome: codexExternalAgentHome } : {}) }),
   });
 
@@ -1640,7 +1685,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       /** 受控快照负责解析持久设置，避免另外维护 JSON 解析规则。 */
       const snapshot = conversationSnapshotV2.readSnapshot(conversationId, { closedTurnLimit: 1, includeSessionMetrics: false });
       /** 连接身份必须来自该会话，不能用同名模型替代另一个供应商。 */
-      const sourceId = conversation.modelSourceId ?? (conversation.agentKind === 'codex' ? 'codex' : null);
+      const sourceId = conversation.modelSourceId ?? (conversation.agentKind === 'codex' || conversation.agentKind === 'antigravity' ? conversation.agentKind : null);
       /** 分列保存的模型 ID 可能含冒号，先与连接组合再作为完整身份使用。 */
       const selected = snapshot.conversation.nextTurnSettings?.model ?? (conversation.modelId && sourceId ? modelRef(sourceId, conversation.modelId) : conversation.providerModel);
       if (!selected) return null;
@@ -1651,10 +1696,11 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     hasPendingSubmission: (conversationId) => conversationSubmissions.listQueueProjectionByConversation(conversationId).some((submission: ZeusConversationSubmissionRecord) => ['queued', 'dispatching', 'active'].includes(submission.status)),
     readSettings: () => (readOnlyValidation ? undefined : platformMutableState.appShellSettings.inputSuggestions),
     modelConnections,
+    antigravity,
     recordDiagnostic: inputSuggestionDiagnostics?.record,
     flushDiagnostics: inputSuggestionDiagnostics?.flush,
-    loadModels: loadTextGenerationModels,
-    loadModel: async (selectedModelRef) => (await loadTextGenerationModels(selectedModelRef)).items.find((model) => model.id === selectedModelRef),
+    loadModels: (scope) => loadTextGenerationModels({ scope }),
+    loadModel: async (selectedModelRef) => (await loadTextGenerationModels({ selectedModelRef })).items.find((model) => model.id === selectedModelRef),
     readSources: async (projectId, conversationId) => {
       /** 项目规则使用登记的项目根，与正常会话一致；新草稿不猜测项目归属。 */
       const project = projectId ? projects.getById(projectId) : undefined;

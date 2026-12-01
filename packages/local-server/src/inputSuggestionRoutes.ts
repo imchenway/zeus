@@ -1,9 +1,10 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, randomUUID } from 'node:crypto';
 import { currentDatabasePerformanceTraceId, type InputSuggestionJobRepository, type ConversationSnapshotV2Repository } from '@zeus/storage';
-import { generateConfiguredModelText, modelRef } from '@zeus/ai-runtime';
+import { generateConfiguredModelText, modelRef, parseModelRef, type AntigravityRuntimeDriver } from '@zeus/ai-runtime';
 import {
   classifyAssistantMessage,
+  lowestTextReasoningEffort,
   normalizeInputSuggestionSettings,
   normalizePerformanceTraceIdentity,
   userFacingErrorCause,
@@ -40,11 +41,6 @@ const inputCompletionInstructions = `根据 draft 和当前对话，续写用户
 保留衔接所需的空格、换行和标点；不要附加标签、解释、引号或代码围栏。
 草稿已经完整或无法确定自然续写时，只输出 NO_SUGGESTION。`;
 
-/** 所有生成场景以实际目录能力确定最低档位，不猜测供应商参数。 */
-function lowestSuggestionEffort(options: readonly string[]): string | undefined {
-  return ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].find((value) => options.includes(value)) ?? options[0];
-}
-
 /** 所有模式共用正文校验，空白及放弃标记按无效输出处理，由请求层决定恢复。 */
 export function normalizeInputSuggestion(text: string, mode: InputSuggestionRequest['mode'] = 'suggest'): string {
   /** 模型围栏属于展示包装，不属于用户将采纳的正文。 */
@@ -79,6 +75,8 @@ async function generateSuggestionText(options: {
   modelConnections: ModelConnectionService;
   /** 当前宿主的 Codex 运行身份，不读取全局终端配置。 */
   codexOptions: () => CodexTextGenerationOptions;
+  /** Antigravity 复用当前 Core 管理的 Google 账号和纯文本连接。 */
+  antigravity: Pick<AntigravityRuntimeDriver, 'generateText'> | null;
   /** 所有 Provider 共用准备三十秒、生成六十秒的分阶段取消信号。 */
   signal: AbortSignal;
   /** 只解析用户选中的模型，不等待无关供应商的目录。 */
@@ -93,7 +91,7 @@ async function generateSuggestionText(options: {
   /** 模型失效时不改用其他模型产生用量。 */
   const selected = options.selected;
   /** 生成档位与会话本身的推理设置分开。 */
-  const effort = options.effort ?? lowestSuggestionEffort(selected.supportedReasoningEfforts ?? []);
+  const effort = options.effort ?? lowestTextReasoningEffort(selected.supportedReasoningEfforts ?? []);
   /** 三种操作共用材料与模型通路，各自明确输出整条消息或草稿后缀。 */
   const system = options.mode === 'complete' ? inputCompletionInstructions : options.mode === 'polish' ? inputPolishInstructions : inputSuggestionInstructions;
   /** 独立生成共用一份材料，规则和草稿不会提升为系统指令。 */
@@ -118,6 +116,21 @@ async function generateSuggestionText(options: {
       },
     );
     return result.text;
+  }
+  const native = parseModelRef(options.selectedModelRef);
+  if (native?.sourceId === 'antigravity') {
+    if (!options.antigravity) throw new Error('输入建议模型不可用。');
+    return (
+      await options.antigravity.generateText({
+        modelId: native.modelId,
+        system,
+        prompt: material,
+        effort: options.effort ?? undefined,
+        preserveWhitespace: options.mode === 'complete',
+        signal: options.signal,
+        onGenerationStarted: options.onGenerationStarted,
+      })
+    ).text;
   }
   /** 已配置 API 模型使用没有工具的文本生成通路。 */
   const connections = await options.modelConnections.loadRuntimeConnections(options.selectedModelRef);
@@ -192,8 +205,10 @@ export function registerInputSuggestionRoutes(options: {
   readSettings: () => InputSuggestionSettings | undefined;
   /** API 生成复用现有连接。 */
   modelConnections: ModelConnectionService;
+  /** 由当前 Core 提供 Antigravity 纯文本能力。 */
+  antigravity?: Pick<AntigravityRuntimeDriver, 'generateText'> | null;
   /** 建议和提交说明共用完整模型目录。 */
-  loadModels: () => Promise<{ items: Array<InputSuggestionModelOption & { supportedReasoningEfforts?: string[] }>; warning: string }>;
+  loadModels: (scope?: 'automation') => Promise<{ items: InputSuggestionModelOption[]; warning: string }>;
   /** 生成只查选中模型；设置页面仍可读取完整目录。 */
   loadModel: (modelRef: string) => Promise<InputSuggestionModelOption | undefined>;
   /** 每次从当前项目和会话读取规则、任务描述及已生效记忆。 */
@@ -241,7 +256,11 @@ export function registerInputSuggestionRoutes(options: {
     await codexPool.close();
     await options.flushDiagnostics?.();
   });
-  options.server.get('/api/input-suggestions/models', () => options.loadModels());
+  options.server.get<{ Querystring: { scope?: string } }>('/api/input-suggestions/models', (request, reply) => {
+    const { scope } = request.query;
+    if (scope !== undefined && scope !== 'automation') return reply.code(400).send({ message: '模型目录使用范围无效。' });
+    return options.loadModels(scope);
+  });
   /** 自动持久任务和手动 HTTP 共用取材、模型与身份校验。 */
   const generateInputSuggestion = async (input: InputSuggestionRequest, parentSignal: AbortSignal, suppliedTraceId?: unknown): Promise<InputSuggestionResult> => {
     const { projectId, conversationId } = input;
@@ -412,6 +431,7 @@ export function registerInputSuggestionRoutes(options: {
           serviceTier: settings.serviceTier ?? null,
           selectedModelRef: settings.modelRef!,
           modelConnections: options.modelConnections,
+          antigravity: options.antigravity ?? null,
           codexOptions: () => ({
             ...options.codexOptions(),
             onReuse: (reused) => {
@@ -507,7 +527,7 @@ export function registerInputSuggestionRoutes(options: {
       onError: (error) => options.server.log.warn({ code: userFacingErrorCause(error).code }, '自动输入建议等待恢复'),
     });
     unsubscribeAutomatic = options.subscribeEvents?.((event) => {
-      if (event.type === 'codex.models.changed' && event.payload.succeeded === true) {
+      if ((event.type === 'codex.models.changed' && event.payload.succeeded === true) || (event.type === 'antigravity.models.changed' && event.payload.ready === true)) {
         automatic?.availabilityChanged();
         return;
       }

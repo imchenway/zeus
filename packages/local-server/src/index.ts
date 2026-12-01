@@ -1627,7 +1627,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         runtimeKind === 'antigravity'
           ? {
               agentRulesDirectory: dataLayout.agentRules,
-              onAccountCatalogChanged: () => publishRealtimeEvent('antigravity.models.changed', {}),
+              onAccountCatalogChanged: (catalog) => publishRealtimeEvent('antigravity.models.changed', { ready: catalog.status === 'ready' }),
             }
           : undefined,
       loadSkills: loadConversationSkills,
@@ -3722,6 +3722,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     tasks,
     taskEvents,
     modelConnections,
+    antigravity: antigravityNativeCoordinator.antigravityDriver,
     codexOptions: () => ({ commandPath: currentCodexRuntimeCommandPath(), codexHome: options.codexHome ?? dataLayout.codexHome, ...(codexExternalAgentHome ? { externalAgentHome: codexExternalAgentHome } : {}) }),
     publish: (type, payload) => (type.startsWith('conversation.') ? publishNativeConversationEvent(type, payload) : publishRealtimeEvent(type, payload)),
     onFailure: (conversationId) => server.log.warn({ conversationId }, '会话自动命名未取得结果'),

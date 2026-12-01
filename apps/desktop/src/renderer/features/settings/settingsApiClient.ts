@@ -14,8 +14,8 @@ export interface SettingsApiClient {
   loadRuntimeSettings: () => Promise<RuntimeSettings>;
   saveRuntimeSettings: (input: RuntimeSettings) => Promise<RuntimeSettings>;
   loadAppShellSettings: () => Promise<AppShellSettings>;
-  /** 输入建议选择器复用已登录 Codex 与配置连接的模型目录。 */
-  loadInputSuggestionModels: (signal?: AbortSignal) => Promise<{ items: InputSuggestionModelOption[]; warning: string }>;
+  /** 操作模型使用支持本地工具调用的目录范围。 */
+  loadInputSuggestionModels: (signal?: AbortSignal, scope?: 'automation') => Promise<{ items: InputSuggestionModelOption[]; warning: string }>;
   /** 读取正式出口当前生效的代理，保存和导入后立即刷新。 */
   loadActiveNetworkProxy: () => Promise<NetworkProxySettings>;
   saveAppShellSettings: (input: UpdateAppShellSettingsRequest) => Promise<AppShellSettings>;
@@ -39,7 +39,7 @@ export function createSettingsApiClient(transport: LocalApiTransport): SettingsA
       return transport.request<RuntimeSettings>('/api/runtime/settings', jsonRequest('PUT', body));
     },
     loadAppShellSettings: () => transport.request<AppShellSettings>('/api/settings/app-shell'),
-    loadInputSuggestionModels: (signal) => transport.request('/api/input-suggestions/models', { signal }),
+    loadInputSuggestionModels: (signal, scope) => transport.request(scope === 'automation' ? '/api/input-suggestions/models?scope=automation' : '/api/input-suggestions/models', { signal }),
     loadActiveNetworkProxy: () => transport.request<NetworkProxySettings>('/api/settings/network-proxy'),
     saveAppShellSettings: (input: UpdateAppShellSettingsRequest) => {
       /** 失败继续交给调用方处理，同时允许后续修改正常保存。 */

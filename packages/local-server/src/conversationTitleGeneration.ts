@@ -1,4 +1,4 @@
-import { generateConfiguredModelText, modelRef } from '@zeus/ai-runtime';
+import { generateConfiguredModelText, modelRef, type AntigravityRuntimeDriver } from '@zeus/ai-runtime';
 import type { ConversationRepository, ConversationSnapshotV2Repository, ConversationSubmissionRepository, ConversationTitleGenerationAttempt, TaskEventRepository, TaskRepository, ZeusDatabase, ZeusConversationRecord } from '@zeus/storage';
 import type { ModelConnectionService } from './modelConnectionService.js';
 import { createCodexTextPool, type CodexTextGenerationOptions } from './gitCommitCodexGeneration.js';
@@ -35,6 +35,8 @@ export function createConversationTitleGeneration(options: {
   modelConnections: ModelConnectionService;
   /** Codex 使用当前宿主的运行目录和账号。 */
   codexOptions: () => CodexTextGenerationOptions;
+  /** Antigravity 复用已接入的 Google 账号。 */
+  antigravity: Pick<AntigravityRuntimeDriver, 'generateText'> | null;
   /** 名称写入成功后沿用现有实时事件。 */
   publish: (type: string, payload: Record<string, unknown>) => void;
   /** 诊断只记录会话身份；启动分页失败时没有单个会话身份。 */
@@ -112,12 +114,16 @@ export function createConversationTitleGeneration(options: {
   /** 使用创建时已经持久化的模型，不读取之后改变的下一轮选择。 */
   async function generate(conversation: ZeusConversationRecord, prompt: string, signal: AbortSignal): Promise<string> {
     /** 连接与模型同时确定身份，不能按显示名称选中其他模型。 */
-    const sourceId = conversation.modelSourceId ?? (conversation.agentKind === 'codex' ? 'codex' : null);
+    const sourceId = conversation.modelSourceId ?? (conversation.agentKind === 'codex' || conversation.agentKind === 'antigravity' ? conversation.agentKind : null);
     const modelId = conversation.modelId ?? conversation.providerModel;
     if (!sourceId || !modelId) throw new Error('会话模型不可用。');
     const selected = modelRef(sourceId, modelId);
     if (sourceId === 'codex') {
       return (await pool.generate({ modelRef: selected, system: titleInstructions, prompt }, { ...options.codexOptions(), signal, timeoutMs: 30_000, stopOnRetry: true })).text;
+    }
+    if (sourceId === 'antigravity') {
+      if (!options.antigravity) throw new Error('Antigravity 会话模型不可用。');
+      return (await options.antigravity.generateText({ modelId, system: titleInstructions, prompt, signal })).text;
     }
     const connections = await options.modelConnections.loadRuntimeConnections(selected);
     const connection = connections.find((entry) => entry.id === sourceId && entry.enabled);
@@ -166,6 +172,8 @@ export function createConversationTitleGeneration(options: {
         if (!text.trim()) {
           initialTitles.add('Pi 会话');
           initialTitles.add('Copilot 会话');
+          initialTitles.add('Google Antigravity 会话');
+          initialTitles.add('GitHub Copilot 会话');
         }
         if (!initialTitles.has(conversation.title) || (renameTask && !initialTitles.has(renameTask.title) && renameTask.title !== text.slice(0, 120))) return;
       }
@@ -180,10 +188,13 @@ export function createConversationTitleGeneration(options: {
       /** 复用主会话的已有理解，最多取最近两段摘要。 */
       const history = options.snapshots.listTurnModelHistoryPage({ conversationId, turnId, direction: 'tail', entryLimit: 12, byteLimit: 24_000, dialogueOnly: true, includeReasoningSummaries: true }).items;
       /** 只让可读且非空的摘要使用提前命名机会。 */
-      const summaries = history
-        .filter((item) => item.reasoningSummary && item.role === 'assistant' && item.content.preview.trim())
-        .slice(-2)
-        .map((item) => item.content.preview.slice(0, 750));
+      const reasoning =
+        conversation.agentKind === 'antigravity'
+          ? options.snapshots
+              .listProcessPage({ conversationId, turnId, kind: 'reasoning', direction: 'tail', entryLimit: 4, byteLimit: 24_000 })
+              .items.flatMap((item) => (item.status === 'completed' && item.reasoningText?.text.trim() ? [item.reasoningText.text] : []))
+          : history.filter((item) => item.reasoningSummary && item.role === 'assistant' && item.content.preview.trim()).map((item) => item.content.preview);
+      const summaries = reasoning.slice(-2).map((summary) => summary.slice(0, 750));
       if (attempt === 'summary' && summaries.length === 0) return;
       /** 每类材料独立限制长度，确保用户意图和最终回复都有输入额度。 */
       const material = {

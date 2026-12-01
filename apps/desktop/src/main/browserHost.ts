@@ -27,7 +27,7 @@ import { publishFile } from '@zeus/storage/platform-security';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, open, readFile, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import { defaultBrowserTranslationService, isFreeBrowserTranslationService, parseModelRef, serializeBrowserComments, validBrowserTranslationSegments } from '@zeus/shared';
+import { defaultBrowserTranslationService, isFreeBrowserTranslationService, parseModelRef, serializeBrowserComments, validBrowserTranslationSegments, type BrowserTranslationModelSource } from '@zeus/shared';
 import { normalizeModelConnectionIcon } from '@zeus/ai-runtime';
 import type { createBrowserTranslationClient } from './browserTranslationClient.js';
 import type {
@@ -383,8 +383,8 @@ export class BrowserHost implements BrowserAutomationPort {
       /** 等待目录期间页面可能关闭或导航，菜单只能用于原来的页面。 */
       const contents = this.ensureView(tab).webContents;
       const generation = tab.documentGeneration;
-      /** 原生菜单弹出后不能追加模型项；两类目录并行读取并独立保留失败结果。 */
-      const sources = ['codex', 'custom'] as const;
+      /** 原生菜单弹出后不能追加模型项；各来源并行读取并独立保留失败结果。 */
+      const sources = ['codex', 'custom', 'antigravity'] as const;
       const catalogs = await Promise.allSettled(sources.map((source) => this.loadTranslationServices(window, tab, source)));
       if (window.isDestroyed() || contents.isDestroyed() || generation !== tab.documentGeneration || this.visibleTabByWindow.get(window.id) !== tab.snapshot.id) return null;
       /** 使用等待结束后的窗口尺寸和真实缩放比例。 */
@@ -404,6 +404,7 @@ export class BrowserHost implements BrowserAutomationPort {
         }
         /** 弹出前完整构建各类模型、登录入口和不可用提示。 */
         for (const [index, result] of catalogs.entries()) {
+          if (sources[index] === 'antigravity' && (result.status === 'rejected' || !result.value.items.length)) continue;
           services.append(new MenuItem({ type: 'separator' }));
           if (result.status === 'rejected') {
             services.append(new MenuItem({ label: sources[index] === 'codex' ? (english ? 'Codex models unavailable' : 'Codex 模型不可用') : english ? 'Provider models unavailable' : '供应商模型不可用', enabled: false }));
@@ -1672,7 +1673,7 @@ export class BrowserHost implements BrowserAutomationPort {
   }
 
   /** 打开服务选择时读取当前目录，页面关闭或导航后取消读取。 */
-  private async loadTranslationServices(window: BrowserWindow, tab: LiveBrowserTab, source: 'codex' | 'custom') {
+  private async loadTranslationServices(window: BrowserWindow, tab: LiveBrowserTab, source: BrowserTranslationModelSource) {
     this.assertWritableBrowserCapability();
     if (!this.options.translation || !tab.view) throw new Error(this.text('翻译服务不可用。', 'Translation is unavailable.'));
     const contents = tab.view.webContents;

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
-import { lowestPortableHistoryEffort, portableHistoryInputBudget, tokenUsageFields, type PortableHistoryCompactionControl } from '@zeus/shared';
+import { lowestPortableHistoryEffort, lowestTextReasoningEffort, portableHistoryInputBudget, tokenUsageFields, type PortableHistoryCompactionControl } from '@zeus/shared';
 import type {
   AcceptedAgentRun,
   AgentDescriptor,
@@ -82,7 +82,30 @@ export interface AntigravityRuntimeOptions {
   /** 固定的 Zeus 规则真源目录，凭据和 CLI 个人配置沿用原生存储。 */
   agentRulesDirectory: string;
   /** 账号探测确认目录变化后再通知选择器失效。 */
-  onAccountCatalogChanged(): void;
+  onAccountCatalogChanged(catalog: AntigravityAccountCatalog): void;
+}
+
+/** 独立请求只接收场景指令和已准备的材料。 */
+interface AntigravityTextInput {
+  /** agy 目录中的原生模型 ID。 */
+  modelId: string;
+  system: string;
+  prompt: string;
+  /** 未指定时从本次会话确认的档位中选择最低档。 */
+  effort?: string;
+  /** 行内补全保留衔接空格和换行。 */
+  preserveWhitespace?: boolean;
+  signal: AbortSignal;
+  /** 发出模型请求前切换调用方的生成计时。 */
+  onGenerationStarted?: () => void;
+  /** 流式预览接收当前累计的正文。 */
+  onText?: (text: string) => void;
+}
+
+/** 一个已租用的连接只接收当前请求的临时会话输出。 */
+interface AntigravityTextLease {
+  receive?: (sessionId: unknown, chunk: string) => void;
+  idleTimer?: ReturnType<typeof setTimeout>;
 }
 
 /** 本地会话的 ACP 配置与当前轮次。 */
@@ -147,6 +170,8 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
   private connecting: Promise<AcpConnection> | null = null;
   /** 账号探测、会话和临时摘要各自拥有的进程。 */
   private readonly processes = new Set<AcpConnection>();
+  /** 纯文本租约和空闲计时与连接同寿命，账号状态变化时统一清理。 */
+  private readonly textConnections = new Map<AcpConnection, AntigravityTextLease>();
   /** 账号检查和登录不能并发创建探测会话。 */
   private accountOperation: Promise<AntigravityAccountCatalog> | null = null;
   /** 取消登录时同时停止正在进行的程序下载。 */
@@ -380,7 +405,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
   }
 
   /** 业务轮和摘要轮都核对目标模型、权限模式及思考档位。 */
-  private async configureSession(session: Pick<SessionBinding, 'connection' | 'config' | 'identity'>, input: Pick<StartAgentRunInput, 'model' | 'workMode' | 'thinkingLevel' | 'permissionMode'>, compaction = false): Promise<void> {
+  private async configureSession(session: Pick<SessionBinding, 'connection' | 'config' | 'identity'>, input: Pick<StartAgentRunInput, 'model' | 'workMode' | 'thinkingLevel' | 'permissionMode'>, purpose?: 'text' | 'compaction'): Promise<void> {
     const connection = session.connection;
     const sessionId = session.identity.nativeSessionId;
     const config = selectConfig(session.config, 'model');
@@ -415,12 +440,15 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     }
     /** agy 在模型或模式切换时可能重算档位，使用此时的回执核验。 */
     const thinking = selectConfig(session.config, thoughtLevelConfig);
-    const effort = compaction ? lowestPortableHistoryEffort(thinking?.options.map((option) => option.id) ?? []) : input.thinkingLevel;
-    if (effort) {
-      if (!thinking?.options.some((option) => option.id === effort)) throw agyError('ZEUS_AGY_EFFORT_UNAVAILABLE', 'Antigravity 当前会话未开放所选思考档位。');
-      if (thinking.current !== effort) {
-        await this.setConfig(connection, session, thinking.id, effort);
-        if (selectConfig(session.config, thoughtLevelConfig)?.current !== effort) throw agyError('ZEUS_AGY_EFFORT_UNCONFIRMED', 'Antigravity 未确认所选思考档位，消息尚未发送。');
+    const efforts = thinking?.options.map((option) => option.id) ?? [];
+    const thinkingLevel = purpose === 'compaction'
+      ? lowestPortableHistoryEffort(efforts)
+      : input.thinkingLevel ?? (purpose === 'text' ? lowestTextReasoningEffort(efforts) : undefined);
+    if (thinkingLevel) {
+      if (!thinking?.options.some((option) => option.id === thinkingLevel)) throw agyError('ZEUS_AGY_EFFORT_UNAVAILABLE', 'Antigravity 当前会话未开放所选思考档位。');
+      if (thinking.current !== thinkingLevel) {
+        await this.setConfig(connection, session, thinking.id, thinkingLevel);
+        if (selectConfig(session.config, thoughtLevelConfig)?.current !== thinkingLevel) throw agyError('ZEUS_AGY_EFFORT_UNCONFIRMED', 'Antigravity 未确认所选思考档位，消息尚未发送。');
       }
     }
   }
@@ -445,6 +473,87 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     throw unsupportedAgyOperation();
   }
 
+  /** 在无工具临时会话生成文本，成功关闭会话后才允许复用进程。 */
+  async generateText(input: AntigravityTextInput): Promise<{ text: string; model: string }> {
+    input.signal.throwIfAborted();
+    await this.requireAccount();
+    input.signal.throwIfAborted();
+    if (this.catalog.status === 'verification_required') throw antigravityVerificationError();
+    const model = this.readAvailableModels().find((entry) => entry.id === input.modelId);
+    if (!model) throw agyError('ZEUS_AGY_MODEL_UNAVAILABLE', '当前 Google 账号无法使用所选模型。');
+
+    const idle = [...this.textConnections].find(([, lease]) => lease.idleTimer !== undefined);
+    const lease: AntigravityTextLease = idle?.[1] ?? {};
+    clearTimeout(lease.idleTimer);
+    lease.idleTimer = undefined;
+    const connection = idle?.[0] ?? (await this.openReadOnlyConnection((source, sessionId, chunk) => this.textConnections.get(source)?.receive?.(sessionId, chunk), input.signal));
+    this.textConnections.set(connection, lease);
+    const abort = () => connection.close(agyError('ZEUS_AGY_CANCELLED', 'Antigravity 文本生成已取消。'));
+    input.signal.addEventListener('abort', abort, { once: true });
+    let reusable = false;
+    let since: number | null = null;
+    try {
+      input.signal.throwIfAborted();
+      since = await connection.diagnosticOffset();
+      const config = record(await connection.request('session/new', { cwd: connection.workspace, mcpServers: [] }));
+      const sessionId = config.sessionId;
+      if (typeof sessionId !== 'string' || !sessionId) throw agyError('ZEUS_AGY_PROTOCOL', 'Antigravity 未返回文本会话 ID。');
+      await this.configureSession(
+        { connection, config, identity: { agentKind: this.kind, nativeSessionId: sessionId, runtimeInstanceId: connection.generationId, nativeSessionPath: null } },
+        { model: { sourceId: this.kind, modelId: model.id, displayName: model.name }, permissionMode: 'read-only', thinkingLevel: input.effort },
+        'text',
+      );
+      let text = '';
+      lease.receive = (owner, chunk) => {
+        if (owner !== sessionId) return;
+        text += chunk;
+        if (!input.onText) return;
+        const visible = text.slice(0, acpNoticeOffset(text));
+        if (visible) input.onText(visible);
+      };
+      const prompt = [{ type: 'text', text: `${input.system}\n\n<material>\n${input.prompt}\n</material>` }];
+      input.signal.throwIfAborted();
+      input.onGenerationStarted?.();
+      const result = record(await connection.request('session/prompt', { sessionId, prompt }, 80_000));
+      lease.receive = undefined;
+      const failure = await connection.promptFailure(text.slice(acpNoticeOffset(text)), since);
+      input.signal.throwIfAborted();
+      if (failure?.verification && this.textConnections.has(connection)) this.requireVerification(this.catalog.models, failure.verification.url);
+      const error = failure?.error ?? acpStopError(result.stopReason);
+      if (error) throw error;
+      if (connection.isClosed) throw agyError('ZEUS_AGY_EXIT', 'Antigravity 文本生成连接已断开。');
+      // 已收到完整结果时，不能确认会话回收就直接淘汰该进程。
+      if (connection.supportsSessionClose)
+        reusable = await connection.request('session/close', { sessionId }, 5_000).then(
+          () => true,
+          () => false,
+        );
+      input.signal.throwIfAborted();
+      return { text: input.preserveWhitespace ? text : text.trim(), model: `${antigravityIdentity.displayName} · ${model.name || model.id}` };
+    } catch (error) {
+      if (!input.signal.aborted && this.textConnections.has(connection)) {
+        // 鉴权也可能在建立临时会话或设置模型时失败，此时还没有可读回复。
+        const verification = await connection.readVerification(since);
+        if (!input.signal.aborted && this.textConnections.has(connection)) {
+          if (verification) {
+            this.requireVerification(this.catalog.models, verification.url);
+            throw antigravityVerificationError();
+          }
+          if (record(error).code === 'ZEUS_AGY_AUTH_REQUIRED') this.setAccountCatalog({ status: 'sign_in_required', models: [], message: (error as Error).message });
+        }
+      }
+      throw error;
+    } finally {
+      input.signal.removeEventListener('abort', abort);
+      lease.receive = undefined;
+      const idleCount = [...this.textConnections.values()].filter((entry) => entry.idleTimer !== undefined).length;
+      if (reusable && !input.signal.aborted && this.catalog.status === 'ready' && this.textConnections.has(connection) && idleCount < 2) {
+        lease.idleTimer = setTimeout(() => connection.close(), 10 * 60_000);
+        lease.idleTimer.unref();
+      } else connection.close();
+    }
+  }
+
   /** 每批用独立只读 ACP 会话合并前次摘要，业务会话只接收最终交接内容。 */
   async importPortableHistory(input: PiPortableHistoryImportInput, control?: PortableHistoryCompactionControl): Promise<PiPortableHistoryImportResult> {
     const target = this.requireSession(input.session);
@@ -458,27 +567,11 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     /** 会话 ID 只在当前批次内有效，临时正文不进入产品消息。 */
     let sessionId: string | null = null;
     let reply = '';
-    const connection = await this.openConnection({
-      summary: true,
-      signal: control?.signal,
-      onMessage: (source, message) => {
-        if (!('method' in message)) return;
-        if ('id' in message) {
-          // 摘要不批准工具或表单，也不会唤起业务会话的权限提示。
-          void source.reply({ id: message.id, error: { code: -32601, message: 'Interaction unavailable during history compaction.' } }).catch(() => source.close());
-          return;
-        }
-        const params = record(message.params);
-        if (message.method !== 'session/update' || !sessionId || sessionId !== params.sessionId) return;
-        const update = record(params.update);
-        if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
-          source.close(agyError('ZEUS_AGY_COMPACTION_TOOL', '历史摘要请求了工具，已停止交接。'));
-          return;
-        }
-        const content = record(update.content);
-        if (update.sessionUpdate === 'agent_message_chunk' && content.type === 'text' && typeof content.text === 'string') reply += content.text;
-      },
-    });
+    const connection = await this.openReadOnlyConnection((_source, owner, chunk) => {
+      if (sessionId && owner === sessionId) reply += chunk;
+    }, control?.signal);
+    const stop = () => connection.close();
+    control?.signal.addEventListener('abort', stop, { once: true });
     try {
       for (const [index, batch] of batches.entries()) {
         control?.signal.throwIfAborted();
@@ -493,7 +586,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
               model: { sourceId: 'antigravity', modelId, displayName: null },
               permissionMode: 'read-only',
             },
-            true,
+            'compaction',
           );
           const prompt = [{ type: 'text', text: [input.customInstructions, '仅输出合并后的简明事实摘要，不调用工具。保留约束、结论及未完成工作。', '前一批摘要：', summary, '本批既有历史：', batch].join('\n') }];
           if (estimateAntigravityTextTokens(prompt[0]!.text) > budget) throw agyError('ZEUS_AGY_HISTORY_TOO_LARGE', '累计摘要超过目标窗口，已停止交接。');
@@ -533,6 +626,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
       control?.signal.throwIfAborted();
       throw error;
     } finally {
+      control?.signal.removeEventListener('abort', stop);
       connection.close();
     }
   }
@@ -716,7 +810,11 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
   private setAccountCatalog(catalog: AntigravityAccountCatalog): void {
     const previous = this.catalog;
     this.catalog = catalog;
-    if (catalog.status !== previous.status || catalog.verificationAvailable !== previous.verificationAvailable || JSON.stringify(catalog.models) !== JSON.stringify(previous.models)) this.options.onAccountCatalogChanged();
+    if (catalog.status !== 'ready' && this.textConnections.size) {
+      const error = catalog.status === 'verification_required' ? antigravityVerificationError() : agyError('ZEUS_AGY_AUTH_REQUIRED', catalog.message ?? '请在模型供应商中登录 Google 账号。');
+      for (const connection of this.textConnections.keys()) connection.close(error);
+    }
+    if (catalog.status !== previous.status || catalog.verificationAvailable !== previous.verificationAvailable || JSON.stringify(catalog.models) !== JSON.stringify(previous.models)) this.options.onAccountCatalogChanged(catalog);
   }
 
   /** 会话的模型或可选档位变化时，用账号探测结果刷新公共目录。 */
@@ -733,8 +831,33 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     void this.checkAccount(false, true);
   }
 
-  /** 启动账号、业务或临时摘要的独立进程，关闭时释放同一代次的请求。 */
-  private async openConnection(options: { skillManifest?: string; summary?: boolean; signal?: AbortSignal; onMessage?: (connection: AcpConnection, message: RpcMessage) => void } = {}): Promise<AcpConnection> {
+  /** 临时会话只接受回复正文，工具、表单和其他交互请求立即终止进程。 */
+  private openReadOnlyConnection(receive: (connection: AcpConnection, sessionId: unknown, chunk: string) => void, signal?: AbortSignal): Promise<AcpConnection> {
+    return this.openConnection({
+      readOnly: true,
+      signal,
+      onMessage: (connection, message) => {
+        if (!('method' in message)) return;
+        const params = record(message.params);
+        const update = record(params.update);
+        if ('id' in message || update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+          connection.close(agyError('ZEUS_AGY_TEXT_INTERACTION', 'Antigravity 在纯文本请求中发起了工具或交互调用，生成已停止。'));
+          return;
+        }
+        const content = record(update.content);
+        if (message.method === 'session/update' && update.sessionUpdate === 'agent_message_chunk' && content.type === 'text' && typeof content.text === 'string') {
+          try {
+            receive(connection, params.sessionId, content.text);
+          } catch {
+            connection.close(agyError('ZEUS_AGY_TEXT_OUTPUT', 'Antigravity 文本输出处理失败。'));
+          }
+        }
+      },
+    });
+  }
+
+  /** 启动账号、业务或纯文本的独立进程，关闭时释放同一代次的请求。 */
+  private async openConnection(options: { skillManifest?: string; readOnly?: boolean; signal?: AbortSignal; onMessage?: (connection: AcpConnection, message: RpcMessage) => void } = {}): Promise<AcpConnection> {
     const revision = this.accountRevision;
     const connection = await openAcpConnection({
       probeDirectory: this.probeDirectory,
@@ -743,7 +866,13 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
       onMessage: options.onMessage ?? ((source, message) => this.onMessage(source, message)),
       onClose: (source, error) => this.onClose(source, error),
     });
-    if (this.disposed || (options.summary || options.skillManifest ? this.catalog.status !== 'ready' : revision !== this.accountRevision)) {
+    if (options.readOnly && this.catalog.status === 'verification_required') {
+      connection.close();
+      throw antigravityVerificationError();
+    }
+    const accountChanged = (options.readOnly || !options.skillManifest) && revision !== this.accountRevision;
+    const accountUnavailable = (options.readOnly || options.skillManifest) && this.catalog.status !== 'ready';
+    if (this.disposed || connection.isClosed || accountChanged || accountUnavailable) {
       connection.close();
       throw agyError('ZEUS_AGY_EXIT', 'Antigravity CLI 已关闭。');
     }
@@ -1005,6 +1134,8 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
   /** 断开只结束原进程的会话，正在进行的请求保留结果未知。 */
   private onClose(connection: AcpConnection, error: Error): void {
     this.processes.delete(connection);
+    clearTimeout(this.textConnections.get(connection)?.idleTimer);
+    this.textConnections.delete(connection);
     if (this.connection === connection) {
       this.connection = null;
       if (this.catalog.status === 'ready') this.setAccountCatalog({ status: 'unavailable', models: [], message: error.message });
@@ -1043,6 +1174,12 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
         createdAt: this.now(),
       });
   }
+}
+
+/** CLI 警告暂不进入流式预览，完成后根据同一请求的诊断判断是否为故障。 */
+function acpNoticeOffset(text: string): number {
+  const marker = text.lastIndexOf('⚠');
+  return marker >= 0 && couldBeAcpNotice(text.slice(marker)) ? marker : text.length;
 }
 
 /** agy 分列普通输入、缓存读取和缓存写入；共享账本的输入包含三项，输出已含推理。 */

@@ -6,7 +6,7 @@ import { normalizePerformanceTraceIdentity } from './commandEnvelope.js';
 export interface InputSuggestionSettings {
   /** 控制自动预测和输入停顿后的补全。 */
   enabled: boolean;
-  /** 专用 Codex 或模型连接的完整身份；跟随模式下保留原选择。 */
+  /** 专用文本模型的完整身份；跟随模式下保留原选择。 */
   modelRef: string | null;
   /** 显式跟随当前会话模型；缺项沿用旧用户的专用模型配置。 */
   followConversationModel?: boolean;
@@ -104,6 +104,15 @@ export function inputSuggestionModelKey(settings: InputSuggestionSettings | unde
   return JSON.stringify([settings?.followConversationModel ? 'conversation' : (settings?.modelRef ?? null), settings?.effort ?? null, settings?.serviceTier ?? null]);
 }
 
+/** 自动档位从模型实际支持的选项中选择，原生档位未知时沿用目录顺序。 */
+export function lowestTextReasoningEffort(options: readonly string[]): string | undefined {
+  for (const level of ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
+    const option = options.find((value) => value.toLowerCase() === level);
+    if (option) return option;
+  }
+  return options[0];
+}
+
 /** 只有明确的临时故障允许自动恢复，配置、权限和鉴权错误保留具体原因。 */
 const transientInputSuggestionErrors = new Set([
   'ECONNRESET',
@@ -119,6 +128,8 @@ const transientInputSuggestionErrors = new Set([
   'ZEUS_EXECUTION_HOST_DRAINING',
   'ZEUS_CODEX_RPC_TIMEOUT',
   'ZEUS_CODEX_MODEL_AT_CAPACITY',
+  'ZEUS_AGY_TIMEOUT',
+  'ZEUS_AGY_QUOTA',
   'serverOverloaded',
   'ZEUS_MODEL_HTTP_408',
   'ZEUS_MODEL_HTTP_429',

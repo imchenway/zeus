@@ -1,4 +1,4 @@
-import type { BrowserTranslationModel, BrowserTranslationSegment } from '@zeus/shared';
+import type { BrowserTranslationModel, BrowserTranslationModelSource, BrowserTranslationSegment } from '@zeus/shared';
 
 /** Main 只把正文交给自己的 Core；网页从不持有服务地址或访问令牌。 */
 export function createBrowserTranslationClient(config: () => Promise<{ baseUrl: string; apiToken: string }>) {
@@ -21,7 +21,7 @@ export function createBrowserTranslationClient(config: () => Promise<{ baseUrl: 
   }
   return {
     /** 仅用户选择时读取完整目录，日常翻译只检查已选模型。 */
-    async models(signal: AbortSignal, modelRef?: string, source?: 'codex' | 'custom'): Promise<{ items: BrowserTranslationModel[]; warning: string; codexLoginRequired?: boolean }> {
+    async models(signal: AbortSignal, modelRef?: string, source?: BrowserTranslationModelSource): Promise<{ items: BrowserTranslationModel[]; warning: string; codexLoginRequired?: boolean }> {
       /** 只查询用户打开的目录，避免启动无关供应商。 */
       const query = new URLSearchParams();
       if (modelRef) query.set('modelRef', modelRef);
