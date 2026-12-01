@@ -1119,6 +1119,8 @@ export interface ArchivedConversationChoicesSnapshot {
 export interface CodexTaskPushModelCapability {
   /** 按引擎能力和模型目录筛选的容量。 */
   contextCapacity?: import('@zeus/shared').ContextCapacityCapability;
+  /** 模型默认上下文窗口大小，单位为 token。 */
+  contextWindow?: number | null;
   id: string;
   model: string;
   displayName?: string;

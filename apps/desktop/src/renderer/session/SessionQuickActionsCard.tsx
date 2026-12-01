@@ -300,7 +300,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
       const next = cached ? 'ready' : 'idle';
       return current === next ? current : next;
     });
-    setWorkspaceError((current) => (current === null ? current : null));
+    setWorkspaceError(null);
   }, [gitClient, summaryKey]);
 
   /** 打开卡片、轮次切换、Git 操作完成或窗口恢复焦点后按需读取。 */
