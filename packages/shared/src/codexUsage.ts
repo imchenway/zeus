@@ -257,6 +257,8 @@ export interface UsageProviderSummary {
   /** 本地自然日内有缺报用量或未补齐的账本写入。 */
   incompleteLocalDates?: string[];
   collectionStartedAt: string | null;
+  /** 有本机 Token 的最后一笔用量时间，用于识别本小时首次使用。 */
+  lastLocalUsageAt?: string | null;
   updatedAt: string;
   stale: boolean;
   error: string | null;

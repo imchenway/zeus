@@ -329,18 +329,12 @@ body:has(.menu-bar-usage-root),
   font-weight: 500;
 }
 
-/* 有独立拖动手柄时，表头偏移同样的宽度来保持数字列对齐。 */
-.menu-bar-usage-provider-list[data-reorderable='true'] .menu-bar-usage-provider-heading {
-  padding-inline-start: 28px;
-}
-
 .menu-bar-usage-provider-heading span:last-child {
   text-align: end;
 }
 
-/* 手柄与详情按钮分开，拖动排序不会误打开详情。 */
+/* 供应商标题、趋势和用量共用整行详情入口。 */
 .menu-bar-usage-provider-row {
-  position: relative;
   display: flex;
   align-items: center;
   margin-block: 2px;
@@ -350,51 +344,6 @@ body:has(.menu-bar-usage-root),
 
 .menu-bar-usage-provider-row .menu-bar-usage-provider-open {
   flex: 1;
-}
-
-.menu-bar-usage-drag-handle {
-  display: grid;
-  flex: 0 0 24px;
-  min-block-size: 36px;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--usage-muted);
-  cursor: grab;
-}
-
-.menu-bar-usage-provider-row[data-dragging='true'] {
-  opacity: 0.5;
-  background: var(--usage-accent-soft);
-}
-
-/* 落点线表示最终插入位置，拖拽过程中不重排内容。 */
-.menu-bar-usage-provider-row[data-drop]::after {
-  position: absolute;
-  inset-inline: 2px;
-  block-size: 2px;
-  background: var(--usage-accent);
-  content: '';
-  pointer-events: none;
-}
-
-.menu-bar-usage-provider-row[data-drop='before']::after {
-  inset-block-start: 0;
-}
-
-.menu-bar-usage-provider-row[data-drop='after']::after {
-  inset-block-end: 0;
-}
-
-/* 排序播报只对辅助阅读工具可见，不挤占浮窗空间。 */
-.menu-bar-usage-sr-only {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
 }
 
 /* 列表悬停底色内缩并圆角，避免贴边整块铺色和粗选中竖条。 */

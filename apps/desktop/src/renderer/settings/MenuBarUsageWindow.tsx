@@ -16,12 +16,23 @@ type UsageClient = Pick<DashboardClient, 'loadUsageOverview' | 'subscribeEvents'
 /** 用量快照沿用原键；读取时校验当前渲染必需结构，让旧版缓存自然失效。 */
 const snapshotStorageKey = 'zeus.menu-bar-usage.snapshot';
 const selectionStorageKey = 'zeus.menu-bar-usage.selection';
-/** 菜单栏独立保存供应商顺序，不改变供应商配置或后台统计顺序。 */
-const providerOrderStorageKey = 'zeus.menu-bar-usage.provider-order';
 const chartDimensionStorageKey = 'zeus.menu-bar-usage.chart-dimension';
 
 /** 全部供应商和单个供应商共用的快捷时间选项顺序。 */
 const overviewRangeOrder: UsageOverviewRange[] = ['today', '7d', '30d', 'all'];
+
+/** 整点刷新与首次使用判断共用的小时长度，单位为毫秒。 */
+const hourMilliseconds = 60 * 60 * 1000;
+
+/** 用量快照中的供应商顺序由总览周期和本小时的用量共同决定。 */
+type MenuBarUsage = {
+  /** 供应商已按当前显示顺序排列，数值仍来自本机用量快照。 */
+  snapshot: UsageOverviewSnapshot | null;
+  /** 总览右列、汇总与供应商排序使用同一个时间范围。 */
+  range: UsageOverviewRange;
+  /** 本小时已经触发过首次使用重排的供应商。 */
+  activeProviderIds: ReadonlySet<string>;
+};
 
 /** 柱图统计维度；费用只能来自本地账本估算，官方账户历史没有模型维度。 */
 type ChartDimension = 'tokens' | 'cost';
@@ -48,8 +59,6 @@ const copy = {
     all: '全部',
     allProviders: '全部供应源',
     providers: '供应商',
-    reorderHelp: '拖动手柄排序，也可聚焦手柄后按 ↑ ↓',
-    reorder: '排序',
     loading: '正在读取用量',
     noProviders: '还没有可统计的用量',
     noProvidersDetail: '使用 AI 后，这里会显示各个服务的用量。',
@@ -135,8 +144,6 @@ const copy = {
     all: 'All',
     allProviders: 'All providers',
     providers: 'Provider',
-    reorderHelp: 'Drag to reorder, or focus a handle and press ↑ ↓',
-    reorder: 'Reorder',
     loading: 'Loading usage',
     noProviders: 'No usage recorded yet',
     noProvidersDetail: 'Usage for each AI service appears here after you use it.',
@@ -220,13 +227,42 @@ const copy = {
   },
 } as const;
 
+/** 整点、周期切换或本小时首次使用时按用量重排，同量和其余刷新沿用已有次序。 */
+function resolveUsageOrder(previous: MenuBarUsage, snapshot: UsageOverviewSnapshot | null, range = previous.range): MenuBarUsage {
+  if (!snapshot || (snapshot === previous.snapshot && range === previous.range)) return previous;
+
+  /** 快照的读取小时决定首次使用的统计边界。 */
+  const hour = Math.floor(Date.parse(snapshot.updatedAt) / hourMilliseconds);
+  /** 窗口首次取得快照时视为进入一个新的统计小时。 */
+  const previousHour = previous.snapshot ? Math.floor(Date.parse(previous.snapshot.updatedAt) / hourMilliseconds) : -1;
+  /** 跨小时后，供应商可再次通过首次使用触发排序。 */
+  const activeProviderIds = new Set(hour === previousHour ? previous.activeProviderIds : []);
+  /** 仅保留能打开详情的现有供应商。 */
+  const providers = snapshot.providers.filter((provider) => !provider.deleted);
+  /** 同一小时中，同一供应商只有第一次实际记入本机用量触发重排。 */
+  const newlyActive = providers.filter(
+    (provider) => typeof provider.lastLocalUsageAt === 'string' && Math.floor(Date.parse(provider.lastLocalUsageAt) / hourMilliseconds) === hour && !activeProviderIds.has(provider.providerId),
+  );
+  for (const provider of newlyActive) activeProviderIds.add(provider.providerId);
+
+  /** 上一次显示的位置既用于固定顺序，也用于决定同量供应商的先后。 */
+  const previousRanks = new Map(previous.snapshot?.providers.map((provider, index) => [provider.providerId, index] as const));
+  /** 普通用量刷新保留已有位置，避免 Tab 随每笔用量跳动。 */
+  const reorder = hour !== previousHour || range !== previous.range || newlyActive.length > 0;
+  providers.sort((left, right) => {
+    /** 排序口径与总览当前周期的用量列一致。 */
+    const tokenDifference = reorder ? right.overviewRanges[range].local.totalTokens - left.overviewRanges[range].local.totalTokens : 0;
+    return tokenDifference || (previousRanks.get(left.providerId) ?? previousRanks.size) - (previousRanks.get(right.providerId) ?? previousRanks.size);
+  });
+  return { snapshot: { ...snapshot, providers }, range, activeProviderIds };
+}
+
 export function MenuBarUsageWindow(props: { client: UsageClient; language: Language; appearance: Appearance }) {
   const [surfaceSettings, setSurfaceSettings] = useState<{ language: Language; appearance: Appearance }>({ language: props.language, appearance: props.appearance });
   const text = copy[surfaceSettings.language];
-  const [snapshot, setSnapshot] = useState<UsageOverviewSnapshot | null>(() => readStoredSnapshot());
+  /** 首屏使用已缓存的用量，按总览默认的今日周期排列。 */
+  const [{ snapshot, range }, setUsage] = useState(() => resolveUsageOrder({ snapshot: null, range: 'today', activeProviderIds: new Set() }, readStoredSnapshot()));
   const [selection, setSelection] = useState(() => readStoredSelection());
-  /** 首次读取排序偏好，实时快照刷新不覆盖用户选择。 */
-  const [providerOrder, setProviderOrder] = useState(readStoredProviderOrder);
   const [loading, setLoading] = useState(false);
   /** 本地读取结束后，官方刷新继续在独立来源中进行。 */
   const refreshing = loading || Boolean(snapshot?.refreshingSources?.length);
@@ -236,6 +272,11 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   const surfaceRef = useRef<HTMLElement>(null);
 
   useEffect(() => window.zeus?.onMenuBarUsageSettingsChanged?.(setSurfaceSettings), []);
+
+  useEffect(() => {
+    // 本机快照保留显示顺序，使下次打开时同量供应商沿用原位置。
+    if (snapshot) storeSnapshot(snapshot);
+  }, [snapshot]);
 
   useEffect(() => {
     /** 只有原生浮窗调整窗口；浏览器预览继续使用自身视口。 */
@@ -268,8 +309,7 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
         setLoading(true);
         try {
           const next = await props.client.loadUsageOverview(refresh);
-          setSnapshot(next);
-          storeSnapshot(next);
+          setUsage((current) => resolveUsageOrder(current, next));
           setError(null);
         } catch (cause) {
           setError(cause);
@@ -314,6 +354,16 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
         refresh ? 0 : 150,
       );
     };
+    /** 整点任务在用量订阅退出时取消。 */
+    let hourTimer: ReturnType<typeof setTimeout>;
+    /** 复用可见性和请求合并，隐藏时由重新显示的读取补上。 */
+    const scheduleHourRefresh = () => {
+      hourTimer = setTimeout(() => {
+        dirty = true;
+        schedule();
+        scheduleHourRefresh();
+      }, hourMilliseconds - (Date.now() % hourMilliseconds));
+    };
     const unsubscribe = props.client.subscribeEvents(
       (event) => {
         if (event.type !== 'usage.changed' && event.type !== 'codex.usage.changed') return;
@@ -330,6 +380,7 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
       schedule();
     };
     schedule();
+    scheduleHourRefresh();
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
@@ -341,6 +392,7 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
     return () => {
       disposed = true;
       clearTimeout(timer);
+      clearTimeout(hourTimer);
       unsubscribe();
       document.removeEventListener('visibilitychange', refreshWhenShown);
       window.removeEventListener('focus', refreshWhenShown);
@@ -348,14 +400,21 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
     };
   }, [load, props.client]);
 
+  /** 总览切换周期时，同步重排顶部 Tab 和列表。 */
+  const setRange = useCallback((nextRange: UsageOverviewRange) => {
+    setUsage((current) => resolveUsageOrder(current, current.snapshot, nextRange));
+  }, []);
+
   useEffect(() => {
     // 旧快照选中过已移除供应商时回到全部，避免保留无效标签选择。
-    if (!snapshot || selection === 'all' || snapshot.providers.some((provider) => !provider.deleted && provider.providerId === selection)) return;
+    if (!snapshot || selection === 'all' || snapshot.providers.some((provider) => provider.providerId === selection)) return;
+    setRange('today');
     setSelection('all');
     storeSelection('all');
-  }, [selection, snapshot]);
+  }, [selection, setRange, snapshot]);
 
   const select = (providerId: string) => {
+    if (providerId === 'all' && selection !== 'all') setRange('today');
     setSelection(providerId);
     storeSelection(providerId);
   };
@@ -373,27 +432,8 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
     nextTab.click();
     nextTab.focus();
   };
-  /** 已保存供应商按偏好排列，新出现的供应商沿用后台顺序追加。 */
-  const providerRanks = new Map(providerOrder.map((id, index) => [id, index]));
-  /** 列表与标签共用有效供应商，旧缓存也不能重新显示已移除项；排序不修改原始快照。 */
-  const providers = (snapshot?.providers ?? []).filter((provider) => !provider.deleted).sort((left, right) => (providerRanks.get(left.providerId) ?? providerOrder.length) - (providerRanks.get(right.providerId) ?? providerOrder.length));
-  /** 拖拽与键盘共用移动入口，忽略已失效的供应商或越界目标。 */
-  const moveProvider = (providerId: string, targetId: string) => {
-    /** 当前可见顺序也是保存后的顺序，失效供应商不重新插入。 */
-    const next = providers.map((provider) => provider.providerId);
-    /** 起点和终点都必须仍在当前快照中。 */
-    const sourceIndex = next.indexOf(providerId);
-    const targetIndex = next.indexOf(targetId);
-    if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return;
-    next.splice(sourceIndex, 1);
-    next.splice(targetIndex, 0, providerId);
-    setProviderOrder(next);
-    try {
-      localStorage.setItem(providerOrderStorageKey, JSON.stringify(next));
-    } catch {
-      // 存储不可写时仍允许本次窗口内排序，与现有选择偏好保持一致。
-    }
-  };
+  /** Tab 和列表渲染同一份自动排序结果。 */
+  const providers = snapshot?.providers ?? [];
   const selectedProvider = providers.find((provider) => provider.providerId === selection) ?? null;
   // 顶部时间表示本次用量读取完成时间，供应源数据的新鲜度仍由卡片单独提示。
   const updatedAt = snapshot?.updatedAt;
@@ -465,7 +505,7 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
           ) : selectedProvider ? (
             <ProviderDetail provider={selectedProvider} language={surfaceSettings.language} />
           ) : (
-            <AllProviders providers={providers} fullCoverage={snapshot.providerCoverage === 'all-recorded'} language={surfaceSettings.language} onSelect={select} onMove={moveProvider} />
+            <AllProviders providers={providers} fullCoverage={snapshot.providerCoverage === 'all-recorded'} language={surfaceSettings.language} range={range} onRangeChange={setRange} onSelect={select} />
           )}
         </div>
 
@@ -497,18 +537,10 @@ function UsageLoadFailure(props: { error: unknown; language: Language; loading: 
   );
 }
 
-/** 本机用量总览，独立手柄排序，点击内容仍打开供应商详情。 */
-function AllProviders(props: { providers: UsageProviderSummary[]; fullCoverage: boolean; language: Language; onSelect: (providerId: string) => void; onMove: (providerId: string, targetId: string) => void }) {
-  /** 新打开 All 时先展示今日，顶部和右列使用同一统计周期。 */
-  const [range, setRange] = useState<UsageOverviewRange>('today');
-  const { language, providers } = props;
+/** 本机用量总览，按共享周期展示自动排序后的供应商。 */
+function AllProviders(props: { providers: UsageProviderSummary[]; fullCoverage: boolean; language: Language; range: UsageOverviewRange; onRangeChange: (range: UsageOverviewRange) => void; onSelect: (providerId: string) => void }) {
+  const { language, providers, range } = props;
   const text = copy[language];
-  /** 只接收从本列表手柄发起的拖拽，外部文本和文件不会修改顺序。 */
-  const [draggedId, setDraggedId] = useState<string | null>(null);
-  /** 落点仅用于提示，松手后才提交排序，避免悬停时列表来回跳动。 */
-  const [dropId, setDropId] = useState<string | null>(null);
-  /** 键盘移动后向读屏播报当前位置。 */
-  const [announcement, setAnnouncement] = useState('');
   if (providers.length === 0) {
     return (
       <div className="menu-bar-usage-empty">
@@ -533,9 +565,9 @@ function AllProviders(props: { providers: UsageProviderSummary[]; fullCoverage: 
   /** 表头与读屏共用当前所选周期文案。 */
   const rangeLabel = text.overviewRanges[range];
   return (
-    <section className="menu-bar-usage-provider-list" data-reorderable={providers.length > 1} aria-label={text.allProviders}>
+    <section className="menu-bar-usage-provider-list" aria-label={text.allProviders}>
       <div className="menu-bar-usage-all-range">
-        <UsageRangeControl range={range} language={language} onChange={setRange} />
+        <UsageRangeControl range={range} language={language} onChange={props.onRangeChange} />
       </div>
       <div className="menu-bar-usage-provider-total">
         <span>
@@ -552,13 +584,7 @@ function AllProviders(props: { providers: UsageProviderSummary[]; fullCoverage: 
         <span>{text.sevenDayTrend}</span>
         <span>{rangeLabel}</span>
       </header>
-      <span className="menu-bar-usage-sr-only" id="menu-bar-usage-reorder-help">
-        {text.reorderHelp}
-      </span>
-      <span className="menu-bar-usage-sr-only" role="status">
-        {announcement}
-      </span>
-      {providers.map((provider, index) => {
+      {providers.map((provider) => {
         const fullName = providerDisplayName(provider);
         /** 右列的 Token 和费用与顶部汇总取同一周期。 */
         const usage = provider.overviewRanges[range];
@@ -584,62 +610,7 @@ function AllProviders(props: { providers: UsageProviderSummary[]; fullCoverage: 
                 .join(' · ')
             : text.api;
         return (
-          <div
-            className="menu-bar-usage-provider-row"
-            key={provider.providerId}
-            data-dragging={draggedId === provider.providerId}
-            data-drop={dropId === provider.providerId && draggedId !== provider.providerId ? (props.providers.findIndex((entry) => entry.providerId === draggedId) < index ? 'after' : 'before') : undefined}
-            onDragOver={(event) => {
-              if (!draggedId) return;
-              event.preventDefault();
-              event.dataTransfer.dropEffect = 'move';
-              setDropId(provider.providerId);
-            }}
-            onDragLeave={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropId(null);
-            }}
-            onDrop={(event) => {
-              if (!draggedId) return;
-              event.preventDefault();
-              props.onMove(draggedId, provider.providerId);
-              setDraggedId(null);
-              setDropId(null);
-            }}
-          >
-            {providers.length > 1 ? (
-              <Button
-                unstyled
-                className="menu-bar-usage-drag-handle"
-                type="button"
-                draggable
-                aria-label={`${text.reorder} ${fullName}`}
-                aria-describedby="menu-bar-usage-reorder-help"
-                data-icon-tooltip={props.language === 'zh-CN' ? '拖动调整顺序' : 'Drag to reorder'}
-                onDragStart={(event) => {
-                  event.dataTransfer.effectAllowed = 'move';
-                  event.dataTransfer.setData('text/plain', provider.providerId);
-                  setDraggedId(provider.providerId);
-                }}
-                onDragEnd={() => {
-                  setDraggedId(null);
-                  setDropId(null);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-                  event.preventDefault();
-                  /** 边界按键保持位置和焦点，不循环跳到另一端。 */
-                  const targetIndex = index + (event.key === 'ArrowUp' ? -1 : 1);
-                  const target = providers[targetIndex];
-                  if (!target) return;
-                  props.onMove(provider.providerId, target.providerId);
-                  setAnnouncement(`${fullName} · ${targetIndex + 1} / ${providers.length}`);
-                }}
-              >
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M5 3h.01M11 3h.01M5 8h.01M11 8h.01M5 13h.01M11 13h.01" />
-                </svg>
-              </Button>
-            ) : null}
+          <div className="menu-bar-usage-provider-row" key={provider.providerId}>
             <Button
               data-busy-behavior="background"
               unstyled
@@ -1573,17 +1544,6 @@ function readStoredSelection(): string {
     return localStorage.getItem(selectionStorageKey)?.trim() || 'all';
   } catch {
     return 'all';
-  }
-}
-
-/** 本地存储属于不可信输入：仅接受非空字符串标识，并去除重复项。 */
-function readStoredProviderOrder(): string[] {
-  try {
-    /** 旧偏好或手工修改的内容不得影响窗口启动。 */
-    const value: unknown = JSON.parse(localStorage.getItem(providerOrderStorageKey) ?? '[]');
-    return Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))] : [];
-  } catch {
-    return [];
   }
 }
 

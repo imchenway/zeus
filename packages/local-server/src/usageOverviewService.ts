@@ -110,9 +110,11 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
     const providers = [...providerIds]
       .map((providerId) => {
         const connection = connections.get(providerId);
+        /** 同一份本机账本提供区间用量和最近一次实际使用时间。 */
+        const rows = groups.get(providerId) ?? [];
         const provider = buildProviderSummary({
           providerId,
-          rows: groups.get(providerId) ?? [],
+          rows,
           usageFailures: usageFailures.get(providerId) ?? [],
           outputRateByTurn,
           readAt,
@@ -120,6 +122,7 @@ export function createUsageOverviewService(options: CreateUsageOverviewServiceOp
           connection,
           kiloAccount: kiloAccounts.get(providerId),
         });
+        provider.lastLocalUsageAt = rows.findLast((row) => row.usage.totalTokens > 0)?.occurredAt ?? null;
         const bounds = history.find((entry) => entry.providerId === providerId);
         if (bounds) {
           provider.collectionStartedAt = bounds.firstAt;
