@@ -35,6 +35,8 @@ export interface ApplicationErrorOptions {
   action?: { label: string; onClick: () => void | Promise<void> };
   /** 后台任务的网络失败仅保留诊断。 */
   background?: boolean;
+  /** React 错误边界捕获的组件栈；只写入本地运行日志与故障报告，不进入界面弹窗。 */
+  componentStack?: string;
 }
 
 interface ApplicationErrorEntry {
@@ -129,6 +131,44 @@ function notifyListeners(): void {
 
 function redactDetails(value: string): string {
   return redactUserFacingErrorDetails(value);
+}
+
+/** 压平缩进并复用共享脱敏规则，供本地运行日志和故障报告记录组件栈与异常栈。 */
+function redactDiagnosticStack(value: string, maxLength: number): string {
+  const compact = value
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join('\n');
+  return compact ? redactUserFacingErrorDetails(compact, { includeStack: true, maxLength }) : '';
+}
+
+/** 主进程运行日志单条上限为 2000 字符，预留转义余量避免 JSON 被截断。 */
+const rendererRuntimeLogBudget = 1_850;
+
+/** 仅在本机日志预算内附加脱敏堆栈，确保 context 与 JSON 结构始终完整。 */
+function buildRendererRuntimeErrorPayload(input: { reportId: string; detail: string; context: Record<string, string>; componentStack?: string; errorStack?: string }): string {
+  const payload: Record<string, unknown> = {
+    kind: 'application_error',
+    reportId: input.reportId,
+    context: input.context,
+    detail: input.detail,
+  };
+  const appendField = (key: 'componentStack' | 'stack', value: string | undefined, cap: number): void => {
+    if (!value) return;
+    const remaining = rendererRuntimeLogBudget - JSON.stringify(payload).length - key.length - 16;
+    if (remaining < 48) return;
+    let sliceLength = Math.min(cap, remaining);
+    while (sliceLength >= 32) {
+      payload[key] = value.slice(0, sliceLength);
+      if (JSON.stringify(payload).length <= rendererRuntimeLogBudget) return;
+      sliceLength = Math.floor(sliceLength * 0.75);
+    }
+    delete payload[key];
+  };
+  appendField('componentStack', input.componentStack, 700);
+  appendField('stack', input.errorStack, 500);
+  return JSON.stringify(payload);
 }
 
 function errorMessage(error: unknown, language: ApplicationErrorLanguage): string {
@@ -288,6 +328,10 @@ export function reportApplicationError(error: unknown, options: ApplicationError
     window.zeus?.reportRendererRuntimeError?.(JSON.stringify({ kind: 'network_error', detail: details, context: applicationErrorContext }));
     return summary;
   }
+  const componentStack = options.componentStack ? redactDiagnosticStack(options.componentStack, 1_200) : '';
+  const errorStack = error instanceof Error && error.stack ? redactDiagnosticStack(error.stack, 1_000) : '';
+  const baseReportStack = diagnosticErrorStack(error) || original;
+  const reportStack = componentStack ? `${baseReportStack}\n\nComponent stack:\n${componentStack}`.slice(0, 32000) : baseReportStack;
   const entry: ApplicationErrorEntry = {
     id: nextErrorId++,
     language,
@@ -305,7 +349,7 @@ export function reportApplicationError(error: unknown, options: ApplicationError
       summary,
       code: code ?? '',
       operation: operation ?? '',
-      stack: diagnosticErrorStack(error) || original,
+      stack: reportStack,
       context: { ...applicationErrorContext, ...faultReportContext(error) },
       commandDelivery: readCommandDeliveryDiagnostic(error),
     }),
@@ -323,7 +367,15 @@ export function reportApplicationError(error: unknown, options: ApplicationError
     notifyListeners();
   }
   console.error('[Zeus runtime]', details);
-  window.zeus?.reportRendererRuntimeError?.(JSON.stringify({ kind: 'application_error', reportId: entry.report.reportId, detail: details, context: entry.report.context }));
+  window.zeus?.reportRendererRuntimeError?.(
+    buildRendererRuntimeErrorPayload({
+      reportId: entry.report.reportId,
+      detail: details,
+      context: entry.report.context,
+      componentStack,
+      errorStack,
+    }),
+  );
   return entry.summary;
 }
 

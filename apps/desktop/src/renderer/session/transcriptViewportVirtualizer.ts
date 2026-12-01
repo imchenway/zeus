@@ -15,6 +15,14 @@ const transcriptViewportColdOverscanPx = 320;
 const transcriptViewportWarmExpandDelayMs = 190;
 /** 后台窗口可能暂停动画帧，测量投影最多等待 80 毫秒。 */
 const transcriptViewportUpdateFallbackMs = 80;
+/** 忽略小于 1 像素的视口浮点抖动，避免与行高 0.5 像素更新阈值冲突形成同步重绘环。 */
+const transcriptViewportScrollEpsilonPx = 1;
+
+/** 比较两次视口坐标是否在亚像素误差范围内，避免高分屏滚动锚定引发无意义重绘。 */
+function sameViewportMetric(left: number | null, right: number | null): boolean {
+  if (left === right) return true;
+  return left !== null && right !== null && Math.abs(left - right) < transcriptViewportScrollEpsilonPx;
+}
 
 /** 一份会话缓存同时记录适用宽度，宽度变化会使 Markdown 高度失效。 */
 interface TranscriptConversationMeasurementCache {
@@ -442,6 +450,8 @@ export function useTranscriptViewportVirtualizer(input: {
   const updateFrameRef = useRef<number | null>(null);
   /** 动画帧暂停时仍提交待处理行高，不留下过期的空白占位窗口。 */
   const updateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 历史阅读态在投影提交后按帧对账滚动位置，避免在 useLayoutEffect 中形成同步更新环。 */
+  const viewportSyncFrameRef = useRef<number | null>(null);
   /** 稳定宽度下记录的最近阅读锚点，供容器缩宽/扩宽后恢复位置。 */
   const lastWidthAnchorRef = useRef<ViewportWidthAnchor | null>(null);
   /** 宽度变化期间待二次校准的阅读锚点，避免虚拟投影更新后再产生漂移。 */
@@ -454,6 +464,10 @@ export function useTranscriptViewportVirtualizer(input: {
   if (scopeRef.current !== input.scopeKey) {
     rowObserverRef.current?.disconnect();
     bindingsRef.current.clear();
+    if (viewportSyncFrameRef.current !== null) {
+      cancelAnimationFrame(viewportSyncFrameRef.current);
+      viewportSyncFrameRef.current = null;
+    }
     cacheRef.current = conversationMeasurementCache(input.scopeKey).measurements;
     layoutRef.current = new TranscriptViewportLayout();
     lastWidthAnchorRef.current = null;
@@ -569,7 +583,9 @@ export function useTranscriptViewportVirtualizer(input: {
       if (anchor) {
         const scrollTop = container.scrollTop;
         const viewportHeight = positiveMetric(container.clientHeight, 720);
-        setViewport((current) => (current.scopeKey === scopeRef.current && current.scrollTop === scrollTop && current.viewportHeight === viewportHeight ? current : { scopeKey: scopeRef.current, scrollTop, viewportHeight }));
+        setViewport((current) =>
+          current.scopeKey === scopeRef.current && sameViewportMetric(current.scrollTop, scrollTop) && sameViewportMetric(current.viewportHeight, viewportHeight) ? current : { scopeKey: scopeRef.current, scrollTop, viewportHeight },
+        );
       }
       setLayoutRevision((revision) => revision + 1);
     },
@@ -615,7 +631,7 @@ export function useTranscriptViewportVirtualizer(input: {
     setViewport((current) => {
       const nextScrollTop = current.scopeKey === input.scopeKey ? current.scrollTop : null;
       const nextViewportHeight = positiveMetric(container.clientHeight, current.viewportHeight);
-      if (current.scopeKey === input.scopeKey && current.scrollTop === nextScrollTop && current.viewportHeight === nextViewportHeight) return current;
+      if (current.scopeKey === input.scopeKey && sameViewportMetric(current.scrollTop, nextScrollTop) && sameViewportMetric(current.viewportHeight, nextViewportHeight)) return current;
       return {
         scopeKey: input.scopeKey,
         scrollTop: nextScrollTop,
@@ -635,7 +651,7 @@ export function useTranscriptViewportVirtualizer(input: {
       }
       setViewport((current) => {
         const nextViewportHeight = positiveMetric(container.clientHeight, current.viewportHeight);
-        return current.viewportHeight === nextViewportHeight ? current : { ...current, viewportHeight: nextViewportHeight };
+        return sameViewportMetric(current.viewportHeight, nextViewportHeight) ? current : { ...current, viewportHeight: nextViewportHeight };
       });
       if (input.isFollowingLatest?.()) input.onFollowingLatestGeometryChange?.();
     });
@@ -661,8 +677,10 @@ export function useTranscriptViewportVirtualizer(input: {
     () => () => {
       if (updateFrameRef.current !== null) cancelAnimationFrame(updateFrameRef.current);
       if (updateTimerRef.current !== null) clearTimeout(updateTimerRef.current);
+      if (viewportSyncFrameRef.current !== null) cancelAnimationFrame(viewportSyncFrameRef.current);
       updateFrameRef.current = null;
       updateTimerRef.current = null;
+      viewportSyncFrameRef.current = null;
     },
     [],
   );
@@ -703,9 +721,24 @@ export function useTranscriptViewportVirtualizer(input: {
       }
       const scrollTop = container.scrollTop;
       const viewportHeight = positiveMetric(container.clientHeight, 720);
-      setViewport((current) => (current.scopeKey === scopeRef.current && current.scrollTop === scrollTop && current.viewportHeight === viewportHeight ? current : { scopeKey: scopeRef.current, scrollTop, viewportHeight }));
+      setViewport((current) =>
+        current.scopeKey === scopeRef.current && sameViewportMetric(current.scrollTop, scrollTop) && sameViewportMetric(current.viewportHeight, viewportHeight) ? current : { scopeKey: scopeRef.current, scrollTop, viewportHeight },
+      );
     },
     [input.isFollowingLatest],
+  );
+
+  /** 将普通投影变更后的滚动位置对账合并到下一帧，切断布局副作用中的同步重绘环。 */
+  const scheduleViewportSync = useCallback(
+    (container: HTMLElement): void => {
+      if (viewportSyncFrameRef.current !== null) return;
+      viewportSyncFrameRef.current = requestAnimationFrame(() => {
+        viewportSyncFrameRef.current = null;
+        if (!visibleRef.current || !container.isConnected || input.isFollowingLatest?.()) return;
+        synchronizeViewport(container);
+      });
+    },
+    [input.isFollowingLatest, synchronizeViewport],
   );
 
   const windowRef = useCallback((element: HTMLElement | null): void => {
@@ -734,10 +767,20 @@ export function useTranscriptViewportVirtualizer(input: {
   );
 
   useLayoutEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      if (viewportSyncFrameRef.current !== null) {
+        cancelAnimationFrame(viewportSyncFrameRef.current);
+        viewportSyncFrameRef.current = null;
+      }
+      return;
+    }
     // 行测量会先修改高度树、再提交新的 spacer/窗口投影。必须在投影真正进入 DOM 后
     // 再通知一次底部跟随，否则首次请求只会滚到旧 scrollHeight 的底部。
     if (input.isFollowingLatest?.()) {
+      if (viewportSyncFrameRef.current !== null) {
+        cancelAnimationFrame(viewportSyncFrameRef.current);
+        viewportSyncFrameRef.current = null;
+      }
       pendingWidthAnchorRef.current = null;
       lastWidthAnchorRef.current = null;
       input.onFollowingLatestGeometryChange?.();
@@ -747,10 +790,13 @@ export function useTranscriptViewportVirtualizer(input: {
       if (pendingAnchor) {
         restoreViewportWidthAnchor(container, pendingAnchor);
         pendingWidthAnchorRef.current = null;
+        // 宽变锚点只消费一次，需在绘制前立即对齐窗口；后续非锚定位移交由下一帧对账，避免触发 React #185。
+        synchronizeViewport(container);
+      } else {
+        scheduleViewportSync(container);
       }
-      synchronizeViewport(container);
     }
-  }, [input.containerRef, input.isFollowingLatest, input.onFollowingLatestGeometryChange, projection, synchronizeViewport, visible]);
+  }, [input.containerRef, input.isFollowingLatest, input.onFollowingLatestGeometryChange, projection, scheduleViewportSync, synchronizeViewport, visible]);
 
   return {
     projection,

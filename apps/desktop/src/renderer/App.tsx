@@ -56,9 +56,10 @@ export function App(props: AppProps) {
   return (
     <RendererErrorBoundary
       appLanguage={language}
-      onFatalError={(error) =>
+      onFatalError={(error, info) =>
         reportApplicationError(error, {
           language: language === 'zh-CN' ? 'zh-CN' : 'en',
+          componentStack: info.componentStack ?? undefined,
         })
       }
     >

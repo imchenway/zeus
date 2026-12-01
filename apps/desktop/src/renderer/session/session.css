@@ -3309,15 +3309,15 @@
   justify-self: center;
 }
 
-/* 已完成且离开视口的长历史交给浏览器跳过绘制，活动、悬停和键盘焦点内容始终完整渲染。 */
+/* 旧版直挂子项离开视口时跳过绘制；虚拟窗口行已由 JS 虚拟列表和 contain: layout style 管控，避免双重虚拟化导致高度跳变。 */
 .session-codex-parity-v1
   .session-transcript
-  > :where(.session-thread-item, .session-activity-group, .session-reasoning-summary, .session-plan-summary, .session-turn-change-card, .session-turn-process, .session-turn-process-control, .session-answered-request),
-.session-codex-parity-v1 .session-transcript-window > .session-transcript-window-row {
+  > :where(.session-thread-item, .session-activity-group, .session-reasoning-summary, .session-plan-summary, .session-turn-change-card, .session-turn-process, .session-turn-process-control, .session-answered-request) {
   contain-intrinsic-block-size: auto 132px;
   content-visibility: auto;
 }
 
+/* 仅切换为可见，不重置 contain-intrinsic-block-size，避免清空浏览器记住的行高。 */
 .session-codex-parity-v1
   .session-transcript
   > :where(.session-thread-item, .session-activity-group, .session-reasoning-summary, .session-plan-summary, .session-turn-change-card, .session-turn-process, .session-turn-process-control, .session-answered-request):where(
@@ -3327,16 +3327,7 @@
     :hover,
     :focus-within,
     .is-entering
-  ),
-.session-codex-parity-v1
-  .session-transcript-window
-  > .session-transcript-window-row:where(
-    [data-pinned='true'],
-    :hover,
-    :focus-within,
-    :has(:where([data-motion-active='true'], [data-active='true'], [data-open='true'], .is-entering))
   ) {
-  contain-intrinsic-block-size: none;
   content-visibility: visible;
 }
 
@@ -13380,8 +13371,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   padding-block-end: 72px;
 }
 
-/* 历史阅读保留屏内正文，浏览器在布局时将高度变化与输入滚动分别处理。 */
-.session-codex-parity-v1 .session-transcript[data-reading-history='true'] {
+/* 历史阅读与用户手势滚动期间保留屏内正文锚定，消除回底惯性期的无锚定真空。 */
+.session-codex-parity-v1 .session-transcript:where([data-reading-history='true'], [data-user-scrolling='true']) {
   overflow-anchor: auto;
 }
 

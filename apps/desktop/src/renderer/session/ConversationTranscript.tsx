@@ -420,19 +420,27 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       return { ...current, userIntent: true };
     });
   }, [props.state.conversationId]);
+  /** 同步用户滚动意图到容器 DOM 属性，在 180ms 惯性期内保留浏览器原生滚动锚定且不触发重渲染。 */
+  const setUserScrollIntent = useCallback((active: boolean) => {
+    userScrollIntentRef.current = active;
+    const container = containerRef.current;
+    if (!container) return;
+    if (active) container.dataset.userScrolling = 'true';
+    else delete container.dataset.userScrolling;
+  }, []);
   const scheduleUserScrollIntentEnd = useCallback(() => {
     if (userScrollIntentTimerRef.current) clearTimeout(userScrollIntentTimerRef.current);
     userScrollIntentTimerRef.current = setTimeout(() => {
       userScrollIntentTimerRef.current = null;
       if (!userScrollPointerActiveRef.current) {
-        userScrollIntentRef.current = false;
+        setUserScrollIntent(false);
         if (scrollController.getState().mode !== 'static') maintainLatestPositionRef.current();
       }
     }, userScrollIntentIdleMs);
-  }, [scrollController]);
+  }, [scrollController, setUserScrollIntent]);
   const beginUserScrollIntent = useCallback(
     (pointerActive = false) => {
-      userScrollIntentRef.current = true;
+      setUserScrollIntent(true);
       if (pointerActive) {
         userScrollPointerActiveRef.current = true;
         if (userScrollIntentTimerRef.current) clearTimeout(userScrollIntentTimerRef.current);
@@ -441,7 +449,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       }
       scheduleUserScrollIntentEnd();
     },
-    [scheduleUserScrollIntentEnd],
+    [scheduleUserScrollIntentEnd, setUserScrollIntent],
   );
   const finishUserScrollPointerIntent = useCallback(() => {
     if (!userScrollPointerActiveRef.current) return;
@@ -449,11 +457,11 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     scheduleUserScrollIntentEnd();
   }, [scheduleUserScrollIntentEnd]);
   const clearUserScrollIntent = useCallback(() => {
-    userScrollIntentRef.current = false;
+    setUserScrollIntent(false);
     userScrollPointerActiveRef.current = false;
     if (userScrollIntentTimerRef.current) clearTimeout(userScrollIntentTimerRef.current);
     userScrollIntentTimerRef.current = null;
-  }, []);
+  }, [setUserScrollIntent]);
   const updateHistorySentinelIntersection = useCallback((intersecting: boolean) => setHistorySentinelIntersection({ conversationId: props.state.conversationId, intersecting }), [props.state.conversationId]);
   const activeTurnId = props.historyOnly ? null : props.state.activeTurnId;
   /** 水合正文和显示进度使用同一轮次的思考条目。 */
@@ -1077,14 +1085,18 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     scheduleLatestContentVisibility,
   ]);
 
-  /** 根据可见内容保留阅读行，并更新对应的导航刻度。 */
+  /** 根据可见内容保留阅读行，并更新对应的导航刻度；非滚动的投影重算只补齐缺失钉选，不反复改写已有钉选。 */
   const updateVisibleReadingRow = useCallback(
-    (container: HTMLElement) => {
+    (container: HTMLElement, syncPinnedRow = true) => {
       // 首次恢复完成前，已保存的阅读行必须保留在虚拟窗口中。
       if (!historyPositioned) return;
       const readingHistory = !isFollowingLatest();
       const rowKey = readingHistory || props.onLoadNavigation ? transcriptViewportReadingRowKey(container) : null;
-      setReadingRowKey(readingHistory ? rowKey : null);
+      setReadingRowKey((current) => {
+        if (!readingHistory) return null;
+        if (syncPinnedRow || !current || !turnRowsByKey.has(current)) return rowKey;
+        return current;
+      });
       if (!props.onLoadNavigation) return;
       /** 底部留白仍属于最后一次发言。 */
       let next = rowKey ? (navigationKeyByRow.get(rowKey) ?? null) : (navigationEntries.at(-1)?.rowKey ?? null);
@@ -1096,7 +1108,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       }
       setActiveNavigationKey((current) => (current === next ? current : next));
     },
-    [historyPositioned, isFollowingLatest, navigationEntries, navigationKeyByRow, props.onLoadNavigation],
+    [historyPositioned, isFollowingLatest, navigationEntries, navigationKeyByRow, props.onLoadNavigation, turnRowsByKey],
   );
 
   /** 导航显式进入历史阅读，先挂载目标行，再由布局阶段定位。 */
@@ -1147,8 +1159,13 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     scheduleLatestContentVisibility();
   }, [navigationTargetKey, navigationEntries, expandedRowKeys, viewportVirtualizer.projection, scheduleLatestContentVisibility]);
 
-  useLayoutEffect(() => {
-    if (retainedVisible && containerRef.current) updateVisibleReadingRow(containerRef.current);
+  useEffect(() => {
+    if (!retainedVisible) return;
+    // 投影变化后延后到下一帧刷新目录刻度并保留已有阅读钉选，避免与 pinnedRowKeys 形成同步重绘环。
+    const frame = requestAnimationFrame(() => {
+      if (retainedVisibleRef.current && containerRef.current) updateVisibleReadingRow(containerRef.current, false);
+    });
+    return () => cancelAnimationFrame(frame);
   }, [retainedVisible, viewportVirtualizer.projection, updateVisibleReadingRow]);
 
   useEffect(() => {
@@ -1258,14 +1275,17 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   }, [isFollowingLatest, maintainLatestPosition, retainedVisible, scheduleLatestContentVisibility]);
 
   useEffect(() => {
-    if (!retainedVisible) return;
+    if (!retainedVisible) {
+      clearUserScrollIntent();
+      return;
+    }
     window.addEventListener('pointerup', finishUserScrollPointerIntent);
     window.addEventListener('pointercancel', finishUserScrollPointerIntent);
     return () => {
       window.removeEventListener('pointerup', finishUserScrollPointerIntent);
       window.removeEventListener('pointercancel', finishUserScrollPointerIntent);
     };
-  }, [finishUserScrollPointerIntent, retainedVisible]);
+  }, [clearUserScrollIntent, finishUserScrollPointerIntent, retainedVisible]);
 
   useEffect(
     () => () => {

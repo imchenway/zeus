@@ -94,9 +94,10 @@ async function renderWithClient(
       ) : null}
       <RendererErrorBoundary
         appLanguage={appShellSettings.appLanguage}
-        onFatalError={(error) => {
+        onFatalError={(error, info) => {
           reportApplicationError(error, {
             language: errorLanguage,
+            componentStack: info.componentStack ?? undefined,
           });
         }}
       >
@@ -347,7 +348,7 @@ async function renderMenuBarUsageWithClient(client: DashboardClient): Promise<vo
   const errorLanguage = appShellSettings.appLanguage === 'zh-CN' ? 'zh-CN' : 'en';
   createRoot(root).render(
     <ModelProviderAppearanceScope client={client}>
-      <RendererErrorBoundary appLanguage={appShellSettings.appLanguage} onFatalError={(error) => reportSurfaceFatalError(error, errorLanguage, 'MenuBarUsageWindow')}>
+      <RendererErrorBoundary appLanguage={appShellSettings.appLanguage} onFatalError={(error, info) => reportSurfaceFatalError(error, errorLanguage, 'MenuBarUsageWindow', info.componentStack ?? undefined)}>
         <MenuBarUsageWindow client={client} language={appShellSettings.appLanguage} appearance={appShellSettings.appearance} />
         <RendererBootstrapReady />
       </RendererErrorBoundary>
@@ -371,7 +372,7 @@ async function renderMenuBarUsageCostDetail(): Promise<void> {
   const errorLanguage = initialLanguage === 'zh-CN' ? 'zh-CN' : 'en';
   createRoot(root).render(
     <>
-      <RendererErrorBoundary appLanguage={initialLanguage} onFatalError={(error) => reportSurfaceFatalError(error, errorLanguage, 'MenuBarUsageCostDetailWindow')}>
+      <RendererErrorBoundary appLanguage={initialLanguage} onFatalError={(error, info) => reportSurfaceFatalError(error, errorLanguage, 'MenuBarUsageCostDetailWindow', info.componentStack ?? undefined)}>
         <MenuBarUsageCostDetailWindow initialPayload={initialPayload} />
         <RendererBootstrapReady />
       </RendererErrorBoundary>
@@ -427,7 +428,7 @@ async function renderTaskGitDeliveryWithClient(client: DashboardClient, paramete
   const errorLanguage = appShellSettings.appLanguage === 'zh-CN' ? 'zh-CN' : 'en';
   createRoot(root).render(
     <ModelProviderAppearanceScope client={client}>
-      <RendererErrorBoundary appLanguage={appShellSettings.appLanguage} onFatalError={(error) => reportSurfaceFatalError(error, errorLanguage, 'TaskGitDeliveryWindow')}>
+      <RendererErrorBoundary appLanguage={appShellSettings.appLanguage} onFatalError={(error, info) => reportSurfaceFatalError(error, errorLanguage, 'TaskGitDeliveryWindow', info.componentStack ?? undefined)}>
         <TaskGitDeliveryWindow client={client} scope={scope} language={appShellSettings.appLanguage} appearance={appShellSettings.appearance} initialCurrentContext={currentContext} />
         <RendererBootstrapReady />
       </RendererErrorBoundary>
@@ -464,7 +465,7 @@ async function renderProjectGitDiffWithClient(client: DashboardClient, parameter
   const errorLanguage = appShellSettings.appLanguage === 'zh-CN' ? 'zh-CN' : 'en';
   createRoot(root).render(
     <>
-      <RendererErrorBoundary appLanguage={appShellSettings.appLanguage} onFatalError={(error) => reportSurfaceFatalError(error, errorLanguage, 'ProjectGitDiffWindow')}>
+      <RendererErrorBoundary appLanguage={appShellSettings.appLanguage} onFatalError={(error, info) => reportSurfaceFatalError(error, errorLanguage, 'ProjectGitDiffWindow', info.componentStack ?? undefined)}>
         <ProjectGitDiffWindow
           client={diffClient}
           source={
@@ -807,9 +808,10 @@ hydrateRendererWithExecutionHostRecovery().catch((error: unknown) => {
   if (!auxiliarySurface) window.zeus?.reportRendererBootstrapReady?.();
 });
 
-function reportSurfaceFatalError(error: Error, language: 'zh-CN' | 'en', source: string): void {
+function reportSurfaceFatalError(error: Error, language: 'zh-CN' | 'en', source: string, componentStack?: string): void {
   console.error(`Zeus ${source} render failed`, error);
   reportApplicationError(error, {
     language,
+    componentStack,
   });
 }
