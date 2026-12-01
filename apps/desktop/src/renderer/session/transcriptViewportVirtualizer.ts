@@ -356,8 +356,7 @@ interface ViewportWidthAnchor {
 }
 
 /** 可在长消息内部精确锚定的块级内容选择器。 */
-const viewportAnchorBlockSelector =
-  '.session-markdown > :where(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, .session-markdown-table-block, .session-code-block)';
+const viewportAnchorBlockSelector = '.session-markdown > :where(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, .session-markdown-table-block, .session-code-block)';
 
 /** 采集当前稳定宽度下的首条可见阅读块，供缩宽/扩宽重排后复原。 */
 function captureViewportWidthAnchor(container: HTMLElement): ViewportWidthAnchor | null {
@@ -401,17 +400,13 @@ function restoreViewportWidthAnchor(container: HTMLElement, anchor: ViewportWidt
     if (Math.abs(delta) >= 0.5) container.scrollTop += delta;
     return true;
   }
-  const itemElement = anchor.itemKey
-    ? [...container.querySelectorAll<HTMLElement>('[data-transcript-item-key]')].find((element) => element.dataset.transcriptItemKey === anchor.itemKey)
-    : undefined;
+  const itemElement = anchor.itemKey ? [...container.querySelectorAll<HTMLElement>('[data-transcript-item-key]')].find((element) => element.dataset.transcriptItemKey === anchor.itemKey) : undefined;
   if (itemElement && anchor.itemTopOffset !== null) {
     const delta = itemElement.getBoundingClientRect().top - containerTop - anchor.itemTopOffset;
     if (Math.abs(delta) >= 0.5) container.scrollTop += delta;
     return true;
   }
-  const rowElement = anchor.rowKey
-    ? [...container.querySelectorAll<HTMLElement>('.session-transcript-window-row[data-transcript-row-key]')].find((row) => row.dataset.transcriptRowKey === anchor.rowKey)
-    : undefined;
+  const rowElement = anchor.rowKey ? [...container.querySelectorAll<HTMLElement>('.session-transcript-window-row[data-transcript-row-key]')].find((row) => row.dataset.transcriptRowKey === anchor.rowKey) : undefined;
   if (rowElement && anchor.rowTopOffset !== null) {
     const delta = rowElement.getBoundingClientRect().top - containerTop - anchor.rowTopOffset;
     if (Math.abs(delta) >= 0.5) container.scrollTop += delta;

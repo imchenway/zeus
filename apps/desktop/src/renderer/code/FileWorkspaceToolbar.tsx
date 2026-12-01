@@ -40,14 +40,7 @@ function measureTextWidth(text: string, font: string): number {
 }
 
 /** 根据容器可用宽度计算中间折叠区间：优先完整保留首段与靠近文件的末级目录。 */
-function resolveBreadcrumbCollapse(
-  segments: readonly PathSegment[],
-  availableWidth: number,
-  font: string,
-  separator: string,
-  itemGap: number,
-  innerGap: number,
-): { keepFirst: boolean; tailStart: number } {
+function resolveBreadcrumbCollapse(segments: readonly PathSegment[], availableWidth: number, font: string, separator: string, itemGap: number, innerGap: number): { keepFirst: boolean; tailStart: number } {
   const count = segments.length;
   if (count <= 2 || availableWidth <= 0) return { keepFirst: true, tailStart: 1 };
   const sepWidth = measureTextWidth(separator, font) + innerGap;
@@ -132,7 +125,11 @@ export function FilePathBreadcrumbs({ path, copyPath, name, status, fileNameInTa
     const label = <span className="file-path-label">{segment.part}</span>;
     return (
       <span key={segment.index} className="file-path-segment" aria-current={segment.isFile ? 'page' : undefined} data-file-status={segment.isFile ? status : undefined} data-icon-tooltip={segment.part}>
-        {showSeparator ? <span className="file-path-separator" aria-hidden="true">{separator}</span> : null}
+        {showSeparator ? (
+          <span className="file-path-separator" aria-hidden="true">
+            {separator}
+          </span>
+        ) : null}
         {onRevealDirectory && !segment.isFile ? (
           <Button unstyled type="button" className="file-path-directory" aria-label={segment.part} data-icon-tooltip={segment.part} onClick={() => onRevealDirectory(parts.slice(0, segment.index + 1).join('/'))}>
             {label}
@@ -161,7 +158,11 @@ export function FilePathBreadcrumbs({ path, copyPath, name, status, fileNameInTa
           data-icon-tooltip={hiddenSegments.map((segment) => segment.part).join(compact ? ' / ' : ' › ')}
           aria-label={zh ? `已折叠 ${hiddenSegments.length} 级目录` : `${hiddenSegments.length} parent folders collapsed`}
         >
-          {showFirst ? <span className="file-path-separator" aria-hidden="true">{separator}</span> : null}
+          {showFirst ? (
+            <span className="file-path-separator" aria-hidden="true">
+              {separator}
+            </span>
+          ) : null}
           <span>…</span>
         </span>
       ) : null}

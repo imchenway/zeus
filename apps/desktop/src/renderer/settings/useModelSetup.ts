@@ -7,12 +7,7 @@ import { codexCapabilitiesChangedEvent, codexRuntimeUpdateCheckedEvent, codexRun
 import { authenticateCodexWithBrowser, completeCodexSubscriptionSetup, type CodexSubscriptionSetupInput } from '../codexLoginHandoff.js';
 import { openExternalHttpsUrlInMain } from '../appShellBridge.js';
 import { modelSetupRequestedEvent } from '../ui/ApplicationErrorDialog.js';
-import {
-  browserNativeConversationStartStorage,
-  readCodexConfigImportPromptPreference,
-  writeCodexConfigImportPromptPreference,
-  type NativeConversationAppClient,
-} from '../features/workspace/workspaceSupport.js';
+import { browserNativeConversationStartStorage, readCodexConfigImportPromptPreference, writeCodexConfigImportPromptPreference, type NativeConversationAppClient } from '../features/workspace/workspaceSupport.js';
 
 /** 任务接入返回原确认页，结果始终绑定发起时的项目和任务。 */
 export interface TaskModelSetupContext {
