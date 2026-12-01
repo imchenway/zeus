@@ -1,7 +1,7 @@
-import { nativeViewportOccluded, nativeViewportOverlaysChanged, nativeViewportPopoverSelector } from '../ui/nativeViewport.js';
+import { nativeViewportOccluded, nativeViewportOverlaysChanged, nativeViewportPopoverSelector, waitForNativeViewportSidecarEnter } from '../ui/nativeViewport.js';
 import { platformShortcutLabel } from '../platform.js';
 import { createPortal } from 'react-dom';
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { ArrowLeftIcon as ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
 import { ArrowRightIcon as ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { ArrowUpIcon as ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
@@ -43,6 +43,8 @@ interface BrowserWorkspaceProps {
   expanded?: boolean;
   /** 窄窗口自动全宽，避免提供点击后没有变化的分栏操作。 */
   canSplit?: boolean;
+  /** 关闭分栏前由宿主触发，将当前原生网页冻结为静态快照供滑出动画使用。 */
+  prepareCloseRef?: RefObject<(() => Promise<void>) | null>;
   onClose: () => void;
   onToggleExpanded: () => void;
   onResetSize: () => void;
@@ -192,8 +194,10 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const [staging, setStaging] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  /** 原生网页为浮层让位时，保留当前标签的无交互画面。 */
+  /** 原生网页为浮层或关闭滑出让位时，保留当前标签的无交互画面。 */
   const [viewportPreview, setViewportPreview] = useState<{ tabId: string; imageUrl: string } | null>(null);
+  const viewportPreviewRef = useRef<{ tabId: string; imageUrl: string } | null>(null);
+  viewportPreviewRef.current = viewportPreview;
   const activeTab = snapshot?.tabs.find((tab) => tab.id === snapshot.activeTabId) ?? null;
   const downloads = snapshot?.downloads ?? [];
   const hasActiveDownloads = downloads.some((download) => download.state === 'downloading');
@@ -296,6 +300,43 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
     });
   }, [activeTab?.id, props.conversationId, retainedVisible, snapshot?.tabs.length]);
 
+  useEffect(() => {
+    const targetRef = props.prepareCloseRef;
+    if (!targetRef) return;
+    targetRef.current = async () => {
+      const bridge = window.zeus;
+      const viewport = viewportRef.current;
+      const tabId = activeTab?.id;
+      if (!bridge?.setBrowserLayout || !viewport || !tabId || closedTabIdsRef.current.has(tabId)) return;
+      if (viewportPreviewRef.current?.tabId === tabId) return;
+      const rect = viewport.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0 || nativeViewportOccluded(viewport, document.querySelectorAll<HTMLElement>(nativeViewportPopoverSelector))) return;
+      const result = await bridge
+        .setBrowserLayout({
+          conversationId: props.conversationId,
+          tabId,
+          visible: true,
+          capturePreview: true,
+          bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        })
+        .catch(() => null);
+      const imageUrl = result?.previewImageUrl;
+      if (!imageUrl || closedTabIdsRef.current.has(tabId)) return;
+      // 先完成图片解码再提交 DOM，避免卸载原生视图后首帧闪白。
+      const image = new Image();
+      image.src = imageUrl;
+      await image.decode().catch(() => undefined);
+      if (closedTabIdsRef.current.has(tabId)) return;
+      const preview = { tabId, imageUrl };
+      viewportPreviewRef.current = preview;
+      setViewportPreview(preview);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    };
+    return () => {
+      targetRef.current = null;
+    };
+  }, [activeTab?.id, props.conversationId, props.prepareCloseRef]);
+
   useLayoutEffect(() => {
     // 沿用当前标签的原生布局通道，隐藏期间保留网页实例与页面状态。
     const bridge = window.zeus;
@@ -311,6 +352,8 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
     let pendingReveal = true;
     /** 旧标签或旧布局订阅返回的截图不能写入当前工作面。 */
     let disposed = false;
+    /** 过滤重复布局同步，避免属性变化但区域未变时多余跨进程调用。 */
+    let lastLayoutKey = '';
     // 只订阅存活浮层的尺寸，移除后解除观察。
     const popovers = new Set<HTMLElement>();
     /** 与其他原生预览统一处理前台浮层的遮挡。 */
@@ -328,25 +371,54 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
       const rect = viewport.getBoundingClientRect();
       /** 零尺寸及被浮层遮挡的网页继续立即隐藏。 */
       const visible = !isSuspended() && rect.width > 0 && rect.height > 0;
+      if (
+        visible &&
+        waitForNativeViewportSidecarEnter(viewport, () => {
+          if (!disposed) apply();
+        })
+      ) {
+        return;
+      }
       /** 同一轮布局提交网页和权限锚点，浮窗不参与网页尺寸测量。 */
       const permissionPrompt = permissionPromptRef.current;
       const anchor = visible && permissionPrompt ? permissionTrigger.current?.getBoundingClientRect() : null;
+      const bounds = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      const layoutKey = JSON.stringify({
+        visible,
+        x: Math.round(bounds.x),
+        y: Math.round(bounds.y),
+        width: Math.round(bounds.width),
+        height: Math.round(bounds.height),
+        permissionPrompt: permissionPrompt && anchor ? { ...permissionPrompt, x: Math.round(anchor.x), y: Math.round(anchor.y) } : null,
+      });
+      if (lastLayoutKey === layoutKey) return;
+      lastLayoutKey = layoutKey;
       void bridge.setBrowserLayout!({
         conversationId: props.conversationId,
         tabId,
         // 无剩余空间时隐藏原生网页，不能把零高区域归一化为可见窗口。
         visible,
-        capturePreview: !visible && rect.width > 0 && rect.height > 0,
-        bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        capturePreview: !visible && viewportPreviewRef.current?.tabId !== tabId && rect.width > 0 && rect.height > 0,
+        bounds,
         ...(permissionPrompt && anchor ? { permissionPrompt: { ...permissionPrompt, anchor: { x: anchor.x, y: anchor.y, width: anchor.width, height: anchor.height } } } : {}),
       })
         .then((result) => {
           if (disposed) return;
-          if (visible && result.applied && !isSuspended()) setViewportPreview(null);
-          else if (result.previewImageUrl && isSuspended()) setViewportPreview({ tabId, imageUrl: result.previewImageUrl });
+          if (!result.applied) lastLayoutKey = '';
+          if (visible && result.applied && !isSuspended()) {
+            viewportPreviewRef.current = null;
+            setViewportPreview(null);
+          } else if (result.previewImageUrl && isSuspended()) {
+            const preview = { tabId, imageUrl: result.previewImageUrl };
+            viewportPreviewRef.current = preview;
+            setViewportPreview(preview);
+          }
         })
         .catch((layoutError) => {
-          if (!disposed) setError(layoutError);
+          if (!disposed) {
+            lastLayoutKey = '';
+            setError(layoutError);
+          }
         });
     };
     // 隐藏立即提交；切入首帧等两帧确保目标 DOM 先绘制，后续尺寸变化仍按单帧合并。

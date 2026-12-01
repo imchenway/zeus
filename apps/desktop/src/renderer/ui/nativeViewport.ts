@@ -3,8 +3,7 @@ export const nativeViewportOverlaySelector = '[data-motion-surface="popover"], [
 
 /** 前台对话框与实际覆盖正文的菜单会临时接管原生视图区域。 */
 export function nativeViewportOccluded(viewport: HTMLElement, popovers: Iterable<HTMLElement>): boolean {
-  /** 退出分栏的 DOM 已停止交互，原生画面仍随剩余宽度收拢。 */
-  if (viewport.closest('[hidden], [inert]:not([data-native-viewport-transition="true"])')) return true;
+  if (viewport.closest('[hidden], [inert]')) return true;
   if ([...viewport.ownerDocument.body.querySelectorAll(':scope > :is([data-zeus-primitive="modal"], [data-zeus-primitive="drawer"]):is(:not([inert]), [data-motion-state="closing"])')].some((surface) => !surface.contains(viewport)))
     return true;
   const bounds = viewport.getBoundingClientRect();
@@ -13,6 +12,26 @@ export function nativeViewportOccluded(viewport: HTMLElement, popovers: Iterable
     const rect = surface.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 && rect.left < bounds.right && rect.right > bounds.left && rect.top < bounds.bottom && rect.bottom > bounds.top;
   });
+}
+
+/** 分栏入场位移未落定时延后挂载原生视图，落定后只按终态坐标定位一次。 */
+export function waitForNativeViewportSidecarEnter(viewport: HTMLElement, onSettled: () => void): boolean {
+  const sidecar = viewport.closest<HTMLElement>('.session-context-sidecar[data-context-open="true"]');
+  if (!sidecar) return false;
+  const view = viewport.ownerDocument.defaultView;
+  const style = view?.getComputedStyle(sidecar);
+  if (!view || !style) return false;
+  const animations = sidecar.getAnimations().filter((animation) => animation.playState === 'running');
+  if (animations.length > 0) {
+    void Promise.allSettled(animations.map((animation) => animation.finished)).then(onSettled);
+    return true;
+  }
+  // 首帧 @starting-style 刚解析时过渡可能下一帧才进入动画列表，下一帧复查避免读取偏移坐标。
+  if (style.translate !== 'none' && style.translate !== '0px') {
+    view.requestAnimationFrame(onSettled);
+    return true;
+  }
+  return false;
 }
 
 /** 原生表面只需响应影响遮挡的 DOM 变化。 */

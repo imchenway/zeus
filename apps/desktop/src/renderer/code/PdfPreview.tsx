@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PdfPreviewCommand } from '@zeus/shared';
-import { nativeViewportOccluded, nativeViewportOverlaysChanged, nativeViewportPopoverSelector } from '../ui/nativeViewport.js';
+import { nativeViewportOccluded, nativeViewportOverlaysChanged, nativeViewportPopoverSelector, waitForNativeViewportSidecarEnter } from '../ui/nativeViewport.js';
 import { ResourceLoading } from '../ui/ResourceLoading.js';
 import { FileFindControls, FileFindMatchCase } from './fileFind.js';
 
@@ -40,6 +40,14 @@ export function PdfPreview(props: { id: string; name: string; zh: boolean; searc
       const height = Math.floor(Math.min(view.innerHeight, rect.bottom)) - y;
       const overlays = element.ownerDocument.querySelectorAll<HTMLElement>(nativeViewportPopoverSelector);
       const bounds = visible && width > 0 && height > 0 && !nativeViewportOccluded(element, overlays) ? { x, y, width, height } : null;
+      if (
+        bounds &&
+        waitForNativeViewportSidecarEnter(element, () => {
+          if (active) schedule();
+        })
+      ) {
+        return;
+      }
       const key = JSON.stringify(bounds);
       if (last === key) return;
       last = key;

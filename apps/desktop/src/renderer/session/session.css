@@ -7303,6 +7303,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   flex-direction: column;
   min-block-size: 0;
   min-inline-size: 0;
+  overflow: clip;
 }
 
 /* 创建期间保留可见的编辑器实例，失败后恢复正文、附件和结构化引用。 */
@@ -8531,47 +8532,33 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   }
 }
 
-/* 会话浏览器沿用 Codex 的左右并置关系：会话始终在左，浏览器作为右侧工作面展开。 */
-@property --session-context-width {
-  syntax: '<length>';
-  inherits: true;
-  initial-value: 0px;
-}
-
-.session-codex-parity-v1 .session-sidecar-layout {
-  /* 顶栏、正文和原生视区共用每一帧的分栏宽度。 */
-  transition: --session-context-width 180ms var(--zeus-motion-ease-out);
-}
-
-.session-codex-parity-v1 .session-sidecar-layout[data-context-resizing='true'],
-.session-codex-parity-v1 .session-sidecar-layout[data-source-open],
+/* 会话右侧分栏统一一次排定宽度，避免长会话逐帧换行和原生视区反复重排。 */
 .session-codex-parity-v1 .session-sidecar-layout[data-context-resizing='true'] .session-quick-actions-persistent-host,
-.session-codex-parity-v1 .session-sidecar-layout[data-source-open] .session-quick-actions-persistent-host {
+.session-codex-parity-v1 .session-sidecar-layout[data-context-open] .session-quick-actions-persistent-host {
   transition: none;
 }
 
-/* 文件入场只排一次分栏；标签和正文用相同的位移与透明度，长会话无需逐帧换行。 */
-.session-codex-parity-v1 :is(.session-context-sidecar, .session-context-toolbar-host)[data-source-open] {
-  transition: translate var(--zeus-motion-duration-layer-enter) var(--zeus-motion-ease-out), opacity var(--zeus-motion-duration-layer-enter) var(--zeus-motion-ease-out);
+/* 侧栏入场只排一次分栏；标签和正文用相同的位移与透明度，长会话无需逐帧换行。 */
+.session-codex-parity-v1 :is(.session-context-sidecar, .session-context-toolbar-host)[data-context-open] {
+  transition:
+    translate var(--zeus-motion-duration-layer-enter) var(--zeus-motion-ease-out),
+    opacity var(--zeus-motion-duration-layer-enter) var(--zeus-motion-ease-out);
 }
 
 @starting-style {
-  .session-codex-parity-v1 :is(.session-context-sidecar, .session-context-toolbar-host)[data-source-open='true'] {
+  .session-codex-parity-v1 :is(.session-context-sidecar, .session-context-toolbar-host)[data-context-open='true'] {
     translate: 12px 0;
     opacity: 0;
   }
 }
 
-/* 分隔线随文件标签滑出，避免在恢复的会话顶栏上留下竖线。 */
-.session-codex-parity-v1 .session-sidecar-layout[data-source-open] > .session-thread-header[data-context-toolbar='true']::after {
-  content: none;
-}
-.session-codex-parity-v1 .session-context-toolbar-host[data-source-open] {
+/* 分隔线随侧栏标签一起入场与滑出，避免在恢复的会话顶栏上留下竖线。 */
+.session-codex-parity-v1 .session-context-toolbar-host[data-context-open] {
   box-shadow: inset 1px 0 var(--session-line);
 }
 
 /* 关闭时会话和环境卡同帧复位，顶栏与正文保持不透明实底向右滑出，避免半透明叠字。 */
-.session-codex-parity-v1 :is(.session-context-sidecar, .session-context-toolbar-host)[data-source-open='false'] {
+.session-codex-parity-v1 :is(.session-context-sidecar, .session-context-toolbar-host)[data-context-open='false'] {
   translate: 100% 0;
   opacity: 1;
   transition-duration: var(--zeus-motion-duration-layer-exit);
@@ -8583,11 +8570,11 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
     -8px 0 18px var(--session-shadow);
 }
 
-.session-codex-parity-v1 .session-sidecar-layout[data-source-open='false'] > .session-thread-header {
+.session-codex-parity-v1 .session-sidecar-layout[data-context-open='false'] > .session-thread-header {
   grid-template-columns: minmax(0, 1fr) auto 0;
 }
 
-.session-codex-parity-v1 .session-sidecar-layout > .session-thread-header .session-context-toolbar-host[data-source-open='false'] {
+.session-codex-parity-v1 .session-sidecar-layout > .session-thread-header .session-context-toolbar-host[data-context-open='false'] {
   background: var(--zeus-card-background, var(--session-header));
   grid-area: auto;
   inline-size: min(var(--session-context-width), 100%);
@@ -11231,7 +11218,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .session-codex-parity-v1 .session-sidecar-layout,
   .session-codex-parity-v1 .session-quick-actions-persistent-host,
   .session-codex-parity-v1 .session-terminal-panel {
     transition: none;
@@ -13869,20 +13855,10 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
 }
 
 .session-codex-parity-v1 .session-sidecar-layout .session-context-toolbar-host {
-  /* 标签的固有宽度不能撑开正在收拢的列。 */
+  /* 标签的固有宽度不能撑开分栏列。 */
   grid-area: 1 / 3;
   contain: inline-size;
   overflow: clip;
-}
-
-.session-codex-parity-v1 .session-sidecar-layout > .session-thread-header[data-context-toolbar='true']::after {
-  /* 细线始终位于右栏起点，按钮空间不足时仍与正文对齐。 */
-  background: var(--session-line);
-  content: '';
-  inline-size: 1px;
-  inset-block: 0;
-  inset-inline-end: var(--session-context-width);
-  position: absolute;
 }
 
 .session-codex-parity-v1 .session-context-toolbar-host > :is(.browser-tab-strip, .session-context-workspace-header, .session-side-question-header) {
@@ -13890,7 +13866,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   border: 0;
   flex: 1 1 0;
   min-block-size: 32px;
-  min-inline-size: var(--session-context-toolbar-content-width, 0px);
   padding: 0 8px;
 }
 

@@ -2290,10 +2290,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const projectTools = useContext(ProjectToolContext);
   /** 仅当前可见的会话工作面可以占用全宽。 */
   const contextFullWidth = requestedContextFullWidth;
-  /** 退出期间保留工作面身份和退场前的排版宽度，单位为 CSS 像素。 */
-  const [closingContext, setClosingContext] = useState<{ workspace: SessionContextWorkspace; paneWidth?: number; toolbarWidth?: number } | null>(null);
-  /** 工作面身份变化后，旧关闭请求的宽度不再影响当前面板。 */
-  const contextExit = closingContext?.workspace === contextWorkspace ? closingContext : null;
+  /** 退出期间保留工作面身份，工作面切换后旧关闭请求立即失效。 */
+  const [closingContext, setClosingContext] = useState<SessionContextWorkspace | null>(null);
+  /** 浏览器关闭前先冻结一帧原生画面，避免退场滑出时闪白。 */
+  const browserPrepareCloseRef = useRef<(() => Promise<void>) | null>(null);
+  const browserClosePendingRef = useRef<SessionContextWorkspace | null>(null);
+  const contextExit = closingContext === contextWorkspace ? closingContext : null;
   const contextClosing = contextExit !== null;
   /** 交互在收拢开始时关闭，画面在收拢结束时移除。 */
   const contextOpen = contextWorkspace.kind !== 'none' && !contextClosing;
@@ -2307,21 +2309,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     }
     return [...files.values()];
   }, [sourceItems]);
-  /** 源码使用固定分栏和位移动画；原生浏览器沿用实际视区的宽度过渡。 */
-  const sourceMotion = contextWorkspace.kind === 'source' || (contextWorkspace.kind === 'file' && isConversationSourcePreviewable(contextWorkspace.commentPath ?? ''));
-  /** 退场结束后才卸载对应的可见工作面。 */
+  /** 所有右侧分栏统一使用固定定宽与 GPU 位移退场，退场结束后再卸载。 */
   const { ref: contextMotionRef, present: contextPresent } = useMotionPresence<HTMLElement>(contextOpen);
-  /** 只等待当前工作面自身的动画，文件正文中的加载指示可以独立循环。 */
-  const observeContextMotion = useCallback(
-    (node: HTMLElement | null) => {
-      contextMotionRef.current = node;
-    },
-    [contextMotionRef],
-  );
   /** 关闭全宽面板时立即恢复正文的交互。 */
   const contextCoversConversation = contextOpen && (contextFullWidth || browserLayoutWidth <= 840);
   /** 支持顶栏挂载的工作面在退出期间继续显示标签及标题。 */
-  const contextToolbarPresent = contextPresent && ['browser', 'source', 'file', 'question', 'subagents', 'plan', 'turn_diff'].includes(contextWorkspace.kind);
+  const contextToolbarPresent = contextPresent && contextWorkspace.kind !== 'none';
   /** 阅读回执使用持久项目身份，不使用面板导航身份。 */
   const contentProjectId = props.conversation?.projectId;
   /** 正文会话身份在提醒字段刷新时保持稳定。 */
@@ -2338,15 +2331,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   /** 通用文件同属审阅，原生焦点通知继续沿用源码类别。 */
   const contextActivityKind = contextWorkspace.kind === 'file' ? 'source' : contextWorkspace.kind;
   const browserOpen = contextOpen && contextWorkspace.kind === 'browser';
-  /** 环境卡留在原位，避免退出期间改变原生网页的可视区域。 */
   const browserPresent = contextPresent && contextWorkspace.kind === 'browser';
   const planWorkspaceItem = contextWorkspace.kind === 'plan' ? contextWorkspace.item : null;
   const sessionReady = props.state != null;
   const resolvedBrowserTargetWidth = resolveBrowserTargetWidth(browserLayoutWidth, browserPaneShare, contextFullWidth);
-  /** 环境卡随会话分栏归还空间。原生网页退出后才切换环境卡的位置，避免中途挤压网页。 */
-  /** 文件退场时悬在已展开的会话上方，保留文件自身的排版宽度。 */
-  const keepContextWidth = contextOpen || (sourceMotion && contextPresent);
-  const conversationColumnWidth = Math.max(0, browserLayoutWidth - (contextOpen || browserPresent ? resolvedBrowserTargetWidth : 0));
+  /** 退场期间保留分栏自身宽度悬在上方滑出，正文与环境卡在首帧同步归位。 */
+  const keepContextWidth = contextPresent;
+  const conversationColumnWidth = Math.max(0, browserLayoutWidth - (contextOpen ? resolvedBrowserTargetWidth : 0));
   const currentHeader = useMemo(() => createSessionHeaderSnapshot(props.conversation, props.task, owner, props.language), [owner, props.conversation, props.task, props.language]);
   const displayedHeader = currentHeader;
   // 本地缓存只支撑会话重挂载的首帧；没有待确认用户修改时，后续以服务端快照为权威。
@@ -2530,6 +2521,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     setTerminalMounted(false);
     terminalReturnFocusRef.current = null;
     browserResizeActiveRef.current = false;
+    browserClosePendingRef.current = null;
   }, [escapeController, navigationId]);
 
   useEffect(() => {
@@ -3082,30 +3074,39 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     setContextWorkspace({ kind: 'subagents', ...(threadId ? { threadRequest: { threadId } } : {}) });
   }
 
-  /** 开始收拢时交还焦点，原生标签在视区缩到零后释放。 */
+  /** 开始收拢时交还焦点；浏览器先冻结一帧画面再滑出，退场结束后释放标签。 */
   function closeContextWorkspace(options: { focusComposer?: boolean } = {}): void {
     const workspace = contextWorkspaceRef.current;
-    if (contextClosing || workspace.kind === 'none') return;
-    /** 动画开始前量取实际宽度，包含尚在进行的全宽或分栏过渡。 */
-    const pane = browserSplitRef.current?.querySelector(':scope > .session-context-sidecar > .session-browser-pane');
-    const paneWidth = sourceMotion ? undefined : pane?.getBoundingClientRect().width;
-    const toolbarWidth = sourceMotion ? undefined : sessionContextToolbarWidth(contextMotionRef.current);
-    setClosingContext((current) => (current?.workspace === workspace ? current : { workspace, paneWidth, toolbarWidth }));
-    setContextWorkspaceError(null);
-    window.zeus?.notifySessionContextActivity?.({ active: false, kind: 'none' });
-    /** 显式返回输入框时不再恢复工具入口。 */
-    const target = options.focusComposer ? null : contextReturnFocusRef.current;
-    contextReturnFocusRef.current = null;
-    restoreToolFocus(target);
+    if (contextClosing || workspace.kind === 'none' || browserClosePendingRef.current === workspace) return;
+    const conversationId = workspaceIdentityRef.current;
+    const startClose = (): void => {
+      if (browserClosePendingRef.current === workspace) browserClosePendingRef.current = null;
+      if (workspaceIdentityRef.current !== conversationId || contextWorkspaceRef.current !== workspace) return;
+      setClosingContext((current) => (current === workspace ? current : workspace));
+      setContextWorkspaceError(null);
+      window.zeus?.notifySessionContextActivity?.({ active: false, kind: 'none' });
+      /** 显式返回输入框时不再恢复工具入口。 */
+      const target = options.focusComposer ? null : contextReturnFocusRef.current;
+      contextReturnFocusRef.current = null;
+      restoreToolFocus(target);
+    };
+    const prepareBrowserClose = workspace.kind === 'browser' ? browserPrepareCloseRef.current : null;
+    const snapshotReady = prepareBrowserClose ? awaitBrowserCloseSnapshot(prepareBrowserClose) : null;
+    if (!snapshotReady) {
+      startClose();
+      return;
+    }
+    browserClosePendingRef.current = workspace;
+    void snapshotReady.then(startClose);
   }
 
   useEffect(() => {
     if (!contextExit || contextPresent) return;
     /** 异步宿主回执只更新发起关闭的工作面。 */
-    const { workspace } = contextExit;
+    const workspace = contextExit;
     const conversationId = workspaceIdentityRef.current;
     const isCurrent = (): boolean => workspaceIdentityRef.current === conversationId && contextWorkspaceRef.current === workspace;
-    /** 先让原生视区走完分栏过渡，再执行原有标签清理。 */
+    /** 退场动画结束后再释放浏览器标签，避免中途闪烁。 */
     async function finishClose(): Promise<void> {
       if (workspace.kind === 'browser' && conversationId && window.zeus?.closeBrowserConversation) {
         if (closingBrowserConversationsRef.current.has(conversationId)) return;
@@ -3577,7 +3578,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                 />
               ) : null}
             </div>
-            <div ref={setContextToolbarHost} className="session-context-toolbar-host" inert={!contextOpen} data-source-open={sourceMotion ? contextOpen : undefined} style={sessionContextToolbarExitStyle(contextExit?.toolbarWidth)} />
+            <div ref={setContextToolbarHost} className="session-context-toolbar-host" inert={!contextOpen} data-context-open={contextToolbarPresent ? contextOpen : undefined} />
           </div>
           {/* 运行详情归左侧正文；旧会话或未就绪会话仅在标题下保留项目名称。 */}
           {(legacy || !props.state) && displayedHeader.contextLabel ? (
@@ -3774,15 +3775,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                 <div ref={setQuickActionsPersistentHost} className="session-quick-actions-persistent-host" />
                 {props.conversation && contextPresent && contextWorkspace.kind !== 'none' ? (
                   <aside
-                    ref={sourceMotion ? observeContextMotion : undefined}
+                    ref={contextMotionRef}
                     className="session-browser-sidecar session-context-sidecar"
-                    data-source-open={sourceMotion ? contextOpen : undefined}
+                    data-context-open={contextOpen}
                     data-context-owner={props.conversation.id}
                     aria-label={contextWorkspaceLabel(contextWorkspace, props.language)}
                     aria-hidden={!contextOpen}
                     inert={!contextOpen}
-                    // 只有内置网页的占位区按动画收拢，PDF 等原生内容在退出交互时隐藏。
-                    data-native-viewport-transition={(browserPresent && contextClosing) || undefined}
                   >
                     <div
                       className="session-browser-resizer"
@@ -3805,7 +3804,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     />
                     <div
                       className="session-browser-pane"
-                      style={browserPresent || !contextExit ? undefined : { minInlineSize: contextExit.paneWidth }}
                       data-environment-open={(browserPresent && quickActionsPopoverOpen) || undefined}
                       data-environment-stacked={resolvedBrowserTargetWidth < 760 || undefined}
                     >
@@ -3823,6 +3821,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                             disabled={composerReadOnly || !actions.onStageBrowserComments}
                             expanded={contextFullWidth}
                             canSplit={browserLayoutWidth > 840}
+                            prepareCloseRef={browserPrepareCloseRef}
                             onClose={closeContextWorkspace}
                             onToggleExpanded={() => setContextFullWidth((expanded) => !expanded)}
                             onResetSize={() => {
@@ -4006,11 +4005,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       }}
     >
       <div
-        ref={sourceMotion ? undefined : observeContextMotion}
         className={`session-primary-pane${!legacy && props.state ? ' session-sidecar-layout' : ''}`}
         data-ultra-wide={(legacy && conversationUltraWide) || undefined}
         data-context-resizing={browserResizing || undefined}
-        data-source-open={sourceMotion ? contextOpen : undefined}
+        data-context-open={contextPresent ? contextOpen : undefined}
         style={{ '--session-context-width': `${keepContextWidth ? resolvedBrowserTargetWidth : 0}px` } as CSSProperties}
       >
         {primaryPane}
@@ -4187,15 +4185,20 @@ export function NewConversationComposer(props: {
   const projectTools = useContext(ProjectToolContext);
   /** 浏览器工作面随当前输入草稿恢复。 */
   const [browserOpen, setBrowserOpen] = useState(() => restoredDraft?.browserOpen ?? false);
-  /** 关闭释放标签，暂存只收拢网页，两者都保留退场前的标签栏宽度。 */
-  const [browserClosing, setBrowserClosing] = useState<{ action: 'close' | 'hide'; toolbarWidth?: number } | null>(null);
-  /** 退出时立即关闭交互，重新打开时从当前宽度反向过渡。 */
+  /** 关闭释放标签，暂存只收拢网页。 */
+  const [browserClosing, setBrowserClosing] = useState<'close' | 'hide' | null>(null);
+  const browserPrepareCloseRef = useRef<(() => Promise<void>) | null>(null);
+  const browserCloseSequenceRef = useRef(0);
+  const browserClosePendingRef = useRef(false);
+  /** 退出时立即关闭交互，重新打开时从当前位移反向过渡。 */
   const browserVisible = browserOpen && !browserClosing;
-  /** 新会话和已有会话共用同一分栏过渡。 */
+  /** 新会话和已有会话共用同一套固定分栏与 GPU 滑出动效。 */
   const { ref: browserMotionRef, present: browserPresent } = useMotionPresence<HTMLElement>(browserVisible);
   /** 主动打开浏览器时收起项目工具。 */
   const openBrowser = useCallback(() => {
     projectTools.revealSessionContext();
+    browserCloseSequenceRef.current += 1;
+    browserClosePendingRef.current = false;
     setBrowserClosing(null);
     setBrowserOpen(true);
   }, [projectTools.revealSessionContext]);
@@ -4375,20 +4378,29 @@ export function NewConversationComposer(props: {
     });
   }, [browserDraft.conversationId]);
 
-  /** 开始收拢时恢复输入框焦点，保持原生视图随尺寸同步。 */
-  const closeBrowser = useCallback(
-    (action: 'close' | 'hide' = 'close'): void => {
-      const toolbarWidth = sessionContextToolbarWidth(browserMotionRef.current);
-      setBrowserClosing((current) => current ?? { action, toolbarWidth });
+  /** 开始收拢时恢复输入框焦点，先冻结一帧画面再执行滑出退场。 */
+  const closeBrowser = useCallback((action: 'close' | 'hide' = 'close'): void => {
+    if (browserClosePendingRef.current) return;
+    const sequence = ++browserCloseSequenceRef.current;
+    const startClose = (): void => {
+      browserClosePendingRef.current = false;
+      if (browserCloseSequenceRef.current !== sequence) return;
+      setBrowserClosing((current) => current ?? action);
       window.zeus?.notifySessionContextActivity?.({ active: false, kind: 'none' });
       requestAnimationFrame(() => textareaRef.current?.focus());
-    },
-    [browserMotionRef],
-  );
+    };
+    const snapshotReady = browserPrepareCloseRef.current ? awaitBrowserCloseSnapshot(browserPrepareCloseRef.current) : null;
+    if (!snapshotReady) {
+      startClose();
+      return;
+    }
+    browserClosePendingRef.current = true;
+    void snapshotReady.then(startClose);
+  }, []);
 
   useEffect(() => {
     if (!browserClosing || browserPresent) return;
-    const { action } = browserClosing;
+    const action = browserClosing;
     /** 重开浏览器后忽略已过期的关闭回执。 */
     let cancelled = false;
     /** 动画结束后按关闭来源释放或保留原生标签。 */
@@ -5104,9 +5116,9 @@ export function NewConversationComposer(props: {
   const browserCoversConversation = browserVisible && (browserExpanded || browserLayoutWidth <= 840);
   return (
     <section
-      ref={browserMotionRef}
       className="session-new-conversation-workspace session-sidecar-layout"
-      style={{ '--session-context-width': `${browserVisible ? browserWidth : 0}px` } as CSSProperties}
+      data-context-open={browserPresent ? browserVisible : undefined}
+      style={{ '--session-context-width': `${browserPresent ? browserWidth : 0}px` } as CSSProperties}
       onPointerDownCapture={(event) => {
         /** 原生网页和输入框沿用已有会话的焦点归属通知。 */
         const active = browserVisible && event.target instanceof Element && Boolean(event.target.closest('.session-context-sidecar, .session-context-toolbar-host'));
@@ -5137,7 +5149,7 @@ export function NewConversationComposer(props: {
               <GlobeSimple aria-hidden="true" weight="regular" />
             </Button>
           </div>
-          <div ref={setBrowserToolbarHost} className="session-context-toolbar-host" inert={!browserVisible} style={sessionContextToolbarExitStyle(browserClosing?.toolbarWidth)} />
+          <div ref={setBrowserToolbarHost} className="session-context-toolbar-host" inert={!browserVisible} data-context-open={browserPresent ? browserVisible : undefined} />
         </div>
       </header>
       <div ref={browserLayoutRef} className="session-conversation-browser-layout" data-browser-open={browserVisible || undefined} data-browser-expanded={(browserVisible && browserExpanded) || undefined}>
@@ -5165,11 +5177,12 @@ export function NewConversationComposer(props: {
         </div>
         {browserPresent ? (
           <aside
+            ref={browserMotionRef}
             className="session-browser-sidecar session-context-sidecar"
+            data-context-open={browserVisible}
             aria-label={props.language === 'zh-CN' ? '新对话浏览器' : 'New conversation browser'}
             aria-hidden={!browserVisible}
             inert={!browserVisible}
-            data-native-viewport-transition={!!browserClosing || undefined}
           >
             <div className="session-browser-pane">
               <BrowserWorkspace
@@ -5179,6 +5192,7 @@ export function NewConversationComposer(props: {
                 disabled={submitting}
                 expanded={browserExpanded}
                 canSplit={browserLayoutWidth > 840}
+                prepareCloseRef={browserPrepareCloseRef}
                 onClose={() => closeBrowser()}
                 onToggleExpanded={() => setBrowserExpanded((current) => !current)}
                 onResetSize={() => setBrowserExpanded(false)}
@@ -5481,14 +5495,10 @@ function historySessionHasActiveWork(state: NativeSessionState | null | undefine
   );
 }
 
-/** 量取当前分栏的门户宽度，避免退场时标题和标签在裁切区内重新排版。 */
-function sessionContextToolbarWidth(layout: HTMLElement | null): number | undefined {
-  return layout?.querySelector(':scope > .session-thread-header > .session-context-header-tools > .session-context-toolbar-host')?.getBoundingClientRect().width;
-}
-
-/** 向标签栏提供退场前的 CSS 像素宽度，裁切宽度仍由门户外层决定。 */
-function sessionContextToolbarExitStyle(width: number | undefined): CSSProperties | undefined {
-  return width === undefined ? undefined : ({ '--session-context-toolbar-content-width': `${width}px` } as CSSProperties);
+/** 退场前最多等待 80ms 冻结浏览器画面；减少动态效果时跳过截图直接关闭。 */
+function awaitBrowserCloseSnapshot(prepare: () => Promise<void>): Promise<void> | null {
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return null;
+  return Promise.race([prepare().catch(() => undefined), new Promise<void>((resolve) => window.setTimeout(resolve, 80))]);
 }
 
 function resolveBrowserTargetWidth(layoutWidth: number, paneShare: number, expanded: boolean): number {

@@ -554,12 +554,16 @@ export class BrowserHost implements BrowserAutomationPort {
       const bounds = normalizeBounds(value.bounds);
       /** 只捕获当前窗口正在展示的同一标签，不读取其他会话的页面。 */
       const tab = this.tabs.get(tabId);
-      /** 截图与隐藏并行，不能让原生网页等待截图期间盖住弹窗。 */
+      /** 遮挡隐藏时与隐藏并行，关闭退场前可在保持可见时先取一帧快照避免闪白。 */
       const preview =
-        value.capturePreview === true && !visible && this.visibleTabByWindow.get(window.id) === tabId && tab?.snapshot.conversationId === conversationId && tab.view && !tab.view.webContents.isDestroyed()
+        value.capturePreview === true && this.visibleTabByWindow.get(window.id) === tabId && tab?.snapshot.conversationId === conversationId && tab.view && !tab.view.webContents.isDestroyed()
           ? tab.view.webContents
-              .capturePage(undefined, { stayHidden: true })
-              .then((image) => (image.isEmpty() ? undefined : image.toDataURL()))
+              .capturePage(undefined, visible ? undefined : { stayHidden: true })
+              .then((image) => {
+                if (image.isEmpty()) return undefined;
+                const jpeg = image.toJPEG(85);
+                return jpeg.length ? `data:image/jpeg;base64,${jpeg.toString('base64')}` : undefined;
+              })
               .catch((error) => {
                 console.warn('Browser overlay preview capture failed', error);
                 return undefined;
@@ -1255,15 +1259,17 @@ export class BrowserHost implements BrowserAutomationPort {
     if (tab.ownerWindowId !== undefined && tab.ownerWindowId !== window.id) this.detachTab(tabId);
     const view = this.ensureView(tab);
     const previousBounds = view.getBounds();
-    if (previousBounds.x !== bounds.x || previousBounds.y !== bounds.y || previousBounds.width !== bounds.width || previousBounds.height !== bounds.height) {
+    const boundsChanged = previousBounds.x !== bounds.x || previousBounds.y !== bounds.y || previousBounds.width !== bounds.width || previousBounds.height !== bounds.height;
+    if (boundsChanged) {
       void this.cua.hideTabCursor(tabId).catch((error) => console.warn('CUA browser layout cleanup failed', error));
     }
     tab.ownerWindowId = window.id;
-    if (this.visibleTabByWindow.get(window.id) !== tabId) {
+    const attached = this.visibleTabByWindow.get(window.id) === tabId;
+    if (!attached) {
       window.contentView.addChildView(view);
       this.visibleTabByWindow.set(window.id, tabId);
     }
-    view.setBounds(bounds);
+    if (!attached || boundsChanged) view.setBounds(bounds);
     view.setVisible(true);
     if (this.activeTabByConversation.get(conversationId) === tabId) this.pendingOpenRequests.delete(conversationId);
     return true;
