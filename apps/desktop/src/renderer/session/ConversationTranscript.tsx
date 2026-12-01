@@ -207,7 +207,14 @@ function itemNeedsInlineResources(item: NativeSessionItemBuffer): boolean {
     conversationMarkdownReferences(transcriptItemText(item)).some(({ label, href, image }) => {
       if (!image && href.startsWith('#')) return false;
       const resource = matchingInlineResource(item.resources, label, href, image ? 'image' : 'link');
-      return !resource || (image && !isImageResource(resource));
+      if (!resource || (image && !isImageResource(resource))) return true;
+      /** 旧答复已有外部 HTML 链接时，也补登记对应的网页卡片。 */
+      if (image || resource.kind !== 'file' || resource.iconKind !== 'html' || !resource.externalReference) return false;
+      return (
+        item.status === 'completed' &&
+        isFinalAnswerItem(item) &&
+        !item.resources.some((candidate) => candidate.kind === 'file' && candidate.presentation === 'card' && candidate.externalReference === resource.externalReference)
+      );
     })
   )
     return true;

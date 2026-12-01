@@ -113,20 +113,19 @@ interface PreviewGrant {
 /** 验证真实路径；监听可以使用已授权父目录等待缺失文件重新出现。 */
 async function authorizedPath(source: FilePreviewSource, watchMissingFile = false): Promise<string> {
   /** 业务授权提供的文件路径，监听和读取使用同一身份。 */
-  const sourcePath = source.path;
-  if (!sourcePath || (source.exactFile ? !isAbsolute(sourcePath) : !source.root)) throw new Error('文件授权路径缺失。');
-  /** 授权根的真实路径。 */
-  const root = await realpath(source.root ?? dirname(sourcePath));
+  const { path: sourcePath, exactFile } = source;
+  if (!sourcePath || (exactFile ? !isAbsolute(sourcePath) : !source.root)) throw new Error('文件授权路径缺失。');
+  const root = !exactFile && source.root ? await realpath(source.root) : null;
   /** 本次读取的准确文件路径。 */
   const path = await realpath(sourcePath).catch(async (error: NodeJS.ErrnoException) => {
     if (!watchMissingFile || error.code !== 'ENOENT') throw error;
     return join(await realpath(dirname(sourcePath)), basename(sourcePath));
   });
-  /** 当前子进程或授权根相对位置。 */
-  const child = relative(root, path);
-  // 单文件授权只接受登记的文件名，拒绝符号链接指向其他文件。
-  if (source.exactFile && (relative(join(root, basename(sourcePath)), path) !== '' || path.split(sep).includes('.git'))) throw new Error('文件不在此会话链接的预览范围内。');
-  if (!child || isAbsolute(child) || child === '..' || child.startsWith(`..${sep}`) || resolve(root, child) !== path || child.split(sep).includes('.git')) throw new Error('文件超出授权目录。');
+  /** 目录授权核对真实路径边界，单文件授权允许跟随登记路径上的符号链接。 */
+  if (root) {
+    const child = relative(root, path);
+    if (!child || isAbsolute(child) || child === '..' || child.startsWith(`..${sep}`) || resolve(root, child) !== path || child.split(sep).includes('.git')) throw new Error('文件超出授权目录。');
+  }
   /** 监听注册前文件可能被删除；实际读取仍要求文件存在。 */
   const info = await stat(path).catch((error: NodeJS.ErrnoException) => {
     if (!watchMissingFile || error.code !== 'ENOENT') throw error;

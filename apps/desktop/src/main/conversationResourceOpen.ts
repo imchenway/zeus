@@ -268,18 +268,18 @@ async function listOpenTargetsForIntent(intent: ConversationResourceOpenIntent, 
     return { resourceId: intent.id, targets };
   }
 
-  /** 目录外的链接只有系统级文件操作，项目资源另有预览、编辑器及终端选项。 */
+  /** 工作区内外的文件共用系统级打开选项。 */
   const systemFileTargets: ConversationResourceOpenTarget[] = [
     { id: 'system_default', label: 'System default', available: true, exactLocation: false },
     { id: 'file_manager', label: process.platform === 'win32' ? 'Show in File Explorer' : 'Show in Finder', available: true, exactLocation: false },
     { id: 'copy_path', label: 'Copy path', available: true, exactLocation: false },
   ];
-  if (intent.kind === 'file' && intent.authority.systemOpenOnly === true) return { resourceId: intent.id, targets: systemFileTargets };
-
-  const file = await authorizedFile(intent);
-  const sourcePreviewable = isConversationSourcePreviewable(file.absolutePath);
-  const imagePreviewable = isImagePreviewable(file.absolutePath);
-  const localHtml = ['.html', '.htm'].includes(extname(file.absolutePath).toLocaleLowerCase());
+  const externalFile = intent.kind === 'file' && intent.authority.systemOpenOnly === true;
+  const registeredPath = typeof intent.target.absolutePath === 'string' ? intent.target.absolutePath : '';
+  const absolutePath = externalFile ? registeredPath : (await authorizedFile(intent)).absolutePath;
+  const localHtml = isAbsolute(absolutePath) && ['.html', '.htm'].includes(extname(absolutePath).toLocaleLowerCase());
+  const sourcePreviewable = externalFile ? localHtml : isConversationSourcePreviewable(absolutePath);
+  const imagePreviewable = !externalFile && isImagePreviewable(absolutePath);
   if (sourcePreviewable || imagePreviewable) {
     targets.push({
       id: 'zeus_source',
@@ -298,6 +298,8 @@ async function listOpenTargetsForIntent(intent: ConversationResourceOpenIntent, 
       ...(!browserEnabled ? { reason: 'built_in_browser_disabled' } : {}),
     });
   }
+  /** 外部 HTML 只增加单文件源码和浏览器预览。 */
+  if (externalFile) return { resourceId: intent.id, targets: [...targets, ...systemFileTargets] };
   if (sourcePreviewable) {
     for (const editor of editorTargets) {
       /** 图标和可用性取自同一个已安装应用路径。 */
@@ -383,6 +385,9 @@ async function openResourceIntent(
     return { opened: true, resourceId: intent.id, target, mode: 'zeus_source' };
   }
   if (target === 'zeus_browser') {
+    if (!(await stat(file.absolutePath).catch(() => null))?.isFile()) {
+      throw resourceOpenError('ZEUS_CONVERSATION_RESOURCE_PATH_UNAVAILABLE', 'The conversation HTML file is unavailable.');
+    }
     await services.openBrowser({ conversationId: intent.conversationId, url: pathToFileURL(file.absolutePath).href });
     return { opened: true, resourceId: intent.id, target, mode: 'zeus_browser' };
   }

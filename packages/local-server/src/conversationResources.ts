@@ -1,7 +1,6 @@
 import { classifyAssistantMessage, conversationFileLocationFromReference, conversationMarkdownReferences, filePreviewKind, filePreviewMime } from '@zeus/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, constants as fsConstants, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ConversationAttachmentResource, ConversationFileIconKind, ConversationFileLocation, ConversationFileResource, ConversationResource, ConversationResourcePresentation, ConversationWebsiteResource } from '@zeus/shared';
@@ -59,7 +58,7 @@ type ConversationResourceSourceItem = Pick<ZeusConversationItemRecord, 'id' | 'i
 export interface NormalizeConversationResourcesInput {
   projectId: string;
   projectRoot: string;
-  /** 注册项目根用于图片归档和任务根内共享目录的真实目标授权，不允许正文直接越出任务根。 */
+  /** 注册项目根用于核对任务根内已映射的共享文件。 */
   registeredProjectRoot?: string;
   conversationId: string;
   turnId: string;
@@ -68,8 +67,6 @@ export interface NormalizeConversationResourcesInput {
   text: string;
   trustedAttachmentRoots: readonly string[];
   generatedImageRoot?: string;
-  /** 当前资料的产物目录，用于完成答复的图片归档。 */
-  artifactsDirectory?: string;
   /** 分层资料布局中的独立产物目录，用于登记完成答复中的网页和视频。 */
   htmlArtifactsDirectory?: string;
   assistantImageArchiveRoot?: string;
@@ -141,9 +138,6 @@ export function syncConversationResources(input: NormalizeConversationResourcesI
 export function normalizeConversationResources(input: NormalizeConversationResourcesInput): Array<Omit<ZeusConversationResourceRecord, 'createdAt' | 'updatedAt'>> {
   const candidates: ResourceCandidate[] = [];
   const assistantImageArchiveBudget = { remainingBytes: maximumArchivedAssistantImageBatchBytes };
-  const assistantImageSourceRoots = [input.projectRoot, input.registeredProjectRoot, ...input.trustedAttachmentRoots, input.generatedImageRoot, input.artifactsDirectory, tmpdir(), '/private/tmp']
-    .filter((root): root is string => Boolean(root))
-    .map((root) => safeRealpath(root) ?? resolve(root));
   let sourceIndex = 0;
   /** 项目外的受管网页和视频仅从完成答复的显式链接登记。 */
   const managedArtifactsDirectory = input.item.status === 'completed' && input.item.itemType === 'agentMessage' && classifyAssistantMessage(input.payload, input.item.phase) === 'final' ? input.htmlArtifactsDirectory : undefined;
@@ -164,8 +158,6 @@ export function normalizeConversationResources(input: NormalizeConversationResou
       item: input.item,
       archiveRoot: input.assistantImageArchiveRoot ?? input.trustedAttachmentRoots.find((root) => basename(root) === 'conversation-attachments'),
       projectRoot: input.projectRoot,
-      sourceRoots: [generatedImage.allowedRoot],
-      repositoryRoot: null,
       budget: assistantImageArchiveBudget,
       generated: true,
     });
@@ -198,8 +190,6 @@ export function normalizeConversationResources(input: NormalizeConversationResou
             item: input.item,
             archiveRoot: input.assistantImageArchiveRoot ?? input.trustedAttachmentRoots.find((root) => basename(root) === 'conversation-attachments'),
             projectRoot: input.projectRoot,
-            sourceRoots: assistantImageSourceRoots,
-            repositoryRoot: input.registeredProjectRoot ?? input.projectRoot,
             budget: assistantImageArchiveBudget,
           })
         : null) ??
@@ -331,12 +321,8 @@ function normalizeViewedImageResource(input: {
  */
 /** 可重试的归档请求持久保存在资源授权记录中，不依赖临时内存或原消息重放。 */
 interface AssistantImageArchiveRequest {
-  /** 原图真实来源；无法解析的协议保持空值并在读取时给出明确错误。 */
+  /** 原图的本机绝对路径；无法解析的引用保持空值。 */
   sourcePath: string | null;
-  /** 冻结创建该消息时已有的来源授权，不由浏览器提交路径扩权。 */
-  sourceRoots: readonly string[];
-  /** 额外工作树必须属于此注册仓库。 */
-  repositoryRoot: string | null;
   /** 预期格式来自原引用，读取仍须核对文件实际内容。 */
   mimeType: string | null;
 }
@@ -350,8 +336,6 @@ function normalizeArchivedAssistantImage(input: {
   item: ConversationResourceSourceItem;
   archiveRoot?: string;
   projectRoot: string;
-  sourceRoots: readonly string[];
-  repositoryRoot: string | null;
   budget: { remainingBytes: number };
   /** 仅用于已通过生成图来源校验的明确交付，不改变原始消息身份。 */
   generated?: boolean;
@@ -365,7 +349,7 @@ function normalizeArchivedAssistantImage(input: {
   const conversationDirectory = join(archiveRoot, 'assistant-markdown-images', createHash('sha256').update(input.conversationId).digest('hex').slice(0, 24));
   const sourceIdentity = createHash('sha256').update(`${input.item.id}\0${input.href}`).digest('hex');
   const destination = join(conversationDirectory, `${sourceIdentity}${sourceExtension}`);
-  const imageArchive: AssistantImageArchiveRequest = { sourcePath, sourceRoots: input.sourceRoots, repositoryRoot: input.repositoryRoot, mimeType: supportedArchivedImageMimeType(sourceExtension) };
+  const imageArchive: AssistantImageArchiveRequest = { sourcePath, mimeType: supportedArchivedImageMimeType(sourceExtension) };
   try {
     ensureAssistantImageArchive(destination, archiveRoot, imageArchive, input.budget);
   } catch {
@@ -383,7 +367,7 @@ function normalizeArchivedAssistantImage(input: {
 function ensureAssistantImageArchive(destination: string, archiveRoot: string, request: AssistantImageArchiveRequest, budget = { remainingBytes: maximumArchivedAssistantImageBatchBytes }): void {
   /** 失败原因必须能通过既有错误详情呈现，不能伪装成仍在准备。 */
   const unavailable = (code: string, message: string) => Object.assign(new Error(message), { code: `ZEUS_CONVERSATION_IMAGE_${code}` });
-  if (!request.sourcePath) throw unavailable('REFERENCE_UNSUPPORTED', '这张图片的引用无法作为本地附件归档。请提供本地图片或已保存的附件。');
+  if (!request.sourcePath || !isAbsolute(request.sourcePath)) throw unavailable('REFERENCE_UNSUPPORTED', '这张图片的引用无法作为本地附件归档。请提供本地图片或已保存的附件。');
   if (!request.mimeType) throw unavailable('FORMAT_UNSUPPORTED', '这张图片的格式不支持会话预览。');
   if (!isInsideRoot(destination, archiveRoot) || destination === archiveRoot) throw unavailable('FORBIDDEN', '图片归档目标不在授权目录中。');
   /** 只在受管归档根下创建目录，实际读写前再次核对真实路径。 */
@@ -398,7 +382,6 @@ function ensureAssistantImageArchive(destination: string, archiveRoot: string, r
   if (archivedImageMimeType(destination) === request.mimeType) return;
   const source = safeRealpath(request.sourcePath);
   if (!source) throw unavailable('SOURCE_MISSING', '原始图片文件不存在，尚未完成归档。文件恢复后可以重试。');
-  if (!resolveAuthorizedPath(source, request.sourceRoots) && !(request.repositoryRoot && isRegisteredWorktreeImage(source, request.repositoryRoot))) throw unavailable('FORBIDDEN', '原始图片不在此会话已授权的项目、工作树或产物目录中。');
   const sourceStat = statSync(source);
   if (!sourceStat.isFile() || sourceStat.size <= 0) throw unavailable('SOURCE_INVALID', '原始图片不是有效文件或内容为空。');
   if (sourceStat.size > maximumArchivedAssistantImageBytes || sourceStat.size > budget.remainingBytes) throw unavailable('TOO_LARGE', '图片超过会话归档的体积限制。');
@@ -425,48 +408,6 @@ function ensureAssistantImageArchive(destination: string, archiveRoot: string, r
   }
   syncPath(directory);
   if (archivedImageMimeType(destination) !== request.mimeType) throw unavailable('ARCHIVE_INVALID', '已归档图片损坏，无法完成预览。');
-}
-
-/** Git 指针按所在目录解析；只读取元数据，不执行命令或更改仓库。 */
-function worktreeGitDirectory(root: string): string | null {
-  /** 工作树入口必须是 Git 指针，普通目录不能冒充登记的工作树。 */
-  const pointer = readFileSync(join(root, '.git'), 'utf8').trim();
-  return pointer.startsWith('gitdir: ') ? safeRealpath(resolve(root, pointer.slice(8))) : null;
-}
-
-/** 最终图片可来自同项目的独立工作树，必须同时通过公共仓库和双向登记核对。 */
-function isRegisteredWorktreeImage(sourcePath: string, repositoryRoot: string): boolean {
-  try {
-    /** Git 内部文件不属于可交付图片。 */
-    if (sourcePath.split(sep).includes('.git')) return false;
-    /** 项目本身也可能是工作树，公共目录以其真实 Git 元数据为准。 */
-    const projectGitPath = join(repositoryRoot, '.git');
-    /** 普通仓库直接持有公共目录，工作树通过 commondir 引用它。 */
-    const projectGit = statSync(projectGitPath).isDirectory() ? safeRealpath(projectGitPath) : worktreeGitDirectory(repositoryRoot);
-    if (!projectGit) return false;
-    /** 主仓库没有 commondir；登记工作树的指针必须能解析到真实目录。 */
-    const commonDirectory = statSync(projectGitPath).isDirectory() ? projectGit : safeRealpath(resolve(projectGit, readFileSync(join(projectGit, 'commondir'), 'utf8').trim()));
-    if (!commonDirectory) return false;
-    /** 从图片真实路径向上找最近的仓库边界，符号链接不能把范围带到外部。 */
-    let root = dirname(sourcePath);
-    while (true) {
-      if (safeRealpath(join(root, '.git'))) {
-        /** Git 登记目录必须直属当前项目，不能只靠伪造 .git 指针授权。 */
-        const gitDirectory = worktreeGitDirectory(root);
-        if (!gitDirectory || dirname(gitDirectory) !== join(commonDirectory, 'worktrees')) return false;
-        /** 两边必须互相指回同一工作树，已删除或移走的登记不能继续授权。 */
-        const backlink = resolve(gitDirectory, readFileSync(join(gitDirectory, 'gitdir'), 'utf8').trim());
-        return safeRealpath(dirname(backlink)) === root && safeRealpath(backlink) === safeRealpath(join(root, '.git')) && safeRealpath(resolve(gitDirectory, readFileSync(join(gitDirectory, 'commondir'), 'utf8').trim())) === commonDirectory;
-      }
-      /** 到达文件系统根仍无 Git 身份时，保持拒绝。 */
-      const parent = dirname(root);
-      if (parent === root) return false;
-      root = parent;
-    }
-  } catch {
-    // 登记缺失、失效或不可读时不扩大既有授权范围。
-    return false;
-  }
 }
 
 /** 图片的存储目标可以变化，附件身份始终指向正文引用的原始图片。 */
@@ -781,9 +722,6 @@ export function toConversationResourceOpenIntent(record: ZeusConversationResourc
       typeof target.absolutePath === 'string' &&
       typeof authority.allowedRoot === 'string' &&
       (typeof request.sourcePath === 'string' || request.sourcePath === null) &&
-      Array.isArray(request.sourceRoots) &&
-      request.sourceRoots.every((root) => typeof root === 'string') &&
-      (typeof request.repositoryRoot === 'string' || request.repositoryRoot === null) &&
       (typeof request.mimeType === 'string' || request.mimeType === null)
     ))
       throw Object.assign(new Error('图片归档记录不完整，无法安全读取。'), { code: 'ZEUS_CONVERSATION_IMAGE_ARCHIVE_INVALID' });
@@ -799,7 +737,7 @@ export function toConversationResourceOpenIntent(record: ZeusConversationResourc
       request.mimeType = supportedArchivedImageMimeType(sourceExtension);
       display.mimeType = request.mimeType;
     }
-    ensureAssistantImageArchive(absolutePath, authority.allowedRoot, request as unknown as AssistantImageArchiveRequest);
+    ensureAssistantImageArchive(absolutePath, authority.allowedRoot, { sourcePath: request.sourcePath, mimeType: request.mimeType });
   }
   return {
     id: record.id,
@@ -932,21 +870,21 @@ function parseManagedArtifactReference(reference: string, artifactsDirectory: st
   return file && (iconKindForPath(file.absolutePath) === 'html' || (allowVideo && filePreviewKind(filePreviewMime(file.absolutePath)) === 'video')) ? file : null;
 }
 
-/** 自动化使用同一套项目与 HTML 产物路径解析，验证目标存在且为普通文件。 */
+/** 会话内原有文件授权优先，其他本机路径可打开普通 HTML 文件。 */
 export function isConversationBrowserFileAllowed(url: URL, scope: BrowserLocalFileScope | undefined): boolean {
   if (!scope || url.protocol !== 'file:') return false;
-  /** 工作区和共享路径优先；项目外的浏览入口仅接受已管理的 HTML 产物。 */
-  const file = (scope.projectRoot ? parseFileReference(url.href, scope.projectRoot, scope.registeredProjectRoot) : null) ?? parseManagedArtifactReference(url.href, scope.artifactsDirectory);
-  if (!file) return false;
+  const scopedFile = (scope.projectRoot ? parseFileReference(url.href, scope.projectRoot, scope.registeredProjectRoot) : null) ?? parseManagedArtifactReference(url.href, scope.artifactsDirectory);
+  const path = scopedFile?.absolutePath ?? parseFileReferencePath(url.href)?.path;
+  if (!path || !isAbsolute(path) || (!scopedFile && (url.host || iconKindForPath(path) !== 'html'))) return false;
   try {
-    return statSync(file.absolutePath).isFile();
+    return statSync(path).isFile();
   } catch {
     return false;
   }
 }
 
 function localHtmlArtifactCard(candidate: ResourceCandidate, sourceIndex: number): FileResourceCandidate | null {
-  if (candidate.kind !== 'file' || candidate.externalReference || candidate.iconKind !== 'html') return null;
+  if (candidate.kind !== 'file' || candidate.iconKind !== 'html') return null;
   return {
     ...candidate,
     sourceIndex,
@@ -959,10 +897,10 @@ function htmlDocumentTitle(path: string): string | null {
   const maximumProbeBytes = 64 * 1_024;
   let descriptor: number | null = null;
   try {
-    const size = statSync(path).size;
-    if (size <= 0) return null;
+    const info = statSync(path);
+    if (!info.isFile() || info.size <= 0) return null;
     descriptor = openSync(path, 'r');
-    const bytes = Buffer.allocUnsafe(Math.min(size, maximumProbeBytes));
+    const bytes = Buffer.allocUnsafe(Math.min(info.size, maximumProbeBytes));
     const readBytes = readSync(descriptor, bytes, 0, bytes.length, 0);
     const match = /<title(?:\s[^>]*)?>([\s\S]*?)<\/title\s*>/iu.exec(bytes.subarray(0, readBytes).toString('utf8'));
     if (!match?.[1]) return null;

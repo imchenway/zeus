@@ -1974,11 +1974,11 @@ export class BrowserHost implements BrowserAutomationPort {
     return this.requireConversationTab(conversationId, snapshot.activeTabId!);
   }
 
-  /** 网页直接访问，本地文件沿用会话工作区和 HTML 产物的文件权限。 */
+  /** 模型打开本地文件时，工作区外的普通 HTML 也可作为预览目标。 */
   private assertAgentUrlAllowed(targetUrl: string, localFileScope: BrowserAutomationToolCall['localFileScope']): void {
     const url = new URL(targetUrl);
     if (url.protocol === 'file:' && !isConversationBrowserFileAllowed(url, localFileScope)) {
-      throw new Error(this.text('本地文件不存在或不在当前会话可访问的范围内。', 'The local file is missing or outside this conversation’s file scope.'));
+      throw new Error(this.text('本地文件不可打开。工作区外支持已存在的 HTML 文件。', 'This local file cannot be opened. Existing HTML files are supported outside the workspace.'));
     }
   }
 
