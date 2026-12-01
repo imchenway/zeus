@@ -464,8 +464,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   }, [setUserScrollIntent]);
   const updateHistorySentinelIntersection = useCallback((intersecting: boolean) => setHistorySentinelIntersection({ conversationId: props.state.conversationId, intersecting }), [props.state.conversationId]);
   const activeTurnId = props.historyOnly ? null : props.state.activeTurnId;
-  /** 水合正文和显示进度使用同一轮次的思考条目。 */
-  const currentReasoningItem = props.state.currentReasoningItem?.turnId === activeTurnId ? props.state.currentReasoningItem : null;
+  /** 原始思考条目由轮次状态维护，最终展示还需对照当前可见正文顺序筛选。 */
+  const rawReasoningItem = props.state.currentReasoningItem?.turnId === activeTurnId ? props.state.currentReasoningItem : null;
   /** 正文先接管首帧；完整目录只能在已有可见历史后渐进读取。 */
   const historyHydrated = props.transcriptHydrated ?? props.state.snapshot !== null;
   /** 本地首发已经有正文，不等历史读取或后台定位循环才向用户显示。 */
@@ -668,6 +668,13 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   const showCreationStatus = Boolean(props.creationStatus) && !(creatingSession && realTurnStarted) && !(creationFailed && items.some((item) => item.optimistic && item.payload.taskPushLayout && hasScopedDeliveryFailure(item)));
   /** 占位、动效和正文操作共用实际显示的运行状态，不再单独推断思考阶段。 */
   const showActiveStatus = !props.historyOnly && Boolean(activeStatusKind) && !creationFailed && !(creatingSession && !realTurnStarted);
+  /** 可见助手正文接管末尾时，屏蔽早于它的旧思考和底部执行占位。 */
+  const activeStatusPresentation = useMemo(
+    () => resolveActiveStatusPresentation(props.state.itemOrder, props.state.turnsByProviderId, items, activeTurnId, activeStatusKind, rawReasoningItem),
+    [activeStatusKind, activeTurnId, items, props.state.itemOrder, props.state.turnsByProviderId, rawReasoningItem],
+  );
+  const currentReasoningItem = activeStatusPresentation.reasoningItem;
+  const showBottomActiveStatus = showActiveStatus && !activeStatusPresentation.hideStatus;
   // 只筛选底部已承载的同轮进行中整理；完成、失败、历史及其他活动继续参与原有投影。
   const transcriptRows = useMemo(() => {
     if (contentProjection) return contentProjection.rows;
@@ -1908,7 +1915,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             </p>
           ) : null}
           {showCreationStatus && props.creationStatus ? <SessionCreationNotice key={props.state.conversationId} status={props.creationStatus} language={props.language} /> : null}
-          {showActiveStatus && activeStatusKind && !(operationSummaryVisible && activeTurnId && isPendingOperationTurn(activeTurnId)) ? (
+          {showBottomActiveStatus && activeStatusKind && !(operationSummaryVisible && activeTurnId && isPendingOperationTurn(activeTurnId)) ? (
             <TranscriptV2ContentBoundary item={currentReasoningItem} onLoadContent={renderProps.onLoadV2Content}>
               <TranscriptActiveStatus
                 key={props.state.providerReconnectTurnId ?? activeTurnId ?? props.state.conversationId}
@@ -2847,6 +2854,60 @@ export function transcriptRunStatus(state: NativeSessionState): 'starting' | 'ch
   if (state.conversationState !== 'active_prework' && state.conversationState !== 'active_final_answer') return null;
   if (Object.values(state.items).some((item) => item.turnId === state.activeTurnId && normalizeItemType(item.type) === 'contextcompaction' && item.status === 'in_progress')) return 'compacting';
   return 'executing';
+}
+
+/** 判断条目是否为已可见且外置展示的助手正文，排除思考、规则更新、交接与异步提问。 */
+function isVisibleAssistantReplyItem(item: NativeSessionItemBuffer): boolean {
+  if (item.status === 'failed' || item.payload.operationHandoff === true) return false;
+  const type = normalizeItemType(item.type);
+  if (type === 'reasoning' || type === 'contextupdate') return false;
+  const role = itemRole(item);
+  if (role !== 'assistant' && role !== 'commentary') return false;
+  if (role === 'assistant' && classifyAssistantMessage(item.payload, item.phase) === 'question') return false;
+  return Boolean(transcriptItemText(item).trim()) || item.resources.length > 0;
+}
+
+/** 比较同轮两条记录在时间线中的先后，优先采用持久化显示全序。 */
+function isItemStrictlyAfter(candidate: NativeSessionItemBuffer, reference: NativeSessionItemBuffer, itemOrder: readonly string[]): boolean {
+  const candidateOrder = candidate.transcript?.placement.order;
+  const referenceOrder = reference.transcript?.placement.order;
+  if (candidateOrder != null && referenceOrder != null) return candidateOrder > referenceOrder;
+  const candidateIndex = itemOrder.indexOf(candidate.key);
+  const referenceIndex = itemOrder.indexOf(reference.key);
+  if (candidateIndex >= 0 && referenceIndex >= 0) return candidateIndex > referenceIndex;
+  return (candidate.timelineAt ?? candidate.updatedAt ?? '') > (reference.timelineAt ?? reference.updatedAt ?? '');
+}
+
+/** 根据本轮最新可见正文位置收敛底部状态：早于正文的思考不再挂到底部，流式或最终正文接管末尾时隐藏执行占位。 */
+function resolveActiveStatusPresentation(
+  itemOrder: readonly string[],
+  turnsByProviderId: NativeSessionState['turnsByProviderId'],
+  items: readonly NativeSessionItemBuffer[],
+  activeTurnId: string | null,
+  activeStatusKind: ReturnType<typeof transcriptRunStatus>,
+  rawReasoningItem: NativeSessionItemBuffer | null,
+): { reasoningItem: NativeSessionItemBuffer | null; hideStatus: boolean } {
+  if (!activeTurnId) return { reasoningItem: rawReasoningItem, hideStatus: false };
+  const activeTurn = turnByAnyIdentity(turnsByProviderId, activeTurnId);
+  const activeTurnIds = new Set([activeTurnId, activeTurn?.id, activeTurn?.providerTurnId].filter((id): id is string => Boolean(id)));
+  const activeItems = items.filter((item) => activeTurnIds.has(item.turnId));
+  let latestReplyIndex = -1;
+  for (let index = activeItems.length - 1; index >= 0; index -= 1) {
+    if (isVisibleAssistantReplyItem(activeItems[index]!)) {
+      latestReplyIndex = index;
+      break;
+    }
+  }
+  if (latestReplyIndex < 0) return { reasoningItem: rawReasoningItem, hideStatus: false };
+
+  const latestReply = activeItems[latestReplyIndex]!;
+  const reasoningItem = rawReasoningItem && isItemStrictlyAfter(rawReasoningItem, latestReply, itemOrder) ? rawReasoningItem : null;
+  const hasLaterWork =
+    Boolean(reasoningItem) ||
+    activeItems.slice(latestReplyIndex + 1).some((item) => !isHiddenTranscriptProcessItem(item) && isItemStrictlyAfter(item, latestReply, itemOrder));
+  const replyOwnsTail = !hasLaterWork && (latestReply.status === 'in_progress' || isFinalAnswerItem(latestReply) || normalizeItemType(latestReply.type) === 'plan');
+  const hideStatus = replyOwnsTail && (activeStatusKind === 'executing' || activeStatusKind === 'cached_summary');
+  return { reasoningItem, hideStatus };
 }
 
 /** 任务耗时仍单独显示；此处不把时间增长当作模型继续推进的证据。 */

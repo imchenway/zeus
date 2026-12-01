@@ -634,10 +634,22 @@ export function SessionTurnDuration(props: { turn: NativeTurnSnapshot; requests:
     return () => window.clearInterval(timer);
   }, [active, retainedVisible]);
   /** 无有效起止时间时保留原有过程入口文案，不虚构耗时。 */
-  const duration = useMemo(() => turnDurationMs(props.turn, props.requests, now), [now, props.requests, props.turn]);
+  const rawDuration = useMemo(() => turnDurationMs(props.turn, props.requests, now), [now, props.requests, props.turn]);
+  /** 同一轮次跨快照与终态统一用稳定轮次身份，防止落盘完成时间略早于本地时钟时显示秒数倒退。 */
+  const turnKey = props.turn.providerTurnId ?? props.turn.id;
+  const [liveMaxDuration, setLiveMaxDuration] = useState<{ turnId: string; durationMs: number } | null>(() => (active && rawDuration !== null ? { turnId: turnKey, durationMs: rawDuration } : null));
+  if (liveMaxDuration && liveMaxDuration.turnId !== turnKey) {
+    setLiveMaxDuration(active && rawDuration !== null ? { turnId: turnKey, durationMs: rawDuration } : null);
+  } else if (active && rawDuration !== null && (!liveMaxDuration || rawDuration > liveMaxDuration.durationMs)) {
+    setLiveMaxDuration({ turnId: turnKey, durationMs: rawDuration });
+  }
+  const observedDuration = liveMaxDuration?.turnId === turnKey ? liveMaxDuration.durationMs : null;
+  const duration = rawDuration === null ? null : observedDuration !== null ? Math.max(rawDuration, observedDuration) : rawDuration;
   if (duration === null) return props.fallback ?? null;
+  /** 整秒向下取整，避免运行中提前半秒进位并与完成态时间错位。 */
+  const totalSeconds = Math.max(0, Math.floor(duration / 1_000));
   /** 紧凑时长与参考布局一致。 */
-  const value = formatDuration(duration);
+  const value = formatDuration(totalSeconds);
   /** 已有失败详情由统一错误反馈承载，耗时不再重复报错；缺少详情和用户中断仍保留状态。 */
   const terminalStatus = props.turn.status === 'interrupted' || (props.turn.status === 'failed' && !props.turn.error) ? props.turn.status : 'completed';
   /** 状态文案随界面语言变化。 */
@@ -658,7 +670,7 @@ export function SessionTurnDuration(props: { turn: NativeTurnSnapshot; requests:
             ? `Failed after ${value}`
             : `Time taken: ${value}`;
   return (
-    <time className="session-turn-duration" dateTime={`PT${Math.max(0, Math.round(duration / 1_000))}S`} data-active={active || undefined} data-status={active ? 'active' : terminalStatus}>
+    <time className="session-turn-duration" dateTime={`PT${totalSeconds}S`} data-active={active || undefined} data-status={active ? 'active' : terminalStatus}>
       {label}
     </time>
   );
@@ -1054,9 +1066,7 @@ function turnDurationMs(turn: NativeTurnSnapshot, requests: NativePendingRequest
 }
 
 /** 所有语言共用紧凑时长单位，状态词仍由界面语言决定。 */
-function formatDuration(durationMs: number): string {
-  /** 四舍五入到秒，避免显示负数。 */
-  const totalSeconds = Math.max(0, Math.round(durationMs / 1_000));
+function formatDuration(totalSeconds: number): string {
   /** 超过一小时仍保留小时部分。 */
   const hours = Math.floor(totalSeconds / 3_600);
   /** 分钟只显示当前小时内的余量。 */
