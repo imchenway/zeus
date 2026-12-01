@@ -8755,7 +8755,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 /* 文件图标与首行文字垂直居中，长文件名仍按行内文本换行。 */
 .session-codex-parity-v1 .session-inline-resource-shell[data-resource-kind='file'] > button.session-inline-resource > .file-type-icon {
   display: inline-block;
-  vertical-align: middle;
+  /* 按 14px 图标半高对齐到 cap-height 中点，避免 middle 落到小写 x 中点而偏低。 */
+  vertical-align: calc(0.5cap - 7px);
 }
 
 .session-codex-parity-v1 button.session-inline-resource {
