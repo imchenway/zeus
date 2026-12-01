@@ -1146,9 +1146,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   useEffect(() => {
     // 切页后在副作用中清理旧阅读回执，避免 render 期 setState 强迫整个工作区同步二次重绘；
     // 渲染期间下方所有派生值均按 ownerIdentity === visibleConversationIdentity 实时隔离。
-    setLatestConversationContentVisibility((current) =>
-      current.ownerIdentity === visibleConversationIdentity ? current : { ownerIdentity: visibleConversationIdentity, turnsByIdentity: {} },
-    );
+    setLatestConversationContentVisibility((current) => (current.ownerIdentity === visibleConversationIdentity ? current : { ownerIdentity: visibleConversationIdentity, turnsByIdentity: {} }));
   }, [visibleConversationIdentity]);
   /** 拒绝已经卸载会话的迟到可见回调。 */
   const currentVisibleConversationIdentity = useRef(visibleConversationIdentity);

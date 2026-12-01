@@ -1742,10 +1742,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
   }
 
   /** 稳定化会话工作区 Git 上下文引用，避免父层重绘触发子卡片无谓重载。 */
-  const sessionGitContext = useMemo(
-    () => (props.commandClient && selectedProject ? { client: props.commandClient, project: selectedProject } : undefined),
-    [props.commandClient, selectedProject],
-  );
+  const sessionGitContext = useMemo(() => (props.commandClient && selectedProject ? { client: props.commandClient, project: selectedProject } : undefined), [props.commandClient, selectedProject]);
   /** 稳定化模型设置入口回调，避免每次渲染重建引用。 */
   const openSessionAiSettings = useCallback((section: 'runtime' | 'models') => {
     window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: section === 'runtime' ? 'codex' : 'choose' }));

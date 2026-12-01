@@ -42,7 +42,11 @@ export function AntigravityAccountSettings({
 
   /** 账号操作完成后更新卡片状态及模型目录。 */
   async function changeAccount(action: AccountAction): Promise<AntigravityAccountCatalog | null> {
-    const next = await runAction(action, () => ({ login: client!.startAntigravityLogin, refresh: client!.refreshAntigravityAccount, cancel: client!.cancelAntigravityLogin, logout: client!.logoutAntigravityAccount })[action](), (value) => value);
+    const next = await runAction(
+      action,
+      () => ({ login: client!.startAntigravityLogin, refresh: client!.refreshAntigravityAccount, cancel: client!.cancelAntigravityLogin, logout: client!.logoutAntigravityAccount })[action](),
+      (value) => value,
+    );
     if (next && next.status !== 'verification_required') awaitingVerification.current = false;
     return next;
   }

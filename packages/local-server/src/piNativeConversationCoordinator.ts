@@ -1091,12 +1091,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       /** 摘要落盘后才构造交接正文及指纹，避免发送压缩前的旧历史。 */
       const portableContext = lifecycle?.portableContext;
       /** Copilot 的摘要在原生驱动注入，近期原文由交接正文单独传递。 */
-      const history =
-        acp
-          ? acpHistoryContent(portableContext)
-          : runtimeKind === 'copilot' && portableContext
-            ? acpHistoryContent(plan ? { ...portableContext, entries: plan.recentEntries } : portableContext)
-            : null;
+      const history = acp ? acpHistoryContent(portableContext) : runtimeKind === 'copilot' && portableContext ? acpHistoryContent(plan ? { ...portableContext, entries: plan.recentEntries } : portableContext) : null;
       const historyContext = history ? { fingerprint: stableSha256(history), content: history } : null;
       runCommand = providerCommands.prepare({
         operation: 'run_start',
@@ -2053,11 +2048,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   }
 
   /** 统一落盘本轮生效的上下文容量证据，防止从自定义容量切换到引擎默认运行时（agy/Copilot）时旧证据永久残留。 */
-  function recordAcceptedContextCapacityEvidence(
-    submission: Pick<ZeusConversationSubmissionRecord, 'conversationId' | 'id'>,
-    acceptance: AcceptedAgentRun,
-    contextCapacityTokens: number | null,
-  ): void {
+  function recordAcceptedContextCapacityEvidence(submission: Pick<ZeusConversationSubmissionRecord, 'conversationId' | 'id'>, acceptance: AcceptedAgentRun, contextCapacityTokens: number | null): void {
     if (acceptance.contextCapacity) {
       options.execution.appendConfigEvidence({
         conversationId: submission.conversationId,
@@ -2122,10 +2113,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       const until = requests[index + 1]?.startedAt ?? row.occurredAt;
       const matches = request.textHashes.length ? replies.filter((reply) => request.textHashes.includes(reply.hash) && reply.startedAt >= request.startedAt && reply.completedAt <= until) : [];
       const reply = matches.length === 1 && request.model ? matches[0] : undefined;
-      const requestContextWindow =
-        (model === row.model ? contextWindow : null) ??
-        antigravityDriver?.readAvailableModels().find((entry) => entry.id === model)?.contextWindow ??
-        null;
+      const requestContextWindow = (model === row.model ? contextWindow : null) ?? antigravityDriver?.readAvailableModels().find((entry) => entry.id === model)?.contextWindow ?? null;
       if (segment)
         options.execution.observeModelRequest({
           conversationId: row.conversationId,
@@ -2176,13 +2164,9 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             const backfilledAt = options.now();
             const observed = requests.slice(start, cursor);
             const previousSnapshot = options.conversations.getProviderTokenUsageSnapshot(row.conversationId);
-            const knownWindow =
-              (previousSnapshot?.generationId === sessionId ? previousSnapshot.modelContextWindow : null) ??
-              antigravityDriver?.readAvailableModels().find((entry) => entry.id === current.model)?.contextWindow ??
-              null;
+            const knownWindow = (previousSnapshot?.generationId === sessionId ? previousSnapshot.modelContextWindow : null) ?? antigravityDriver?.readAvailableModels().find((entry) => entry.id === current.model)?.contextWindow ?? null;
             const repaired =
-              applyAntigravityRequests(current, turn, observed, backfilledAt, knownWindow) ??
-              (observed.every((request) => request.model === current.model) ? repairAntigravityTurn(current, turn.startedAt, backfilledAt) : null);
+              applyAntigravityRequests(current, turn, observed, backfilledAt, knownWindow) ?? (observed.every((request) => request.model === current.model) ? repairAntigravityTurn(current, turn.startedAt, backfilledAt) : null);
             if (!repaired) continue;
             options.usageLedger.upsert(repaired);
             changed.add(row.conversationId);
@@ -2762,8 +2746,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             };
             const previous = turnAccounting ? options.usageLedger.findByProviderTurn(usageIdentity.providerId, run.providerThreadId, run.providerTurnId) : undefined;
             const receipt = previous?.usageComplete && !entry.usageComplete ? previous : entry;
-            const antigravityWindow =
-              run.contextWindow ?? (runtimeKind === 'antigravity' ? (antigravityDriver?.readAvailableModels().find((entry) => entry.id === run.modelId)?.contextWindow ?? null) : null);
+            const antigravityWindow = run.contextWindow ?? (runtimeKind === 'antigravity' ? (antigravityDriver?.readAvailableModels().find((entry) => entry.id === run.modelId)?.contextWindow ?? null) : null);
             const detailed = existingTurn && !previous?.estimate.requests?.length ? applyAntigravityRequests(receipt, existingTurn, nativeRequests, undefined, antigravityWindow) : null;
             const saved = previous?.estimate.requests?.length ? previous : options.usageLedger.upsert(detailed ?? receipt);
             if (turnAccounting) {

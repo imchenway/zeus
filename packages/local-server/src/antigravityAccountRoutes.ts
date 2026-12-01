@@ -59,7 +59,10 @@ function registerAcpAccountRoutes(options: {
   server.post(`${prefix}/login`, async (_request, reply) => {
     if (!driver) return reply.code(409).send({ error: `${errorPrefix}_UNAVAILABLE` });
     const catalog = driver.beginLogin();
-    void driver.refreshAccount().then(rememberConnection).catch(() => undefined);
+    void driver
+      .refreshAccount()
+      .then(rememberConnection)
+      .catch(() => undefined);
     return catalog;
   });
   server.post(`${prefix}/cancel`, async (_request, reply) => {

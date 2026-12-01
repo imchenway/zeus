@@ -33,7 +33,11 @@ function reasoningLines(text: string): string[] {
 /** 锁定首次挂载时的动画样式；后续并入尾空格或换行时，仍平滑播完当前淡入。 */
 const ReasoningCharacter = memo(function ReasoningCharacter({ children, style }: ComponentProps<'span'>) {
   const initialStyle = useRef(style).current;
-  return <span data-sd-animate="" style={initialStyle}>{children}</span>;
+  return (
+    <span data-sd-animate="" style={initialStyle}>
+      {children}
+    </span>
+  );
 });
 
 /** 纯文本解析只会生成 Streamdown 的字符节点。 */

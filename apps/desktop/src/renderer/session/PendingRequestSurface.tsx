@@ -1546,8 +1546,7 @@ function ensureFailClosedDecisions(decisions: readonly SupportedRequestDecision[
 function hasCompleteApprovalDetails(request: NativePendingRequest): boolean {
   const kind = requestKind(request);
   if (kind === 'command') {
-    if (isAcpAgentKind(request.payload.agentKind) && request.payload.nativeTool === true)
-      return Boolean(stringValue(request.payload.toolName)) && isRecord(request.payload.args) && Object.keys(request.payload.args).length > 0;
+    if (isAcpAgentKind(request.payload.agentKind) && request.payload.nativeTool === true) return Boolean(stringValue(request.payload.toolName)) && isRecord(request.payload.args) && Object.keys(request.payload.args).length > 0;
     const command = request.payload.command;
     return typeof command === 'string' ? Boolean(command.trim()) : Array.isArray(command) && command.length > 0 && command.every((part) => typeof part === 'string' && Boolean(part.trim()));
   }

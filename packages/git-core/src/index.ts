@@ -1389,7 +1389,9 @@ export async function getTaskWorkspaceReview(cwd: string, ignoredPaths: string[]
     unstagedFiles,
     untrackedFiles,
     stagedDiff: includeDiffStats ? gitDiffStatSummary(stagedStat, stagedFiles) : emptyDiffSummary(stagedFiles),
-    unstagedDiff: includeDiffStats ? gitDiffStatSummary([unstagedStat, ...untrackedStats].join(''), [...unstagedFiles, ...untrackedFiles.map((file) => ({ ...file, category: 'added' as const }))]) : emptyDiffSummary([...unstagedFiles, ...untrackedFiles]),
+    unstagedDiff: includeDiffStats
+      ? gitDiffStatSummary([unstagedStat, ...untrackedStats].join(''), [...unstagedFiles, ...untrackedFiles.map((file) => ({ ...file, category: 'added' as const }))])
+      : emptyDiffSummary([...unstagedFiles, ...untrackedFiles]),
   };
 }
 
@@ -3518,7 +3520,9 @@ export async function getProjectGitRepositorySnapshot(cwd: string, includePatche
   /** 上游统计与最近引用互不依赖，不串行增加首屏等待；交付模式跳过待推提交历史与最近引用。 */
   const [divergence, outgoingText, recentRefs] = await Promise.all([
     upstream ? readGitStdout(context.topLevel, ['rev-list', '--left-right', '--count', `${upstream}...HEAD`]) : Promise.resolve(''),
-    !deliveryOnly && upstream ? readGitStdout(context.topLevel, ['-c', 'core.quotePath=false', 'log', '--topo-order', '-n', '200', '--date=iso-strict', '--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%P', `${upstream}..HEAD`]) : Promise.resolve(''),
+    !deliveryOnly && upstream
+      ? readGitStdout(context.topLevel, ['-c', 'core.quotePath=false', 'log', '--topo-order', '-n', '200', '--date=iso-strict', '--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%P', `${upstream}..HEAD`])
+      : Promise.resolve(''),
     deliveryOnly ? Promise.resolve<ProjectGitRecentRef[]>([]) : readProjectGitRecentRefs(context.topLevel, reflogText, context, tags),
   ]);
   const [behindText = '0', aheadText = '0'] = divergence.split(/\s+/u);

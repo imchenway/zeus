@@ -1278,9 +1278,7 @@ function reduceNativeEvent(state: NativeSessionState, event: NativeConversationE
         ...base,
         tokenUsage: tokenUsageFrom(payload),
         unifiedUsage: nextUnifiedUsage,
-        ...(base.snapshot && nextUnifiedUsage?.contextCapacityEvidence !== undefined
-          ? { snapshot: { ...base.snapshot, contextCapacityEvidence: nextUnifiedUsage.contextCapacityEvidence } }
-          : {}),
+        ...(base.snapshot && nextUnifiedUsage?.contextCapacityEvidence !== undefined ? { snapshot: { ...base.snapshot, contextCapacityEvidence: nextUnifiedUsage.contextCapacityEvidence } } : {}),
       };
     }
     case 'conversation.sessionMetrics.changed': {
@@ -1290,9 +1288,7 @@ function reduceNativeEvent(state: NativeSessionState, event: NativeConversationE
             ...base,
             sessionMetrics,
             unifiedUsage: sessionMetrics.usage,
-            ...(base.snapshot && sessionMetrics.usage.contextCapacityEvidence !== undefined
-              ? { snapshot: { ...base.snapshot, contextCapacityEvidence: sessionMetrics.usage.contextCapacityEvidence } }
-              : {}),
+            ...(base.snapshot && sessionMetrics.usage.contextCapacityEvidence !== undefined ? { snapshot: { ...base.snapshot, contextCapacityEvidence: sessionMetrics.usage.contextCapacityEvidence } } : {}),
           }
         : base;
     }

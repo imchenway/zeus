@@ -3,7 +3,14 @@ import { createContext, createElement, isValidElement, cloneElement, memo, useCo
 import { Streamdown, useIsCodeFenceIncomplete, type AnimateOptions, type Components, type StreamdownProps } from 'streamdown';
 import 'streamdown/styles.css';
 import { Button } from '../ui/Button.js';
-import { ConversationImageResourcesContext, ConversationMermaidBlock, MAX_CONVERSATION_MARKDOWN_CHARACTERS, MAX_CONVERSATION_MARKDOWN_CODE_CHARACTERS, matchingInlineResource, type ConversationMarkdownPhase } from './ConversationMarkdown.js';
+import {
+  ConversationImageResourcesContext,
+  ConversationMermaidBlock,
+  MAX_CONVERSATION_MARKDOWN_CHARACTERS,
+  MAX_CONVERSATION_MARKDOWN_CODE_CHARACTERS,
+  matchingInlineResource,
+  type ConversationMarkdownPhase,
+} from './ConversationMarkdown.js';
 import { ConversationInlineResource, ConversationMarkdownImage, isImageResource } from './ConversationResources.js';
 import { SessionCodeBlock, SessionMarkdownTable } from './SessionMarkdownBlocks.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
@@ -112,17 +119,7 @@ function StreamdownSecureImage(props: ComponentProps<'img'> & { node?: unknown }
     return <ConversationMarkdownImage resource={resource} label={label} language={runtime.language} onOpenResource={runtime.onOpenResource} onLoadResourcePreview={runtime.onLoadResourcePreview} />;
   }
   const preparing = incompletePlaceholder || runtime?.phase === 'streaming' || imageResources?.state === 'loading';
-  const status = preparing
-    ? zh
-      ? '正在准备图片'
-      : 'Preparing image'
-    : imageResources?.state === 'failed'
-      ? zh
-        ? '图片加载失败'
-        : 'Image loading failed'
-      : zh
-        ? '图片引用未登记'
-        : 'Image reference is not registered';
+  const status = preparing ? (zh ? '正在准备图片' : 'Preparing image') : imageResources?.state === 'failed' ? (zh ? '图片加载失败' : 'Image loading failed') : zh ? '图片引用未登记' : 'Image reference is not registered';
   return (
     <span className="session-markdown-image-unavailable" role="status" aria-busy={preparing || undefined}>
       <span>{`${status}：${label}`}</span>

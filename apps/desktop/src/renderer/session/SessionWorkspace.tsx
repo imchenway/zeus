@@ -1101,9 +1101,7 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
       }
       focusComposerRequest={props.sideQuestionDisabled ? (props.pendingCodeComments?.at(-1)?.id ?? props.pendingResponseAnnotations?.at(-1)?.id ?? props.conversation.id) : undefined}
       asyncQuestionNavigation={
-        effectiveContentVisible && props.asyncQuestionNavigation?.target.projectId === props.conversation.projectId && props.asyncQuestionNavigation.target.conversationId === props.conversation.id
-          ? props.asyncQuestionNavigation
-          : undefined
+        effectiveContentVisible && props.asyncQuestionNavigation?.target.projectId === props.conversation.projectId && props.asyncQuestionNavigation.target.conversationId === props.conversation.id ? props.asyncQuestionNavigation : undefined
       }
       language={props.language}
       inputSuggestionSettings={props.inputSuggestionSettings}

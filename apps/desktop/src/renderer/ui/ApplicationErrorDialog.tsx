@@ -245,7 +245,9 @@ export function VisibleApplicationError(props: {
       {inlineError}
       {props.renderActions(openDetails)}
     </>
-  ) : inlineError;
+  ) : (
+    inlineError
+  );
 }
 
 /** 全应用统一错误出口：主区域直接显示具体原因，展开区只承载可复制的诊断日志。 */

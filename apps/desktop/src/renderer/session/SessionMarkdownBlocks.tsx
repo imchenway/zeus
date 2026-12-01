@@ -81,7 +81,11 @@ function loadCodeHighlightRuntime(): Promise<CodeHighlightRuntime> {
 
 /** 将 Markdown 代码围栏语言名规范化为仓库已安装的 Lezer 语言标识。 */
 export function resolveCodeHighlightLanguage(rawLanguage: string | null | undefined): SourceLanguageId | null {
-  const token = (rawLanguage ?? '').trim().split(/[\s,{]+/u)[0]?.toLocaleLowerCase() ?? '';
+  const token =
+    (rawLanguage ?? '')
+      .trim()
+      .split(/[\s,{]+/u)[0]
+      ?.toLocaleLowerCase() ?? '';
   if (!token || nonHighlightedCodeLanguages.has(token)) return null;
   if (isSourceLanguageId(token)) return token;
   if (token === 'c++') return 'cpp';
@@ -240,8 +244,7 @@ export const SessionMarkdownTable = memo(function SessionMarkdownTable(props: {
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
   };
 
-  const formatFeedback = (format: 'md' | 'csv' | 'tsv', idleLabel: string): string =>
-    copyState?.format === format ? (copyState.written ? languageLabels.copied : languageLabels.copyFailed) : idleLabel;
+  const formatFeedback = (format: 'md' | 'csv' | 'tsv', idleLabel: string): string => (copyState?.format === format ? (copyState.written ? languageLabels.copied : languageLabels.copyFailed) : idleLabel);
 
   return (
     <div ref={containerRef} className="session-markdown-table-block">
@@ -282,14 +285,7 @@ export const SessionMarkdownTable = memo(function SessionMarkdownTable(props: {
           {copyState?.format === 'tsv' && copyState.written ? <MessageCheckIcon /> : null}
           <span>TSV</span>
         </Button>
-        <Button
-          unstyled
-          type="button"
-          className="session-table-action session-table-action-icon"
-          aria-label={languageLabels.downloadCsv}
-          data-icon-tooltip={languageLabels.downloadCsv}
-          onClick={handleDownloadCsv}
-        >
+        <Button unstyled type="button" className="session-table-action session-table-action-icon" aria-label={languageLabels.downloadCsv} data-icon-tooltip={languageLabels.downloadCsv} onClick={handleDownloadCsv}>
           <Download aria-hidden="true" weight="regular" />
         </Button>
         <span className="session-sr-only" role="status">

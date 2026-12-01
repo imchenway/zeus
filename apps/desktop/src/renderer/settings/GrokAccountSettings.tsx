@@ -21,7 +21,14 @@ export function GrokAccountSettings({
   choosingModel?: boolean;
 }): React.JSX.Element {
   const zh = language === 'zh-CN';
-  const { catalog, busyAction: action, busy, error, setError, runAction } = useAcpAccountState<GrokAccountCatalog, AccountAction>({
+  const {
+    catalog,
+    busyAction: action,
+    busy,
+    error,
+    setError,
+    runAction,
+  } = useAcpAccountState<GrokAccountCatalog, AccountAction>({
     enabled: Boolean(client),
     load: () => client!.loadGrokAccount(),
     pollingStatuses,
@@ -32,7 +39,11 @@ export function GrokAccountSettings({
   const missing = catalog?.status === 'missing_cli';
 
   function changeAccount(next: AccountAction) {
-    return runAction(next, () => ({ login: client!.startGrokLogin, refresh: client!.refreshGrokAccount, cancel: client!.cancelGrokLogin, disconnect: client!.disconnectGrokAccount })[next](), (value) => value);
+    return runAction(
+      next,
+      () => ({ login: client!.startGrokLogin, refresh: client!.refreshGrokAccount, cancel: client!.cancelGrokLogin, disconnect: client!.disconnectGrokAccount })[next](),
+      (value) => value,
+    );
   }
 
   const statuses: Record<GrokAccountCatalog['status'], string> = {

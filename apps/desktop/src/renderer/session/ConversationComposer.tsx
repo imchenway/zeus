@@ -200,8 +200,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
   const modelPresentation = useMemo(() => presentModelOptions(props.capabilities?.models ?? [], selectedModel, props.language, { preserveMissingSelection: true }), [props.capabilities?.models, props.language, selectedModel]);
   const effectiveModel = settingsLoading && !selectedModel ? '' : modelPresentation.selectedId || selectedModel;
   const selectedCapability = resolveModelCapability(modelPresentation.models, effectiveModel);
-  const providerLabel =
-    selectedCapability?.sourceName?.trim() || (({ grok: 'Grok Build', antigravity: 'Google Antigravity', copilot: 'GitHub Copilot', pi: 'Pi' } as Record<string, string>)[selectedCapability?.agentKind ?? ''] ?? 'Codex');
+  const providerLabel = selectedCapability?.sourceName?.trim() || (({ grok: 'Grok Build', antigravity: 'Google Antigravity', copilot: 'GitHub Copilot', pi: 'Pi' } as Record<string, string>)[selectedCapability?.agentKind ?? ''] ?? 'Codex');
   const inputLabel = copy.input(providerLabel);
   const settingsWritable = !settingsLoading && props.readOnly !== true && props.inputBlocked !== true && Boolean(selectedCapability);
   const modelSelectionWritable = !settingsLoading && props.readOnly !== true && props.inputBlocked !== true && modelPresentation.options.length > 0;

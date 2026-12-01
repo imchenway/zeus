@@ -42,16 +42,11 @@ export function ContextUsageIndicator(props: {
   const modelChanged = Boolean(
     props.selectedModel &&
     observedContext &&
-    (observedContext.modelId !== props.selectedModel.model ||
-      (observedContext.sourceId !== null && props.selectedModel.sourceId != null && observedContext.sourceId !== props.selectedModel.sourceId)),
+    (observedContext.modelId !== props.selectedModel.model || (observedContext.sourceId !== null && props.selectedModel.sourceId != null && observedContext.sourceId !== props.selectedModel.sourceId)),
   );
   /** 所选容量变更后，旧请求的窗口只属于上一轮，不能继续充当当前值。 */
   const evidence = props.unifiedUsage?.contextCapacityEvidence !== undefined ? props.unifiedUsage.contextCapacityEvidence : props.contextCapacityEvidence;
-  const pending =
-    modelChanged ||
-    (evidence
-      ? evidence.contextCapacityTokens !== (props.contextCapacityTokens ?? null) || !observedContext || observedContext.observedAt < evidence.observedAt
-      : props.contextCapacityTokens != null);
+  const pending = modelChanged || (evidence ? evidence.contextCapacityTokens !== (props.contextCapacityTokens ?? null) || !observedContext || observedContext.observedAt < evidence.observedAt : props.contextCapacityTokens != null);
   const used = pending ? null : (observedContext?.usedTokens ?? null);
   const capacity = pending ? null : (observedContext?.contextWindow ?? null);
   const available = used !== null && capacity !== null && capacity > 0;
@@ -65,10 +60,7 @@ export function ContextUsageIndicator(props: {
   /** 所选容量复用使用量的紧凑数字格式，精确值保留在说明中。 */
   const selectedCapacity = props.contextCapacityTokens == null ? null : formatTokenCount(props.contextCapacityTokens, props.language);
   /** 默认容量下若目录已知当前模型窗口，一并标出默认窗口，切换模型时立即可见。 */
-  const defaultModelCapacity =
-    props.contextCapacityTokens == null && props.selectedModel?.contextWindow != null && props.selectedModel.contextWindow > 0
-      ? formatTokenCount(props.selectedModel.contextWindow, props.language)
-      : null;
+  const defaultModelCapacity = props.contextCapacityTokens == null && props.selectedModel?.contextWindow != null && props.selectedModel.contextWindow > 0 ? formatTokenCount(props.selectedModel.contextWindow, props.language) : null;
   const selectedCapacityLabel = selectedCapacity
     ? `${selectedCapacity.compact} Token`
     : defaultModelCapacity

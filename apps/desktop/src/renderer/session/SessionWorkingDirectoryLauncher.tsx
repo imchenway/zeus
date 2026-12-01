@@ -19,8 +19,7 @@ function loadWorkingDirectoryOpenTargets(): Promise<ConversationResourceOpenTarg
     return Promise.resolve(cachedOpenTargets.targets);
   }
   if (!inFlightOpenTargets) {
-    inFlightOpenTargets = window.zeus!
-      .listWorkingDirectoryOpenTargets!()
+    inFlightOpenTargets = window.zeus!.listWorkingDirectoryOpenTargets!()
       .then((targets) => {
         cachedOpenTargets = { targets, loadedAt: Date.now() };
         return targets;

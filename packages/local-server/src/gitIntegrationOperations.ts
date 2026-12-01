@@ -1324,7 +1324,8 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     /** 固定顺序消除多仓批量操作之间的锁顺序差异。 */
     const ordered = [...new Set(paths)].sort();
     const lockedPaths = new Set(ordered);
-    const executeLocked = (index: number): Promise<WorkspaceGitRouteExecution> => (index === ordered.length ? executeWorkspaceGitCommandUnlocked(input, members, lockedPaths) : withGitRepositoryOperation(ordered[index]!, () => executeLocked(index + 1)));
+    const executeLocked = (index: number): Promise<WorkspaceGitRouteExecution> =>
+      index === ordered.length ? executeWorkspaceGitCommandUnlocked(input, members, lockedPaths) : withGitRepositoryOperation(ordered[index]!, () => executeLocked(index + 1));
     return executeLocked(0).catch((error) => {
       if ((error as { code?: string }).code === 'ZEUS_GIT_BUSY') workspaceGitReject(409, 'ZEUS_GIT_BUSY', (error as Error).message);
       throw error;

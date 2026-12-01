@@ -20,13 +20,7 @@ function prefersReducedMotion(): boolean {
 }
 
 /** 保留页面的真实 DOM 与组件状态；隐藏通过 content-visibility 与 inert 暂停渲染和交互，不拆建编辑器与布局副作用。 */
-const RetainedConversationView = memo(function RetainedConversationView(props: {
-  conversationId?: string;
-  visibility: RetainedViewVisibility;
-  switched: boolean;
-  onExitEnd?: () => void;
-  children: ReactNode;
-}) {
+const RetainedConversationView = memo(function RetainedConversationView(props: { conversationId?: string; visibility: RetainedViewVisibility; switched: boolean; onExitEnd?: () => void; children: ReactNode }) {
   const visible = props.visibility === 'visible';
   /** 真实身份更换时释放旧控制器，稳定导航别名不混用其运行状态。 */
   const owner = useMemo(() => (props.conversationId ? { conversationId: props.conversationId, controllers: new Set<SessionController>() } : null), [props.conversationId]);

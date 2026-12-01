@@ -2723,12 +2723,7 @@ export function readLatestContextCapacityEvidence(db: ZeusDatabasePort, conversa
 }
 
 /** 读取当前运行分段的上下文占用；优先取当前分段的原生实时回报或逐请求记录，绝不沿用旧模型分段。 */
-function readCurrentSegmentContextUsage(
-  db: ZeusDatabasePort,
-  conversationId: string,
-  rows: readonly ModelRequestRow[],
-  latest: ModelRequestRow | undefined,
-): ConversationContextUsageObservation | null {
+function readCurrentSegmentContextUsage(db: ZeusDatabasePort, conversationId: string, rows: readonly ModelRequestRow[], latest: ModelRequestRow | undefined): ConversationContextUsageObservation | null {
   const currentSegment = db.get<{
     id: string;
     runtime_kind: ConversationRuntimeKind;
@@ -2762,16 +2757,12 @@ function readCurrentSegmentContextUsage(
   const segmentLatest = rows.find((row) => row.segment_id === currentSegment.id && row.request_kind !== 'context_compaction');
   // Antigravity 在轮次进行中通过 ACP usage_update 上报实时上下文占用，持久化在 provider_token_usage_json 中。
   if (currentSegment.runtime_kind === 'antigravity' && currentSegment.native_session_id) {
-    const conversation = db.get<{ provider_token_usage_json: string; updated_at: string }>(
-      `SELECT provider_token_usage_json, updated_at FROM conversations WHERE id = ?`,
-      [conversationId],
-    );
+    const conversation = db.get<{ provider_token_usage_json: string; updated_at: string }>(`SELECT provider_token_usage_json, updated_at FROM conversations WHERE id = ?`, [conversationId]);
     const parsed = conversation ? parseJsonRecord(conversation.provider_token_usage_json) : {};
     const usedTokens = typeof parsed.contextUsedTokens === 'number' && Number.isSafeInteger(parsed.contextUsedTokens) && parsed.contextUsedTokens >= 0 ? parsed.contextUsedTokens : null;
     const contextWindow = typeof parsed.modelContextWindow === 'number' && Number.isSafeInteger(parsed.modelContextWindow) && parsed.modelContextWindow > 0 ? parsed.modelContextWindow : null;
     if (parsed.generationId === currentSegment.native_session_id && usedTokens !== null && contextWindow !== null) {
-      const observedAt =
-        segmentLatest && segmentLatest.occurred_at > conversation!.updated_at ? segmentLatest.occurred_at : conversation!.updated_at;
+      const observedAt = segmentLatest && segmentLatest.occurred_at > conversation!.updated_at ? segmentLatest.occurred_at : conversation!.updated_at;
       return {
         usedTokens,
         contextWindow,

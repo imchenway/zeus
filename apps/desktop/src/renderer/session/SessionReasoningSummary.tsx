@@ -22,11 +22,7 @@ export const SessionReasoningSummary = memo(function SessionReasoningSummary(pro
 
   return (
     <div className="session-reasoning-summary" data-status={props.status} data-motion-active={props.motionActive || undefined} aria-label={`${statusLabel}：${sourceText}`}>
-      <SessionReasoningText
-        className="zeus-fidelity-text"
-        text={sourceText}
-        streaming={props.liveReasoning !== false && !props.historyOnly && props.status === 'active' && props.item.payload.v2SnapshotContentComplete !== true}
-      />
+      <SessionReasoningText className="zeus-fidelity-text" text={sourceText} streaming={props.liveReasoning !== false && !props.historyOnly && props.status === 'active' && props.item.payload.v2SnapshotContentComplete !== true} />
     </div>
   );
 });

@@ -211,11 +211,7 @@ function itemNeedsInlineResources(item: NativeSessionItemBuffer): boolean {
       if (!resource || (image && !isImageResource(resource))) return true;
       /** 旧答复已有外部 HTML 链接时，也补登记对应的网页卡片。 */
       if (image || resource.kind !== 'file' || resource.iconKind !== 'html' || !resource.externalReference) return false;
-      return (
-        item.status === 'completed' &&
-        isFinalAnswerItem(item) &&
-        !item.resources.some((candidate) => candidate.kind === 'file' && candidate.presentation === 'card' && candidate.externalReference === resource.externalReference)
-      );
+      return item.status === 'completed' && isFinalAnswerItem(item) && !item.resources.some((candidate) => candidate.kind === 'file' && candidate.presentation === 'card' && candidate.externalReference === resource.externalReference);
     })
   )
     return true;
@@ -2715,13 +2711,7 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
     <TranscriptV2ContentBoundary item={row.item} onLoadContent={options.props.onLoadV2Content}>
       <ThreadItemView
         item={row.item}
-        activeReasoning={
-          !options.props.historyOnly &&
-          options.liveReasoning &&
-          row.item.status === 'in_progress' &&
-          normalizeItemType(row.item.type) === 'reasoning' &&
-          reasoningSummaryStatus(row.item, options.props.state) === 'active'
-        }
+        activeReasoning={!options.props.historyOnly && options.liveReasoning && row.item.status === 'in_progress' && normalizeItemType(row.item.type) === 'reasoning' && reasoningSummaryStatus(row.item, options.props.state) === 'active'}
         turnUsage={options.props.state.sessionMetrics?.turnUsage?.[row.item.turnId]}
         questionAnswer={row.questionAnswer}
         language={options.props.language}

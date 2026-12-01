@@ -2,11 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { codexCapabilitiesChangedEvent } from '../features/codex/codexApiClient.js';
 
 /** ACP 订阅账号卡片共用的状态读取、目录事件刷新、1200ms 短轮询与互斥操作锁。 */
-export function useAcpAccountState<TCatalog extends { status: string }, TAction extends string>(options: {
-  enabled: boolean;
-  load: () => Promise<TCatalog>;
-  pollingStatuses: readonly TCatalog['status'][];
-}) {
+export function useAcpAccountState<TCatalog extends { status: string }, TAction extends string>(options: { enabled: boolean; load: () => Promise<TCatalog>; pollingStatuses: readonly TCatalog['status'][] }) {
   const [catalog, setCatalog] = useState<TCatalog | null>(null);
   const [busyAction, setBusyAction] = useState<TAction | null>(null);
   const [error, setError] = useState<string | null>(null);

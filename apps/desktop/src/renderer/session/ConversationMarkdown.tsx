@@ -479,13 +479,7 @@ function SecureCodeBlockNode(props: NodeComponentProps<MarkstreamNode>) {
   const sourceCode = typeof props.node.code === 'string' ? props.node.code : '';
   const codeLanguage = typeof props.node.language === 'string' ? props.node.language : '';
   return (
-    <SessionCodeBlock
-      code={sourceCode}
-      language={codeLanguage}
-      uiLanguage={runtime?.language ?? 'en-US'}
-      loading={Boolean(props.node.loading)}
-      maxCharacters={runtime?.documentMode ? undefined : MAX_CONVERSATION_MARKDOWN_CODE_CHARACTERS}
-    />
+    <SessionCodeBlock code={sourceCode} language={codeLanguage} uiLanguage={runtime?.language ?? 'en-US'} loading={Boolean(props.node.loading)} maxCharacters={runtime?.documentMode ? undefined : MAX_CONVERSATION_MARKDOWN_CODE_CHARACTERS} />
   );
 }
 
