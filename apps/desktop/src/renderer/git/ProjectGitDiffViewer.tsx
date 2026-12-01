@@ -107,7 +107,7 @@ export function ProjectGitDiffWindow(props: {
               : (() => {
                   // 文件补丁与仓库状态独立回填，其他仓库扫描不延迟当前差异。
                   void props.client
-                    .loadProjectGitWorkbench(source.projectId, false)
+                    .loadProjectGitWorkbench(source.projectId, false, true)
                     .then((workbench) => {
                       if (cancelled) return;
                       const repository = workbench.repositories.find((candidate) => candidate.id === source.repositoryId);

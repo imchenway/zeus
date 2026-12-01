@@ -19,9 +19,9 @@ export function registerProjectGitQueryRoutes(options: { server: FastifyInstance
     }
   });
 
-  options.server.get('/api/projects/:projectId/git/workbench', async (request: FastifyRequest<{ Params: { projectId: string }; Querystring: { conversationId?: string; includePatches?: string } }>, reply) => {
+  options.server.get('/api/projects/:projectId/git/workbench', async (request: FastifyRequest<{ Params: { projectId: string }; Querystring: { conversationId?: string; includePatches?: string; deliveryOnly?: string } }>, reply) => {
     try {
-      return await options.application.readWorkbench(request.params.projectId, request.query.conversationId, request.query.includePatches !== 'false');
+      return await options.application.readWorkbench(request.params.projectId, request.query.conversationId, request.query.includePatches !== 'false', request.query.deliveryOnly === 'true');
     } catch (error) {
       return sendNativeQueryRouteError(reply, error);
     }

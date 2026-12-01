@@ -170,6 +170,8 @@ export function DeliveryRepositoryFileTree(props: {
   disabled: boolean;
   onScopeChange: (scope: DiffScope) => void;
   onSelectFile: (workspaceId: string, path: string) => void;
+  /** 鼠标悬停或键盘聚焦文件时提前预读补丁与全文，不改变当前选中态。 */
+  onPrefetchFile?: (workspaceId: string, path: string) => void;
   onToggleWorkspace: (workspaceId: string, selected: boolean) => void;
   onToggleBranch: (workspaceIds: string[], selected: boolean) => void;
   /** 目录批量选择与单文件选择共用状态入口。 */
@@ -203,6 +205,7 @@ export function DeliveryRepositoryFileTree(props: {
               onKeyDown: (event: React.KeyboardEvent<HTMLElement>, files: DeliveryFile[]) => latestActions.current.fileMenu.onKeyDown(event, group, files),
               onToggle: (paths: string[], selected: boolean) => latestActions.current.props.onToggleFiles(id, paths, selected),
               onSelect: (path: string) => latestActions.current.props.onSelectFile(id, path),
+              onPrefetch: (path: string) => latestActions.current.props.onPrefetchFile?.(id, path),
               onOpen: (path: string) => latestActions.current.props.onOpenFile(id, path),
             },
           ] as const;
@@ -438,6 +441,8 @@ interface DeliveryDirectoryFilesProps {
   onToggle: (paths: string[], selected: boolean) => void;
   /** 单击更新下方差异。 */
   onSelect: (path: string) => void;
+  /** 悬停或聚焦时预读目标文件。 */
+  onPrefetch?: (path: string) => void;
   /** 双击打开独立窗口。 */
   onOpen: (path: string) => void;
   /** 点击节点决定上下文动作范围。 */
@@ -551,6 +556,15 @@ const DeliveryDirectoryEntries = memo(function DirectoryEntries(props: DeliveryD
                   data-icon-tooltip={name}
                   aria-label={`${path}${files[0].isSubmodule ? (props.zh ? ' · 子模块' : ' · Submodule') : ''} · ${fileStatusLabel(files[0].status, props.zh)}`}
                   aria-pressed={props.selectedFile === path}
+                  onPointerEnter={() => {
+                    if (props.selectedFile !== path) props.onPrefetch?.(path);
+                  }}
+                  onPointerDown={() => {
+                    if (props.selectedFile !== path) props.onPrefetch?.(path);
+                  }}
+                  onFocus={() => {
+                    if (props.selectedFile !== path) props.onPrefetch?.(path);
+                  }}
                   onClick={() => {
                     if (props.selectedFile !== path) beginGitDiffSelection(path);
                     return props.onSelect(path);
@@ -774,7 +788,6 @@ export function GitDeliveryWorkspace(props: {
               diff={props.diff}
               zh={props.zh}
               title={props.diffTitle}
-              showPatchEarly
               fill
             />
           )}

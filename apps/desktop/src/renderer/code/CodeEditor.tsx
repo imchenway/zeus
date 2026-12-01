@@ -140,6 +140,17 @@ export const CodeEditor = memo(function CodeEditor(props: CodeEditorProps) {
   /** 源码、只读预览和差异共用行号菜单。 */
   const reading = useCodeReadingOptions(hostRef, props.blameLines, props.locale, props.externalView);
 
+  /** 记录已应用到当前视图的扩展快照，避免首次挂载后重复同步触发 4 次无意义 reconfigure。 */
+  const appliedRef = useRef<{
+    view: EditorView | null;
+    reading?: Extension;
+    language?: string | null;
+    languageLoaded?: boolean;
+    readOnly?: boolean;
+    label?: string;
+    extensions?: Extension;
+  }>({ view: null });
+
   // 编辑器在浏览器绘制前完成挂载，文件切换不绘制空容器。
   useLayoutEffect(() => {
     if (props.externalView) hostRef.current = props.externalView.dom.parentElement as HTMLDivElement | null;
@@ -148,6 +159,17 @@ export const CodeEditor = memo(function CodeEditor(props: CodeEditorProps) {
     /** 已有编辑器同时承担长文本浏览和源码编辑，限制实际挂载行数。 */
     const retained = callbacksRef.current.historyState;
     const restoreHistory = retained?.doc.toString() === callbacksRef.current.content;
+    const loadedLanguage = readLoadedSourceLanguage(callbacksRef.current.language);
+    const initialAccess = [
+      EditorState.readOnly.of(callbacksRef.current.readOnly),
+      EditorView.editable.of(!callbacksRef.current.readOnly),
+      EditorView.contentAttributes.of({
+        tabindex: '0',
+        'data-zeus-selectable': 'text',
+        'aria-label': callbacksRef.current.label ?? callbacksRef.current.path,
+        'aria-readonly': String(callbacksRef.current.readOnly),
+      }),
+    ];
     const config = {
       selection: restoreHistory ? retained.selection : undefined,
       doc: callbacksRef.current.content === callbacksRef.current.savedContent && savedDocumentRef.current ? savedDocumentRef.current : callbacksRef.current.content,
@@ -157,8 +179,8 @@ export const CodeEditor = memo(function CodeEditor(props: CodeEditorProps) {
         fileFindExtension(callbacksRef.current.locale?.startsWith('zh') ?? document.documentElement.lang.startsWith('zh'), callbacksRef.current.findGroup, callbacksRef.current.findSide),
         restoreHistory && retained.field(historyField, false) ? historyField.init(() => retained.field(historyField)) : [],
         editorTooltips,
-        languageSlot.of([callbacksRef.current.language === 'markdown' ? markdownListKeymap : [], readLoadedSourceLanguage(callbacksRef.current.language)?.extension ?? []]),
-        accessSlot.of([]),
+        languageSlot.of([callbacksRef.current.language === 'markdown' ? markdownListKeymap : [], loadedLanguage?.extension ?? []]),
+        accessSlot.of(initialAccess),
         decorationSlot.of(callbacksRef.current.extensions ?? []),
         blameSlot.of([]),
         readingSlot.of(reading.extension),
@@ -215,6 +237,15 @@ export const CodeEditor = memo(function CodeEditor(props: CodeEditorProps) {
     const view = props.externalView ?? new EditorView({ parent: hostRef.current, state: EditorState.create(config) });
     if (props.externalView) view.dispatch({ effects: StateEffect.appendConfig.of(config.extensions) });
     viewRef.current = view;
+    appliedRef.current = {
+      view,
+      reading: reading.extension,
+      language: callbacksRef.current.language,
+      languageLoaded: Boolean(loadedLanguage) || !callbacksRef.current.language,
+      readOnly: callbacksRef.current.readOnly,
+      label: callbacksRef.current.label,
+      extensions: callbacksRef.current.extensions,
+    };
     if (savedLocation.current !== requestedLocation) savedScroll.current = undefined;
     /** 外部 MergeView 同样使用自己的滚动容器。 */
     const releaseReading = readingScroll(view.scrollDOM);
@@ -223,12 +254,16 @@ export const CodeEditor = memo(function CodeEditor(props: CodeEditorProps) {
       releaseReading?.();
       callbacksRef.current.onView?.(null);
       viewRef.current = null;
+      appliedRef.current = { view: null };
       if (!props.externalView) view.destroy();
     };
   }, [props.path, props.externalView, languageSlot, accessSlot, decorationSlot, blameSlot, readingSlot, readingScroll]);
 
   useLayoutEffect(() => {
-    viewRef.current?.dispatch({ effects: readingSlot.reconfigure(reading.extension) });
+    const view = viewRef.current;
+    if (!view || (appliedRef.current.view === view && appliedRef.current.reading === reading.extension)) return;
+    appliedRef.current.reading = reading.extension;
+    view.dispatch({ effects: readingSlot.reconfigure(reading.extension) });
   }, [props.path, props.externalView, reading.extension, readingSlot]);
 
   useEffect(() => {
@@ -240,11 +275,21 @@ export const CodeEditor = memo(function CodeEditor(props: CodeEditorProps) {
     let cancelled = false;
     const view = viewRef.current;
     if (!view) return;
-    view.dispatch({ effects: languageSlot.reconfigure([props.language === 'markdown' ? markdownListKeymap : [], readLoadedSourceLanguage(props.language)?.extension ?? []]) });
+    const preloaded = readLoadedSourceLanguage(props.language);
+    if (appliedRef.current.view === view && appliedRef.current.language === props.language && appliedRef.current.languageLoaded) return;
+    if (appliedRef.current.view !== view || appliedRef.current.language !== props.language || (preloaded && !appliedRef.current.languageLoaded)) {
+      appliedRef.current.language = props.language;
+      appliedRef.current.languageLoaded = Boolean(preloaded) || !props.language;
+      view.dispatch({ effects: languageSlot.reconfigure([props.language === 'markdown' ? markdownListKeymap : [], preloaded?.extension ?? []]) });
+    }
+    if (preloaded || !props.language) return;
     void loadSourceLanguage(props.language)
       .then((loaded) => {
         // 统一规则先于 Markdown 自带键位处理字母列表，其他代码语言沿用自己的缩进。
-        if (!cancelled) view.dispatch({ effects: languageSlot.reconfigure([props.language === 'markdown' ? markdownListKeymap : [], loaded?.extension ?? []]) });
+        if (!cancelled) {
+          appliedRef.current.languageLoaded = true;
+          view.dispatch({ effects: languageSlot.reconfigure([props.language === 'markdown' ? markdownListKeymap : [], loaded?.extension ?? []]) });
+        }
       })
       .catch(() => {
         /* 高亮失败不阻断文本查看和编辑。 */
@@ -256,7 +301,11 @@ export const CodeEditor = memo(function CodeEditor(props: CodeEditorProps) {
 
   // 只读仍允许选择和复制，沿用共享样式已有的正文选择标记。
   useLayoutEffect(() => {
-    viewRef.current?.dispatch({
+    const view = viewRef.current;
+    if (!view || (appliedRef.current.view === view && appliedRef.current.readOnly === props.readOnly && appliedRef.current.label === props.label)) return;
+    appliedRef.current.readOnly = props.readOnly;
+    appliedRef.current.label = props.label;
+    view.dispatch({
       effects: accessSlot.reconfigure([
         EditorState.readOnly.of(props.readOnly),
         EditorView.editable.of(!props.readOnly),
@@ -271,10 +320,13 @@ export const CodeEditor = memo(function CodeEditor(props: CodeEditorProps) {
     if (!view) return;
     /** 文档和行装饰在同一事务更新，文件缩短时不会引用旧的越界偏移。 */
     const changed = contentRef.current !== props.content && (typeof props.content !== 'string' || view.state.doc.toString() !== props.content);
+    const extensionsChanged = appliedRef.current.view !== view || appliedRef.current.extensions !== props.extensions;
+    if (!changed && !extensionsChanged) return;
     contentRef.current = props.content;
+    appliedRef.current.extensions = props.extensions;
     applyingContent.current = true;
     try {
-      view.dispatch({ ...(changed ? { changes: { from: 0, to: view.state.doc.length, insert: props.content } } : {}), effects: decorationSlot.reconfigure(props.extensions ?? []) });
+      view.dispatch({ ...(changed ? { changes: { from: 0, to: view.state.doc.length, insert: props.content } } : {}), ...(extensionsChanged ? { effects: decorationSlot.reconfigure(props.extensions ?? []) } : {}) });
     } finally {
       applyingContent.current = false;
     }

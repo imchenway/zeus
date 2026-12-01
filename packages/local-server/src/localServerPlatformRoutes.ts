@@ -979,7 +979,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       readStatus: readGitStatus,
       readDiff: readGitDiff,
       readHistory: getProjectGitHistory,
-      readRepositorySnapshot: getProjectGitRepositorySnapshot,
+      readRepositorySnapshot: (localPath, includePatches, deliveryOnly) => getProjectGitRepositorySnapshot(localPath, includePatches, undefined, deliveryOnly),
       readCommit: (localPath, commitHash) => getProjectGitCommitDetail(localPath, commitHash),
       /** 预览不会刷新远端或写入仓库。 */
       readPushPreview: getProjectGitPushPreview,

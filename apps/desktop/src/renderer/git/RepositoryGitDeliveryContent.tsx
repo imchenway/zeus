@@ -15,7 +15,7 @@ import { formatVisibleApplicationError, VisibleApplicationError } from '../ui/Ap
 import { loadGitCommitModelOptions } from './gitCommitModels.js';
 import { notifyProjectGitChanged, unavailableGitRepositoriesNotice, visibleRepositoryFiles } from './projectGitWorkbenchState.js';
 import { useGitDeliveryRefresh } from './useGitDeliveryRefresh.js';
-import { useGitDiffReadAhead, useGitDeliveryFileDiff, type GitDiffRead, type GitDiffReadTarget } from './gitDiffReadAhead.js';
+import { prefetchGitDiff, useGitDiffReadAhead, useGitDeliveryFileDiff, type GitDiffRead, type GitDiffReadTarget } from './gitDiffReadAhead.js';
 import {
   DeliveryFeedbackNotice,
   DeliveryRepositoryFileTree,
@@ -53,6 +53,10 @@ interface RepositoryGitDeliveryContentProps {
   conversation?: { id: string; title: string; taskId: string | null; client: GitDeliveryClient };
   /** 普通目录会话监听项目；独立工作树会话监听绑定目录。 */
   conversationWorkspaceMode?: 'direct' | 'worktree' | null;
+  /** 隐藏预热期为 false，仅预拉只读文件树与首文件，不建立目录监听和批量预读。 */
+  active?: boolean;
+  /** 预热转显示或停泊唤回时递增，驱动后台静默校准最新改动。 */
+  revealSequence?: number;
   /** 项目与会话交付弹窗共用关闭生命周期。 */
   onClose?(): void;
 }
@@ -61,6 +65,8 @@ interface RepositoryGitDeliveryContentProps {
 export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContentProps) {
   /** 退出立即停止订阅，未完成的旧读取不回写新会话。 */
   const open = usePresenceOpen();
+  /** 正式显示后才启用实时监听与相邻预读；隐藏预热只准备首屏内容。 */
+  const live = open && props.active !== false;
   /** 文案与错误沿用当前语言。 */
   const zh = props.language === 'zh-CN';
   /** 普通会话仅挂载到既有独立交付窗口，沿用其系统标题栏与全窗口布局。 */
@@ -168,8 +174,8 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
     /** 本轮身份在任何 await 之前固定。 */
     const revision = ++readRevision.current;
     try {
-      /** 保存后必须重新读取，不能复用写入前发起的共享请求。 */
-      const complete = await props.client.loadProjectGitWorkbench(props.project.id, false);
+      /** 交付模式跳过历史、标签、贮藏与全仓子树扫描，仅读取交付所需状态。 */
+      const complete = await props.client.loadProjectGitWorkbench(props.project.id, false, true);
       if (revision !== readRevision.current) return;
       /** 写入与展示仅使用入口限定后的真实仓库。 */
       const next = scopedSnapshot(complete);
@@ -245,10 +251,19 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
     };
   }, [open, props.client, props.project.id, props.conversation?.id, props.repositoryId, props.pathPrefix]);
 
+  /** 预热窗转正式显示或停泊窗再次唤回时，保留已渲染文件树并在后台静默校准最新改动。 */
+  const lastRevealSequence = useRef(props.revealSequence ?? 0);
+  useEffect(() => {
+    const sequence = props.revealSequence ?? 0;
+    if (sequence === lastRevealSequence.current) return;
+    lastRevealSequence.current = sequence;
+    if (open && snapshot !== null && !busyRef.current) void refresh(true);
+  }, [props.revealSequence, open, snapshot !== null]);
+
   useGitDeliveryRefresh({
     client: props.client,
-    /** 首次读取由页面处理；取得有效快照后再订阅后续变化。 */
-    open: open && snapshot !== null,
+    /** 首次读取由页面处理；仅正式显示且取得有效快照后再订阅后续变化。 */
+    open: live && snapshot !== null,
     blocked: busyAction !== null,
     projectId: props.project.id,
     scope: props.conversation && props.conversationWorkspaceMode !== 'direct' ? { conversationId: props.conversation.id } : {},
@@ -339,7 +354,7 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
   /** 读取跟随审阅焦点，文件选择本身不等待 Git。 */
   const diffTarget = useMemo(() => (open && focus.repositoryId ? fileDiffTarget(focus.repositoryId, focus.path) : null), [open, focus.repositoryId, focus.path, fileDiffTarget]);
   const fileReview = useGitDeliveryFileDiff(fileDiffReads, diffTarget, diffIdentity);
-  useGitDiffReadAhead(fileDiffReads, readAheadTargets, open && busyAction === null && !fileReview.diffLoading);
+  useGitDiffReadAhead(fileDiffReads, readAheadTargets, live && busyAction === null && !fileReview.diffLoading);
   /** 合入与推送仅使用勾选仓库。 */
   const selected = snapshot?.repositories.filter((repository) => selectedIds.includes(repository.id)) ?? [];
   /** 冲突仓库不能提交，其余仓库仍可交付。 */
@@ -638,6 +653,7 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
                 disabled={Boolean(busyAction)}
                 onScopeChange={setScope}
                 onSelectFile={(repositoryId, path) => setFocus((current) => (current.repositoryId === repositoryId && current.path === path ? current : { repositoryId, path }))}
+                onPrefetchFile={(repositoryId, path) => prefetchGitDiff(fileDiffReads, fileDiffTarget(repositoryId, path))}
                 onToggleWorkspace={(id, checked) => toggleRepositories([id], checked)}
                 onToggleBranch={toggleRepositories}
                 onToggleFiles={toggleFiles}

@@ -142,6 +142,41 @@ async function fileIdentity(path: string): Promise<string> {
   return filePreviewRevision(info);
 }
 
+/** 中小文本历史对象直接读入有界内存缓冲区，避开临时目录创建、落盘、重读与清理开销；超限时返回 null 退回流式落盘。 */
+async function readBlobInMemory(source: FilePreviewSource, maximumBytes: number): Promise<Buffer | null> {
+  if (!source.root || !source.blob || !/^[a-f0-9]{40,64}$/u.test(source.blob)) throw new Error('历史对象授权无效。');
+  const child = spawn('git', ['cat-file', 'blob', source.blob], { cwd: source.root, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' } });
+  const chunks: Buffer[] = [];
+  let size = 0;
+  let exceeded = false;
+  let failure = '';
+  const timeout = setTimeout(() => child.kill(), 30_000);
+  child.stderr.on('data', (bytes: Buffer) => {
+    failure = (failure + bytes.toString()).slice(-2048);
+  });
+  child.stdout.on('data', (bytes: Buffer) => {
+    size += bytes.length;
+    if (size > maximumBytes) {
+      exceeded = true;
+      child.kill();
+      return;
+    }
+    chunks.push(bytes);
+  });
+  return new Promise<Buffer | null>((accept, reject) => {
+    child.once('error', (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+    child.once('close', (code) => {
+      clearTimeout(timeout);
+      if (exceeded) return accept(null);
+      if (code === 0) return accept(Buffer.concat(chunks, size));
+      reject(new Error(failure || '历史文件读取失败。'));
+    });
+  });
+}
+
 /** Git 二进制直接流入临时文件，不经字符串或主进程大缓冲区。 */
 async function materializeBlob(source: FilePreviewSource, directory: string): Promise<string> {
   if (!source.root || !source.blob || !/^[a-f0-9]{40,64}$/u.test(source.blob)) throw new Error('历史对象授权无效。');
@@ -244,7 +279,7 @@ export function registerFilePreview(services: {
       for (const previewId of previewIds) {
         const grant = typeof previewId === 'string' ? grants.get(previewId) : undefined;
         if (!grant || grant.owner !== window.id) return null;
-        if (!grant.temporary) versions.push(grant);
+        if (!grant.temporary && grant.path) versions.push(grant);
       }
     }
     /** 独立源码面板从服务直接取得正文，没有桌面预览令牌。 */
@@ -285,8 +320,29 @@ export function registerFilePreview(services: {
     }
   });
 
-  /** 流式请求和系统操作前再次确认授权及文件身份。 */
-  async function currentPath(grant: PreviewGrant): Promise<string> {
+  /** 流式请求和系统操作前再次确认授权及文件身份；内存历史文本仅在真正需要磁盘路径时按需落盘。 */
+  async function currentPath(grant: PreviewGrant, requireDiskPath = true): Promise<string> {
+    if (!grant.path && grant.source.blob) {
+      if (!requireDiskPath) return '';
+      await mkdir(services.temporaryRoot, { recursive: true, mode: 0o700 });
+      const temporary = await mkdtemp(join(services.temporaryRoot, 'preview-'));
+      try {
+        const materialized = await materializeBlob(grant.source, temporary);
+        const identity = await fileIdentity(materialized);
+        // 落盘期间授权已被释放时立即清理临时目录。
+        if (!grants.has(grant.item.id)) {
+          await rm(temporary, { recursive: true, force: true });
+          throw new Error('预览授权已失效。');
+        }
+        grant.temporary = temporary;
+        grant.path = materialized;
+        grant.identity = identity;
+        return materialized;
+      } catch (error) {
+        await rm(temporary, { recursive: true, force: true });
+        throw error;
+      }
+    }
     /** 本次读取的准确文件路径。 */
     const path = grant.temporary ? grant.path : await authorizedPath(grant.source);
     if (path !== grant.path || (await fileIdentity(path)) !== grant.identity) throw new Error('文件已变化，请刷新预览。');
@@ -396,6 +452,36 @@ export function registerFilePreview(services: {
             };
           }
           if (source.reason) return { ...item, reason: source.reason };
+          // 常见源码文本历史 blob（≤ 2 MiB）直接内存解码，省去临时目录与磁盘读写。
+          if (source.blob && !source.sha256 && item.mime === 'application/octet-stream') {
+            const bytes = await readBlobInMemory(source, filePreviewLimits.text);
+            if (bytes !== null) {
+              try {
+                const decoded = decodeFilePreviewText(bytes, input.textEncoding, false);
+                item.byteLength = bytes.length;
+                item.content = decoded.content;
+                item.encoding = decoded.encoding;
+                item.truncated = false;
+                item.kind = 'text';
+                item.mime = 'text/plain';
+                if (source.edit) {
+                  try {
+                    const root = await realpath(source.edit.root);
+                    const workspacePath = await authorizedPath({ ...source.edit, root, name: source.name, label: source.label });
+                    item.workspaceRelativePath = relative(root, workspacePath).split(sep).join('/');
+                    item.canEdit = true;
+                  } catch {
+                    item.canEdit = false;
+                  }
+                }
+                item.id = randomUUID();
+                grants.set(item.id, { owner: window.id, batch, request: input, source, path: '', identity: `blob:${source.blob}`, item });
+                return item;
+              } catch {
+                // 非法文本或二进制内容继续走下方落盘与系统预览路径。
+              }
+            }
+          }
           if (source.blob || source.sha256) {
             await mkdir(services.temporaryRoot, { recursive: true, mode: 0o700 });
             temporary = await mkdtemp(join(services.temporaryRoot, 'preview-'));
@@ -761,7 +847,7 @@ export function registerFilePreview(services: {
       const replacement = oldLines.slice(input.oldStart, input.oldStart + input.oldLines).join('');
       if (replacement === newLines.slice(input.newStart, input.newStart + input.newLines).join('')) throw new Error('此区块没有可恢复的差异。');
       const path = await currentPath(after);
-      await currentPath(before);
+      await currentPath(before, false);
       if (reverting.has(path)) throw new Error('此文件正在恢复区块，请等待完成。');
       reverting.add(path);
       try {
@@ -779,7 +865,7 @@ export function registerFilePreview(services: {
         newLines.splice(input.newStart, input.newLines, replacement);
         await workspace.saveFile({ projectId: 'preview', relativePath, content: newLines.join(''), eol: document.eol, hasBom: document.hasBom, expectedRevision: document.revision }, async () => {
           await currentPath(after);
-          await currentPath(before);
+          await currentPath(before, false);
           await command.markWriteStarted();
         });
         /** 返回新授权与新正文；旧令牌仍由原预览生命周期统一释放。 */
@@ -857,14 +943,15 @@ export function registerFilePreview(services: {
     const grant = grants.get(id);
     if (!grant || grant.owner !== window.id) throw new Error('预览授权已失效。');
     if (!grant.source.git || grant.item.truncated || (grant.item.encoding !== 'utf-8' && !grant.source.git.ref)) return null;
-    /** 读取前后均验证预览文件身份，防止磁盘变更导致归属错行。 */
-    const path = await currentPath(grant);
+    /** 读取前后均验证预览文件身份，防止磁盘变更导致归属错行；固定提交 ref 不需落盘历史副本。 */
+    const needsDiskPath = !grant.source.git.ref;
+    const path = await currentPath(grant, needsDiskPath);
     // 同一授权版本复用已完成的归属读取，避免重复启动 Git。
     if (grant.item.blame !== undefined) return { path: grant.source.git.path, lines: grant.item.blame };
     if (grant.item.blameError) throw new Error(grant.item.blameError);
     /** 复用 Git Core 的跨平台进程管理。 */
     const result = await getFilePreviewBlame(grant.source.git, path);
-    await currentPath(grant);
+    await currentPath(grant, needsDiskPath);
     // 校验后缓存到同一授权版本，布局切换不重复读取历史。
     grant.item.blame = result.lines;
     return result;

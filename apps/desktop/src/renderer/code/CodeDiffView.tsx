@@ -15,6 +15,7 @@ import { FilePreviewDataContext } from './FilePreview.js';
 import { useGitDeliveryWindowFrame, useGitDiffContentFrame } from '../git/gitDeliveryPerformance.js';
 import { changedWords, fullFileDiff, normalizedFileLine, refreshedFileDiff, type DiffWordRanges } from './fullFileDiff.js';
 import { useGitBlame } from './useGitBlame.js';
+import { useCodeReadingPreferences } from './codeReadingOptions.js';
 import type { GitBlameLine } from '../features/git/gitContracts.js';
 import { diffAlignmentExtension, AlignmentSpace } from './conflictAlignment.js';
 import { EditableCodeDiffView } from './EditableCodeDiffView.js';
@@ -152,9 +153,13 @@ const ReadonlyCodeDiffView = memo(function ReadonlyCodeDiffView(props: CodeDiffV
     setExpanded(new Set());
     setCurrentChange(-1);
   }, [props.file, preview?.full]);
+  /** 仅在开启提交人侧栏或用户聚焦差异正文后按需读取归属，避免切换文件时无条件启动 git blame。 */
+  const readingPreferences = useCodeReadingPreferences();
+  const [blameActivated, setBlameActivated] = useState(false);
+  const loadBlame = readingPreferences.blame || blameActivated;
   /** 左右归属分别绑定实际版本，索引和工作区不共用 HEAD 行号。 */
-  const leftBlame = useGitBlame({ previewId: props.blame || preview?.items?.[0]?.blame !== undefined || preview?.items?.[0]?.blameError ? undefined : preview?.items?.[0]?.id });
-  const rightBlame = useGitBlame({ previewId: props.blame || preview?.items?.[1]?.blame !== undefined || preview?.items?.[1]?.blameError ? undefined : preview?.items?.[1]?.id });
+  const leftBlame = useGitBlame({ previewId: !loadBlame || props.blame || preview?.items?.[0]?.blame !== undefined || preview?.items?.[0]?.blameError ? undefined : preview?.items?.[0]?.id });
+  const rightBlame = useGitBlame({ previewId: !loadBlame || props.blame || preview?.items?.[1]?.blame !== undefined || preview?.items?.[1]?.blameError ? undefined : preview?.items?.[1]?.id });
   /** 所有入口对新增、删除文件只显示有效侧，不留空白旧行号列。 */
   const singleSide = props.singleSide ?? (props.file.changeType === 'added' ? 'right' : props.file.changeType === 'deleted' ? 'left' : undefined);
   /** 两侧均存在时才需要统一视图的双行号。 */
@@ -456,7 +461,13 @@ const ReadonlyCodeDiffView = memo(function ReadonlyCodeDiffView(props: CodeDiffV
   );
   if ((preview?.full || preview?.reverted) && !complete) return <p role="status">{preview.zh ? '差异与文件内容不一致，请刷新差异后重试。' : 'The diff no longer matches the file contents. Refresh the diff and retry.'}</p>;
   return (
-    <div className="code-diff-container" onKeyDown={(event) => fileFindShortcut(event, () => requestGroupedFileFind(findGroup))}>
+    <div
+      className="code-diff-container"
+      onFocusCapture={() => {
+        if (!blameActivated) setBlameActivated(true);
+      }}
+      onKeyDown={(event) => fileFindShortcut(event, () => requestGroupedFileFind(findGroup))}
+    >
       {pending ? (
         <ModalPortal
           role="alertdialog"

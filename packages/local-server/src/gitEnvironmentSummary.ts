@@ -8,7 +8,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { deliveryWorkspacesForConversationBranch, userFacingErrorCause, type GitEnvironmentScope, type GitEnvironmentSummary, type GitEnvironmentStatus } from '@zeus/shared';
 import { buildTaskEnvironmentRootPath, getGitCommonDirectory, getGitWorktreeClean, getTaskWorkspaceReview, type TaskWorkspaceReview } from '@zeus/git-core';
 import type { ProjectRepository, TaskRepository, TaskEnvironmentRepository, TaskWorkspaceRepository, ConversationRepository, ConversationSubmissionRepository, ZeusTaskWorkspaceRecord } from '@zeus/storage';
-import { conversationRepositoryId, discoverGitEnvironmentRepositories, resolveConversationGitWorkspace } from './conversationGitWorkspace.js';
+import { conversationRepositoryId, discoverGitEnvironmentRepositories, invalidateConversationGitWorkspaceCache, resolveConversationGitWorkspace } from './conversationGitWorkspace.js';
 import type { ConversationRealtimeSocket } from './conversationSyncRoutes.js';
 
 /** Git 目录由 Git 自身解析，支持普通仓库、独立 worktree 和路径别名。 */
@@ -134,6 +134,7 @@ export class GitEnvironmentSummaryService {
 
   /** 真实 Git 操作或任务生命周期变化才使关联摘要失效。 */
   invalidateProject(projectId: string, repositoryId?: string): void {
+    invalidateConversationGitWorkspaceCache(projectId);
     /** 写入完成后的新请求重新核验，旧读取的回执不能移除这次新读取。 */
     for (const key of this.statusReads.keys()) if (JSON.parse(key)[0] === projectId) this.statusReads.delete(key);
     for (const subscription of this.subscriptions) if (subscription.projectId === projectId) subscription.invalidate(repositoryId);

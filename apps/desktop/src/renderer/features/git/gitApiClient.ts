@@ -76,7 +76,7 @@ export interface GitApiClient {
     signal?: AbortSignal,
   ) => Promise<{ message: string; model: string; truncated?: boolean }>;
   loadGitDiff: () => Promise<GitDiffSummary>;
-  loadProjectGitWorkbench: (projectId: string, includePatches?: boolean) => Promise<ProjectGitWorkbenchSnapshot>;
+  loadProjectGitWorkbench: (projectId: string, includePatches?: boolean, deliveryOnly?: boolean) => Promise<ProjectGitWorkbenchSnapshot>;
   /** 普通项目的新对话分支选择使用桌面查询。 */
   loadProjectGitBranches?: ProjectGitWorkbenchBridge['loadBranches'];
   loadConversationGitHistory: (projectId: string, repositoryId: string, offset: number, ref?: string) => Promise<{ commits: NonNullable<GitStatusSummary['recentCommits']>; hasMore: boolean }>;
@@ -178,9 +178,11 @@ export function createGitApiClient(transport: LocalApiTransport, bridge: () => P
       return result;
     },
     loadGitDiff: () => transport.request<GitDiffSummary>('/api/git/diff'),
-    loadProjectGitWorkbench: async (projectId, includePatches = true) => {
-      const snapshot = await (bridge()?.loadWorkbench(projectId, includePatches) ??
-        transport.request<ProjectGitWorkbenchSnapshot>(`${projectGitPath(projectId)}/workbench?includePatches=${includePatches}${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ''}`));
+    loadProjectGitWorkbench: async (projectId, includePatches = true, deliveryOnly = false) => {
+      const snapshot = await (bridge()?.loadWorkbench(projectId, includePatches, deliveryOnly) ??
+        transport.request<ProjectGitWorkbenchSnapshot>(
+          `${projectGitPath(projectId)}/workbench?includePatches=${includePatches}${deliveryOnly ? '&deliveryOnly=true' : ''}${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ''}`,
+        ));
       /** 列表可包含多个仓库，但每一项必须属于请求中的会话。 */
       if (conversationId) snapshot.repositories.forEach((repository) => scopedRepositoryId(repository.id));
       return snapshot;

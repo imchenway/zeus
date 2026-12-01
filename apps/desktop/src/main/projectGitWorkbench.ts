@@ -1,10 +1,12 @@
 import type { FilePreviewIntent, FilePreviewRequest } from '@zeus/shared';
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { MainCommandHistoryCursor, MainCommandLedger, MainCommandOutcome } from './mainCommandLedger.js';
 import {
-  discoverGitRepositories,
   discoverGitRepositoryRoots,
+  getGitRepositoryContext,
   projectGitRepositoryId,
   executeProjectGitAction,
   withGitRepositoryOperation,
@@ -66,11 +68,24 @@ export interface ProjectGitActionResponse {
   snapshot: ProjectGitRepositorySnapshot;
 }
 
+type DiscoveredGitRepositoryRoot = Pick<DiscoveredGitRepository, 'name' | 'relativePath' | 'localPath'>;
+
+interface ResolvedProjectGitRepositoryRoot {
+  id: string;
+  project: ProjectGitProjectIdentity;
+  repository: DiscoveredGitRepositoryRoot;
+}
+
 interface ResolvedProjectGitRepository {
   id: string;
   project: ProjectGitProjectIdentity;
   repository: DiscoveredGitRepository;
 }
+
+/** 单文件对比与预览复用的仓库根缓存期限（毫秒）；写操作会立即失效。 */
+const projectRepositoryRootsCacheTtlMs = 15_000;
+/** 最多保留最近访问项目的仓库根发现结果，避免长期常驻内存增长。 */
+const projectRepositoryRootsCacheLimit = 32;
 
 /**
  * 项目 Git 工作台跟随当前 App 版本运行，不依附可能跨版本排空的任务执行宿主。
@@ -78,25 +93,33 @@ interface ResolvedProjectGitRepository {
  */
 export class ProjectGitWorkbenchService {
   private readonly activeRepositories = new Set<string>();
+  // ponytail: 15s 短 TTL + 写操作失效缓存已发现仓库根；若未来需实时感应新增嵌套仓库再接入目录监听。
+  private readonly repositoryRootsCache = new Map<string, { project: ProjectGitProjectIdentity; roots: DiscoveredGitRepositoryRoot[]; expiresAt: number }>();
+  private readonly pendingRepositoryRoots = new Map<string, Promise<{ project: ProjectGitProjectIdentity; roots: DiscoveredGitRepositoryRoot[] }>>();
   constructor(private readonly loadProject: (projectId: string) => Promise<ProjectGitProjectIdentity>) {}
+
+  /** 清除指定项目的仓库根缓存，确保仓库变更或写操作后重新核验。 */
+  invalidateProjectCache(projectId: string): void {
+    this.repositoryRootsCache.delete(projectId);
+  }
 
   /** 打开窗口只核对归属，不提前生成窗口随后还会读取的完整快照。 */
   async validateDeliveryScope(projectId: string, repositoryId?: string): Promise<void> {
-    if (repositoryId !== undefined) await this.resolveRepository(projectId, repositoryId);
+    if (repositoryId !== undefined) await this.resolveRepositoryRoot(projectId, repositoryId);
     else await this.requireProject(projectId);
   }
 
-  /** 文件列表读取可跳过补丁，完整工作台仍保留原有快照。 */
-  async loadWorkbench(projectId: string, includePatches = true): Promise<ProjectGitWorkbenchSnapshot> {
-    const project = await this.requireProject(projectId);
-    const repositories = await discoverGitRepositories(project.localPath);
+  /** 文件列表读取可跳过补丁；交付模式跳过子树全历史和标签/日志等工作台字段。 */
+  async loadWorkbench(projectId: string, includePatches = true, deliveryOnly = false): Promise<ProjectGitWorkbenchSnapshot> {
+    const { project, roots } = await this.loadProjectRepositoryRoots(projectId, deliveryOnly);
     return {
       projectId: project.id,
       projectName: project.name,
       refreshedAt: new Date().toISOString(),
-      repositories: await mapWithConcurrency(repositories, async (repository) => {
-        /** 导航元数据与工作区状态互不依赖，在既有并发上限内一起读取。 */
-        const [navigation, snapshot] = await Promise.all([loadNavigationMetadata(repository.localPath), getProjectGitRepositorySnapshot(repository.localPath, includePatches, repository.context)]);
+      repositories: await mapWithConcurrency(roots, async (repository) => {
+        /** 导航元数据仅项目 Git 工作台需要；交付模式跳过全历史 subtree 扫描，也不重复跑 clean status。 */
+        const [navigation, context] = await Promise.all([deliveryOnly ? Promise.resolve({}) : loadNavigationMetadata(repository.localPath), getGitRepositoryContext(repository.localPath)]);
+        const snapshot = await getProjectGitRepositorySnapshot(repository.localPath, includePatches, context, deliveryOnly);
         return { ...navigation, id: projectGitRepositoryId(project.id, repository.relativePath), name: repository.name, relativePath: repository.relativePath, snapshot };
       }),
     };
@@ -104,8 +127,7 @@ export class ProjectGitWorkbenchService {
 
   /** 会话只读取分支选择所需的元数据，仓库范围沿用工作台发现规则。 */
   async loadBranches(projectId: string, includeReferences: boolean): Promise<ProjectGitBranchSelection> {
-    const project = await this.requireProject(projectId);
-    const repositories = await discoverGitRepositoryRoots(project.localPath);
+    const { project, roots: repositories } = await this.loadProjectRepositoryRoots(projectId, false);
     return {
       projectId: project.id,
       repositories: await mapWithConcurrency(repositories, async (repository) => ({
@@ -118,7 +140,7 @@ export class ProjectGitWorkbenchService {
   }
 
   async loadHistory(projectId: string, repositoryId: string, offset: number, ref?: string, filters?: unknown) {
-    const resolved = await this.resolveRepository(projectId, repositoryId);
+    const resolved = await this.resolveRepositoryRoot(projectId, repositoryId);
     return getProjectGitHistory(resolved.repository.localPath, offset, ref, filters === undefined ? undefined : parseGitHistoryFilters(filters));
   }
 
@@ -132,23 +154,22 @@ export class ProjectGitWorkbenchService {
       (value.offset !== undefined && typeof value.offset !== 'number')
     )
       throw projectGitError('ZEUS_GIT_LOG_REQUEST', 'Invalid Git Log request.');
-    const resolved = await this.resolveRepository(projectId, repositoryId);
+    const resolved = await this.resolveRepositoryRoot(projectId, repositoryId);
     return getProjectGitLogInfo(resolved.repository.localPath, value as unknown as ProjectGitLogRead);
   }
 
   /** 双向历史只读取项目内已发现仓库，查询条件不作为 Git 参数直接透传。 */
   async loadBranchComparison(projectId: string, repositoryId: string, value: unknown) {
     const query = parseBranchComparisonQuery(value);
-    const resolved = await this.resolveRepository(projectId, repositoryId);
+    const resolved = await this.resolveRepositoryRoot(projectId, repositoryId);
     return getProjectGitBranchComparison(resolved.repository.localPath, query);
   }
 
   /** 仅查询当前可信项目发现的仓库，Renderer 不能直接提交账本作用域或路径。 */
   async loadOperations(projectId: string, cursor: string | undefined, ledger: MainCommandLedger): Promise<ProjectGitOperationPage> {
-    /** 项目身份与正常工作台入口共用校验。 */
-    const project = await this.requireProject(projectId);
     /** 仓库名称从当前发现结果取得，不信任历史输出内的名称或路径。 */
-    const repositories = new Map((await discoverGitRepositories(project.localPath)).map((repository) => [projectGitRepositoryId(project.id, repository.relativePath), repository.name]));
+    const { project, roots } = await this.loadProjectRepositoryRoots(projectId, true);
+    const repositories = new Map(roots.map((repository) => [projectGitRepositoryId(project.id, repository.relativePath), repository.name]));
     /** 游标与项目绑定，禁止拿另一项目的分页位置混合记录。 */
     const position = parseOperationCursor(project.id, cursor);
     /** 账本只读取本页结果，投影之后不把仓库快照传到页面。 */
@@ -159,7 +180,7 @@ export class ProjectGitWorkbenchService {
   }
 
   async loadCommit(projectId: string, repositoryId: string, commitHash: string): Promise<ProjectGitCommitDetail> {
-    const resolved = await this.resolveRepository(projectId, repositoryId);
+    const resolved = await this.resolveRepositoryRoot(projectId, repositoryId);
     if (!commitHash.trim()) throw projectGitError('ZEUS_GIT_COMMIT_REQUIRED', '必须选择一个提交。');
     return getProjectGitCommitDetail(resolved.repository.localPath, commitHash);
   }
@@ -167,12 +188,12 @@ export class ProjectGitWorkbenchService {
   /** 复用项目发现的仓库身份，预览不接受 Renderer 指定的本机路径。 */
   async loadPushPreview(projectId: string, repositoryId: string, input: ProjectGitPushPreviewInput) {
     /** 只查询当前项目实际拥有的仓库。 */
-    const resolved = await this.resolveRepository(projectId, repositoryId);
+    const resolved = await this.resolveRepositoryRoot(projectId, repositoryId);
     return getProjectGitPushPreview(resolved.repository.localPath, input);
   }
 
   async loadComparison(projectId: string, repositoryId: string, ref: string, mode: 'current' | 'working-tree' | 'staged' | 'unstaged', path?: string, summaryOnly = false): Promise<GitDiffSummary> {
-    const resolved = await this.resolveRepository(projectId, repositoryId);
+    const resolved = await this.resolveRepositoryRoot(projectId, repositoryId);
     if (!ref.trim()) throw projectGitError('ZEUS_GIT_REF_REQUIRED', '必须选择一个比较分支。');
     return getProjectGitComparisonDiff(resolved.repository.localPath, ref, mode, path, summaryOnly);
   }
@@ -187,7 +208,7 @@ export class ProjectGitWorkbenchService {
     }
     if (input.stage && !['combined', 'staged', 'unstaged'].includes(input.stage)) throw new Error('Git 预览范围无效。');
     if (input.comparisonMode && !['current', 'working-tree'].includes(input.comparisonMode)) throw new Error('Git 比较范围无效。');
-    const resolved = await this.resolveRepository(input.projectId, input.repositoryId);
+    const resolved = await this.resolveRepositoryRoot(input.projectId, input.repositoryId);
     return { sides: await getGitFilePreviewSources(resolved.repository.localPath, input) };
   }
 
@@ -261,6 +282,7 @@ export class ProjectGitWorkbenchService {
       throw projectGitError('ZEUS_GIT_ACTION_FAILED', message, details);
     } finally {
       this.activeRepositories.delete(repositoryPath);
+      this.invalidateProjectCache(projectId);
     }
   }
 
@@ -274,14 +296,66 @@ export class ProjectGitWorkbenchService {
     return project;
   }
 
-  private async resolveRepository(projectId: string, repositoryId: string): Promise<ResolvedProjectGitRepository> {
-    const project = await this.requireProject(projectId);
+  /** 读取项目下的独立 Git 仓库根；高频单文件查询复用短期缓存并合并并发扫描。 */
+  private async loadProjectRepositoryRoots(projectId: string, allowCache: boolean): Promise<{ project: ProjectGitProjectIdentity; roots: DiscoveredGitRepositoryRoot[] }> {
+    const normalized = projectId.trim();
+    if (!normalized) throw projectGitError('ZEUS_PROJECT_ID_REQUIRED', '项目身份不能为空。');
+    if (allowCache) {
+      const cached = this.repositoryRootsCache.get(normalized);
+      if (cached && cached.expiresAt > Date.now() && cached.roots.every((root) => existsSync(join(root.localPath, '.git')))) {
+        return { project: cached.project, roots: cached.roots };
+      }
+      const pending = this.pendingRepositoryRoots.get(normalized);
+      if (pending) return pending;
+    }
+    const read = (async () => {
+      const project = await this.requireProject(normalized);
+      const roots = await discoverGitRepositoryRoots(project.localPath);
+      this.repositoryRootsCache.delete(normalized);
+      this.repositoryRootsCache.set(normalized, { project, roots, expiresAt: Date.now() + projectRepositoryRootsCacheTtlMs });
+      if (this.repositoryRootsCache.size > projectRepositoryRootsCacheLimit) {
+        this.repositoryRootsCache.delete(this.repositoryRootsCache.keys().next().value!);
+      }
+      return { project, roots };
+    })().finally(() => {
+      if (this.pendingRepositoryRoots.get(normalized) === read) this.pendingRepositoryRoots.delete(normalized);
+    });
+    this.pendingRepositoryRoots.set(normalized, read);
+    return read;
+  }
+
+  /** 只读单仓请求仅需核对已发现仓库根路径，不再每次枚举所有仓库分支和状态。 */
+  private async resolveRepositoryRoot(projectId: string, repositoryId: string): Promise<ResolvedProjectGitRepositoryRoot> {
     const normalizedRepositoryId = repositoryId.trim();
     if (!normalizedRepositoryId) throw projectGitError('ZEUS_GIT_REPOSITORY_REQUIRED', '必须选择一个项目仓库。');
-    const repositories = await discoverGitRepositories(project.localPath);
-    const repository = repositories.find((candidate) => projectGitRepositoryId(project.id, candidate.relativePath) === normalizedRepositoryId);
+    let resolved = await this.loadProjectRepositoryRoots(projectId, true);
+    let repository = resolved.roots.find((candidate) => projectGitRepositoryId(resolved.project.id, candidate.relativePath) === normalizedRepositoryId);
+    if (!repository) {
+      resolved = await this.loadProjectRepositoryRoots(projectId, false);
+      repository = resolved.roots.find((candidate) => projectGitRepositoryId(resolved.project.id, candidate.relativePath) === normalizedRepositoryId);
+    }
     if (!repository) throw projectGitError('ZEUS_GIT_REPOSITORY_NOT_FOUND', '所选仓库已不属于当前项目，请刷新 Git 工作台。');
-    return { id: normalizedRepositoryId, project, repository };
+    return { id: normalizedRepositoryId, project: resolved.project, repository };
+  }
+
+  /** 写操作前读取最新仓库上下文，确保 checkout 保护判断使用写入前的真实 HEAD。 */
+  private async resolveRepository(projectId: string, repositoryId: string): Promise<ResolvedProjectGitRepository> {
+    const { id, project, repository } = await this.resolveRepositoryRoot(projectId, repositoryId);
+    const context = await getGitRepositoryContext(repository.localPath);
+    if (!context.isRepository) throw projectGitError('ZEUS_GIT_REPOSITORY_NOT_FOUND', '所选仓库已不属于当前项目，请刷新 Git 工作台。');
+    return {
+      id,
+      project,
+      repository: {
+        ...repository,
+        branch: context.branch,
+        headSha: context.headSha,
+        clean: false,
+        localBranches: context.localBranches,
+        remotes: context.remotes,
+        context,
+      },
+    };
   }
 }
 

@@ -1328,8 +1328,8 @@ export async function cleanupPreparedTaskWorktree(input: { repositoryPath: strin
   if (input.removeBranch && context.localBranches.includes(input.branchName)) await runGit(context.topLevel, ['branch', '-D', input.branchName]);
 }
 
-/** 汇总 IDEA 式提交窗口所需的 staged、unstaged、untracked 与冲突状态。 */
-export async function getTaskWorkspaceReview(cwd: string, ignoredPaths: string[] = [], repositoryContext?: GitRepositoryContext, nestedPaths: string[] = []): Promise<TaskWorkspaceReview> {
+/** 汇总 IDEA 式提交窗口所需的 staged、unstaged、untracked 与冲突状态；交付列表可关闭行统计以省去未跟踪文件子进程。 */
+export async function getTaskWorkspaceReview(cwd: string, ignoredPaths: string[] = [], repositoryContext?: GitRepositoryContext, nestedPaths: string[] = [], includeDiffStats = true): Promise<TaskWorkspaceReview> {
   /** 工作区摘要只需当前分支和 HEAD，不枚举所有分支、远端和工作树。 */
   const context: Pick<GitRepositoryContext, 'isRepository' | 'branch' | 'headSha'> =
     repositoryContext ??
@@ -1338,11 +1338,13 @@ export async function getTaskWorkspaceReview(cwd: string, ignoredPaths: string[]
   const ignored = ignoredPaths.map((path) => requireSafeWorkspacePath(path));
   const isIgnored = (path: string): boolean => ignored.some((ignoredPath) => path === ignoredPath || path.startsWith(`${ignoredPath}/`));
   const diffPathspec = ['.', ...ignored.flatMap((path) => [`:(exclude)${path}`, `:(exclude)${path}/**`])];
+  /** 仅需文件列表与子模块类型时只读 raw 元数据，避免逐个文件内容计算增删行数。 */
+  const diffFlags = includeDiffStats ? ['--raw', '--numstat', '-z'] : ['--raw', '--no-ext-diff', '-z'];
   // Porcelain 的前两列包含有意义的空格，不能经过通用 splitLines 的 trim。
   const porcelainPromise = runGit(cwd, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uall', '--', ...diffPathspec]).then((result) => result.stdout);
   const upstreamPromise = readGitStdout(cwd, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']).then((value) => value || null);
-  const unstagedStatPromise = runGit(cwd, ['diff', '--raw', '--numstat', '-z', '--', ...diffPathspec]).then((result) => result.stdout);
-  const stagedStatPromise = runGit(cwd, ['diff', '--cached', '--raw', '--numstat', '-z', '--', ...diffPathspec]).then((result) => result.stdout);
+  const unstagedStatPromise = runGit(cwd, ['diff', ...diffFlags, '--', ...diffPathspec]).then((result) => result.stdout);
+  const stagedStatPromise = runGit(cwd, ['diff', '--cached', ...diffFlags, '--', ...diffPathspec]).then((result) => result.stdout);
   /** 尚未结束的合并用于标识当前冲突现场，不能把已暂存等同于已合入。 */
   const mergeHeadPromise = readGitStdout(cwd, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
   const [porcelain, upstream, unstagedStat, stagedStat, mergeHeadSha] = await Promise.all([porcelainPromise, upstreamPromise, unstagedStatPromise, stagedStatPromise, mergeHeadPromise]);
@@ -1356,21 +1358,24 @@ export async function getTaskWorkspaceReview(cwd: string, ignoredPaths: string[]
   const stagedFiles = fileStatuses.filter((file) => file.indexStatus !== ' ' && file.indexStatus !== '?');
   const unstagedFiles = fileStatuses.filter((file) => file.workingTreeStatus !== ' ' && file.workingTreeStatus !== '?');
   const untrackedFiles = fileStatuses.filter((file) => file.indexStatus === '?' && file.workingTreeStatus === '?');
-  /** 新文件与空文件比较行数，最多并发 4 次、单文件限时 15 秒；目录占位不递归扫描。 */
-  const untrackedStats = await mapWithConcurrency(
-    untrackedFiles.filter((file) => !file.path.endsWith('/')),
-    4,
-    async (file) => {
-      try {
-        return (await execFileAsync('git', ['diff', '--no-index', '--numstat', '-z', '--', '/dev/null', requireSafeWorkspacePath(file.path)], { cwd, timeout: 15_000 })).stdout;
-      } catch (error) {
-        /** Git 比较发现变化时退出码为 1；其他错误必须保留，不能当作零行。 */
-        const result = error as { code?: unknown; stdout?: unknown };
-        if (result.code === 1 && typeof result.stdout === 'string') return result.stdout;
-        throw error;
-      }
-    },
-  );
+  /** 新文件与空文件比较行数，最多并发 4 次、单文件限时 15 秒；目录占位不递归扫描，交付文件树跳过此项。 */
+  const untrackedStats = includeDiffStats
+    ? await mapWithConcurrency(
+        untrackedFiles.filter((file) => !file.path.endsWith('/')),
+        4,
+        async (file) => {
+          try {
+            return (await execFileAsync('git', ['diff', '--no-index', '--numstat', '-z', '--', '/dev/null', requireSafeWorkspacePath(file.path)], { cwd, timeout: 15_000 })).stdout;
+          } catch (error) {
+            /** Git 比较发现变化时退出码为 1；其他错误必须保留，不能当作零行。 */
+            const result = error as { code?: unknown; stdout?: unknown };
+            if (result.code === 1 && typeof result.stdout === 'string') return result.stdout;
+            throw error;
+          }
+        },
+      )
+    : [];
+  const emptyDiffSummary = (files: GitFileStatus[]): GitDiffSummary => ({ isRepository: true, files: files.map((file) => file.path), diffText: '', fileDiffs: [] });
   return {
     cwd: resolve(cwd),
     branch: context.branch,
@@ -1383,8 +1388,8 @@ export async function getTaskWorkspaceReview(cwd: string, ignoredPaths: string[]
     stagedFiles,
     unstagedFiles,
     untrackedFiles,
-    stagedDiff: gitDiffStatSummary(stagedStat, stagedFiles),
-    unstagedDiff: gitDiffStatSummary([unstagedStat, ...untrackedStats].join(''), [...unstagedFiles, ...untrackedFiles.map((file) => ({ ...file, category: 'added' as const }))]),
+    stagedDiff: includeDiffStats ? gitDiffStatSummary(stagedStat, stagedFiles) : emptyDiffSummary(stagedFiles),
+    unstagedDiff: includeDiffStats ? gitDiffStatSummary([unstagedStat, ...untrackedStats].join(''), [...unstagedFiles, ...untrackedFiles.map((file) => ({ ...file, category: 'added' as const }))]) : emptyDiffSummary([...unstagedFiles, ...untrackedFiles]),
   };
 }
 
@@ -3460,63 +3465,66 @@ export async function getGitStatus(cwd: string): Promise<GitStatusSummary> {
   }
 }
 
-/** 读取本机仓库状态；交付列表可省略补丁，正文按选中文件另读。 */
-export async function getProjectGitRepositorySnapshot(cwd: string, includePatches = true, repositoryContext?: GitRepositoryContext): Promise<ProjectGitRepositorySnapshot> {
+/** 读取本机仓库状态；交付列表可省略补丁及历史/标签/贮藏等无关查询，正文按选中文件另读。 */
+export async function getProjectGitRepositorySnapshot(cwd: string, includePatches = true, repositoryContext?: GitRepositoryContext, deliveryOnly = false): Promise<ProjectGitRepositorySnapshot> {
   /** 同一次仓库发现已取得的身份可复用，避免重复枚举分支和 worktree。 */
   const context = repositoryContext ?? (await getGitRepositoryContext(cwd));
   if (!context.isRepository) throw gitCoreError('ZEUS_GIT_REPOSITORY_REQUIRED', 'The selected directory is not a Git repository.');
+  const readPatches = includePatches && !deliveryOnly;
   const [sourceHeadSha, porcelain, diff, stagedDiffText, unstagedDiffText, upstreamText, tagsText, headTagsText, reflogText, stashText, recentText, remoteDetails, branchTracking, integrationState, submodules, rawModes] = await Promise.all([
     context.detached || !context.headSha ? Promise.resolve(null) : readGitBranchSourceHead(context.topLevel, context.branch),
     // porcelain 的首列空格是文件状态，不能 trim。
     runGit(context.topLevel, ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all']).then((result) => result.stdout),
-    includePatches ? getGitDiff(context.topLevel) : Promise.resolve(null),
-    includePatches ? readGitStdout(context.topLevel, ['-c', 'core.quotePath=false', 'diff', '--cached', '--', '.']) : Promise.resolve(''),
-    includePatches ? readGitStdout(context.topLevel, ['-c', 'core.quotePath=false', 'diff', '--', '.']) : Promise.resolve(''),
+    readPatches ? getGitDiff(context.topLevel) : Promise.resolve(null),
+    readPatches ? readGitStdout(context.topLevel, ['-c', 'core.quotePath=false', 'diff', '--cached', '--', '.']) : Promise.resolve(''),
+    readPatches ? readGitStdout(context.topLevel, ['-c', 'core.quotePath=false', 'diff', '--', '.']) : Promise.resolve(''),
     readGitStdout(context.topLevel, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']),
-    readGitStdout(context.topLevel, ['tag', '--sort=-creatordate']),
-    readGitStdout(context.topLevel, ['tag', '--points-at', 'HEAD', '--sort=-creatordate']),
-    readGitStdout(context.topLevel, ['reflog', '-n', '120', '--format=%gs']),
-    readGitStdout(context.topLevel, ['stash', 'list', '--format=%gd%x1f%H%x1f%s%x1f%an%x1f%aI']),
-    readGitStdout(context.topLevel, [
-      '-c',
-      'core.quotePath=false',
-      'log',
-      '--branches',
-      '--remotes',
-      '--tags',
-      '--topo-order',
-      '-n',
-      '200',
-      '--date=iso-strict',
-      '--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%P',
-      ...(context.headSha ? [context.headSha] : []),
-    ]),
+    deliveryOnly ? Promise.resolve('') : readGitStdout(context.topLevel, ['tag', '--sort=-creatordate']),
+    deliveryOnly ? Promise.resolve('') : readGitStdout(context.topLevel, ['tag', '--points-at', 'HEAD', '--sort=-creatordate']),
+    deliveryOnly ? Promise.resolve('') : readGitStdout(context.topLevel, ['reflog', '-n', '120', '--format=%gs']),
+    deliveryOnly ? Promise.resolve('') : readGitStdout(context.topLevel, ['stash', 'list', '--format=%gd%x1f%H%x1f%s%x1f%an%x1f%aI']),
+    deliveryOnly
+      ? Promise.resolve('')
+      : readGitStdout(context.topLevel, [
+          '-c',
+          'core.quotePath=false',
+          'log',
+          '--branches',
+          '--remotes',
+          '--tags',
+          '--topo-order',
+          '-n',
+          '200',
+          '--date=iso-strict',
+          '--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%P',
+          ...(context.headSha ? [context.headSha] : []),
+        ]),
     Promise.all(
       context.remotes.map(async (name) => {
         const [fetchUrl, pushUrl] = await Promise.all([readGitStdout(context.topLevel, ['remote', 'get-url', name]), readGitStdout(context.topLevel, ['remote', 'get-url', '--push', name])]);
         return { name, fetchUrl: redactGitOutput(fetchUrl), pushUrl: redactGitOutput(pushUrl) };
       }),
     ),
-    readGitStdout(context.topLevel, ['for-each-ref', '--format=%(refname:short)%09%(upstream:short)%09%(upstream:track)', 'refs/heads/'], { ...process.env, LANG: 'C', LC_ALL: 'C' }),
+    deliveryOnly ? Promise.resolve('') : readGitStdout(context.topLevel, ['for-each-ref', '--format=%(refname:short)%09%(upstream:short)%09%(upstream:track)', 'refs/heads/'], { ...process.env, LANG: 'C', LC_ALL: 'C' }),
     readIntegrationState(context.topLevel),
     readRegisteredSubmodules(context.topLevel),
     // 清单模式只补读原始类型，不扫描所有文件的文本差异。
-    includePatches ? Promise.resolve('') : runGit(context.topLevel, ['diff', '--raw', '--no-ext-diff', ...(context.headSha ? ['HEAD'] : ['--cached']), '-z', '--', '.']).then((result) => result.stdout),
+    readPatches ? Promise.resolve('') : runGit(context.topLevel, ['diff', '--raw', '--no-ext-diff', ...(context.headSha ? ['HEAD'] : ['--cached']), '-z', '--', '.']).then((result) => result.stdout),
   ]);
   /** 文件状态只解析一次，不重复读取状态接口的分支及最近提交。 */
   const status = parseGitPorcelainStatus(porcelain);
   const upstream = upstreamText || null;
   const tags = splitLines(tagsText);
-  /** 上游统计与最近引用互不依赖，不串行增加首屏等待。 */
+  /** 上游统计与最近引用互不依赖，不串行增加首屏等待；交付模式跳过待推提交历史与最近引用。 */
   const [divergence, outgoingText, recentRefs] = await Promise.all([
     upstream ? readGitStdout(context.topLevel, ['rev-list', '--left-right', '--count', `${upstream}...HEAD`]) : Promise.resolve(''),
-    upstream ? readGitStdout(context.topLevel, ['-c', 'core.quotePath=false', 'log', '--topo-order', '-n', '200', '--date=iso-strict', '--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%P', `${upstream}..HEAD`]) : Promise.resolve(''),
-    readProjectGitRecentRefs(context.topLevel, reflogText, context, tags),
+    !deliveryOnly && upstream ? readGitStdout(context.topLevel, ['-c', 'core.quotePath=false', 'log', '--topo-order', '-n', '200', '--date=iso-strict', '--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%P', `${upstream}..HEAD`]) : Promise.resolve(''),
+    deliveryOnly ? Promise.resolve<ProjectGitRecentRef[]>([]) : readProjectGitRecentRefs(context.topLevel, reflogText, context, tags),
   ]);
   const [behindText = '0', aheadText = '0'] = divergence.split(/\s+/u);
   const parsedBranchTracking = parseProjectGitBranchTracking(branchTracking);
   /** 类型索引只计算一次，清单模式沿用不读取补丁正文的路径。 */
-  const submodulePaths = includePatches ? new Set(diff?.fileDiffs.filter((file) => file.isSubmodule).flatMap((file) => [file.oldPath, file.newPath])) : gitRawSubmodulePaths(rawModes);
+  const submodulePaths = readPatches ? new Set(diff?.fileDiffs.filter((file) => file.isSubmodule).flatMap((file) => [file.oldPath, file.newPath])) : gitRawSubmodulePaths(rawModes);
   return {
     branch: context.branch,
     detached: context.detached,

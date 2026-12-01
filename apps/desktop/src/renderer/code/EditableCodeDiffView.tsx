@@ -13,6 +13,7 @@ import { DiffReviewToolbar } from './DiffReviewToolbar.js';
 import { DiffConnectorLayer } from './DiffConnectorLayer.js';
 import { previewText } from './useFilePreviewDraft.js';
 import { useGitBlame } from './useGitBlame.js';
+import { useCodeReadingPreferences } from './codeReadingOptions.js';
 import { ModalPortal } from '../ui/ModalPortal.js';
 import { GitPaneSeparator } from '../git/GitPaneSeparator.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
@@ -178,7 +179,12 @@ function accessibleDiffFolds(): Extension {
         },
       });
     decorate();
-    return { update: decorate };
+    return {
+      update(update) {
+        // 仅在文档、视口或折叠效果变化时更新辅助属性，避免光标移动或滚动反复扫描 DOM。
+        if (update.docChanged || update.viewportChanged || update.transactions.some((transaction) => transaction.effects.length > 0)) decorate();
+      },
+    };
   });
 }
 
@@ -283,9 +289,13 @@ export function EditableCodeDiffView(props: CodeDiffViewProps) {
   const before = previewText(preview.items?.[0]);
   /** 全文切换只重配折叠扩展，不替换真实文档。 */
   const unifiedSlot = useRef(new Compartment()).current;
+  /** 仅在开启提交人侧栏或用户聚焦编辑器后按需读取归属，避免切换文件时并发启动两次 git blame。 */
+  const readingPreferences = useCodeReadingPreferences();
+  const [blameActivated, setBlameActivated] = useState(false);
+  const loadBlame = readingPreferences.blame || blameActivated;
   /** 逐行归属分别绑定已保存版本，草稿变化行不冒用旧作者。 */
-  const leftBlame = useGitBlame({ previewId: preview.items?.[0]?.blame === undefined ? preview.items?.[0]?.id : undefined });
-  const rightBlame = useGitBlame({ previewId: preview.items?.[1]?.blame === undefined ? preview.items?.[1]?.id : undefined });
+  const leftBlame = useGitBlame({ previewId: loadBlame && preview.items?.[0]?.blame === undefined ? preview.items?.[0]?.id : undefined });
+  const rightBlame = useGitBlame({ previewId: loadBlame && preview.items?.[1]?.blame === undefined ? preview.items?.[1]?.id : undefined });
   const blame = { left: props.blame?.left ?? preview.items?.[0]?.blame ?? leftBlame?.lines, right: editing.showingDraft ? undefined : (props.blame?.right ?? preview.items?.[1]?.blame ?? rightBlame?.lines) };
   /** 评论门户登记只随可见节点变化；正文输入不重新创建门户容器。 */
   const portals = useMemo(() => {
@@ -686,7 +696,13 @@ export function EditableCodeDiffView(props: CodeDiffViewProps) {
     </>
   );
   return (
-    <div className="code-diff-container" onKeyDown={(event) => fileFindShortcut(event, () => requestGroupedFileFind(findGroup))}>
+    <div
+      className="code-diff-container"
+      onFocusCapture={() => {
+        if (!blameActivated) setBlameActivated(true);
+      }}
+      onKeyDown={(event) => fileFindShortcut(event, () => requestGroupedFileFind(findGroup))}
+    >
       {discarding ? (
         <ModalPortal role="alertdialog" aria-label={zh ? '放弃未保存修改' : 'Discard unsaved changes'} onDismiss={() => setDiscarding(false)}>
           <section className="code-diff-revert-dialog" data-modal-surface="dialog">

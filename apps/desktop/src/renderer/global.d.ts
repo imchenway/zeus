@@ -162,7 +162,7 @@ declare global {
       setTaskGitDeliverySubmissionState: (state: 'pending' | 'accepted' | 'failed') => Promise<{ state: 'pending' | 'accepted' | 'failed' }>;
       /** 所有范围都关闭当前真实交付窗口。 */
       closeTaskGitDeliveryWindow: () => Promise<{ closed: true; taskId?: string; projectId?: string; conversationId?: string }>;
-      getTaskGitDeliveryCurrentContext: () => Promise<{ taskId: string | null; workspaceId: string | null; opened: boolean }>;
+      getTaskGitDeliveryCurrentContext: () => Promise<{ taskId: string | null; workspaceId: string | null; opened: boolean; revealSequence?: number }>;
       notifyTaskGitDeliveryCurrentContext: (context: { taskId: string | null; workspaceId: string | null }) => void;
       notifyTaskGitDeliveryChanged: (taskId: string) => void;
       openTaskGitDeliveryConversation: (input: { taskId: string; conversationId: string } | { projectId: string; conversationId: string }) => Promise<{ opened: true }>;
@@ -183,7 +183,7 @@ declare global {
       }) => Promise<{ opened: true }>;
       /** 按调用窗口身份读取展示快照，不接受其他窗口或本机路径。 */
       loadProjectGitDiffSnapshot: () => Promise<{ filePath: string; diff: import('./apiClient.js').GitDiffSummary }>;
-      loadProjectGitWorkbench: (projectId: string, includePatches?: boolean) => Promise<import('./apiClient.js').ProjectGitWorkbenchSnapshot>;
+      loadProjectGitWorkbench: (projectId: string, includePatches?: boolean, deliveryOnly?: boolean) => Promise<import('./apiClient.js').ProjectGitWorkbenchSnapshot>;
       /** 读取项目当前分支或本机候选引用。 */
       loadProjectGitBranches: (projectId: string, includeReferences: boolean) => Promise<import('@zeus/git-core').ProjectGitBranchSelection>;
       /** 只读获取当前项目的耐久 Git 操作历史页。 */
@@ -212,7 +212,7 @@ declare global {
       }) => Promise<import('./apiClient.js').GitDiffSummary>;
       cancelProjectGitAction: (repositoryId: string) => Promise<{ cancelled: boolean }>;
       executeProjectGitAction: (input: { projectId: string; repositoryId: string; action: import('./apiClient.js').ProjectGitAction }) => Promise<import('./apiClient.js').ProjectGitActionResponse>;
-      onTaskGitDeliveryCurrentContext: (listener: (context: { taskId: string | null; workspaceId: string | null; opened: boolean }) => void) => () => void;
+      onTaskGitDeliveryCurrentContext: (listener: (context: { taskId: string | null; workspaceId: string | null; opened: boolean; revealSequence?: number }) => void) => () => void;
       onTaskGitDeliveryAppearance: (listener: (settings: { language: 'zh-CN' | 'en-US'; appearance: 'light' | 'dark' | 'system' }) => void) => () => void;
       /** 独立仓库差异窗口沿用应用主题，返回取消订阅函数。 */
       onProjectGitDiffAppearance: (listener: (appearance: 'light' | 'dark' | 'system') => void) => () => void;

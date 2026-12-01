@@ -27,7 +27,7 @@ function snapshot() {
 }
 
 /** 阅读选项只控制布局和作者侧栏，源码当前行的真实提交详情保持原有行为。 */
-function useCodeReadingPreferences() {
+export function useCodeReadingPreferences() {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 

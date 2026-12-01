@@ -165,6 +165,10 @@ const projectGitDiffWindows = new Set<BrowserWindow>();
 const projectGitDiffSnapshots = new Map<number, { filePath: string; diff: GitDiffSummary }>();
 /** 窗口归属由 Main 创建时固定，Renderer 不能切换到另一项目。 */
 const taskGitDeliveryTargetByWindowId = new Map<number, GitDeliveryWindowTarget>();
+/** 预热窗口独立保留所属会话工作区，不覆盖其他已打开交付窗口的定位。 */
+const taskGitDeliveryPreloadedContexts = new Map<number, TaskGitDeliveryCurrentContext>();
+/** 每次真实呈现递增序号，供预热转显示与停泊唤回触发后台静默校准。 */
+const taskGitDeliveryRevealSequences = new Map<number, number>();
 const mainWindowTaskGitContexts = new Map<number, TaskGitDeliveryCurrentContext>();
 type SessionContextKind = 'browser' | 'subagents' | 'plan' | 'source' | 'turn_diff' | 'question' | 'none';
 /** 终端焦点独立于右侧工作面，离开终端不能清除浏览器或审阅的焦点归属。 */
@@ -1156,9 +1160,11 @@ function broadcastTaskGitDeliveryCurrentContext(context: TaskGitDeliveryCurrentC
   }
 }
 
-/** 预热窗口只有收到正式打开请求后，才可以读取并初始化本次任务的提交范围。 */
-function taskGitDeliveryWindowContext(window: BrowserWindow): TaskGitDeliveryCurrentContext & { opened: boolean } {
-  return { ...currentTaskGitDeliveryContext, opened: preloadedTaskGitDeliveryWindow !== window };
+/** 预热窗口使用自身会话工作区提前拉取只读快照，正式打开后切换为活动态并触发静默校准。 */
+function taskGitDeliveryWindowContext(window: BrowserWindow): TaskGitDeliveryCurrentContext & { opened: boolean; revealSequence: number } {
+  const opened = preloadedTaskGitDeliveryWindow !== window;
+  const base = opened ? currentTaskGitDeliveryContext : (taskGitDeliveryPreloadedContexts.get(window.id) ?? currentTaskGitDeliveryContext);
+  return { ...base, opened, revealSequence: taskGitDeliveryRevealSequences.get(window.id) ?? 0 };
 }
 
 /** 无记录时在主窗口所在屏幕内居中打开交付窗口。 */
@@ -1179,9 +1185,10 @@ function initialTaskGitDeliveryWindowBounds(parent: BrowserWindow): Electron.Rec
   };
 }
 
-/** 先更新授权范围，再按最终尺寸显示交付窗口的首个可绘制界面。 */
+/** 先更新授权范围和呈现代次，再按最终尺寸显示交付窗口的首个可绘制界面。 */
 function revealTaskGitDeliveryWindow(window: BrowserWindow): void {
   if (window.isDestroyed() || window.webContents.isDestroyed() || window.webContents.isLoadingMainFrame()) return;
+  taskGitDeliveryRevealSequences.set(window.id, (taskGitDeliveryRevealSequences.get(window.id) ?? 0) + 1);
   window.webContents.send('zeus:task-git-delivery:current-context', taskGitDeliveryWindowContext(window));
   taskGitDeliveryPresentations.get(window)?.open();
 }
@@ -1225,7 +1232,13 @@ async function resolveTaskGitDeliveryTarget(taskId: string): Promise<GitDelivery
 }
 
 /** 所有代码交付按钮共用窗口创建、尺寸记忆、安全配置及实例复用。 */
-async function openTaskGitDeliveryWindow(parent: BrowserWindow, target: GitDeliveryWindowTarget, preload = false, requestedAt = performance.now()): Promise<GitDeliveryWindowTarget & { opened: boolean; reused: boolean }> {
+async function openTaskGitDeliveryWindow(
+  parent: BrowserWindow,
+  target: GitDeliveryWindowTarget,
+  preload = false,
+  requestedAt = performance.now(),
+  preloadedWorkspaceId?: string,
+): Promise<GitDeliveryWindowTarget & { opened: boolean; reused: boolean }> {
   /** 按真实交付范围隔离身份，同一范围重复点击唤回原窗口。 */
   const key = JSON.stringify(
     target.taskId
@@ -1243,9 +1256,21 @@ async function openTaskGitDeliveryWindow(parent: BrowserWindow, target: GitDeliv
       /** 区分预热命中和已打开或已关闭实例的唤回。 */
       const prepared = preloadedTaskGitDeliveryWindow === existing;
       taskGitDeliveryFirstFrames.set(existing.id, { startedAt: requestedAt, mode: prepared ? 'preloaded' : 'reused' });
-      if (prepared) preloadedTaskGitDeliveryWindow = undefined;
+      if (prepared) {
+        preloadedTaskGitDeliveryWindow = undefined;
+        taskGitDeliveryPreloadedContexts.delete(existing.id);
+      }
       if (parkedTaskGitDeliveryWindow === existing) parkedTaskGitDeliveryWindow = undefined;
       revealTaskGitDeliveryWindow(existing);
+    } else if (preloadedTaskGitDeliveryWindow === existing && target.taskId && preloadedWorkspaceId) {
+      /** 摘要稍后补齐工作区身份时，同步刷新隐藏预热窗口的定位上下文。 */
+      const previous = taskGitDeliveryPreloadedContexts.get(existing.id);
+      if (previous?.workspaceId !== preloadedWorkspaceId) {
+        taskGitDeliveryPreloadedContexts.set(existing.id, { taskId: target.taskId, workspaceId: preloadedWorkspaceId });
+        if (!existing.webContents.isDestroyed() && !existing.webContents.isLoadingMainFrame()) {
+          existing.webContents.send('zeus:task-git-delivery:current-context', taskGitDeliveryWindowContext(existing));
+        }
+      }
     }
     return { ...target, opened: existing.isVisible(), reused: true };
   }
@@ -1296,7 +1321,10 @@ async function openTaskGitDeliveryWindow(parent: BrowserWindow, target: GitDeliv
   const presentation = createGitDeliveryWindowPresentation(window, parent, reveal);
   taskGitDeliveryPresentations.set(window, presentation);
   if (!preload) taskGitDeliveryFirstFrames.set(window.id, { startedAt: requestedAt, mode: 'cold' });
-  if (preload) preloadedTaskGitDeliveryWindow = window;
+  if (preload) {
+    preloadedTaskGitDeliveryWindow = window;
+    if (target.taskId && preloadedWorkspaceId) taskGitDeliveryPreloadedContexts.set(window.id, { taskId: target.taskId, workspaceId: preloadedWorkspaceId });
+  }
   taskGitDeliveryTargetByWindowId.set(window.id, target);
   /** 系统关闭按钮、快捷键和页面关闭请求共用同一退出过渡。 */
   window.on('close', (event) => {
@@ -1311,6 +1339,8 @@ async function openTaskGitDeliveryWindow(parent: BrowserWindow, target: GitDeliv
   window.on('closed', () => {
     taskGitDeliverySubmissions.delete(window.id);
     taskGitDeliveryFirstFrames.delete(window.id);
+    taskGitDeliveryPreloadedContexts.delete(window.id);
+    taskGitDeliveryRevealSequences.delete(window.id);
     if (preloadedTaskGitDeliveryWindow === window) preloadedTaskGitDeliveryWindow = undefined;
     if (parkedTaskGitDeliveryWindow === window) parkedTaskGitDeliveryWindow = undefined;
     taskGitDeliveryTargetByWindowId.delete(window.id);
@@ -2016,8 +2046,8 @@ function setupIpc(): void {
     /** 先固定请求顺序，再读取异步归属记录。 */
     const generation = ++taskGitDeliveryPreloadGeneration;
     /** 真正打开始终执行；过期的后台准备只丢弃结果。 */
-    const open = (target: GitDeliveryWindowTarget) =>
-      preload && generation !== taskGitDeliveryPreloadGeneration ? Promise.resolve({ ...target, opened: false, reused: false }) : openTaskGitDeliveryWindow(requestingWindow, target, preload, requestedAt);
+    const open = (target: GitDeliveryWindowTarget, preloadedWorkspaceId?: string) =>
+      preload && generation !== taskGitDeliveryPreloadGeneration ? Promise.resolve({ ...target, opened: false, reused: false }) : openTaskGitDeliveryWindow(requestingWindow, target, preload, requestedAt, preloadedWorkspaceId);
     if (candidate.repositoryId !== undefined) {
       if (
         candidate.taskId !== undefined ||
@@ -2060,7 +2090,7 @@ function setupIpc(): void {
       mainWindowTaskGitContexts.set(requestingWindow.id, context);
       broadcastTaskGitDeliveryCurrentContext(context);
     }
-    return open(typeof candidate.workspaceId === 'string' ? { taskId: candidate.taskId } : await resolveTaskGitDeliveryTarget(candidate.taskId));
+    return open(typeof candidate.workspaceId === 'string' ? { taskId: candidate.taskId } : await resolveTaskGitDeliveryTarget(candidate.taskId), typeof candidate.workspaceId === 'string' ? candidate.workspaceId : undefined);
   });
   /** 受信任页面只上报实际绘制帧，毫秒值写入现有诊断日志。 */
   ipcMain.on('zeus:task-git-delivery:frame', (event, input: { kind?: unknown; durationMs?: unknown; reduceMotion?: unknown }) => {
@@ -2145,9 +2175,9 @@ function setupIpc(): void {
     if (!snapshot) throw new Error('当前窗口没有差异快照。');
     return snapshot;
   });
-  ipcMain.handle('zeus:project-git:load-workbench', (event, projectId: unknown, includePatches: unknown = true) => {
-    if (typeof projectId !== 'string' || typeof includePatches !== 'boolean') throw new TypeError('项目 Git 工作台请求缺少项目身份或读取范围无效。');
-    return requireProjectGitWorkbench(event, false, projectId).loadWorkbench(projectId, includePatches);
+  ipcMain.handle('zeus:project-git:load-workbench', (event, projectId: unknown, includePatches: unknown = true, deliveryOnly: unknown = false) => {
+    if (typeof projectId !== 'string' || typeof includePatches !== 'boolean' || typeof deliveryOnly !== 'boolean') throw new TypeError('项目 Git 工作台请求缺少项目身份或读取范围无效。');
+    return requireProjectGitWorkbench(event, false, projectId).loadWorkbench(projectId, includePatches, deliveryOnly);
   });
   /** 分支查询沿用项目 Git 的可信窗口与项目归属校验。 */
   ipcMain.handle('zeus:project-git:load-branches', (event, projectId: unknown, includeReferences: unknown) => {

@@ -4,7 +4,7 @@ import type { ProjectGitRepositoryWorkbenchItem } from '../apiClient.js';
 import { GitDeliveryRunControl, readGitDeliverySettings, type GitDeliveryClient } from '../git/GitDeliveryRunControl.js';
 import { usePresenceOpen } from '../ui/MotionPresence.js';
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useGitDiffReadAhead, useGitDeliveryFileDiff, type GitDiffRead, type GitDiffReadTarget } from '../git/gitDiffReadAhead.js';
+import { prefetchGitDiff, useGitDiffReadAhead, useGitDeliveryFileDiff, type GitDiffRead, type GitDiffReadTarget } from '../git/gitDiffReadAhead.js';
 import {
   buildTaskCommitMessageSuggestion,
   canSkipTaskMergeWithoutSource,
@@ -139,6 +139,10 @@ interface ConflictDraft {
 
 interface TaskGitMergeModalProps {
   open: boolean;
+  /** 隐藏预热期为 false，仅预拉文件清单与首文件；正式显示后才建立目录监听与批量预读。 */
+  active?: boolean;
+  /** 预热转显示或停泊唤回时递增，驱动后台静默校准最新改动。 */
+  revealSequence?: number;
   language: 'zh-CN' | 'en-US';
   task: TaskRecord | null;
   projectName?: string;
@@ -165,6 +169,8 @@ export function TaskGitMergeModal(props: TaskGitMergeModalProps) {
 function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
   /** 退出立即取消旧读取，快速重开时重新加载当前任务。 */
   const interactionOpen = usePresenceOpen() && props.open;
+  /** 仅正式显示后启用实时目录监听和相邻多文件预读。 */
+  const live = interactionOpen && props.active !== false;
   const zh = props.language === 'zh-CN';
   const standaloneWindow = typeof document !== 'undefined' && document.body.dataset.surface === 'task-git-delivery';
   const initialConversationWorkspaceIdRef = useRef(props.currentConversationWorkspaceId);
@@ -355,7 +361,7 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
   /** 当前可见工作区的文件立即成为审阅目标，补丁独立更新。 */
   const diffTarget = useMemo(() => (interactionOpen && selectedWorkspace?.id ? fileDiffTarget(selectedWorkspace.id, selectedFile) : null), [interactionOpen, selectedWorkspace?.id, selectedFile, fileDiffTarget]);
   const fileReview = useGitDeliveryFileDiff(fileDiffReads, diffTarget, diffIdentity);
-  useGitDiffReadAhead(fileDiffReads, readAheadTargets, interactionOpen && busyAction === null && !fileReview.diffLoading);
+  useGitDiffReadAhead(fileDiffReads, readAheadTargets, live && busyAction === null && !fileReview.diffLoading);
 
   /** 文件范围变化后审阅首个实际变动，不保留已隐藏目录的差异。 */
   useEffect(() => {
@@ -406,18 +412,19 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
   const dismissDisabled = busyAction !== null && busyAction !== 'loading' && busyAction !== 'commit-message';
   const unresolvedConflictBlocks = useMemo(() => countUnresolvedConflictBlocks(conflictDocument), [conflictDocument]);
 
-  /** 关闭后快速重开也从当前任务重新读取，刷新过程仍保留已选目标。 */
+  /** 首次打开初始化选择状态；预热或停泊复用窗口已有清单时不再清空退回骨架。 */
   useEffect(() => {
     if (!interactionOpen) return;
     selectionEdited.current = false;
     initialConversationWorkspaceIdRef.current = props.currentConversationWorkspaceId;
-    setWorkspaceIndex(null);
-    setWorkspaceDetails({});
-    setDetailStates({});
-    setSelectedWorkspaceIds([]);
-    setSelectedPathsByWorkspace({});
-    setDiffScope('working');
-    setSelectedFile('');
+    if (workspaceIndex === null) {
+      setWorkspaceDetails({});
+      setDetailStates({});
+      setSelectedWorkspaceIds([]);
+      setSelectedPathsByWorkspace({});
+      setDiffScope('working');
+      setSelectedFile('');
+    }
   }, [interactionOpen]);
 
   useEffect(() => {
@@ -588,9 +595,20 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
     });
   }
 
+  /** 预热窗转正式显示或停泊窗再次唤回时，保留已渲染文件树并在后台静默校准最新改动。 */
+  const lastRevealSequence = useRef(props.revealSequence ?? 0);
+  useEffect(() => {
+    const sequence = props.revealSequence ?? 0;
+    if (sequence === lastRevealSequence.current) return;
+    lastRevealSequence.current = sequence;
+    if (interactionOpen && workspaceIndex !== null && !busy && !conflictWorkspaceOpen) {
+      void reload(workspaceId, true).catch((reason: unknown) => setError(reason));
+    }
+  }, [props.revealSequence, interactionOpen, workspaceIndex !== null, busy, conflictWorkspaceOpen]);
+
   useGitDeliveryRefresh({
     client: props.client,
-    open: interactionOpen && Boolean(workspaceIndex?.items.length),
+    open: live && Boolean(workspaceIndex?.items.length),
     blocked: busy || conflictWorkspaceOpen || Object.values(detailStates).includes('loading'),
     projectId: props.task.projectId,
     scope: { taskId: props.task.id, workspaceId: props.currentConversationWorkspaceId || workspaceId || undefined },
@@ -1212,6 +1230,7 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
                   onSelectFile={(id, path) => {
                     if (id !== workspaceId || path !== selectedFile) selectWorkspace(id, diffScope, path);
                   }}
+                  onPrefetchFile={(id, path) => prefetchGitDiff(fileDiffReads, fileDiffTarget(id, path))}
                   onToggleWorkspace={toggleWorkspaceSelection}
                   onToggleBranch={toggleBranchSelection}
                   onToggleFiles={toggleFileSelection}

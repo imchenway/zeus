@@ -1,7 +1,12 @@
-import { useDeferredValue, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FilePreviewRequest } from '@zeus/shared';
 import type { GitDiffSummary } from '../apiClient.js';
 import { prepareFilePreview, type PreparedFilePreview } from '../code/preparedFilePreview.js';
+
+/** 后台相邻预读同时准备全文与语言包的最大文件数，其余邻近文件仅预读补丁。 */
+const READ_AHEAD_PREVIEW_LIMIT = 10;
+/** 后台预读的有限并发度，加速准备同时避免挤占实时点击。 */
+const READ_AHEAD_CONCURRENCY = 3;
 
 /** 同一快照下的单文件结果和唯一在途读取。 */
 export interface GitDiffRead {
@@ -29,7 +34,7 @@ function prepareCachedPreview(cache: Map<string, GitDiffRead>, entry: GitDiffRea
       let bytes = [...cache.values()].reduce((total, item) => total + (item.preview?.byteLength ?? 0), 0);
       for (const item of cache.values()) {
         if (bytes <= 32 * 1024 * 1024) break;
-        if (!item.preview) continue;
+        if (!item.preview || item === entry) continue;
         bytes -= item.preview.byteLength;
         item.preview.dispose();
         item.preview = undefined;
@@ -42,13 +47,13 @@ function prepareCachedPreview(cache: Map<string, GitDiffRead>, entry: GitDiffRea
   );
 }
 
-/** 预读只缓存补丁；当前文件额外准备授权全文，失败结果允许重试。 */
-export function readCachedGitDiff(cache: Map<string, GitDiffRead>, target: GitDiffReadTarget, selected = false): GitDiffRead {
+/** 读取或复用单文件补丁；需要直出可编辑差异时同时准备授权全文与语法语言包，失败结果允许重试。 */
+export function readCachedGitDiff(cache: Map<string, GitDiffRead>, target: GitDiffReadTarget, withPreview = false): GitDiffRead {
   const cached = cache.get(target.key);
   if (cached) {
     cache.delete(target.key);
     cache.set(target.key, cached);
-    if (selected && target.previewRequest) prepareCachedPreview(cache, cached, target.previewRequest);
+    if (withPreview && target.previewRequest) prepareCachedPreview(cache, cached, target.previewRequest);
     return cached;
   }
   const entry: GitDiffRead = {
@@ -65,7 +70,7 @@ export function readCachedGitDiff(cache: Map<string, GitDiffRead>, target: GitDi
       }),
   };
   cache.set(target.key, entry);
-  if (selected && target.previewRequest) prepareCachedPreview(cache, entry, target.previewRequest);
+  if (withPreview && target.previewRequest) prepareCachedPreview(cache, entry, target.previewRequest);
   if (cache.size > 48) {
     const oldest = cache.keys().next().value!;
     cache.get(oldest)?.preview?.dispose();
@@ -74,7 +79,14 @@ export function readCachedGitDiff(cache: Map<string, GitDiffRead>, target: GitDi
   return entry;
 }
 
-/** 空闲时预读附近文件的补丁；全文授权只在实际选中文件时发起。 */
+/** 鼠标悬停或键盘聚焦文件行时提前准备补丁与全文，不打断当前选中文件且静默忽略预读失败。 */
+export function prefetchGitDiff(cache: Map<string, GitDiffRead>, target: GitDiffReadTarget | null): void {
+  if (!target) return;
+  const entry = readCachedGitDiff(cache, target, true);
+  void entry.read.catch(() => undefined);
+}
+
+/** 空闲时以有限并发预读附近文件的补丁；最邻近文件同时准备全文与语言包，切换时一次挂载可编辑视图。 */
 export function useGitDiffReadAhead(cache: Map<string, GitDiffRead>, targets: GitDiffReadTarget[], enabled: boolean): void {
   useEffect(
     () => () => {
@@ -86,17 +98,24 @@ export function useGitDiffReadAhead(cache: Map<string, GitDiffRead>, targets: Gi
   useEffect(() => {
     if (!enabled || !targets.length) return;
     let cancelled = false;
+    const queue = targets.slice(0, 32);
     const idle = window.requestIdleCallback(
       () => {
-        void (async () => {
-          for (const target of targets.slice(0, 32)) {
-            if (cancelled) return;
-            const entry = readCachedGitDiff(cache, target);
-            await entry.read.catch(() => undefined);
+        let nextIndex = 0;
+        const worker = async (): Promise<void> => {
+          while (!cancelled) {
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= queue.length) return;
+            const target = queue[index]!;
+            const withPreview = index < READ_AHEAD_PREVIEW_LIMIT;
+            const entry = readCachedGitDiff(cache, target, withPreview);
+            await Promise.allSettled([entry.read, ...(withPreview && entry.preview ? [entry.preview.read] : [])]);
           }
-        })();
+        };
+        void Promise.all(Array.from({ length: Math.min(READ_AHEAD_CONCURRENCY, queue.length) }, () => worker()));
       },
-      { timeout: 500 },
+      { timeout: 150 },
     );
     return () => {
       cancelled = true;
@@ -105,19 +124,18 @@ export function useGitDiffReadAhead(cache: Map<string, GitDiffRead>, targets: Gi
   }, [cache, targets, enabled]);
 }
 
-/** 选中状态由文件树立即提交，补丁结果只更新与其对应的审阅文件。 */
+/** 命中缓存直接提交差异正文避免先卸编辑器闪加载态；未命中时并行拉取补丁与授权全文。 */
 export function useGitDeliveryFileDiff(cache: Map<string, GitDiffRead>, target: GitDiffReadTarget | null, identity: string) {
-  /** 命中补丁缓存时也先提交文件选中态，再构建差异正文。 */
-  const displaying = useDeferredValue(identity) === identity;
   /** 刷新时保留同一个文件的补丁，失败则允许重读该文件。 */
   const [settled, setSettled] = useState<{ target: GitDiffReadTarget; identity: string; diff: GitDiffSummary | null; error?: unknown }>();
   /** 失败已移出缓存，重试只触发当前文件。 */
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!target) return;
-    /** 切换文件、范围或关闭后忽略迟到结果。 */
+    /** 切换文件、范围或关闭后忽略迟到结果；若补丁已命中且尚未预读正文，则交给可见 FilePreview 单独读取，避免重复发请求。 */
     let active = true;
-    void readCachedGitDiff(cache, target, true).read.then(
+    const existing = cache.get(target.key);
+    void readCachedGitDiff(cache, target, !existing?.result).read.then(
       (diff) => {
         if (active) setSettled({ target, identity, diff });
       },
@@ -129,13 +147,13 @@ export function useGitDeliveryFileDiff(cache: Map<string, GitDiffRead>, target: 
       active = false;
     };
   }, [cache, target, identity, attempt]);
-  /** 已预读的补丁可直接显示，仍在读取的全文交给共享预览处理。 */
+  /** 已预读的补丁与正文在点击首帧即同步可读，不再经延迟状态清空后重挂载。 */
   const entry = target ? cache.get(target.key) : undefined;
   /** 当前工作区及比较范围相同才允许保留上一次差异。 */
-  const diff = displaying ? (entry?.result ?? (settled?.identity === identity ? settled.diff : null)) : null;
+  const diff = entry?.result ?? (settled?.identity === identity ? settled.diff : null);
   return {
     diff,
-    diffLoading: Boolean(target && (!displaying || (!diff && settled?.target !== target))),
+    diffLoading: Boolean(target && !diff && settled?.target !== target),
     diffError: settled?.target === target ? settled?.error : undefined,
     preparedPreview: entry?.preview,
     /** 重新请求失败的补丁，审阅焦点和其他仓库状态不动。 */

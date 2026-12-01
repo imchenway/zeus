@@ -11,7 +11,7 @@ export interface ProjectGitReadEffectPort {
   /** 以下端口只允许 Git 读取，不得 fetch、checkout、更新索引或写入 Core DB。 */
   readStatus(localPath: string): Promise<GitStatusSummary>;
   readDiff(localPath: string): Promise<GitDiffSummary>;
-  readRepositorySnapshot(localPath: string, includePatches?: boolean): Promise<unknown>;
+  readRepositorySnapshot(localPath: string, includePatches?: boolean, deliveryOnly?: boolean): Promise<unknown>;
   readCommit(localPath: string, commitHash: string): Promise<unknown>;
   /** 只读推送范围，与提交查询保持同一仓库隔离边界。 */
   readPushPreview(localPath: string, input: ProjectGitPushPreviewInput): Promise<unknown>;
@@ -58,6 +58,7 @@ export class ProjectGitQueryApplication {
     projectId: string,
     conversationId?: string,
     includePatches = true,
+    deliveryOnly = false,
   ): Promise<{ projectId: string; projectName: string; refreshedAt: string; committedOnly?: true; unavailableRepositories?: string[]; repositories: Array<Record<string, unknown>> }> {
     const project = this.requireProject(projectId);
     const header = { projectId: project.id, projectName: project.name };
@@ -86,7 +87,7 @@ export class ProjectGitQueryApplication {
       relativePath: repository.relativePath,
       localPath: repository.localPath,
       sourceBranch: workspace?.sourceBranches?.find((source) => source.repositoryRelativePath === repository.relativePath)?.branch ?? null,
-      snapshot: await this.ports.effects.readRepositorySnapshot(repository.localPath, includePatches),
+      snapshot: await this.ports.effects.readRepositorySnapshot(repository.localPath, includePatches, deliveryOnly),
     }));
     return { ...header, refreshedAt: this.ports.now().toISOString(), repositories: items, ...(workspace?.unavailableRepositories?.length ? { unavailableRepositories: workspace.unavailableRepositories } : {}) };
   }

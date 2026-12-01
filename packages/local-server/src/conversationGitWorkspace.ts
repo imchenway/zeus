@@ -4,6 +4,7 @@ import type { ConversationRepository, ConversationSubmissionRepository, Conversa
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
+import { existsSync } from 'node:fs';
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { mapWithConcurrency } from './localServerPlatformSupport.js';
@@ -52,14 +53,85 @@ export function conversationExecutionWorkspace(conversationId: string, submissio
   return undefined;
 }
 
-/** 只认服务端持久化的会话目录；命令 cwd 和客户端路径不能改变 Git 操作范围。 */
+/** 会话工作区发现结果缓存期限（毫秒）；写入或失效通知会立即清除。 */
+const conversationGitWorkspaceCacheTtlMs = 15_000;
+/** 最多缓存最近访问的会话工作区成员，防止内存持续增长。 */
+const conversationGitWorkspaceCacheLimit = 64;
+
+/** 校验通过的会话工作区快照结构，显式声明避免缓存包装与递归调用形成循环类型推断。 */
+export interface ResolvedConversationGitWorkspace {
+  id: string;
+  name: string;
+  relativePath: string;
+  localPath: string;
+  workspaceMode: 'direct' | 'worktree';
+  sourceBranches: NonNullable<GitEnvironmentSummary['sourceBranches']>;
+  unavailableRepositories: string[];
+  repositories: Array<{
+    id: string;
+    name: string;
+    relativePath: string;
+    localPath: string;
+    branch: string | null;
+    repositoryPath: string;
+    managedWorktree: boolean;
+  }>;
+}
+
+// ponytail: 15s 短 TTL + 写操作失效缓存已校验会话工作树成员；若多进程并发改工作树结构再按事件精确失效。
+const conversationGitWorkspaceCache = new Map<string, { projectId: string; value: ResolvedConversationGitWorkspace; expiresAt: number }>();
+const pendingConversationGitWorkspaces = new Map<string, Promise<ResolvedConversationGitWorkspace>>();
+
+/** 项目发生 Git 写操作或任务/工作区变更后立即失效会话工作区发现缓存。 */
+export function invalidateConversationGitWorkspaceCache(projectId?: string): void {
+  if (!projectId) {
+    conversationGitWorkspaceCache.clear();
+    return;
+  }
+  for (const [key, entry] of conversationGitWorkspaceCache) {
+    if (entry.projectId === projectId) conversationGitWorkspaceCache.delete(key);
+  }
+}
+
+/** 只认服务端持久化的会话目录；单文件对比和预览复用短期校验结果，避免每次双目录递归扫描。 */
 export async function resolveConversationGitWorkspace(
   project: ZeusProjectRecord,
   conversationId: string,
   conversations: Pick<ConversationRepository, 'getRecordById' | 'getDeliveryConflictOrigin'>,
   submissions: Pick<ConversationSubmissionRepository, 'listByConversation'>,
   allowPartialRead = false,
-) {
+): Promise<ResolvedConversationGitWorkspace> {
+  const key = JSON.stringify([project.id, project.localPath, conversationId, allowPartialRead]);
+  const cached = conversationGitWorkspaceCache.get(key);
+  if (cached && cached.expiresAt > Date.now() && existsSync(cached.value.localPath) && cached.value.repositories.every((repo) => existsSync(join(repo.localPath, '.git')))) {
+    return cached.value;
+  }
+  const pending = pendingConversationGitWorkspaces.get(key);
+  if (pending) return pending;
+  const read = resolveConversationGitWorkspaceUncached(project, conversationId, conversations, submissions, allowPartialRead)
+    .then((value) => {
+      conversationGitWorkspaceCache.delete(key);
+      conversationGitWorkspaceCache.set(key, { projectId: project.id, value, expiresAt: Date.now() + conversationGitWorkspaceCacheTtlMs });
+      if (conversationGitWorkspaceCache.size > conversationGitWorkspaceCacheLimit) {
+        conversationGitWorkspaceCache.delete(conversationGitWorkspaceCache.keys().next().value!);
+      }
+      return value;
+    })
+    .finally(() => {
+      if (pendingConversationGitWorkspaces.get(key) === read) pendingConversationGitWorkspaces.delete(key);
+    });
+  pendingConversationGitWorkspaces.set(key, read);
+  return read;
+}
+
+/** 完整核验会话目录与仓库归属。 */
+async function resolveConversationGitWorkspaceUncached(
+  project: ZeusProjectRecord,
+  conversationId: string,
+  conversations: Pick<ConversationRepository, 'getRecordById' | 'getDeliveryConflictOrigin'>,
+  submissions: Pick<ConversationSubmissionRepository, 'listByConversation'>,
+  allowPartialRead = false,
+): Promise<ResolvedConversationGitWorkspace> {
   /** 会话目录的业务错误码供交付、归档和恢复识别。 */
   const unavailableCode = 'ZEUS_CONVERSATION_WORKTREE_UNAVAILABLE';
   /** HTTP 409 保留失败原因，供既有私有故障上报链路采集。 */

@@ -303,8 +303,8 @@ export function createDesktopApi(transport: DesktopTransport) {
     openProjectGitDiffWindow: (input: unknown) => transport.invoke('zeus:project-git-diff:open', input),
     /** 读取当前差异窗口的快照。 */
     loadProjectGitDiffSnapshot: () => transport.invoke('zeus:project-git-diff:load-snapshot'),
-    /** 读取指定项目的 Git 工作台数据。 */
-    loadProjectGitWorkbench: (projectId: string, includePatches = true) => transport.invoke('zeus:project-git:load-workbench', projectId, includePatches),
+    /** 读取指定项目的 Git 工作台数据；交付模式跳过历史、标签和子树扫描。 */
+    loadProjectGitWorkbench: (projectId: string, includePatches = true, deliveryOnly = false) => transport.invoke('zeus:project-git:load-workbench', projectId, includePatches, deliveryOnly),
     /** 读取本机当前分支，展开菜单时再带上候选引用。 */
     loadProjectGitBranches: (projectId: string, includeReferences: boolean) => transport.invoke('zeus:project-git:load-branches', projectId, includeReferences),
     /** 读取项目 Git 历史记录。 */

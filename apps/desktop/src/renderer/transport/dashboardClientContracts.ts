@@ -22,7 +22,7 @@ export interface ReadOnlyValidationIdentity {
 export interface ProjectGitWorkbenchBridge {
   /** 只通过当前桌面主进程读取操作账本。 */
   loadOperations: (projectId: string, cursor?: string) => Promise<ProjectGitOperationPage>;
-  loadWorkbench: (projectId: string, includePatches?: boolean) => Promise<ProjectGitWorkbenchSnapshot>;
+  loadWorkbench: (projectId: string, includePatches?: boolean, deliveryOnly?: boolean) => Promise<ProjectGitWorkbenchSnapshot>;
   /** 项目当前分支与候选引用由当前桌面进程读取。 */
   loadBranches?: (projectId: string, includeReferences: boolean) => Promise<import('@zeus/git-core').ProjectGitBranchSelection>;
   loadCommit: (projectId: string, repositoryId: string, commitHash: string) => Promise<ProjectGitCommitDetail>;
