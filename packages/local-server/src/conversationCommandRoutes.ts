@@ -114,6 +114,10 @@ export function registerConversationCommandRoutes(options: {
   restoreNativeConversation(conversation: ZeusConversationRecord, beforeExternalWrite?: () => void): Promise<void>;
   /** 模型变更前校验会话已冻结预算，不修改任何持久状态。 */
   validateContextCapacity(conversation: ZeusConversationRecord, model: string | null): Promise<void>;
+  /** 权限变更前校验子代理等会话级上限。 */
+  assertPermissionModeAllowed?(conversationId: string, permissionMode: ConversationPermissionMode): void;
+  /** 权限落盘后同步到当前运行中的执行上下文。 */
+  applyRuntimePermissionMode?(conversationId: string, permissionMode: ConversationPermissionMode): void;
   isConversationIdle(conversation: ZeusConversationRecord): boolean;
   isTaskTerminal(task: ZeusTaskRecord): boolean;
   goalCapability(conversation: ZeusConversationRecord): unknown;
@@ -173,7 +177,9 @@ export function registerConversationCommandRoutes(options: {
       assertExpectedRevision(parsed, null);
       assertOnlyInputKeys(parsed.input, ['model', 'effort', 'serviceTier', 'permissionMode', 'collaborationMode', 'contextCapacityTokens'], parsed.command.commandType);
       const settings = parseNextTurnSettings(parsed.input);
-      await options.validateContextCapacity({ ...requireNativeConversation(request.params, true), ...(settings.contextCapacityTokens !== undefined ? { contextCapacityTokens: settings.contextCapacityTokens } : {}) }, settings.model);
+      const targetConversation = requireNativeConversation(request.params, true);
+      options.assertPermissionModeAllowed?.(targetConversation.id, settings.permissionMode);
+      await options.validateContextCapacity({ ...targetConversation, ...(settings.contextCapacityTokens !== undefined ? { contextCapacityTokens: settings.contextCapacityTokens } : {}) }, settings.model);
       const mutation = application.executeCore({
         parsed,
         destinationId: 'conversation-settings-application',
@@ -183,11 +189,13 @@ export function registerConversationCommandRoutes(options: {
           const previous = options.conversations.getNextTurnSettings(conversation.id);
           const previousPermissionMode = previous?.permissionMode ?? conversation.permissionMode;
           if (previousPermissionMode !== settings.permissionMode) options.conversations.setSessionFileEditGrant(conversation.id, conversation.projectId, false);
+          if (conversation.permissionMode !== settings.permissionMode) options.conversations.updatePermissionMode(conversation.id, settings.permissionMode);
           options.conversations.updateNextTurnSettings(conversation.id, settings);
           if (previous?.model !== settings.model) options.publishNativeEvent('conversation.next_turn_settings.changed', { conversationId: conversation.id, projectId: conversation.projectId });
           return settings;
         },
       });
+      if (!mutation.replayed) options.applyRuntimePermissionMode?.(request.params.conversationId, mutation.result.permissionMode);
       return mutation.result;
     } catch (error) {
       return sendRouteError(reply, error);

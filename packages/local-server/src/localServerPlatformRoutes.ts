@@ -2178,6 +2178,17 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       if (!selected?.contextCapacity?.choices.includes(conversation.contextCapacityTokens))
         throw Object.assign(new Error(selected?.contextCapacity?.reason ?? '目标模型不支持会话已冻结预算。'), { code: 'ZEUS_CONTEXT_CAPACITY_UNSUPPORTED', statusCode: 400 });
     },
+    assertPermissionModeAllowed: (conversationId, permissionMode) => {
+      const childBoundary = conversationRuntime.getSubagent(conversationId);
+      if (childBoundary && ((childBoundary.permissionMode === 'read-only' && permissionMode !== 'read-only') || (childBoundary.permissionMode !== 'full-access' && permissionMode === 'full-access'))) {
+        throw Object.assign(new Error('子代理不能超出父轮次授予的权限上限。'), { code: 'ZEUS_SUBAGENT_PERMISSION_LIMIT', statusCode: 400 });
+      }
+    },
+    applyRuntimePermissionMode: (conversationId, permissionMode) => {
+      const conversation = conversations.getRecordById(conversationId);
+      if (!conversation) return;
+      conversationCoordinatorFor(conversation.agentKind).applyPermissionMode(conversationId, permissionMode);
+    },
     isConversationIdle: (conversation) => inferNativeConversationSnapshotState(conversation).type === 'idle',
     isTaskTerminal: taskManagementStatusIsTerminal,
     goalCapability: conversationGoalCapability,

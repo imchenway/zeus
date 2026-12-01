@@ -257,6 +257,7 @@ export function sessionReducer(state: NativeSessionState, action: NativeSessionA
             ...state,
             snapshot: {
               ...state.snapshot,
+              permissionMode: action.settings.permissionMode,
               nextTurnSettings: action.settings,
               ...(action.settings.contextCapacityTokens !== undefined ? { contextCapacityTokens: action.settings.contextCapacityTokens } : {}),
             },

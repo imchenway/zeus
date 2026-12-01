@@ -573,6 +573,27 @@ export function hasAuditableFileApprovalTarget(payload: Record<string, unknown>,
   return inspectFileApprovalTargets(payload, conversation, context.projectLocalPath, providerItems).status === 'auditable';
 }
 
+/** 完全访问模式下允许项目外已识别文件，但始终拒绝供应商根范围与未同步目标。 */
+export function isFileApprovalAllowedInContext(payload: Record<string, unknown>, conversation: ZeusConversationWithMessagesRecord, context: ConversationDispatchContext, providerItems: ConversationProviderItemRepository): boolean {
+  const status = inspectFileApprovalTargets(payload, conversation, context.projectLocalPath, providerItems).status;
+  return status === 'auditable' || (context.permissionMode === 'full-access' && context.workMode !== 'plan' && status === 'outside_project');
+}
+
+/** 本轮已升格完全访问时，仅自动放行非指派、非插件策略的常规命令或合规文件审批。 */
+export function canAutoApproveCodexRequestInFullAccess(
+  requestKind: ConversationServerRequestKind,
+  payload: Record<string, unknown>,
+  conversation: ZeusConversationWithMessagesRecord,
+  context: ConversationDispatchContext,
+  providerItems: ConversationProviderItemRepository,
+): boolean {
+  if (context.permissionMode !== 'full-access' || context.workMode === 'plan') return false;
+  if (payload.taskWorkAssignment || payload.zeusPluginToolApproval === true) return false;
+  if (requestKind === 'command') return isAdvertisedCommandDecision(payload, 'accept');
+  if (requestKind === 'file') return (payload.grantRoot === undefined || payload.grantRoot === null) && isFileApprovalAllowedInContext(payload, conversation, context, providerItems);
+  return false;
+}
+
 export function inspectFileApprovalTargets(payload: Record<string, unknown>, conversation: ZeusConversationRecord, projectRoot: string | null, providerItems: ConversationProviderItemRepository): FileApprovalTargetAudit {
   if (!projectRoot || !existingDirectoryRealpath(projectRoot)) return { status: 'unavailable', paths: [] };
 

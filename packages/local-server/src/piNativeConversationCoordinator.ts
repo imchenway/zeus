@@ -727,6 +727,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           modelSourceId: input.model.sourceId ?? undefined,
           modelId: input.model.modelId,
         });
+      } else if (existingConversation.permissionMode !== input.permissionMode) {
+        options.conversations.updatePermissionMode(input.conversationId, input.permissionMode);
       }
       options.conversations.updateNextTurnSettings(input.conversationId, {
         model: input.model.sourceId ? modelRef(input.model.sourceId, input.model.modelId) : input.model.modelId,
@@ -804,6 +806,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         modelSourceId: input.model.sourceId ?? undefined,
         modelId: input.model.modelId,
       });
+    } else if (existingConversation.permissionMode !== input.permissionMode) {
+      options.conversations.updatePermissionMode(input.conversationId, input.permissionMode);
     }
     options.conversations.updateNextTurnSettings(input.conversationId, {
       model: input.model.sourceId ? modelRef(input.model.sourceId, input.model.modelId) : input.model.modelId,
@@ -1610,13 +1614,15 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       });
     }
     // 已持久化的内部续接不改变用户下一轮的设置。
-    if (parseJsonRecord(submission.inputJson).internalOperation !== true)
+    if (parseJsonRecord(submission.inputJson).internalOperation !== true) {
+      if (input.conversation.permissionMode !== input.permissionMode) options.conversations.updatePermissionMode(input.conversation.id, input.permissionMode);
       options.conversations.updateNextTurnSettings(input.conversation.id, {
         model: providerModel,
         ...(input.thinkingLevel ? { effort: input.thinkingLevel } : {}),
         permissionMode: input.permissionMode,
         collaborationMode: input.workMode,
       });
+    }
     const turn =
       acceptedTurnProjection ??
       options.turns.upsert({
@@ -3897,7 +3903,13 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       if (controlStopFailure) throw controlStopFailure.error;
       return { submissionId: run.submissionId };
     },
-    async respondToRequest(input: { requestId: string; response: unknown }): Promise<void> {
+    /** 将会话权限变更实时同步到当前运行中的工具与 ACP 上下文。 */
+    applyPermissionMode(conversationId: string, permissionMode: 'read-only' | 'auto' | 'auto-review' | 'full-access'): void {
+      for (const context of contexts.values()) {
+        if (context.conversationId === conversationId) context.permissionMode = permissionMode;
+      }
+    },
+    respondToRequest: async function respondToRequest(input: { requestId: string; response: unknown }, drainSiblings = true): Promise<void> {
       const request = options.requests.getById(input.requestId);
       if (!request || request.status !== 'pending') throw piError('ZEUS_PI_APPROVAL_NOT_PENDING', '该请求已不在等待。');
       const pending = pendingApprovals.get(request.id);
@@ -3969,6 +3981,23 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       await options.db.save();
       if (!pending.delivered) await driver.respondToInteraction(reply);
       publish('conversation.request.resolved', request.conversationId, { requestId: request.id, requestKind: request.requestKind });
+      // 本轮已升格完全访问且本次为允许决定时，顺带放行同轮中排在后面的并行工具审批。
+      if (drainSiblings && (request.requestKind === 'command' || request.requestKind === 'file') && asRecord(input.response).decision === 'accept') {
+        const activeContext = [...contexts.values()].find((candidate) => candidate.conversationId === request.conversationId);
+        if (activeContext?.permissionMode === 'full-access' && activeContext.workMode !== 'plan') {
+          for (const sibling of options.requests.listPendingByConversation(request.conversationId)) {
+            if (sibling.id === request.id || sibling.turnId !== request.turnId || (sibling.requestKind !== 'command' && sibling.requestKind !== 'file')) continue;
+            const siblingPayload = asRecord(JSON.parse(sibling.payloadJson));
+            if (siblingPayload.taskWorkAssignment || (typeof siblingPayload.toolName === 'string' && siblingPayload.toolName.startsWith('zeus_mcp_'))) continue;
+            if (!Array.isArray(siblingPayload.availableDecisions) || !siblingPayload.availableDecisions.includes('accept')) continue;
+            try {
+              await respondToRequest({ requestId: sibling.id, response: { type: sibling.requestKind, decision: 'accept' } }, false);
+            } catch {
+              // 并行审批自动放行失败时保留原待审批卡片。
+            }
+          }
+        }
+      }
     },
     async close(): Promise<void> {
       unsubscribe();

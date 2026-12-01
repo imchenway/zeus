@@ -4,6 +4,7 @@ import { buildTaskPushInputParts, type CodexAdditionalContextEntry, parseCanonic
 import {
   type ConversationCollaborationMode,
   type ConversationNextTurnSettings,
+  type ConversationPermissionMode,
   ConversationProviderItemRepository,
   ConversationTranscriptRepository,
   ConversationServerRequestRepository,
@@ -59,14 +60,15 @@ import { projectNativeConversationTitle } from './nativeConversationTitle.js';
 import {
   buildInteractionRecoveryContinuation,
   buildInteractionRecoveryDisplayText,
+  canAutoApproveCodexRequestInFullAccess,
   coordinatorError,
   evaluateCommandApproval,
   existingDirectoryRealpath,
   failedTurnErrorFromRecord,
-  hasAuditableFileApprovalTarget,
   invalidServerRequestResponse,
   isAdvertisedCommandDecision,
   isExecpolicyAmendmentDecision,
+  isFileApprovalAllowedInContext,
   isGrantDecision,
   isInsideRoot,
   isProviderThreadAlreadyAvailableError,
@@ -837,7 +839,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     const legacyContext = resolveLegacyReference(input);
     const additionalContext = mergeCodexAdditionalContext(input.additionalContext, legacyContext ? { zeus_legacy_reference: legacyContext } : undefined);
     const existingConversation = input.conversationId ? options.conversations.getById(input.conversationId) : undefined;
-    const permissionMode = existingConversation?.permissionMode ?? input.permissionMode ?? (input.allowCodeChanges ? 'auto' : 'read-only');
+    const permissionMode = input.permissionMode ?? existingConversation?.permissionMode ?? (input.allowCodeChanges ? 'auto' : 'read-only');
     const context: ConversationDispatchContext = {
       contextCapacityTokens: existingConversation ? existingConversation.contextCapacityTokens : (input.contextCapacityTokens ?? null),
       projectId: input.projectId,
@@ -893,6 +895,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
         permissionMode,
         collaborationMode: context.workMode,
       });
+    if (conversation.permissionMode !== permissionMode) options.conversations.updatePermissionMode(conversation.id, permissionMode);
     if (conversation.collaborationMode !== context.workMode) options.conversations.updateCollaborationMode(conversation.id, context.workMode);
     options.conversations.updateNextTurnSettings(conversation.id, nextTurnSettingsFromContext(context));
     contexts.set(conversation.id, context);
@@ -916,7 +919,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     await assertCodexAccountReady();
     const title = projectNativeConversationTitle(input.displayText ?? input.prompt, input.attachments);
     const existingConversation = input.conversationId ? options.conversations.getById(input.conversationId) : undefined;
-    const permissionMode = existingConversation?.permissionMode ?? input.permissionMode ?? 'auto';
+    const permissionMode = input.permissionMode ?? existingConversation?.permissionMode ?? 'auto';
     const context: ConversationDispatchContext = {
       contextCapacityTokens: existingConversation ? existingConversation.contextCapacityTokens : (input.contextCapacityTokens ?? null),
       projectId: input.projectId,
@@ -957,6 +960,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
         permissionMode,
         collaborationMode: context.workMode,
       });
+    if (conversation.permissionMode !== permissionMode) options.conversations.updatePermissionMode(conversation.id, permissionMode);
     if (conversation.collaborationMode !== context.workMode) options.conversations.updateCollaborationMode(conversation.id, context.workMode);
     options.conversations.updateNextTurnSettings(conversation.id, nextTurnSettingsFromContext(context));
     contexts.set(conversation.id, context);
@@ -2263,7 +2267,12 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     }
   }
 
-  async function respondToRequest(input: RespondNativeRequestInput): Promise<NativeAcceptedOperation> {
+  function applyPermissionMode(conversationId: string, permissionMode: ConversationPermissionMode): void {
+    const activeContext = contexts.get(conversationId);
+    if (activeContext) activeContext.permissionMode = permissionMode;
+  }
+
+  async function respondToRequest(input: RespondNativeRequestInput, drainSiblings = true): Promise<NativeAcceptedOperation> {
     assertOpen();
     const request = options.requests.getById(input.requestId);
     if (!request) throw coordinatorError('ZEUS_CODEX_SERVER_REQUEST_NOT_FOUND', 'Codex server request is not pending.');
@@ -2298,7 +2307,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
       if (response.type !== 'file') throw invalidServerRequestResponse('Response type does not match the pending file approval.');
       if (isGrantDecision(response.decision) && payload.grantRoot !== undefined && payload.grantRoot !== null) {
         throw invalidServerRequestResponse('File approvals cannot grant provider-requested root scope.');
-      } else if (isGrantDecision(response.decision) && !hasAuditableFileApprovalTarget(payload, conversation, context, options.providerItems)) {
+      } else if (isGrantDecision(response.decision) && !isFileApprovalAllowedInContext(payload, conversation, context, options.providerItems)) {
         throw invalidServerRequestResponse('The pending file approval does not identify an auditable project-local target.');
       }
     }
@@ -2414,6 +2423,23 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
       requestKind: request.requestKind,
       ...('decision' in effectiveResponse ? { effectiveDecision: effectiveResponse.decision } : {}),
     });
+    // 本轮已升格完全访问且本次为允许决定时，顺带放行同轮中排在后面的并行命令/文件审批。
+    if (drainSiblings && turn?.providerTurnId && (request.requestKind === 'command' || request.requestKind === 'file') && 'decision' in effectiveResponse && isGrantDecision(effectiveResponse.decision)) {
+      const latestContext = contexts.get(conversation.id) ?? contextFromConversation(requireConversation(conversation.id));
+      if (latestContext.permissionMode === 'full-access' && latestContext.workMode !== 'plan') {
+        const latestConversation = requireConversation(conversation.id);
+        for (const sibling of options.requests.listByConversation(conversation.id)) {
+          if (sibling.id === request.id || sibling.turnId !== turn.id || sibling.status !== 'pending' || !options.manager.hasGeneration(sibling.transportGenerationId)) continue;
+          const siblingPayload = parseJsonRecord(sibling.payloadJson);
+          if (!canAutoApproveCodexRequestInFullAccess(sibling.requestKind, siblingPayload, latestConversation, latestContext, options.providerItems)) continue;
+          try {
+            await respondToRequest({ requestId: sibling.id, response: { type: sibling.requestKind as 'command' | 'file', decision: 'accept' } }, false);
+          } catch {
+            // 并行审批自动放行失败时保留原待审批卡片。
+          }
+        }
+      }
+    }
     const submission = request.turnId ? options.submissions.listByConversation(conversation.id).find((entry) => entry.providerTurnId === options.turns.getById(request.turnId ?? '')?.providerTurnId) : undefined;
     return {
       operationId: operationId(),
@@ -3564,6 +3590,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     restoreArchivedConversation,
     interruptTurn,
     respondToRequest,
+    applyPermissionMode,
     snoozeRequest,
     respondToPlanImplementationRequest,
     reconcilePersistedTerminalSubmissions,

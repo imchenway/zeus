@@ -606,6 +606,8 @@ export interface CodexNativeConversationCoordinator {
   restoreArchivedConversation(input: RestoreArchivedConversationInput): Promise<NativeQueueSnapshot>;
   interruptTurn(input: InterruptNativeTurnInput): Promise<NativeAcceptedOperation>;
   respondToRequest(input: RespondNativeRequestInput): Promise<NativeAcceptedOperation>;
+  /** 将会话权限变更实时同步到当前运行中的上下文。 */
+  applyPermissionMode(conversationId: string, permissionMode: ConversationPermissionMode): void;
 
   snoozeRequest(input: SnoozeNativeRequestInput): Promise<void>;
 

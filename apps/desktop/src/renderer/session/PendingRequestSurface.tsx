@@ -103,7 +103,7 @@ const labels = {
     grantOptions: '授权选项',
     similarCommandRule: '适用规则',
     fullAccess: '完全访问权限',
-    fullAccessScope: '允许本次，完全访问从下一轮生效',
+    fullAccessScope: '立即开启完全访问，当前轮次与后续轮次均无需逐次批准',
     allEditScope: '本次对话中，后续只会自动允许已确认属于当前项目的文件访问；项目外文件仍会被拒绝。',
   },
   'en-US': {
@@ -151,7 +151,7 @@ const labels = {
     grantOptions: 'Grant options',
     similarCommandRule: 'Applies to',
     fullAccess: 'Full access',
-    fullAccessScope: 'Allow this request; full access starts next turn',
+    fullAccessScope: 'Enable full access immediately for this turn and future turns',
     allEditScope: 'During this conversation, only verified file access within the current project will be allowed automatically. Access outside the project will still be denied.',
   },
 } as const;
@@ -305,7 +305,10 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   /** 确认完全访问前保持请求待审批。 */
   const [confirmingFullAccess, setConfirmingFullAccess] = useState(false);
-  const rootRef = useRef<HTMLDivElement | null>(null);
+  const menuId = useId();
+  /** 顶层菜单锚点只供 CSS 定位，不依赖滚动容器裁切边界。 */
+  const menuAnchor = `--approval-menu-${menuId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const failClosedRef = useRef<HTMLButtonElement | null>(null);
   const grantDecisions = props.decisions.filter((decision) => !isFailClosedDecision(decision));
@@ -318,6 +321,7 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
     ...(hasAllowOnce && !props.approvalIssue && props.onAllowFullAccess ? (['full-access'] as const) : []),
     ...(props.kind === 'command' && props.decisions.includes('cancel') && failClosedDecision !== 'cancel' ? (['cancel'] as const) : []),
   ];
+  const hasMenu = menuDecisions.length > (hasAllowOnce ? 1 : 0);
   const extraFailClosedDecision = grantDecisions.length === 0 && failClosedDecision === 'decline' && props.decisions.includes('cancel') ? 'cancel' : null;
 
   useEffect(() => {
@@ -325,35 +329,32 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
   }, [props.autoFocus, props.request.id]);
 
   useEffect(() => {
-    if (!menuOpen) return;
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      if (rootRef.current?.contains(event.target as Node)) return;
-      setMenuOpen(false);
-    };
-    document.addEventListener('pointerdown', closeOnOutsidePointer);
-    return () => document.removeEventListener('pointerdown', closeOnOutsidePointer);
-  }, [menuOpen]);
+    if (props.busy) closeMenu();
+  }, [props.busy]);
 
-  function openMenu(): void {
-    setMenuOpen(true);
-    window.requestAnimationFrame(() => rootRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus());
+  function closeMenu(): void {
+    const element = menuRef.current;
+    if (element?.matches(':popover-open')) element.hidePopover();
+    setMenuOpen(false);
   }
 
   function choose(decision: SupportedRequestDecision): void {
-    setMenuOpen(false);
+    closeMenu();
     props.onDecision(decision);
   }
 
   function handleMenuKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
     if (event.key === 'Escape') {
+      // 子说明浮层打开时交由原生 Escape 先关闭说明，再按一次才收起菜单。
+      if (menuRef.current?.querySelector(':popover-open')) return;
       event.preventDefault();
-      setMenuOpen(false);
+      closeMenu();
       menuTriggerRef.current?.focus();
       return;
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     /** 说明按钮与授权按钮共用键盘导航，避免焦点进入说明后跳错选项。 */
-    const items = Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
     if (items.length === 0) return;
     event.preventDefault();
     const current = items.indexOf(document.activeElement as HTMLButtonElement);
@@ -365,7 +366,7 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
     }
   }
 
-  const preview = requestPreview(props.request, copy.cwd);
+  const commandPreview = commandApprovalPreview(props.request, copy.cwd);
   const nativeOperation = isAcpAgentKind(props.request.payload.agentKind) && props.request.payload.nativeTool === true;
   const readFiles = props.kind === 'file' && props.request.payload.fileAccess === 'read';
   const label = nativeOperation ? (stringValue(props.request.payload.toolName) ?? copy.approval) : readFiles ? copy.readFiles : props.kind === 'command' ? copy.runCommand : copy.editFiles;
@@ -404,95 +405,132 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
                 <FileApprovalTargetList paths={props.filePaths} moreLabel={copy.moreFiles} />
               ) : null
             ) : (
-              <pre className="session-request-preview" role="region" aria-label={label} tabIndex={0}>
-                {preview}
-              </pre>
+              <div className="session-command-approval-target">
+                <pre className="session-request-preview" role="region" aria-label={label} tabIndex={0}>
+                  {commandPreview.command}
+                </pre>
+                {commandPreview.cwd ? (
+                  <div className="session-compact-approval-cwd">
+                    <span>{copy.cwd}</span>
+                    <code data-icon-tooltip={commandPreview.cwd}>{commandPreview.cwd}</code>
+                  </div>
+                ) : null}
+              </div>
             )}
           </div>
-          <div ref={rootRef} className="session-compact-approval-actions" role="group" aria-label={copy.approval}>
+          <div className="session-compact-approval-actions" role="group" aria-label={copy.approval}>
             {failClosedDecision ? (
               <Button unstyled ref={failClosedRef} type="button" className="session-request-decline" onClick={() => choose(failClosedDecision)}>
                 {copy[failClosedDecision]}
               </Button>
             ) : null}
-            <div className="session-approval-grant-control">
-              {hasAllowOnce ? (
-                <Button unstyled type="button" className="session-request-accept" onClick={() => choose('accept')}>
-                  {props.busy ? copy.responding : copy.accept}
-                </Button>
-              ) : grantDecisions.length > 0 ? (
-                <Button unstyled ref={menuTriggerRef} type="button" className="session-request-grant-menu-trigger" aria-expanded={menuOpen} aria-haspopup="menu" onClick={() => (menuOpen ? setMenuOpen(false) : openMenu())}>
-                  {copy.grantOptions}
-                  <CaretDown aria-hidden="true" />
-                </Button>
-              ) : null}
-              {hasAllowOnce && menuDecisions.length > 1 ? (
-                <Button
-                  unstyled
-                  data-icon-tooltip={copy.grantOptions}
-                  ref={menuTriggerRef}
-                  type="button"
-                  className="session-request-grant-chevron"
-                  aria-label={copy.grantOptions}
-                  aria-expanded={menuOpen}
-                  aria-haspopup="menu"
-                  onClick={() => (menuOpen ? setMenuOpen(false) : openMenu())}
-                >
-                  <CaretDown aria-hidden="true" size={13} weight="bold" />
-                </Button>
-              ) : null}
-              {menuDecisions.length > (hasAllowOnce ? 1 : 0) ? (
-                <div className="session-approval-grant-menu" role="menu" inert={!menuOpen} aria-hidden={!menuOpen} hidden={!menuOpen} onKeyDown={handleMenuKeyDown}>
-                  {menuDecisions.map((decision) => {
-                    /** 选项说明只在标题旁的图标中展开，不占菜单正文。 */
-                    const help =
-                      decision === 'full-access'
-                        ? copy.fullAccessScope
-                        : decision === 'acceptWithExecpolicyAmendment' && amendment
-                          ? `${copy.similarCommandRule}: ${amendment.acceptWithExecpolicyAmendment.execpolicy_amendment.join(' ')}`
-                          : props.kind === 'file' && decision === 'acceptForSession'
-                            ? copy.allEditScope
-                            : null;
-                    /** 说明按钮使用准确的选项名称，不参与审批提交。 */
-                    const title = decision === 'full-access' ? copy.fullAccess : copy[decision];
-                    return (
-                      <div key={decision} className="session-approval-grant-menu-row" role="none">
-                        <Button
-                          unstyled
-                          type="button"
-                          role="menuitem"
-                          data-danger={decision === 'full-access' || undefined}
-                          onClick={() => {
-                            if (decision === 'full-access') {
-                              setMenuOpen(false);
-                              setConfirmingFullAccess(true);
-                            } else choose(decision);
-                          }}
-                        >
-                          <span className="session-approval-grant-menu-label">{title}</span>
-                        </Button>
-                        {help && menuOpen ? <ApprovalDecisionHelp title={title} description={help} /> : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : null}
-              <MotionPresence>
-                {confirmingFullAccess ? (
-                  <FullAccessConfirmation
-                    language={props.language}
-                    onDismiss={() => {
-                      setConfirmingFullAccess(false);
-                      menuTriggerRef.current?.focus();
-                    }}
-                    onConfirm={() => {
-                      setConfirmingFullAccess(false);
-                      return props.onAllowFullAccess?.();
-                    }}
-                  />
+            {hasAllowOnce || grantDecisions.length > 0 ? (
+              <div className="session-approval-grant-control" style={hasMenu ? { anchorName: menuAnchor } : undefined}>
+                {hasAllowOnce ? (
+                  <Button unstyled type="button" className="session-request-accept" onClick={() => choose('accept')}>
+                    {props.busy ? copy.responding : copy.accept}
+                  </Button>
+                ) : (
+                  <Button
+                    unstyled
+                    ref={menuTriggerRef}
+                    type="button"
+                    className="session-request-grant-menu-trigger"
+                    aria-controls={menuId}
+                    aria-expanded={menuOpen}
+                    aria-haspopup="menu"
+                    popoverTarget={menuId}
+                  >
+                    {copy.grantOptions}
+                    <CaretDown aria-hidden="true" size={12} weight="bold" />
+                  </Button>
+                )}
+                {hasAllowOnce && hasMenu ? (
+                  <>
+                    <span className="session-approval-grant-divider" aria-hidden="true" />
+                    <Button
+                      unstyled
+                      data-icon-tooltip={copy.grantOptions}
+                      ref={menuTriggerRef}
+                      type="button"
+                      className="session-request-grant-chevron"
+                      aria-label={copy.grantOptions}
+                      aria-controls={menuId}
+                      aria-expanded={menuOpen}
+                      aria-haspopup="menu"
+                      popoverTarget={menuId}
+                    >
+                      <CaretDown aria-hidden="true" size={12} weight="bold" />
+                    </Button>
+                  </>
                 ) : null}
-              </MotionPresence>
-            </div>
+              </div>
+            ) : null}
+            {hasMenu ? (
+              <div
+                ref={menuRef}
+                id={menuId}
+                popover="auto"
+                className="session-approval-grant-menu"
+                role="menu"
+                style={{ positionAnchor: menuAnchor }}
+                onToggle={(event) => {
+                  const opened = event.currentTarget.matches(':popover-open');
+                  setMenuOpen(opened);
+                  if (opened) window.requestAnimationFrame(() => menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus());
+                }}
+                onKeyDown={handleMenuKeyDown}
+              >
+                {menuDecisions.map((decision) => {
+                  /** 选项说明只在行尾图标中展开，不占菜单正文。 */
+                  const help =
+                    decision === 'full-access'
+                      ? copy.fullAccessScope
+                      : decision === 'acceptWithExecpolicyAmendment' && amendment
+                        ? `${copy.similarCommandRule}: ${amendment.acceptWithExecpolicyAmendment.execpolicy_amendment.join(' ')}`
+                        : props.kind === 'file' && decision === 'acceptForSession'
+                          ? copy.allEditScope
+                          : null;
+                  /** 说明按钮使用准确的选项名称，不参与审批提交。 */
+                  const title = decision === 'full-access' ? copy.fullAccess : copy[decision];
+                  return (
+                    <div key={decision} className="session-approval-grant-menu-row" role="none">
+                      <Button
+                        unstyled
+                        type="button"
+                        role="menuitem"
+                        className="session-approval-grant-menu-item"
+                        data-danger={decision === 'full-access' || undefined}
+                        onClick={() => {
+                          if (decision === 'full-access') {
+                            closeMenu();
+                            setConfirmingFullAccess(true);
+                          } else choose(decision);
+                        }}
+                      >
+                        <span className="session-approval-grant-menu-label">{title}</span>
+                      </Button>
+                      {help && menuOpen ? <ApprovalDecisionHelp title={title} description={help} /> : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+            <MotionPresence>
+              {confirmingFullAccess ? (
+                <FullAccessConfirmation
+                  language={props.language}
+                  onDismiss={() => {
+                    setConfirmingFullAccess(false);
+                    menuTriggerRef.current?.focus();
+                  }}
+                  onConfirm={() => {
+                    setConfirmingFullAccess(false);
+                    return props.onAllowFullAccess?.();
+                  }}
+                />
+              ) : null}
+            </MotionPresence>
             {extraFailClosedDecision ? (
               <Button unstyled type="button" className="session-request-decline" onClick={() => choose(extraFailClosedDecision)}>
                 {copy[extraFailClosedDecision]}
@@ -1586,6 +1624,18 @@ function requestImpact(request: NativePendingRequest, language: SessionUiLanguag
   if (kind === 'permissions') return 'Zeus does not support this type of permission request, so it cannot be approved.';
   if (kind === 'mcp') return 'Send the JSON response shown below to the plugin service.';
   return 'Allows this turn to execute the listed command.';
+}
+
+/** 命令审批将正文与工作目录拆开展示，长路径不再撑出命令区横向滚动条。 */
+function commandApprovalPreview(request: NativePendingRequest, cwdLabel: string): { command: string; cwd: string | null } {
+  const cwd = stringValue(request.payload.cwd) ?? stringValue(request.payload.workingDirectory) ?? null;
+  if (isAcpAgentKind(request.payload.agentKind) && request.payload.nativeTool === true) {
+    return { command: JSON.stringify(request.payload.args, null, 2), cwd };
+  }
+  const command = request.payload.command;
+  const commandText = Array.isArray(command) ? command.filter((value): value is string => typeof value === 'string').join(' ') : typeof command === 'string' ? command : '';
+  if (commandText) return { command: commandText, cwd };
+  return { command: requestPreview(request, cwdLabel), cwd: null };
 }
 
 function requestPreview(request: NativePendingRequest, cwdLabel: string): string {

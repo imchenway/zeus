@@ -6395,183 +6395,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   color: var(--session-text);
 }
 
-.session-codex-parity-v1 .session-approval-request.is-compact-approval {
-  border-radius: 18px;
-  padding: 16px 20px 18px;
-}
-
-.session-codex-parity-v1 .session-approval-request.is-compact-approval > fieldset {
-  display: grid;
-  gap: 8px;
-}
-
-.session-codex-parity-v1 .session-compact-approval-heading {
-  align-items: center;
-  color: var(--session-text-muted);
-  display: flex;
-  font-size: 12px;
-  gap: 8px;
-  line-height: 18px;
-}
-
-.session-codex-parity-v1 .session-compact-approval-heading svg {
-  block-size: 16px;
-  inline-size: 16px;
-}
-
-.session-codex-parity-v1 .session-compact-approval-impact,
-.session-codex-parity-v1 .session-compact-approval-mode {
-  margin: 0;
-}
-
-.session-codex-parity-v1 .session-compact-approval-impact {
-  color: var(--session-text);
-  font-size: 14px;
-  font-weight: 560;
-  line-height: 20px;
-}
-
-.session-codex-parity-v1 .session-compact-approval-mode {
-  color: var(--session-text-muted);
-  font-size: 11px;
-}
-
-.session-codex-parity-v1 .is-compact-approval .session-request-preview {
-  /* 命令保留原始行与参数边界，长行横向查看，不拆成碎片。 */
-  background: var(--session-canvas);
-  box-sizing: border-box;
-  color: var(--session-text);
-  font-size: 12px;
-  line-height: 1.5;
-  margin: 4px 0 0;
-  max-block-size: 120px;
-  overflow: auto;
-  overflow-wrap: normal;
-  padding: 8px 10px;
-  white-space: pre;
-  word-break: normal;
-}
-
-.session-codex-parity-v1 .is-compact-approval .session-request-preview:focus-visible {
-  /* 内侧焦点轮廓不会被命令区域的溢出边界裁掉。 */
-  outline: 2px solid var(--session-accent);
-  outline-offset: -2px;
-}
-
-.session-codex-parity-v1 .session-compact-approval-actions {
-  align-items: center;
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  margin-block-start: 4px;
-  position: relative;
-}
-
-.session-codex-parity-v1 .session-compact-approval-actions button {
-  align-items: center;
-  appearance: none;
-  border: 1px solid var(--session-line);
-  border-radius: 999px;
-  cursor: pointer;
-  display: inline-flex;
-  font: inherit;
-  justify-content: center;
-  min-block-size: 28px;
-  padding-inline: 12px;
-}
-
-.session-codex-parity-v1 .session-compact-approval-actions button:disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-
-.session-codex-parity-v1 .session-approval-grant-control {
-  display: inline-flex;
-  position: relative;
-}
-
-.session-codex-parity-v1 .session-approval-grant-control > .session-request-accept,
-.session-codex-parity-v1 .session-request-grant-menu-trigger,
-.session-codex-parity-v1 .session-request-grant-chevron {
-  background: var(--session-text);
-  border-color: var(--session-text);
-  color: var(--session-canvas);
-}
-
-.session-codex-parity-v1 .session-approval-grant-control > .session-request-accept {
-  border-end-end-radius: 0;
-  border-start-end-radius: 0;
-}
-
-.session-codex-parity-v1 .session-request-grant-menu-trigger {
-  gap: 6px;
-}
-
-.session-codex-parity-v1 .session-request-grant-chevron {
-  border-end-start-radius: 0;
-  border-inline-start-color: color-mix(in srgb, var(--session-canvas) 22%, transparent);
-  border-start-start-radius: 0;
-  inline-size: 28px;
-  padding: 0;
-}
-
-.session-codex-parity-v1 .session-request-grant-chevron svg,
-.session-codex-parity-v1 .session-request-grant-menu-trigger svg {
-  block-size: 13px;
-  inline-size: 13px;
-}
-
-.session-codex-parity-v1 .session-compact-approval-actions > .session-request-decline {
-  background: transparent;
-  color: var(--session-text);
-}
-
-.session-codex-parity-v1 .session-approval-grant-menu {
-  background: var(--session-sidebar);
-  border: 1px solid var(--session-line);
-  border-radius: 12px;
-  bottom: calc(100% + 8px);
-  box-shadow: 0 8px 24px var(--session-shadow-soft);
-  box-sizing: border-box;
-  display: grid;
-  inline-size: max-content;
-  max-inline-size: min(420px, 100cqi, calc(100vw - 32px));
-  min-inline-size: 190px;
-  overflow: hidden;
-  padding: 5px;
-  position: absolute;
-  right: 0;
-  /* 菜单说明允许换行，不继承操作按钮栏的不换行约束。 */
-  white-space: normal;
-  z-index: 8;
-}
-
-.session-codex-parity-v1 .session-approval-grant-menu[hidden] {
-  display: none;
-}
-
-.session-codex-parity-v1 .session-approval-grant-menu button {
-  align-items: flex-start;
-  background: transparent;
-  border: 0;
-  border-radius: 8px;
-  color: var(--session-text);
-  display: grid;
-  gap: 3px;
-  font-size: 13px;
-  font-weight: 560;
-  justify-content: stretch;
-  line-height: 18px;
-  min-inline-size: 0;
-  padding: 8px 10px;
-  text-align: start;
-}
-
-/* 完全访问沿用权限选择器的警示语义，说明由标题旁图标展开。 */
-.session-codex-parity-v1 .session-approval-grant-menu button[data-danger] {
-  color: var(--zeus-danger-text);
-}
-
 .session-codex-parity-v1 .session-rui-question {
   border-block-start: 0 !important;
   margin-block-start: 12px !important;
@@ -10903,31 +10726,41 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   }
 }
 
-/* ZEUS-0117：文件编辑审批对齐参考图，同时保留真实权限模式和安全决策边界。 */
+/* 命令与文件审批卡统一采用清晰边框、全宽折行预览、品牌色分裂主按钮与顶层弹出菜单。 */
 .session-codex-parity-v1 .session-approval-request.is-compact-approval {
-  border-radius: 18px;
-  padding: 18px 24px 16px;
+  background: var(--session-sidebar);
+  border: 1px solid var(--session-line);
+  border-radius: 16px;
+  box-shadow: var(--session-message-shadow);
+  padding: 16px 18px 14px;
 }
 
 .session-codex-parity-v1 .session-approval-request.is-compact-approval > fieldset {
-  gap: 12px;
+  display: grid;
+  gap: 10px;
 }
 
 .session-codex-parity-v1 .session-compact-approval-heading {
-  font-size: 13px;
+  align-items: center;
+  color: var(--session-text-muted);
+  display: flex;
+  font-size: 12px;
+  gap: 10px;
   justify-content: space-between;
+  line-height: 18px;
   min-block-size: 20px;
 }
 
 .session-codex-parity-v1 .session-compact-approval-identity {
   align-items: center;
   display: inline-flex;
-  gap: 9px;
+  font-weight: 560;
+  gap: 7px;
 }
 
 .session-codex-parity-v1 .session-compact-approval-identity svg {
-  block-size: 17px;
-  inline-size: 17px;
+  block-size: 15px;
+  inline-size: 15px;
 }
 
 .session-codex-parity-v1 .session-compact-approval-question {
@@ -10939,19 +10772,78 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .session-compact-approval-mode {
+  background: var(--session-message-background);
+  border: 1px solid var(--session-line-soft);
+  border-radius: 6px;
   color: var(--session-text-muted);
   font-size: 11px;
-  line-height: 18px;
+  line-height: 16px;
+  margin: 0;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+
+.session-codex-parity-v1 .session-command-approval-target,
+.session-codex-parity-v1 .session-file-approval-targets {
+  background: var(--session-message-background);
+  border: 1px solid var(--session-line-soft);
+  border-radius: 10px;
+  min-inline-size: 0;
+  overflow: hidden;
+}
+
+.session-codex-parity-v1 .is-compact-approval .session-request-preview {
+  /* 长命令与长路径自然折行，仅在超长多行时纵向滚动，避免横向滚动条。 */
+  background: transparent;
+  border-radius: 0;
+  box-sizing: border-box;
+  color: var(--session-text);
+  font-size: 12.5px;
+  line-height: 1.55;
+  margin: 0;
+  max-block-size: 160px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  word-break: normal;
+}
+
+.session-codex-parity-v1 .is-compact-approval .session-request-preview:focus-visible {
+  /* 内侧焦点轮廓不会被命令区域的溢出边界裁掉。 */
+  outline: 2px solid var(--session-accent);
+  outline-offset: -2px;
+}
+
+.session-codex-parity-v1 .session-compact-approval-cwd {
+  align-items: center;
+  border-block-start: 1px solid var(--session-line-soft);
+  color: var(--session-text-muted);
+  display: flex;
+  font-size: 11.5px;
+  gap: 6px;
+  line-height: 16px;
+  min-inline-size: 0;
+  padding: 6px 12px;
+}
+
+.session-codex-parity-v1 .session-compact-approval-cwd > span {
+  flex: 0 0 auto;
+}
+
+.session-codex-parity-v1 .session-compact-approval-cwd > code {
+  font-family: 'SFMono-Regular', 'SF Mono', Consolas, monospace;
+  font-size: 11.5px;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .session-codex-parity-v1 .session-file-approval-targets {
-  background: var(--session-canvas);
-  border: 0;
-  border-radius: 10px;
   display: grid;
   gap: 4px;
-  min-inline-size: 0;
   padding: 9px 12px;
 }
 
@@ -10971,7 +10863,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 .session-codex-parity-v1 .session-file-approval-targets code {
   display: block;
   font-family: 'SFMono-Regular', 'SF Mono', Consolas, monospace;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 18px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -10993,112 +10885,230 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   line-height: 14px;
 }
 
-.session-codex-parity-v1 .session-compact-approval-actions {
-  flex-wrap: nowrap;
-  margin-block-start: 0;
-  min-inline-size: max-content;
-  white-space: nowrap;
-}
-
 .session-codex-parity-v1 .session-compact-approval-decision-row {
-  align-items: center;
-  /* 菜单以审批区域为宽度上限，窄侧栏中也不会伸出左边界。 */
-  container-type: inline-size;
   display: grid;
   gap: 12px;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   min-inline-size: 0;
 }
 
 .session-codex-parity-v1 .session-compact-approval-target {
   min-inline-size: 0;
-  overflow: hidden;
 }
 
-.session-codex-parity-v1 .session-compact-approval-target > :where(.session-file-approval-targets, .session-request-preview) {
-  inline-size: 100%;
-  margin: 0;
+.session-codex-parity-v1 .session-compact-approval-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  min-inline-size: 0;
+  white-space: nowrap;
 }
 
-/* 窄审批区域优先保留完整命令列，操作按钮在其下方右对齐。 */
-@container (max-width: 480px) {
-  .session-codex-parity-v1 .session-compact-approval-target:has(> .session-request-preview),
-  .session-codex-parity-v1 .session-compact-approval-target:has(> .session-request-preview) + .session-compact-approval-actions {
-    grid-column: 1 / -1;
-  }
-}
-
-/* 固定高度只约束行内操作，菜单选项按说明内容自然撑高。 */
-.session-codex-parity-v1 .session-compact-approval-actions > button,
-.session-codex-parity-v1 .session-approval-grant-control > button {
-  block-size: 28px;
+.session-codex-parity-v1 .session-compact-approval-actions > .session-request-decline {
+  align-items: center;
+  appearance: none;
+  background: var(--session-canvas);
+  block-size: 30px;
+  border: 1px solid var(--session-line);
+  border-radius: 8px;
   box-sizing: border-box;
+  color: var(--session-text);
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
   font-size: 13px;
-  font-weight: 560;
+  font-weight: 600;
+  justify-content: center;
   line-height: 18px;
-  max-block-size: 28px;
-  min-block-size: 28px;
+  padding-inline: 13px;
+  transition:
+    background-color var(--zeus-button-motion),
+    border-color var(--zeus-button-motion);
 }
 
-.session-codex-parity-v1 .session-compact-approval-actions button:focus-visible {
+.session-codex-parity-v1 .session-compact-approval-actions > .session-request-decline:hover:not(:disabled) {
+  background: var(--session-control-hover);
+}
+
+.session-codex-parity-v1 .session-compact-approval-actions > .session-request-decline:active:not(:disabled) {
+  background: var(--zeus-interaction-pressed);
+}
+
+.session-codex-parity-v1 .session-compact-approval-actions > .session-request-decline:focus-visible {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--session-accent) 24%, transparent);
   outline: none;
 }
 
+.session-codex-parity-v1 .session-compact-approval-actions > .session-request-decline:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* 整体圆角容器承载主动作与下拉箭头，避免负边距拼接出现白缝。 */
 .session-codex-parity-v1 .session-approval-grant-control {
   align-items: stretch;
-  block-size: 28px;
-  gap: 0;
+  background: var(--zeus-product-accent);
+  block-size: 30px;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--zeus-product-accent) 26%, transparent);
+  display: inline-flex;
+  overflow: hidden;
+  transition: box-shadow var(--zeus-button-motion);
+}
+
+.session-codex-parity-v1 .session-approval-grant-control:has(> button:focus-visible) {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--session-accent) 28%, transparent);
+}
+
+.session-codex-parity-v1 .session-approval-grant-control:has(> button:disabled) {
+  opacity: 0.55;
 }
 
 .session-codex-parity-v1 .session-approval-grant-control > button {
-  block-size: 28px;
-  max-block-size: 28px;
-  min-block-size: 28px;
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  block-size: 30px;
+  border: 0;
+  border-radius: 0;
+  box-sizing: border-box;
+  color: oklch(99% 0.002 255);
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  justify-content: center;
+  line-height: 18px;
+  transition: background-color var(--zeus-button-motion);
+}
+
+.session-codex-parity-v1 .session-approval-grant-control > button:hover:not(:disabled) {
+  background: rgb(255 255 255 / 12%);
+}
+
+.session-codex-parity-v1 .session-approval-grant-control > button:active:not(:disabled) {
+  background: rgb(0 0 0 / 12%);
+}
+
+.session-codex-parity-v1 .session-approval-grant-control > button:focus-visible {
+  outline: 2px solid oklch(99% 0.002 255 / 80%);
+  outline-offset: -2px;
+}
+
+.session-codex-parity-v1 .session-approval-grant-control > button:disabled {
+  cursor: default;
 }
 
 .session-codex-parity-v1 .session-approval-grant-control > .session-request-accept {
-  border-end-end-radius: 0 !important;
-  border-start-end-radius: 0 !important;
+  padding-inline: 14px 12px;
+}
+
+.session-codex-parity-v1 .session-approval-grant-control > .session-request-accept:only-child {
+  padding-inline: 14px;
+}
+
+.session-codex-parity-v1 .session-approval-grant-divider {
+  background: rgb(255 255 255 / 26%);
+  flex: 0 0 1px;
+  inline-size: 1px;
+  margin-block: 6px;
+  pointer-events: none;
+}
+
+.session-codex-parity-v1 .session-approval-grant-control > .session-request-grant-menu-trigger {
+  gap: 6px;
+  padding-inline: 13px 10px;
 }
 
 .session-codex-parity-v1 .session-approval-grant-control > .session-request-grant-chevron {
   flex: 0 0 28px;
   inline-size: 28px;
   padding: 0;
-  border-end-start-radius: 0 !important;
-  border-start-start-radius: 0 !important;
-  margin-inline-start: -1px;
 }
 
-.session-codex-parity-v1 .session-approval-grant-control > .session-request-grant-chevron > svg {
-  flex: 0 0 13px;
-  color: var(--session-canvas);
+.session-codex-parity-v1 .session-approval-grant-control > :is(.session-request-grant-chevron, .session-request-grant-menu-trigger) > svg {
+  block-size: 12px;
+  color: oklch(99% 0.002 255);
   fill: currentColor;
-  inline-size: 13px;
+  flex: 0 0 12px;
+  inline-size: 12px;
 }
 
+/* 原生顶层浮层脱离底部交互坞裁切，靠近视口边缘时自动翻转。 */
 .session-codex-parity-v1 .session-approval-grant-menu {
-  min-inline-size: 170px;
+  background: var(--session-sidebar);
+  border: 1px solid var(--session-line);
+  border-radius: 12px;
+  box-shadow:
+    0 10px 28px var(--session-shadow),
+    0 2px 6px var(--session-shadow-soft);
+  box-sizing: border-box;
+  color: var(--session-text);
+  gap: 2px;
+  inline-size: max-content;
+  inset: auto;
+  margin: 8px 0;
+  max-inline-size: min(320px, calc(100vw - 24px));
+  min-inline-size: 196px;
+  overflow: hidden;
   padding: 5px;
+  position: fixed;
+  position-area: top span-left;
+  position-try-fallbacks: flip-block, flip-inline;
+  white-space: normal;
 }
 
-.session-codex-parity-v1 .session-approval-grant-menu button {
+.session-codex-parity-v1 .session-approval-grant-menu:popover-open {
+  display: grid;
+}
+
+.session-codex-parity-v1 .session-approval-grant-menu-row {
+  align-items: stretch;
+  border-radius: 8px;
+  display: flex;
+  inline-size: 100%;
+  transition: background-color var(--zeus-button-motion);
+}
+
+.session-codex-parity-v1 .session-approval-grant-menu-row > span {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+/* 主按钮铺满整行剩余宽度，消除行右侧高亮空白不可点击的死区。 */
+.session-codex-parity-v1 .session-approval-grant-menu-row > button.session-approval-grant-menu-item {
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--session-text);
+  cursor: pointer;
+  display: flex;
+  flex: 1 1 auto;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 560;
+  justify-content: flex-start;
+  line-height: 18px;
   min-block-size: 34px;
-  padding: 7px 9px;
+  min-inline-size: 0;
+  padding: 7px 10px;
+  text-align: start;
+}
+
+.session-codex-parity-v1 .session-approval-grant-menu-row > button[data-danger] {
+  color: var(--zeus-danger-text);
 }
 
 .session-codex-parity-v1 .session-approval-grant-menu-label {
   align-items: center;
   display: flex;
   justify-content: flex-start;
-}
-
-.session-codex-parity-v1 .session-approval-grant-menu-row {
-  align-items: center;
-  border-radius: 8px;
-  display: flex;
-  inline-size: 100%;
 }
 
 /* 高亮属于整个选项行，说明图标与标题共用同一底色。 */
@@ -11116,36 +11126,42 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 /* 主操作的键盘焦点与整行高亮共用边界，说明按钮保留独立焦点。 */
-.macos-ai-app .session-codex-parity-v1 .session-approval-grant-menu-row:has(> button:focus-visible) {
+.macos-ai-app .session-codex-parity-v1 .session-approval-grant-menu-row:has(> button.session-approval-grant-menu-item:focus-visible) {
   outline: 2px solid var(--zeus-focus-line);
   outline-offset: -2px;
 }
 
-.macos-ai-app .session-codex-parity-v1 .session-approval-grant-menu-row > button:focus-visible {
+.macos-ai-app .session-codex-parity-v1 .session-approval-grant-menu-row > button.session-approval-grant-menu-item:focus-visible {
   box-shadow: none;
   outline: none;
 }
 
-/* 说明入口是独立操作，使用自身的中性焦点边界。 */
+/* 说明入口位于行尾右侧，不割裂主按钮的点击区域。 */
 .macos-ai-app .session-codex-parity-v1 .session-approval-grant-info:focus-visible {
   box-shadow: none;
   outline: 2px solid var(--zeus-focus-line);
-  outline-offset: 0;
+  outline-offset: -2px;
 }
 
-.session-codex-parity-v1 .session-approval-grant-menu-row:has(.session-approval-grant-info) > button {
-  padding-inline-end: 0;
-}
-
-/* 说明按钮紧跟标题最后一个字，不对齐到菜单最右侧。 */
 .session-codex-parity-v1 .session-approval-grant-menu button.session-approval-grant-info {
   align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
   color: var(--session-text-muted);
+  cursor: pointer;
   display: inline-flex;
   flex: 0 0 auto;
-  margin-inline-start: 2px;
-  min-block-size: 26px;
-  padding: 4px;
+  inline-size: 30px;
+  justify-content: center;
+  margin-inline-end: 2px;
+  min-block-size: 34px;
+  padding: 0;
+}
+
+.session-codex-parity-v1 .session-approval-grant-menu button.session-approval-grant-info:hover {
+  color: var(--session-text);
 }
 
 .session-codex-parity-v1 .session-approval-grant-info svg {
@@ -11175,10 +11191,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 @media (max-width: 559px) {
   .session-codex-parity-v1 .session-approval-request.is-compact-approval {
     padding: 14px;
-  }
-
-  .session-codex-parity-v1 .session-compact-approval-actions {
-    flex-wrap: nowrap;
   }
 }
 

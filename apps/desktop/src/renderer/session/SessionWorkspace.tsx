@@ -2561,12 +2561,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       });
   }, [actions, composerReadOnly, composerRuntimeSettings, legacy, props.conversation?.id, props.state?.transportState]);
 
-  function updateComposerRuntimeSettings(settings: ComposerRuntimeSettings): void {
+  function updateComposerRuntimeSettings(settings: ComposerRuntimeSettings, dirty = true): void {
     const projectId = props.state?.projectId ?? props.conversation?.projectId;
     const conversationId = props.state?.conversationId ?? props.conversation?.id;
     if (!props.state || !projectId || !conversationId || legacy || composerReadOnly) return;
     settings = { ...composerRuntimeSettings, ...settings };
-    composerRuntimeSettingsDirtyRef.current = true;
+    composerRuntimeSettingsDirtyRef.current = dirty;
     writeConversationNextTurnSettings(browserConversationStorage(), projectId, conversationId, settings);
     const preferenceKind = conversationRuntimePreferenceKind(owner, props.conversation?.title);
     const currentPreference = readConversationRuntimePreferences(browserConversationStorage(), projectId, preferenceKind);
@@ -2578,7 +2578,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       collaborationMode: settings.collaborationMode,
       ...(currentPreference?.workspaceMode ? { workspaceMode: currentPreference.workspaceMode } : {}),
     });
-    lastNextTurnSettingsSyncRef.current = null;
+    lastNextTurnSettingsSyncRef.current = dirty ? null : JSON.stringify(settings);
     setComposerRuntimeSettings(settings);
   }
 
@@ -2821,7 +2821,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     }
   }
 
-  /** 完全访问先持久化后续轮次设置；失败时保留待审批请求，避免仅批准本次。 */
+  /** 完全访问先持久化并同步到当前运行轮次；失败时保留待审批请求，避免仅批准本次。 */
   async function respond(request: NativePendingRequest, response: Record<string, unknown>, fullAccess = false): Promise<void> {
     if (!actions.onRespondToRequest || !responseGuard.begin(request.id)) return;
     const conversationId = workspaceIdentityRef.current;
@@ -2833,11 +2833,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     try {
       if (fullAccess) {
         if (!composerRuntimeSettings || !actions.onNextTurnSettingsChange) throw new Error('完全访问设置暂不可用，请刷新后重试。');
-        /** 正在执行的轮次保留冻结权限，只更改后续轮次的设置。 */
+        /** 立即升格当前轮与后续轮次的完全访问权限。 */
         const settings = { ...composerRuntimeSettings, permissionMode: 'full-access' as const };
         await actions.onNextTurnSettingsChange(settings);
         if (workspaceIdentityRef.current !== conversationId) return;
-        updateComposerRuntimeSettings(settings);
+        updateComposerRuntimeSettings(settings, false);
       }
       await actions.onRespondToRequest(request.id, response);
     } catch (error) {
@@ -3310,7 +3310,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
             key={blockingPendingRequest.id}
             request={blockingPendingRequest}
             language={props.language}
-            permissionMode={props.state?.snapshot?.permissionMode ?? 'read-only'}
+            permissionMode={props.state?.snapshot?.nextTurnSettings?.permissionMode ?? props.state?.snapshot?.permissionMode ?? 'read-only'}
             filePaths={linkedFileApprovalPaths(props.state, blockingPendingRequest)}
             autoFocus
             busy={isRequestResponseBusy(props.state?.busyOperation ?? null, blockingPendingRequest.id)}

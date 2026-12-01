@@ -29,6 +29,7 @@ import type { CodexModelRequestTimingTracker } from './codexModelRequestTiming.j
 import type { NativeUserMessageProjection } from './codexNativeUserMessageProjection.js';
 import type { CodexRolloutRequestUserInputRecovery } from './codexRolloutRequestUserInput.js';
 import {
+  canAutoApproveCodexRequestInFullAccess,
   completedItemProjection,
   commandTerminationProjection,
   coordinatorError,
@@ -1658,14 +1659,17 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
           broadcast = { type: 'conversation.native.error', payload: { conversationId: conversation.id, providerThreadId: threadId, providerTurnId, ...recoveryError } };
         }
       } else if (request.status === 'pending') {
-        const sessionFileEditGrantApplies =
-          requestKind === 'file' &&
-          options.conversations.hasSessionFileEditGrant(conversation.id) &&
-          hasAuditableFileApprovalTarget(params, conversation, contexts.get(conversation.id) ?? contextFromConversation(conversation), options.providerItems);
+        const activeContext = contexts.get(conversation.id) ?? contextFromConversation(conversation);
+        /** 完全访问升格后自动放行同轮合规命令与文件审批；否则沿用原会话文件编辑授权。 */
+        const autoApproveResponse: RespondNativeRequestInput['response'] | null = canAutoApproveCodexRequestInFullAccess(requestKind, params, conversation, activeContext, options.providerItems)
+          ? { type: requestKind as 'command' | 'file', decision: 'accept' }
+          : requestKind === 'file' && options.conversations.hasSessionFileEditGrant(conversation.id) && hasAuditableFileApprovalTarget(params, conversation, activeContext, options.providerItems)
+            ? { type: 'file', decision: 'accept' }
+            : null;
         let automaticallyApproved = false;
-        if (sessionFileEditGrantApplies) {
+        if (autoApproveResponse) {
           try {
-            await respondToRequest({ requestId: request.id, response: { type: 'file', decision: 'accept' } });
+            await respondToRequest({ requestId: request.id, response: autoApproveResponse });
             automaticallyApproved = true;
           } catch {
             // Provider 拒绝自动答复时保留真实待授权弹窗，禁止伪造已允许状态。
