@@ -308,7 +308,7 @@ export function registerFilePreview(services: {
       }
       if (!watchers.length) return null;
       /** 监听装好后确认原版本仍可用，补上首读到监听之间的空档。 */
-      const checked = await Promise.allSettled(versions.map(currentPath));
+      const checked = await Promise.allSettled(versions.map((grant) => currentPath(grant)));
       /** 源码面板提供的版本只用于判断是否需要重读，路径仍从业务授权得到。 */
       const previousVersionChanged = previewIds === undefined && (typeof expectedRevision !== 'string' || (await fileIdentity(paths[0]!).catch(() => null)) !== expectedRevision);
       if (window.isDestroyed()) throw new Error('文件预览窗口已关闭。');
