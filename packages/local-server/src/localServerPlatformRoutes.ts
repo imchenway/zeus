@@ -528,6 +528,7 @@ export type LocalServerPlatformRouteDependencies = Record<string, any> & {
   antigravityNativeCoordinator: ReturnType<typeof createPiNativeConversationCoordinator>;
   conversationChoiceQueries: ConversationChoiceQueryApplication;
   conversationExecution: ConversationExecutionRepository;
+  stopContextCompaction(conversationId: string, turnId: string): string | null;
   conversationExperts: ConversationExpertRepository;
   conversationDispatchCommands: ConversationDispatchCommandApplication;
   conversationAttachmentRoot?: string;
@@ -667,6 +668,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     commandRuns,
     conversationChoiceQueries,
     conversationExecution,
+    stopContextCompaction,
     conversationExperts,
     retryExpertExecution,
     conversationAttachmentRoot,
@@ -2193,6 +2195,8 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       },
       turnInterrupt: async ({ params, operationIdentity }) => {
         const conversation = requireNativeQueueConversation(params);
+        const compactionSubmissionId = stopContextCompaction(conversation.id, params.turnId);
+        if (compactionSubmissionId) return toNativeInterruptAcceptance(operationIdentity, params.turnId, conversation, conversationSubmissions.getById(compactionSubmissionId));
         const turn = conversationTurns.listByConversation(conversation.id).find((candidate) => candidate.id === params.turnId || candidate.providerTurnId === params.turnId);
         if (!turn) throw Object.assign(nativeApiError('ZEUS_NATIVE_TURN_NOT_FOUND', 'Native provider turn not found'), { statusCode: 404 });
         if (!turn.providerTurnId && turn.clientSubmissionId) {

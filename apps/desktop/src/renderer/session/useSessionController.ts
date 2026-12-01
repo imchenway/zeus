@@ -471,7 +471,7 @@ export interface SessionController {
   recoverQueue(intent: 'check' | 'continue'): Promise<NativeQueueSnapshot>;
 
   restoreArchivedConversation(): Promise<NativeConversationSnapshot>;
-  interruptActiveTurn(): Promise<NativeOperationAcceptance>;
+  interruptActiveTurn(targetTurnId?: string): Promise<NativeOperationAcceptance>;
   respondToRequest(requestId: string, response: Record<string, unknown>): Promise<{ operation: Record<string, unknown>; request: NativePendingRequest }>;
 
   snoozeRequest(requestId: string): Promise<{ request: NativePendingRequest }>;
@@ -4209,9 +4209,16 @@ export function createSessionController(options: CreateSessionControllerOptions)
         (snapshot) => applyAuthoritativeSnapshot(snapshot),
       );
     },
-    interruptActiveTurn() {
-      const turnId = state.activeTurnId;
-      if (!turnId || state.startedTurnId !== turnId) return Promise.reject(new Error('A matching started turn is required before interrupt.'));
+    interruptActiveTurn(targetTurnId) {
+      const turnId = targetTurnId ?? state.activeTurnId;
+      if (turnId && state.queue?.contextCompaction?.turnId === turnId) {
+        return runOperation(
+          `interrupt:${turnId}`,
+          () => options.client.interruptNativeTurn(options.projectId, options.conversationId, turnId),
+          () => undefined,
+        );
+      }
+      if (!turnId || state.activeTurnId !== turnId || state.startedTurnId !== turnId) return Promise.reject(new Error('A matching started turn is required before interrupt.'));
       const operation = `interrupt:${turnId}`;
       if (activeOperation) {
         if (activeOperation.key === operation) return activeOperation.promise as Promise<NativeOperationAcceptance>;

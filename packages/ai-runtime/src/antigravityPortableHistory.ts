@@ -5,6 +5,15 @@ export function antigravityHistoryWindow(reported?: number | null): number {
   return Math.min(reported ?? 64_000, 1_048_576);
 }
 
+/** ACP 缺少 Token 预检。ASCII 每两字节估一个 Token，非 ASCII 保留逐字节余量。 */
+export function estimateAntigravityTextTokens(text: string): number {
+  let ascii = 0;
+  for (let index = 0; index < text.length; index++) {
+    if (text.charCodeAt(index) < 128) ascii++;
+  }
+  return Buffer.byteLength(text) - Math.floor(ascii / 2);
+}
+
 /** ACP 只需角色、内容和工具关联；分段身份与运行时元数据仍由 Zeus 持久保存。 */
 function historyLine(entry: PortableHistoryEntry): string {
   return JSON.stringify({ role: entry.role, content: entry.content, ...(entry.toolPairId ? { toolPairId: entry.toolPairId } : {}) });
@@ -19,24 +28,24 @@ export function antigravityHistoryContent(context: PortableConversationContext |
 }
 
 /** 逐批传递完整前缀，单条超长工具结果可跨批，分界不切断 UTF-8 字符。 */
-export function* antigravityHistoryBatches(entries: PortableHistoryEntry[], maximumBytes: number): Generator<string> {
-  if (maximumBytes < 4) throw new Error('Antigravity 窗口不足以导入既有历史。');
+export function* antigravityHistoryBatches(entries: PortableHistoryEntry[], maximumTokens: number): Generator<string> {
+  if (maximumTokens < 4) throw new Error('Antigravity 窗口不足以导入既有历史。');
   let batch = '';
-  let bytes = 0;
+  let tokens = 0;
   for (const entry of entries) {
     const line = historyLine(entry) + '\n';
-    const size = Buffer.byteLength(line);
-    if (bytes && bytes + size > maximumBytes) {
+    const size = estimateAntigravityTextTokens(line);
+    if (tokens && tokens + size > maximumTokens) {
       yield batch;
       batch = '';
-      bytes = 0;
+      tokens = 0;
     }
-    if (size <= maximumBytes) {
+    if (size <= maximumTokens) {
       batch += line;
-      bytes += size;
+      tokens += size;
       continue;
     }
-    yield* splitPortableHistoryText(line, maximumBytes);
+    yield* splitPortableHistoryText(line, maximumTokens);
   }
   if (batch) yield batch;
 }

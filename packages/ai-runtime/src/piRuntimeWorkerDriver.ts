@@ -1,7 +1,7 @@
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { normalizePerformanceTraceIdentity } from '@zeus/shared';
+import { normalizePerformanceTraceIdentity, type PortableHistoryCompactionControl } from '@zeus/shared';
 import type {
   AcceptedAgentRun,
   AgentDescriptor,
@@ -65,13 +65,14 @@ export interface PiRuntimeWorkerDriver extends SupervisedAgentRuntimeDriver {
   reviewPermission(input: PiPermissionReviewInput): Promise<PiPermissionReviewResult>;
   invalidateModelRuntime(): Promise<void>;
   /** 与 SDK 驱动同语义的分批历史导入，Worker 侧按 RPC 转发执行。 */
-  importPortableHistory(input: PiPortableHistoryImportInput): Promise<PiPortableHistoryImportResult>;
+  importPortableHistory(input: PiPortableHistoryImportInput, control?: PortableHistoryCompactionControl): Promise<PiPortableHistoryImportResult>;
 }
 
 interface PendingWorkerRequest {
   method: PiRuntimeWorkerMethod;
   effectful: boolean;
   traceIdentity: string | null;
+  compaction?: PortableHistoryCompactionControl;
   resolve(value: unknown): void;
   reject(error: Error): void;
   timeout: ReturnType<typeof setTimeout>;
@@ -265,6 +266,10 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
       handleRuntimeEvent(raw.event);
       return;
     }
+    if (raw.kind === 'compaction_progress') {
+      pendingRequests.get(raw.id)?.compaction?.onBatch(raw.batch, raw.totalBatches);
+      return;
+    }
     if (raw.kind === 'reverse_cancel') {
       reverseControllers.get(raw.id)?.abort();
       reverseControllers.delete(raw.id);
@@ -280,6 +285,10 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
     pendingRequests.delete(response.id);
     if ((response.traceIdentity ?? null) !== pending.traceIdentity) {
       pending.reject(driverError('ZEUS_PI_WORKER_TRACE_IDENTITY_MISMATCH', 'Pi Worker 回执的性能 trace identity 与请求不一致。'));
+      return;
+    }
+    if (pending.compaction?.signal.aborted) {
+      pending.reject(pending.compaction.signal.reason);
       return;
     }
     if (response.ok) {
@@ -447,7 +456,8 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
     return ensureReady(false).then(() => requestCurrentGeneration(method, payload, { timeoutMs, effectful: effectfulMethods.has(method), traceIdentity: traceIdentityFromPayload(payload) }));
   }
 
-  function requestCurrentGeneration(method: PiRuntimeWorkerMethod, payload: unknown, input: { timeoutMs: number; effectful: boolean; traceIdentity?: string | null }): Promise<unknown> {
+  function requestCurrentGeneration(method: PiRuntimeWorkerMethod, payload: unknown, input: { timeoutMs: number; effectful: boolean; traceIdentity?: string | null; compaction?: PortableHistoryCompactionControl }): Promise<unknown> {
+    input.compaction?.signal.throwIfAborted();
     if (!child?.connected || !generationId) return Promise.reject(driverError('ZEUS_PI_WORKER_UNAVAILABLE', 'Pi Worker 当前不可用。'));
     const id = `${generationId}:${++requestSequence}`;
     return new Promise((resolve, reject) => {
@@ -467,13 +477,30 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
       }, input.timeoutMs);
       timeout.unref();
       const traceIdentity = input.traceIdentity ?? null;
-      pendingRequests.set(id, { method, effectful: input.effectful, traceIdentity, resolve, reject, timeout });
+      const abort = () => {
+        if (!child?.connected || !pendingRequests.has(id)) return;
+        try {
+          sendToWorker({ kind: 'cancel_compaction', protocolVersion: piRuntimeWorkerProtocolVersion, generationId: generationId!, id });
+        } catch {
+          // 断连由该次导入的 IPC 回执收口。
+        }
+      };
+      const resolveRequest = (value: unknown) => {
+        input.compaction?.signal.removeEventListener('abort', abort);
+        resolve(value);
+      };
+      const rejectRequest = (error: Error) => {
+        input.compaction?.signal.removeEventListener('abort', abort);
+        reject(error);
+      };
+      pendingRequests.set(id, { method, effectful: input.effectful, traceIdentity, compaction: input.compaction, resolve: resolveRequest, reject: rejectRequest, timeout });
+      input.compaction?.signal.addEventListener('abort', abort, { once: true });
       try {
         sendToWorker({ kind: 'request', protocolVersion: piRuntimeWorkerProtocolVersion, generationId: generationId!, traceIdentity, id, method, payload });
       } catch (error) {
         clearTimeout(timeout);
         pendingRequests.delete(id);
-        reject(error instanceof Error ? error : driverError('ZEUS_PI_WORKER_SEND_FAILED', 'Pi Worker IPC 写入失败。'));
+        rejectRequest(error instanceof Error ? error : driverError('ZEUS_PI_WORKER_SEND_FAILED', 'Pi Worker IPC 写入失败。'));
       }
     });
   }
@@ -641,9 +668,10 @@ export function createPiRuntimeWorkerDriver(options: CreatePiRuntimeWorkerDriver
     async compactSession(input: CompactAgentSessionInput): Promise<CompactAgentSessionResult> {
       return (await request('compactSession', withCurrentSession(input))) as CompactAgentSessionResult;
     },
-    async importPortableHistory(input: PiPortableHistoryImportInput): Promise<PiPortableHistoryImportResult> {
+    async importPortableHistory(input: PiPortableHistoryImportInput, control?: PortableHistoryCompactionControl): Promise<PiPortableHistoryImportResult> {
       // 分批导入可能触发多次摘要请求，超时窗口按批次数留足，不能被单次压缩时限截断。
-      return (await request('importPortableHistory', withCurrentSession(input), timeoutForMethod('importPortableHistory'))) as PiPortableHistoryImportResult;
+      await ensureReady(false);
+      return (await requestCurrentGeneration('importPortableHistory', withCurrentSession(input), { timeoutMs: timeoutForMethod('importPortableHistory'), effectful: true, compaction: control })) as PiPortableHistoryImportResult;
     },
     async interruptRun(input: InterruptAgentRunInput): Promise<void> {
       await request('interruptRun', withCurrentSession(input));

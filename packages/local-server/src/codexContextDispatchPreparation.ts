@@ -25,14 +25,12 @@ interface PrepareCodexContextInput {
     taskId: string | null;
     model: string;
     modelSourceId: string | null;
-    effort: string | null;
     serviceTier: string | null | undefined;
     permissionMode: string;
     allowCodeChanges: boolean;
     additionalContext?: CodexBootstrapAdditionalContext;
   };
   pluginPromptContext?: CodexBootstrapAdditionalContext;
-  beforePortableProviderWrite(): void;
   now(): string;
 }
 
@@ -45,25 +43,28 @@ export interface PreparedCodexDispatchContext {
 export async function prepareCodexDispatchContext(input: PrepareCodexContextInput): Promise<PreparedCodexDispatchContext> {
   let pluginCompactContext: CodexBootstrapAdditionalContext | undefined;
   const lifecycle = input.segmentLifecycle;
-  if (lifecycle?.contextCompactionPlan) {
+  const plan = lifecycle?.contextCompactionPlan;
+  if (plan && lifecycle) {
     await emitPluginCompactionHook({ plugins: input.plugins, event: 'PreCompact', conversationId: input.conversation.id, cwd: input.context.projectLocalPath, model: input.context.model });
-    await lifecycle.beginContextCompaction(input.now());
+    let signal: AbortSignal | undefined;
     try {
-      input.beforePortableProviderWrite();
+      const control = await lifecycle.beginContextCompaction(input.now());
+      signal = control.signal;
       const compacted = await runCodexPortableContextCompaction({
         manager: input.manager,
         providerCommands: input.providerCommands,
         providerGenerationId: input.providerGenerationId,
         conversationId: input.conversation.id,
-        plan: lifecycle.contextCompactionPlan,
+        plan,
         model: input.context.model,
-        effort: input.context.effort,
+        control,
         serviceTier: input.context.serviceTier ?? null,
         cwd: input.context.projectLocalPath,
         issuedAt: input.submission.createdAt,
       });
       await lifecycle.completeContextCompaction({ summary: compacted.summary, usage: compacted.usage, evidence: compacted.evidence, completedAt: input.now() });
-    } catch (error) {
+    } catch (cause) {
+      const error: unknown = signal?.aborted ? signal.reason : cause;
       await lifecycle.failContextCompaction(error, input.now());
       throw error;
     }

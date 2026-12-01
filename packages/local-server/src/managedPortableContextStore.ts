@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { PortableConversationContext } from '@zeus/shared';
 import type { ArtifactRef, ArtifactStore, ConversationExecutionRepository } from '@zeus/storage';
 
 export const portableContextArtifactGeneration = '2026-08-21-portable-context-artifact-v1';
@@ -48,6 +49,22 @@ export class ManagedPortableContextStore {
       const owner = { kind: 'conversation_portable_context', id: input.id };
       this.artifacts.releaseOwnerHolds({ owner, sha256: existing.artifactRef.sha256, releasedAt: input.updatedAt });
       this.artifacts.detachOwner({ sha256: existing.artifactRef.sha256, owner });
+    }
+  }
+
+  /** 旧记录仍可从原制品读取，缺失或损坏时交回确认历史重新规划。 */
+  latestCheckpoint(context: PortableConversationContext, routeFingerprint: string, allowLegacy: boolean): PortableConversationContext | null {
+    const checkpoint = this.execution.latestCompletedContextCheckpoint(context.conversationId, routeFingerprint, context.throughModelHistorySequence, allowLegacy);
+    if (!checkpoint) return null;
+    try {
+      const ref = checkpoint.artifactRefJson ? (JSON.parse(checkpoint.artifactRefJson) as ArtifactRef) : null;
+      const content = ref
+        ? Buffer.from(this.artifacts.readAuthorizedSync({ sha256: ref.sha256, owner: { kind: 'conversation_portable_context', id: checkpoint.id }, maximumContentBytes: 16 * 1024 * 1024 }).bytes).toString('utf8')
+        : checkpoint.contentJson;
+      const restored = JSON.parse(content) as PortableConversationContext;
+      return restored?.conversationId === context.conversationId && restored.throughModelHistorySequence === checkpoint.throughSequence && Array.isArray(restored.entries) ? restored : null;
+    } catch {
+      return null;
     }
   }
 

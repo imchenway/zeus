@@ -44,6 +44,7 @@ interface PendingReverseRequest {
 }
 
 const noCommandResponse = Symbol('no-command-response');
+const activeCompactions = new Map<string, AbortController>();
 const generationId = process.env.ZEUS_PI_WORKER_GENERATION_ID?.trim() || `invalid_generation_${randomUUID()}`;
 const pendingReverseRequests = new Map<string, PendingReverseRequest>();
 /** 每个 Pi 会话仅保留当前轮次的诊断回调身份。 */
@@ -81,6 +82,10 @@ process.on('unhandledRejection', () => {
 async function handleCoreMessage(message: PiRuntimeCoreToWorkerMessage): Promise<void> {
   if (message.kind === 'reverse_response') {
     settleReverseRequest(message);
+    return;
+  }
+  if (message.kind === 'cancel_compaction') {
+    activeCompactions.get(message.id)?.abort();
     return;
   }
   try {
@@ -136,8 +141,18 @@ async function handleRequest(request: PiRuntimeWorkerRequest): Promise<unknown |
       return runtime.followUp(request.payload as FollowUpAgentRunInput);
     case 'compactSession':
       return runtime.compactSession(request.payload as Parameters<PiSdkRuntimeDriver['compactSession']>[0]);
-    case 'importPortableHistory':
-      return runtime.importPortableHistory(request.payload as Parameters<PiSdkRuntimeDriver['importPortableHistory']>[0]);
+    case 'importPortableHistory': {
+      const abort = new AbortController();
+      activeCompactions.set(request.id, abort);
+      try {
+        return await runtime.importPortableHistory(request.payload as Parameters<PiSdkRuntimeDriver['importPortableHistory']>[0], {
+          signal: abort.signal,
+          onBatch: (batch, totalBatches) => send({ kind: 'compaction_progress', protocolVersion: piRuntimeWorkerProtocolVersion, generationId, id: request.id, batch, totalBatches }),
+        });
+      } finally {
+        activeCompactions.delete(request.id);
+      }
+    }
     case 'interruptRun':
       return runtime.interruptRun(request.payload as Parameters<PiSdkRuntimeDriver['interruptRun']>[0]);
     case 'respondToInteraction':

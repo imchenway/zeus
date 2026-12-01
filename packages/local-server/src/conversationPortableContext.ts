@@ -5,7 +5,7 @@ import { pathIsInside } from '@zeus/storage/platform-security';
 import { StringDecoder } from 'node:string_decoder';
 import { randomId } from './randomId.js';
 import { portableHistoryInputBudget, type CodexBootstrapAdditionalContext, type PortableConversationContext, type PortableHistoryEntry } from '@zeus/shared';
-import { antigravityHistoryContent, antigravityHistoryWindow, type CodexDynamicToolSpec } from '@zeus/ai-runtime';
+import { antigravityHistoryContent, antigravityHistoryWindow, estimateAntigravityTextTokens, type CodexDynamicToolSpec } from '@zeus/ai-runtime';
 import { type ArtifactRef, type ArtifactStore, artifactStoreGeneration, type ConversationExecutionRepository, type ConversationToolResultRecord } from '@zeus/storage';
 
 /** 预览正文按 UTF-8 字节限额，避免同长度中文占用数倍上下文。 */
@@ -149,16 +149,21 @@ export function encodeCodexPortableAdditionalContext(context: PortableConversati
 }
 
 /** 只有便携历史无法直接放入目标窗口时，才选择最旧的闭合历史前缀请求真实压缩。 */
-export function planPortableContextCompaction(context: PortableConversationContext, target: PortableContextTargetCapabilities, runtime?: PortableHistoryEntry['sourceRuntime']): PortableContextCompactionPlan | null {
+export function planPortableContextCompaction(
+  context: PortableConversationContext,
+  target: PortableContextTargetCapabilities,
+  runtime?: PortableHistoryEntry['sourceRuntime'],
+  preparedInputTokens?: number,
+): PortableContextCompactionPlan | null {
   const acp = runtime === 'antigravity';
   const contextWindow = acp ? antigravityHistoryWindow(target.contextWindow) : target.contextWindow;
   if (!contextWindow || contextWindow <= 0 || !context.entries.length) return null;
   const targetBudgetTokens = portableHistoryInputBudget(contextWindow);
-  if (acp && target.currentInputUtf8Bytes >= targetBudgetTokens) throw toolResultError('ZEUS_AGY_HISTORY_TOO_LARGE', '本轮输入和 Skill 已超过 Antigravity 交接预算，消息尚未发送。');
-  /** ACP 无精确预检，按每个 UTF-8 字节最多占一个文本 Token 做交接预算。 */
-  const bytesPerToken = acp ? 1 : 4;
-  const historyBytes = Buffer.byteLength(acp ? antigravityHistoryContent(context)! : JSON.stringify(context.entries));
-  const estimatedInputTokens = Math.ceil((historyBytes + target.currentInputUtf8Bytes) / bytesPerToken);
+  const estimateTokens = acp ? estimateAntigravityTextTokens : (text: string) => Math.ceil(Buffer.byteLength(text) / 4);
+  const inputTokens = preparedInputTokens ?? Math.ceil(target.currentInputUtf8Bytes / (acp ? 1 : 4));
+  if (acp && inputTokens >= targetBudgetTokens) throw toolResultError('ZEUS_AGY_HISTORY_TOO_LARGE', '本轮输入和 Skill 已超过 Antigravity 交接预算，消息尚未发送。');
+  const history = acp ? (antigravityHistoryContent(context) ?? '') : JSON.stringify(context.entries);
+  const estimatedInputTokens = estimateTokens(history) + inputTokens;
   if (estimatedInputTokens <= targetBudgetTokens) return null;
 
   const groups: PortableHistoryEntry[][] = [];
@@ -167,17 +172,14 @@ export function planPortableContextCompaction(context: PortableConversationConte
     groups.at(-1)!.push(entry);
   }
   const recentGroups: PortableHistoryEntry[][] = [];
-  /** 当前输入与历史使用相同的字节单位。 */
-  let recentBytes = Math.max(0, target.currentInputUtf8Bytes);
-  /** 保留预算与完整历史使用同一 UTF-8 估算口径。 */
-  const recentBudgetBytes = Math.floor(targetBudgetTokens * bytesPerToken * 0.45);
+  let recentTokens = inputTokens;
+  const recentBudgetTokens = Math.floor(targetBudgetTokens * 0.45);
   while (groups.length > 0) {
     const candidate = groups.at(-1)!;
-    /** 不能按中文字符数当作英文字节数计算。 */
-    const candidateBytes = Buffer.byteLength(JSON.stringify(candidate), 'utf8');
-    if (recentBytes + candidateBytes > recentBudgetBytes) break;
+    const candidateTokens = estimateTokens(JSON.stringify(candidate));
+    if (recentTokens + candidateTokens > recentBudgetTokens) break;
     recentGroups.unshift(groups.pop()!);
-    recentBytes += candidateBytes;
+    recentTokens += candidateTokens;
   }
   const prefixEntries = groups.flat();
   const recentEntries = recentGroups.flat();
@@ -206,6 +208,41 @@ export function applyPortableContextCompaction(context: PortableConversationCont
     },
     ...plan.recentEntries,
   ];
+}
+
+/** 摘要只替换原来覆盖的连续前缀。后补历史插入前缀时，保留原文交给新一轮规划。 */
+export function reusePortableContextCheckpoint(context: PortableConversationContext, checkpoint: PortableConversationContext): void {
+  const [summary, ...retained] = checkpoint.entries;
+  if (!summary?.content || typeof summary.content !== 'object' || !('type' in summary.content) || summary.content.type !== 'context_compaction_summary') return;
+  const historical = context.entries.filter((entry) => entry.sequence <= checkpoint.throughModelHistorySequence);
+  const prefixLength = historical.length - retained.length;
+  const boundary = historical[prefixLength - 1];
+  if (!boundary || context.entries[prefixLength - 1] !== boundary || boundary.sequence !== summary.sequence || boundary.sourceSegmentId !== summary.sourceSegmentId) return;
+  if (
+    !retained.every((entry, index) => {
+      const current = historical[prefixLength + index]!;
+      return entry.sequence === current.sequence && entry.role === current.role && entry.sourceSegmentId === current.sourceSegmentId && entry.toolPairId === current.toolPairId;
+    })
+  )
+    return;
+  context.entries = [summary, ...context.entries.slice(prefixLength)];
+}
+
+/** 两轮以内保留既有投影，较早的归档结果仅缩短交接预览并保留原件句柄。 */
+export function boundEarlierPortableToolResults(context: PortableConversationContext): void {
+  let userTurns = 0;
+  for (let index = context.entries.length - 1; index >= 0; index--) {
+    const entry = context.entries[index]!;
+    if (entry.role === 'user') userTurns++;
+    if (userTurns < 2 || entry.role !== 'tool' || !entry.content || typeof entry.content !== 'object') continue;
+    const content = entry.content as Record<string, unknown>;
+    if (typeof content.handle !== 'string' || typeof content.projection !== 'string' || Buffer.byteLength(content.projection) <= 4_096) continue;
+    const bytes = Buffer.from(content.projection);
+    let tailStart = bytes.length - 768;
+    while ((bytes[tailStart]! & 0xc0) === 0x80) tailStart++;
+    const projection = `${utf8Prefix(content.projection, 3_072)}\n[较早工具结果的中段已省略，可凭句柄读取原件]\n${bytes.subarray(tailStart).toString('utf8')}`;
+    context.entries[index] = { ...entry, content: { ...content, projection } };
+  }
 }
 
 export interface StoreConversationToolResultInput {

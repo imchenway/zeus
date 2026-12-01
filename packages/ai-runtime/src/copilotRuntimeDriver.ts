@@ -1,6 +1,7 @@
 import type { CopilotSession, ResumeSessionConfig, SessionConfig, Tool, ToolResultObject } from '@github/copilot-sdk';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
+import { lowestPortableHistoryEffort, type PortableHistoryCompactionControl } from '@zeus/shared';
 import type {
   AcceptedAgentRun,
   AgentCapabilityEvidence,
@@ -209,12 +210,29 @@ export class CopilotRuntimeDriver implements SupervisedAgentRuntimeDriver, PiSdk
   }
 
   /** 跨 Provider 历史用无工具 Copilot 会话压缩，摘要只注入目标首轮。 */
-  async importPortableHistory(input: PiPortableHistoryImportInput): Promise<PiPortableHistoryImportResult> {
+  async importPortableHistory(input: PiPortableHistoryImportInput, control?: PortableHistoryCompactionControl): Promise<PiPortableHistoryImportResult> {
     const binding = this.requireBinding(input.session.nativeSessionId);
     if (!binding.modelId) throw new Error('Copilot 历史导入缺少模型身份。');
-    const session = await this.options.manager.createSession({ workingDirectory: binding.cwd, model: binding.modelId, availableTools: [], skipCustomInstructions: true });
+    const model = this.options.manager.readModels().find((candidate) => candidate.id === binding.modelId);
+    const reasoningEffort = lowestPortableHistoryEffort(model?.supportedReasoningEfforts ?? []);
+    /** 根据目标窗口分批计算当前进度。 */
+    const maximumCharacters = Math.max(4_000, input.batchTokens * 3);
+    const batches: string[] = [];
+    let batch = '';
+    for (const entry of input.entries) {
+      const serialized = JSON.stringify({ role: entry.role, content: entry.content }) + '\n';
+      if (batch && batch.length + serialized.length > maximumCharacters) {
+        batches.push(batch);
+        batch = '';
+      }
+      batch += serialized;
+    }
+    if (batch) batches.push(batch);
+    control?.signal.throwIfAborted();
+    const session = await this.options.manager.createSession({ workingDirectory: binding.cwd, model: binding.modelId, availableTools: [], skipCustomInstructions: true, ...(reasoningEffort ? { reasoningEffort } : {}) });
+    const abort = () => void session.abort().catch(() => undefined);
+    control?.signal.addEventListener('abort', abort, { once: true });
     let summary = '';
-    let batches = 0;
     const usage = { inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 0 };
     const unsubscribe = session.on((event) => {
       if (event.type !== 'assistant.usage') return;
@@ -226,29 +244,18 @@ export class CopilotRuntimeDriver implements SupervisedAgentRuntimeDriver, PiSdk
       usage.totalTokens += (event.data.inputTokens ?? 0) + (event.data.outputTokens ?? 0);
     });
     try {
-      /** 按传入的 token 上限切批，避免整段历史超过模型窗口。 */
-      const maximumCharacters = Math.max(4_000, input.batchTokens * 3);
-      let batch = '';
-      for (const entry of input.entries) {
-        const serialized = JSON.stringify({ role: entry.role, content: entry.content }) + '\n';
-        if (batch && batch.length + serialized.length > maximumCharacters) {
-          const response = await session.sendAndWait({ prompt: `${input.customInstructions}\nPrevious summary:\n${summary}\nHistory:\n${batch}` });
-          if (!response?.data.content) throw new Error('Copilot 历史摘要没有返回正文。');
-          summary = response.data.content;
-          batches += 1;
-          batch = '';
-        }
-        batch += serialized;
-      }
-      if (batch) {
+      for (const [index, batch] of batches.entries()) {
+        control?.signal.throwIfAborted();
+        control?.onBatch(index + 1, batches.length);
         const response = await session.sendAndWait({ prompt: `${input.customInstructions}\nPrevious summary:\n${summary}\nHistory:\n${batch}` });
         if (!response?.data.content) throw new Error('Copilot 历史摘要没有返回正文。');
         summary = response.data.content;
-        batches += 1;
       }
+      control?.signal.throwIfAborted();
       binding.importedSummary = summary;
-      return { summary, usage, batches };
+      return { summary, usage, batches: batches.length };
     } finally {
+      control?.signal.removeEventListener('abort', abort);
       unsubscribe();
       await session.disconnect();
       await (await this.options.manager.ensureReady()).deleteSession(session.sessionId);

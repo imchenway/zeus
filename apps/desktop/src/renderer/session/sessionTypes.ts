@@ -13,6 +13,7 @@ import type {
   ConversationTranscriptEnvelope,
   ConversationTranscriptPlacementBatch,
   NativeTokenUsageSnapshot as SharedNativeTokenUsageSnapshot,
+  PortableContextCompactionProgress,
   TaskPushParentContextOption,
   TaskPushNoteOption,
   TaskPushParentContextSelection,
@@ -367,6 +368,8 @@ export interface NativeQueueSnapshot {
   throughEventSeq: number;
   state: NativeConversationRunState;
   waitReason?: NativeQueueWaitReason;
+  /** 交接准备期间的摘要进度和停止目标。 */
+  contextCompaction?: PortableContextCompactionProgress | null;
   submissions: NativeQueuedSubmission[];
   /** 保留原始位置和身份的退出记录，不能参与调度或排序。 */
   recoveredSubmissions?: NativeQueuedSubmission[];

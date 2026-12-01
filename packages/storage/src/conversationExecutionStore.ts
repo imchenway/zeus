@@ -1354,10 +1354,26 @@ export class ConversationExecutionRepository {
          request_usage_id = excluded.request_usage_id,
          summary_json = excluded.summary_json,
          status = excluded.status,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at
+       WHERE conversation_context_checkpoints.status <> 'completed' OR excluded.status = 'completed'`,
       [id, input.conversationId, input.portableContextId, input.routeFingerprint, input.throughModelHistorySequence, input.requestUsageId, JSON.stringify(input.summary), input.status, input.occurredAt, input.occurredAt],
     );
     return id;
+  }
+
+  /** 只读取当前路由已完成、且仍在确认历史水位内的压缩结果。 */
+  latestCompletedContextCheckpoint(conversationId: string, routeFingerprint: string, throughSequence: number, allowLegacy: boolean) {
+    return this.db.get<{ id: string; throughSequence: number; contentJson: string; artifactRefJson: string | null }>(
+      `SELECT context.id, checkpoint.through_model_history_sequence AS throughSequence, context.content_json AS contentJson, context.artifact_ref_json AS artifactRefJson
+         FROM conversation_context_checkpoints AS checkpoint
+         JOIN conversation_portable_contexts AS context ON context.id = checkpoint.portable_context_id
+          AND context.conversation_id = checkpoint.conversation_id AND context.through_model_history_sequence = checkpoint.through_model_history_sequence
+        WHERE checkpoint.conversation_id = ? AND checkpoint.route_fingerprint = ? AND checkpoint.through_model_history_sequence <= ?
+          AND checkpoint.status = 'completed' AND context.status = 'compacted'
+          AND (? = 1 OR json_extract(checkpoint.summary_json, '$.summarizedPrefix') = 1)
+        ORDER BY checkpoint.through_model_history_sequence DESC LIMIT 1`,
+      [conversationId, routeFingerprint, throughSequence, allowLegacy ? 1 : 0],
+    );
   }
 
   appendProcessItem(input: {

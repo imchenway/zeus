@@ -30,6 +30,29 @@ export interface CodexAdditionalContextEntry {
 /** Codex bootstrap 的可信清单与不可信正文必须使用 app-server 的精确线协议。 */
 export type CodexBootstrapAdditionalContext = Record<string, CodexAdditionalContextEntry>;
 
+/** 换路由时正在处理的摘要批次，轮次身份用于停止当前整理。 */
+export interface PortableContextCompactionProgress {
+  turnId: string;
+  batch: number;
+  totalBatches: number;
+  stopping: boolean;
+}
+
+/** 摘要适配器报告当前批次，并在本次整理被停止时撤销请求。 */
+export interface PortableHistoryCompactionControl {
+  signal: AbortSignal;
+  onBatch(batch: number, totalBatches: number): void;
+}
+
+/** 只从模型实际公布的档位中选择最省推理量的档位。 */
+export function lowestPortableHistoryEffort<Effort extends string>(efforts: readonly Effort[]): Effort | undefined {
+  for (const name of ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
+    const effort = efforts.find((candidate) => candidate === name);
+    if (effort) return effort;
+  }
+  return undefined;
+}
+
 /** 交接输入的可用 Token 数，为模型的规则及输出留出空间。 */
 export function portableHistoryInputBudget(contextWindow: number): number {
   const reserve = Math.min(16_384, Math.max(1_024, Math.floor(contextWindow * 0.125)));

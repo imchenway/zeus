@@ -524,17 +524,12 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
             taskId: context.taskId,
             model: context.model,
             modelSourceId: context.modelSourceId,
-            effort: wireEffort,
             serviceTier: Object.prototype.hasOwnProperty.call(context, 'serviceTier') ? context.serviceTier : undefined,
             permissionMode: context.permissionMode,
             allowCodeChanges: context.allowCodeChanges,
             additionalContext: context.additionalContext,
           },
           pluginPromptContext,
-          beforePortableProviderWrite: () => {
-            lease.contentWriteStarted = true;
-            markDispatchRpcStarted(lease, submission.id);
-          },
           now,
         }),
       );

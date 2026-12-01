@@ -860,6 +860,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     portableContexts,
     commandDeliveries,
     now: () => now().toISOString(),
+    publishCompactionProgress: (conversationId, submissionId) => publishNativeConversationEvent('conversation.queue.changed', { conversationId, submissionId, queueDispatchRequested: false }),
     assertDispatchAllowed: (conversationId, leasedConversationIds) => {
       const relation = conversationRuntime.getSubagent(conversationId);
       if (!relation) return;
@@ -4240,6 +4241,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     conversationPlanActions,
     conversationProviderItems,
     conversationQueueCoreMutations,
+    stopContextCompaction: (conversationId, turnId) => conversationExecutionCoordinator.stopContextCompaction(conversationId, turnId),
     conversationRequests,
     conversationResources,
     recoverConversationResources,

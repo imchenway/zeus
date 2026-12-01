@@ -1549,6 +1549,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
       throughEventSeq: db.get<{ latest_sequence: number }>('SELECT latest_sequence FROM conversation_sync_event_streams WHERE conversation_id = ? AND is_current = 1', [conversation.id])?.latest_sequence ?? 0,
       state,
       waitReason: inferNativeQueueWaitReason(conversation, state, queuedSubmissions),
+      contextCompaction: conversationExecutionCoordinator.contextCompactionProgress(conversation.id),
       submissions: queuedSubmissions.map((submission, index) => toNativeSubmission(submission, { includeRecoveryPayload: true, fallbackPosition: index + 1 })),
       recoveredSubmissions,
     };

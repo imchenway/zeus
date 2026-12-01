@@ -1,7 +1,15 @@
 import { createHash } from 'node:crypto';
-import { userFacingErrorCause, type CodexBootstrapAdditionalContext, type PortableConversationContext } from '@zeus/shared';
+import { userFacingErrorCause, type CodexBootstrapAdditionalContext, type PortableContextCompactionProgress, type PortableConversationContext, type PortableHistoryCompactionControl } from '@zeus/shared';
 import type { CommandDeliveryRepository, ConversationExecutionRepository, ConversationRuntimeKind, ConversationSubmissionRepository, ZeusConversationSubmissionRecord, ZeusDatabase } from '@zeus/storage';
-import { applyPortableContextCompaction, planPortableContextCompaction, type PortableContextCompactionPlan, type PortableContextTargetCapabilities, PortableConversationContextBuilder } from './conversationPortableContext.js';
+import {
+  applyPortableContextCompaction,
+  boundEarlierPortableToolResults,
+  planPortableContextCompaction,
+  type PortableContextCompactionPlan,
+  type PortableContextTargetCapabilities,
+  PortableConversationContextBuilder,
+  reusePortableContextCheckpoint,
+} from './conversationPortableContext.js';
 import type { ManagedPortableContextStore } from './managedPortableContextStore.js';
 
 export interface ConversationExecutionRoute {
@@ -31,7 +39,7 @@ export interface ConversationSegmentLifecycle {
   readonly codexBootstrapAdditionalContext: CodexBootstrapAdditionalContext | null;
   readonly contextCompactionPlan: PortableContextCompactionPlan | null;
   /** 按已解析的 Skill、插件指令与本轮正文复核交接预算。 */
-  planPreparedHistory(currentInputUtf8Bytes: number): void;
+  planPreparedHistory(currentInputTokens: number): void;
   prepare(submission: ZeusConversationSubmissionRecord): Promise<void>;
   beginDispatch(): Promise<void>;
   nativeSessionReady(input: {
@@ -44,7 +52,7 @@ export interface ConversationSegmentLifecycle {
     observedAt: string;
   }): void;
   adapterSerialized(configuration: unknown, evidence: unknown, observedAt: string): void;
-  beginContextCompaction(observedAt: string): Promise<void>;
+  beginContextCompaction(observedAt: string): Promise<PortableHistoryCompactionControl>;
   completeContextCompaction(input: {
     summary: string;
     usage: {
@@ -57,6 +65,8 @@ export interface ConversationSegmentLifecycle {
     };
     evidence: unknown;
     completedAt: string;
+    /** Pi 会保留摘要后的原文，按 SDK 已确认的覆盖范围落盘。 */
+    summarizedEntries?: number;
   }): Promise<void>;
   failContextCompaction(error: unknown, failedAt: string): Promise<void>;
   bindCommandDelivery(input: { outboxId: string; providerId: string; providerGenerationId?: string | null }): void;
@@ -74,10 +84,17 @@ interface CoordinatorOptions {
   portableContexts: ManagedPortableContextStore;
   commandDeliveries?: CommandDeliveryRepository;
   now: () => string;
+  publishCompactionProgress?(conversationId: string, submissionId: string): void;
   /** 派发换链前停止旧目标控制器，失败时不得创建新执行分段。 */
   beforeRouteSwitch?(input: { conversationId: string; nativeSessionId: string | null; runtimeKind: ConversationRuntimeKind }): Promise<void>;
   /** 同步校验整棵子会话树的执行上限，使用现有派发占用防止并发穿透。 */
   assertDispatchAllowed?(conversationId: string, leasedConversationIds: readonly string[]): void;
+}
+
+interface ActiveContextCompaction {
+  submissionId: string;
+  abort: AbortController;
+  progress: PortableContextCompactionProgress;
 }
 
 /**
@@ -87,9 +104,27 @@ interface CoordinatorOptions {
 export class ConversationExecutionCoordinator {
   private readonly portableContext: PortableConversationContextBuilder;
   private readonly leases = new Map<string, string>();
+  private readonly compactions = new Map<string, ActiveContextCompaction>();
 
   constructor(private readonly options: CoordinatorOptions) {
     this.portableContext = new PortableConversationContextBuilder(options.execution);
+  }
+
+  /** 进度与队列快照一起读取，切回会话时仍能拿到当前批次。 */
+  contextCompactionProgress(conversationId: string): PortableContextCompactionProgress | null {
+    return this.compactions.get(conversationId)?.progress ?? null;
+  }
+
+  /** 只停止当前会话的摘要轮次，过期按钮不能碰到已开始的正式轮次。 */
+  stopContextCompaction(conversationId: string, turnId: string): string | null {
+    const active = this.compactions.get(conversationId);
+    if (!active || active.progress.turnId !== turnId) return null;
+    if (!active.abort.signal.aborted) {
+      active.progress = { ...active.progress, stopping: true };
+      active.abort.abort(executionError('ZEUS_CONTEXT_COMPACTION_CANCELLED', '已停止整理历史，消息尚未发送。'));
+      this.options.publishCompactionProgress?.(conversationId, active.submissionId);
+    }
+    return active.submissionId;
   }
 
   createLifecycle(input: { conversationId: string; route: ConversationExecutionRoute; targetCapabilities: PortableContextTargetCapabilities; userHistoryContent: unknown }): ConversationSegmentLifecycle {
@@ -101,6 +136,12 @@ export class ConversationExecutionCoordinator {
     const requiresNewSegment = !current || routeChanged;
     const newSegmentReason = !current ? 'initial' : routeChanged ? 'route_changed' : null;
     const portableContext = requiresNewSegment ? this.portableContext.build(input.conversationId, input.targetCapabilities) : null;
+    if (portableContext?.entries.length) {
+      /** 旧 Pi 与 Copilot 的摘要未记录准确前缀，只有新写入的确认范围可复用。 */
+      const checkpoint = this.options.portableContexts.latestCheckpoint(portableContext, desiredFingerprint, input.route.runtimeKind === 'codex' || input.route.runtimeKind === 'antigravity');
+      if (checkpoint) reusePortableContextCheckpoint(portableContext, checkpoint);
+      boundEarlierPortableToolResults(portableContext);
+    }
     /** ACP 在本轮插件指令与 Skill 解析完成后，按实际输入大小规划一次。 */
     let contextCompactionPlan = portableContext && input.route.runtimeKind !== 'antigravity' ? planPortableContextCompaction(portableContext, input.targetCapabilities, input.route.runtimeKind) : null;
     let executionSnapshotId: string | null = null;
@@ -115,6 +156,12 @@ export class ConversationExecutionCoordinator {
     let portableContextId: string | null = null;
     let compactionStartedAt: string | null = null;
     let compactionCompleted = false;
+    let activeCompaction: ActiveContextCompaction | null = null;
+    const clearCompaction = (publish = true): void => {
+      if (!activeCompaction || this.compactions.get(input.conversationId) !== activeCompaction) return;
+      this.compactions.delete(input.conversationId);
+      if (publish) this.options.publishCompactionProgress?.(input.conversationId, activeCompaction.submissionId);
+    };
 
     const codexAdditionalContext = (): CodexBootstrapAdditionalContext | null => {
       if (!portableContext) return null;
@@ -131,10 +178,10 @@ export class ConversationExecutionCoordinator {
         return codexAdditionalContext();
       },
       get contextCompactionPlan() {
-        return contextCompactionPlan;
+        return compactionCompleted ? null : contextCompactionPlan;
       },
-      planPreparedHistory(currentInputUtf8Bytes) {
-        if (portableContext) contextCompactionPlan = planPortableContextCompaction(portableContext, { ...input.targetCapabilities, currentInputUtf8Bytes }, input.route.runtimeKind);
+      planPreparedHistory(currentInputTokens) {
+        if (portableContext) contextCompactionPlan = planPortableContextCompaction(portableContext, input.targetCapabilities, input.route.runtimeKind, currentInputTokens);
       },
       prepare: async (submission) => {
         if (!this.options.execution.isDispatchEnabled()) throw executionError('ZEUS_CONVERSATION_DISPATCH_DISABLED', '统一会话存储仍在启动检查中，暂不允许派发。');
@@ -270,9 +317,16 @@ export class ConversationExecutionCoordinator {
         });
       },
       beginContextCompaction: async (observedAt) => {
-        if (!contextCompactionPlan || !portableContext || !portableContextId || !submissionId || !segmentId) return;
+        if (!contextCompactionPlan || !portableContext || !portableContextId || !submissionId || !segmentId) throw executionError('ZEUS_CONTEXT_COMPACTION_NOT_PREPARED', '历史整理尚未准备完成。');
+        const submission = this.options.submissions.getById(submissionId);
+        if (submission?.providerTurnId || (submission?.status !== 'queued' && submission?.status !== 'dispatching')) {
+          throw executionError('ZEUS_CONTEXT_COMPACTION_NOT_DISPATCHABLE', '这条消息已不在待发送队列。');
+        }
+        if (submission.status === 'queued') this.options.submissions.updateStatus(submissionId, 'dispatching', { updatedAt: observedAt, preserveError: true });
         compactionStartedAt = observedAt;
         const turnId = stableCompactionTurnId(input.conversationId, segmentId, submissionId);
+        const active: ActiveContextCompaction = { submissionId, abort: new AbortController(), progress: { turnId, batch: 0, totalBatches: 0, stopping: false } };
+        activeCompaction = active;
         this.options.execution.appendProcessItem({
           conversationId: input.conversationId,
           turnId,
@@ -285,10 +339,26 @@ export class ConversationExecutionCoordinator {
           startedAt: observedAt,
         });
         await this.options.db.save();
+        this.compactions.set(input.conversationId, active);
+        this.options.publishCompactionProgress?.(input.conversationId, submissionId);
+        return {
+          signal: active.abort.signal,
+          onBatch: (batch, totalBatches) => {
+            if (active.abort.signal.aborted || this.compactions.get(input.conversationId) !== active) return;
+            active.progress = { ...active.progress, batch, totalBatches };
+            this.options.publishCompactionProgress?.(input.conversationId, active.submissionId);
+          },
+        };
       },
       completeContextCompaction: async (completed) => {
         if (!contextCompactionPlan || !portableContext || !portableContextId || !submissionId || !segmentId || compactionCompleted) return;
-        applyPortableContextCompaction(portableContext, contextCompactionPlan, completed.summary, input.route.runtimeKind);
+        activeCompaction?.abort.signal.throwIfAborted();
+        const prefixLength = completed.summarizedEntries ?? contextCompactionPlan.prefixEntries.length;
+        if (prefixLength > 0) {
+          const plan =
+            completed.summarizedEntries === undefined ? contextCompactionPlan : { ...contextCompactionPlan, prefixEntries: portableContext.entries.slice(0, prefixLength), recentEntries: portableContext.entries.slice(prefixLength) };
+          applyPortableContextCompaction(portableContext, plan, completed.summary, input.route.runtimeKind);
+        }
         const turnId = stableCompactionTurnId(input.conversationId, segmentId, submissionId);
         const request = this.options.execution.observeModelRequest({
           conversationId: input.conversationId,
@@ -312,17 +382,18 @@ export class ConversationExecutionCoordinator {
           measurementComplete: false,
           occurredAt: completed.completedAt,
         });
-        this.options.portableContexts.update({ id: portableContextId, status: 'compacted', content: portableContext, updatedAt: completed.completedAt });
-        this.options.execution.recordContextCheckpoint({
-          conversationId: input.conversationId,
-          portableContextId,
-          routeFingerprint: desiredFingerprint,
-          throughModelHistorySequence: portableContext.throughModelHistorySequence,
-          requestUsageId: request.id,
-          summary: { summary: completed.summary, evidence: completed.evidence },
-          status: 'completed',
-          occurredAt: completed.completedAt,
-        });
+        this.options.portableContexts.update({ id: portableContextId, status: prefixLength > 0 ? 'compacted' : 'ready', content: portableContext, updatedAt: completed.completedAt });
+        if (prefixLength > 0)
+          this.options.execution.recordContextCheckpoint({
+            conversationId: input.conversationId,
+            portableContextId,
+            routeFingerprint: desiredFingerprint,
+            throughModelHistorySequence: portableContext.throughModelHistorySequence,
+            requestUsageId: request.id,
+            summary: { summary: completed.summary, evidence: completed.evidence, summarizedPrefix: true },
+            status: 'completed',
+            occurredAt: completed.completedAt,
+          });
         this.options.execution.appendProcessItem({
           conversationId: input.conversationId,
           turnId,
@@ -336,30 +407,37 @@ export class ConversationExecutionCoordinator {
           completedAt: completed.completedAt,
         });
         compactionCompleted = true;
-        await this.options.db.save();
+        clearCompaction(false);
+        try {
+          await this.options.db.save();
+        } finally {
+          this.options.publishCompactionProgress?.(input.conversationId, submissionId);
+        }
       },
       failContextCompaction: async (error, failedAt) => {
-        if (!contextCompactionPlan || !portableContext || !portableContextId || !submissionId || !segmentId) return;
+        if (!compactionStartedAt || compactionCompleted || !contextCompactionPlan || !portableContext || !portableContextId || !submissionId || !segmentId) return;
+        const cancelled = activeCompaction?.abort.signal.aborted;
         const failure = serializeError(error);
         const turnId = stableCompactionTurnId(input.conversationId, segmentId, submissionId);
         this.options.portableContexts.update({ id: portableContextId, status: 'failed', content: portableContext, updatedAt: failedAt });
-        this.options.execution.recordContextCheckpoint({
-          conversationId: input.conversationId,
-          portableContextId,
-          routeFingerprint: desiredFingerprint,
-          throughModelHistorySequence: portableContext.throughModelHistorySequence,
-          requestUsageId: null,
-          summary: { failure },
-          status: 'failed',
-          occurredAt: failedAt,
-        });
+        if (!cancelled)
+          this.options.execution.recordContextCheckpoint({
+            conversationId: input.conversationId,
+            portableContextId,
+            routeFingerprint: desiredFingerprint,
+            throughModelHistorySequence: portableContext.throughModelHistorySequence,
+            requestUsageId: null,
+            summary: { failure },
+            status: 'failed',
+            occurredAt: failedAt,
+          });
         this.options.execution.appendProcessItem({
           conversationId: input.conversationId,
           turnId,
           segmentId,
           kind: 'context_compaction',
           status: 'failed',
-          title: '上下文压缩失败',
+          title: cancelled ? '已停止整理历史' : '上下文压缩失败',
           detail: failure,
           sourceEventId: `context-compaction:${submissionId}`,
           startedAt: compactionStartedAt ?? failedAt,
@@ -417,6 +495,7 @@ export class ConversationExecutionCoordinator {
           commandDelivery = null;
           providerWriteStarted = false;
         } else if (submissionId) this.releaseLease(input.conversationId, submissionId);
+        clearCompaction();
       },
       acceptSynchronously: (accepted) => {
         if (!submissionId || !segmentId || !nativeSessionId) throw executionError('ZEUS_CONVERSATION_SEGMENT_NOT_PREPARED', '运行分段尚未完成本地预备。');
@@ -529,25 +608,29 @@ export class ConversationExecutionCoordinator {
             else this.options.execution.pauseCurrentSubmissionBeforeProviderWrite(input.conversationId, submissionId, failure, occurredAt);
           }
         };
-        if (commandDelivery && this.options.commandDeliveries) {
-          this.options.db.durableTransactionSync(() => {
-            mutateBusinessState();
-            this.options.commandDeliveries!.recordOutcomeInCurrentTransaction({
-              outboxId: commandDelivery!.outboxId,
-              outcome: providerWriteStarted ? 'outcome_unknown_after_write' : 'failed_before_write',
-              evidence: failure,
-              providerId: commandDelivery!.providerId,
-              providerGenerationId: commandDelivery!.providerGenerationId,
-              nativeSessionId,
-              occurredAt,
+        try {
+          if (commandDelivery && this.options.commandDeliveries) {
+            this.options.db.durableTransactionSync(() => {
+              mutateBusinessState();
+              this.options.commandDeliveries!.recordOutcomeInCurrentTransaction({
+                outboxId: commandDelivery!.outboxId,
+                outcome: providerWriteStarted ? 'outcome_unknown_after_write' : 'failed_before_write',
+                evidence: failure,
+                providerId: commandDelivery!.providerId,
+                providerGenerationId: commandDelivery!.providerGenerationId,
+                nativeSessionId,
+                occurredAt,
+              });
+              commandDeliverySettled = true;
             });
-            commandDeliverySettled = true;
-          });
-        } else {
-          mutateBusinessState();
-          await this.options.db.save();
+          } else {
+            mutateBusinessState();
+            await this.options.db.save();
+          }
+        } finally {
+          if (submissionId) this.releaseLease(input.conversationId, submissionId);
+          clearCompaction();
         }
-        if (submissionId) this.releaseLease(input.conversationId, submissionId);
       },
     };
   }

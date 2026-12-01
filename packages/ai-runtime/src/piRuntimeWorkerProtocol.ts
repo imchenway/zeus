@@ -62,6 +62,19 @@ export interface PiRuntimeWorkerEventMessage extends PiRuntimeWorkerEnvelope {
   event: AgentRuntimeEvent;
 }
 
+/** 摘要进度和取消都绑定原导入 RPC，不能影响其他会话。 */
+interface PiRuntimeWorkerCompactionProgress extends PiRuntimeWorkerEnvelope {
+  kind: 'compaction_progress';
+  id: string;
+  batch: number;
+  totalBatches: number;
+}
+
+interface PiRuntimeWorkerCancelCompaction extends PiRuntimeWorkerEnvelope {
+  kind: 'cancel_compaction';
+  id: string;
+}
+
 export interface PiRuntimeWorkerReverseRequest extends PiRuntimeWorkerEnvelope {
   kind: 'reverse_request';
   id: string;
@@ -82,15 +95,25 @@ export interface PiRuntimeWorkerReverseCancel extends PiRuntimeWorkerEnvelope {
   id: string;
 }
 
-export type PiRuntimeWorkerToCoreMessage = PiRuntimeWorkerHello | PiRuntimeWorkerResponse | PiRuntimeWorkerEventMessage | PiRuntimeWorkerReverseRequest | PiRuntimeWorkerReverseCancel;
+export type PiRuntimeWorkerToCoreMessage = PiRuntimeWorkerHello | PiRuntimeWorkerResponse | PiRuntimeWorkerEventMessage | PiRuntimeWorkerCompactionProgress | PiRuntimeWorkerReverseRequest | PiRuntimeWorkerReverseCancel;
 
-export type PiRuntimeCoreToWorkerMessage = PiRuntimeWorkerRequest | PiRuntimeWorkerReverseResponse;
+export type PiRuntimeCoreToWorkerMessage = PiRuntimeWorkerRequest | PiRuntimeWorkerCancelCompaction | PiRuntimeWorkerReverseResponse;
 
 export function isPiRuntimeWorkerToCoreMessage(value: unknown): value is PiRuntimeWorkerToCoreMessage {
   if (!isEnvelope(value)) return false;
   if (value.kind === 'hello') return typeof value.pid === 'number' && Number.isSafeInteger(value.pid) && value.pid > 0;
   if (value.kind === 'response') return isResponse(value);
   if (value.kind === 'event') return isRecord(value.event);
+  if (value.kind === 'compaction_progress')
+    return (
+      typeof value.id === 'string' &&
+      typeof value.batch === 'number' &&
+      typeof value.totalBatches === 'number' &&
+      Number.isSafeInteger(value.batch) &&
+      Number.isSafeInteger(value.totalBatches) &&
+      value.batch > 0 &&
+      value.batch <= value.totalBatches
+    );
   if (value.kind === 'reverse_request') return typeof value.id === 'string' && isReverseMethod(value.method) && 'payload' in value;
   if (value.kind === 'reverse_cancel') return typeof value.id === 'string';
   return false;
@@ -99,6 +122,7 @@ export function isPiRuntimeWorkerToCoreMessage(value: unknown): value is PiRunti
 export function isPiRuntimeCoreToWorkerMessage(value: unknown): value is PiRuntimeCoreToWorkerMessage {
   if (!isEnvelope(value)) return false;
   if (value.kind === 'request') return typeof value.id === 'string' && isWorkerMethod(value.method) && 'payload' in value;
+  if (value.kind === 'cancel_compaction') return typeof value.id === 'string';
   if (value.kind === 'reverse_response') return isResponse(value);
   return false;
 }

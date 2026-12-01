@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
-import { portableHistoryInputBudget, tokenUsageFields } from '@zeus/shared';
+import { lowestPortableHistoryEffort, portableHistoryInputBudget, tokenUsageFields, type PortableHistoryCompactionControl } from '@zeus/shared';
 import type {
   AcceptedAgentRun,
   AgentDescriptor,
@@ -26,7 +26,7 @@ import { acpPermissionOptions, acpQuestionContent, acpQuestions, acpRecord as re
 export type { AntigravityInteraction } from './antigravityAcpInteractions.js';
 import type { CodexWireId as RpcId, CodexWireMessage as RpcMessage } from './codexAppServerProtocol.js';
 import { AcpConnection, agyError, antigravityVerificationError, couldBeAcpNotice, openAcpConnection } from './antigravityAcpConnection.js';
-import { antigravityHistoryWindow, antigravityHistoryBatches } from './antigravityPortableHistory.js';
+import { antigravityHistoryWindow, antigravityHistoryBatches, estimateAntigravityTextTokens } from './antigravityPortableHistory.js';
 import type { PiPortableHistoryImportInput, PiPortableHistoryImportResult, PiSdkRuntimeDriver, PiZeusToolRequest } from './piSdkRuntimeDriver.js';
 
 /** agy 返回的模型身份，Zeus 使用该身份发送模型选择。 */
@@ -323,7 +323,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
     const text = [session.pluginInstructions, ...explicitSkills, input.untrustedContext?.content, input.content].filter(Boolean).join('\n\n');
     const prompt = [{ type: 'text', text }, ...(input.images ?? []).map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType }))];
     // 图片通过 ACP 图片块传输；交接文本预算不计算 Base64 传输字节。
-    if (input.untrustedContext && Buffer.byteLength(text) > portableHistoryInputBudget(this.historyWindow(input.model?.modelId))) {
+    if (input.untrustedContext && estimateAntigravityTextTokens(text) > portableHistoryInputBudget(this.historyWindow(input.model?.modelId))) {
       throw agyError('ZEUS_AGY_HISTORY_TOO_LARGE', '历史、Skill 和本轮输入合计超过 Antigravity 交接预算，消息尚未发送。');
     }
     if (this.catalog.status === 'verification_required') throw antigravityVerificationError();
@@ -380,7 +380,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
   }
 
   /** 业务轮和摘要轮都核对目标模型、权限模式及思考档位。 */
-  private async configureSession(session: Pick<SessionBinding, 'connection' | 'config' | 'identity'>, input: Pick<StartAgentRunInput, 'model' | 'workMode' | 'thinkingLevel' | 'permissionMode'>): Promise<void> {
+  private async configureSession(session: Pick<SessionBinding, 'connection' | 'config' | 'identity'>, input: Pick<StartAgentRunInput, 'model' | 'workMode' | 'thinkingLevel' | 'permissionMode'>, compaction = false): Promise<void> {
     const connection = session.connection;
     const sessionId = session.identity.nativeSessionId;
     const config = selectConfig(session.config, 'model');
@@ -413,13 +413,14 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
         legacyModes.currentModeId = modeId;
       } else if (modeId !== 'default' || currentMode) throw agyError('ZEUS_AGY_MODE_UNAVAILABLE', '当前 Antigravity 会话无法切换到所需的权限模式。');
     }
-    if (input.thinkingLevel) {
-      /** agy 在模型或模式切换时可能重算档位，使用此时的回执核验。 */
-      const thinking = selectConfig(session.config, thoughtLevelConfig);
-      if (!thinking?.options.some((option) => option.id === input.thinkingLevel)) throw agyError('ZEUS_AGY_EFFORT_UNAVAILABLE', 'Antigravity 当前会话未开放所选思考档位。');
-      if (thinking.current !== input.thinkingLevel) {
-        await this.setConfig(connection, session, thinking.id, input.thinkingLevel);
-        if (selectConfig(session.config, thoughtLevelConfig)?.current !== input.thinkingLevel) throw agyError('ZEUS_AGY_EFFORT_UNCONFIRMED', 'Antigravity 未确认所选思考档位，消息尚未发送。');
+    /** agy 在模型或模式切换时可能重算档位，使用此时的回执核验。 */
+    const thinking = selectConfig(session.config, thoughtLevelConfig);
+    const effort = compaction ? lowestPortableHistoryEffort(thinking?.options.map((option) => option.id) ?? []) : input.thinkingLevel;
+    if (effort) {
+      if (!thinking?.options.some((option) => option.id === effort)) throw agyError('ZEUS_AGY_EFFORT_UNAVAILABLE', 'Antigravity 当前会话未开放所选思考档位。');
+      if (thinking.current !== effort) {
+        await this.setConfig(connection, session, thinking.id, effort);
+        if (selectConfig(session.config, thoughtLevelConfig)?.current !== effort) throw agyError('ZEUS_AGY_EFFORT_UNCONFIRMED', 'Antigravity 未确认所选思考档位，消息尚未发送。');
       }
     }
   }
@@ -445,20 +446,21 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
   }
 
   /** 每批用独立只读 ACP 会话合并前次摘要，业务会话只接收最终交接内容。 */
-  async importPortableHistory(input: PiPortableHistoryImportInput, beforeProviderWrite?: () => void): Promise<PiPortableHistoryImportResult> {
+  async importPortableHistory(input: PiPortableHistoryImportInput, control?: PortableHistoryCompactionControl): Promise<PiPortableHistoryImportResult> {
     const target = this.requireSession(input.session);
     const modelId = target.modelId;
     if (!modelId) throw agyError('ZEUS_AGY_MODEL_UNAVAILABLE', '历史摘要缺少目标模型。');
     const budget = portableHistoryInputBudget(this.historyWindow(modelId));
-    const batchBytes = Math.min(input.batchTokens, Math.floor(budget / 2));
+    const batchTokens = Math.min(input.batchTokens, Math.floor(budget / 2));
+    const batches = [...antigravityHistoryBatches(input.entries, batchTokens)];
     let summary = '';
-    let batches = 0;
     let observed: AgentTurnUsage | undefined;
     /** 会话 ID 只在当前批次内有效，临时正文不进入产品消息。 */
     let sessionId: string | null = null;
     let reply = '';
     const connection = await this.openConnection({
       summary: true,
+      signal: control?.signal,
       onMessage: (source, message) => {
         if (!('method' in message)) return;
         if ('id' in message) {
@@ -478,7 +480,9 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
       },
     });
     try {
-      for (const batch of antigravityHistoryBatches(input.entries, batchBytes)) {
+      for (const [index, batch] of batches.entries()) {
+        control?.signal.throwIfAborted();
+        control?.onBatch(index + 1, batches.length);
         const config = record(await connection.request('session/new', { cwd: connection.workspace, mcpServers: [] }));
         if (typeof config.sessionId !== 'string' || !config.sessionId) throw agyError('ZEUS_AGY_PROTOCOL', 'Antigravity 未返回摘要会话 ID。');
         sessionId = config.sessionId;
@@ -488,35 +492,34 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
             {
               model: { sourceId: 'antigravity', modelId, displayName: null },
               permissionMode: 'read-only',
-              thinkingLevel: input.thinkingLevel,
             },
+            true,
           );
           const prompt = [{ type: 'text', text: [input.customInstructions, '仅输出合并后的简明事实摘要，不调用工具。保留约束、结论及未完成工作。', '前一批摘要：', summary, '本批既有历史：', batch].join('\n') }];
-          if (Buffer.byteLength(prompt[0]!.text) > budget) throw agyError('ZEUS_AGY_HISTORY_TOO_LARGE', '累计摘要超过目标窗口，已停止交接。');
+          if (estimateAntigravityTextTokens(prompt[0]!.text) > budget) throw agyError('ZEUS_AGY_HISTORY_TOO_LARGE', '累计摘要超过目标窗口，已停止交接。');
           const since = await connection.diagnosticOffset();
           reply = '';
-          if (!batches) beforeProviderWrite?.();
-          // 摘要没有用户轮次的停止按钮，沿用历史压缩每批五分钟的等待上限。
+          control?.signal.throwIfAborted();
           const result = record(await connection.request('session/prompt', { sessionId, prompt }, 300_000));
           const failure = await connection.promptFailure(reply, since);
           if (failure?.verification) this.requireVerification(this.catalog.models, failure.verification.url);
           const error = failure?.error ?? acpStopError(result.stopReason);
           if (error) throw error;
           summary = reply.trim();
-          if (!summary || Buffer.byteLength(summary) > batchBytes) throw agyError('ZEUS_AGY_COMPACTION_SUMMARY', 'Antigravity 未返回预算内的历史摘要。');
+          if (!summary || estimateAntigravityTextTokens(summary) > batchTokens) throw agyError('ZEUS_AGY_COMPACTION_SUMMARY', 'Antigravity 未返回预算内的历史摘要。');
           observed = readAntigravityTurnUsage(result.usage);
-          batches++;
         } finally {
           await connection.request('session/close', { sessionId }).catch(() => undefined);
           sessionId = null;
         }
       }
-      if (!batches) throw agyError('ZEUS_AGY_COMPACTION_EMPTY', '没有可压缩的既有历史。');
+      control?.signal.throwIfAborted();
+      if (!batches.length) throw agyError('ZEUS_AGY_COMPACTION_EMPTY', '没有可压缩的既有历史。');
       /** 最后一批真实回执中的计数，缺报项保留为空。 */
       const count = (field: keyof NonNullable<typeof observed>['usage']) => (observed?.fields.includes(field) ? observed.usage[field] : null);
       return {
         summary,
-        batches,
+        batches: batches.length,
         usage: {
           totalTokens: count('totalTokens'),
           inputTokens: count('inputTokens'),
@@ -526,6 +529,9 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
           reasoningOutputTokens: count('reasoningOutputTokens'),
         },
       };
+    } catch (error) {
+      control?.signal.throwIfAborted();
+      throw error;
     } finally {
       connection.close();
     }
@@ -728,7 +734,7 @@ export class AntigravityRuntimeDriver implements PiSdkRuntimeDriver, SupervisedA
   }
 
   /** 启动账号、业务或临时摘要的独立进程，关闭时释放同一代次的请求。 */
-  private async openConnection(options: { skillManifest?: string; summary?: boolean; onMessage?: (connection: AcpConnection, message: RpcMessage) => void } = {}): Promise<AcpConnection> {
+  private async openConnection(options: { skillManifest?: string; summary?: boolean; signal?: AbortSignal; onMessage?: (connection: AcpConnection, message: RpcMessage) => void } = {}): Promise<AcpConnection> {
     const revision = this.accountRevision;
     const connection = await openAcpConnection({
       probeDirectory: this.probeDirectory,

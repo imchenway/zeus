@@ -1,4 +1,4 @@
-import { assertContextCapacitySupported, type PortableHistoryEntry, redactUserFacingErrorDetails } from '@zeus/shared';
+import { assertContextCapacitySupported, lowestPortableHistoryEffort, type PortableHistoryCompactionControl, type PortableHistoryEntry, redactUserFacingErrorDetails } from '@zeus/shared';
 import { createModelConnectionDeadline, modelResponseRetryPolicy } from './modelResponseRetry.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
@@ -192,12 +192,11 @@ export interface PiSdkRuntimeDriver extends AgentRuntimeDriver {
   /** 独立且无工具的权限审查，不进入用户会话，也不重试原操作。 */
   reviewPermission(input: PiPermissionReviewInput): Promise<PiPermissionReviewResult>;
   /** 分批导入既有历史并逐批压缩；任何一次摘要请求都必须留在目标窗口内。 */
-  importPortableHistory(input: PiPortableHistoryImportInput): Promise<PiPortableHistoryImportResult>;
+  importPortableHistory(input: PiPortableHistoryImportInput, control?: PortableHistoryCompactionControl): Promise<PiPortableHistoryImportResult>;
 }
 
 export interface PiPortableHistoryImportInput {
   session: AgentSessionIdentity;
-  thinkingLevel?: string;
   /** 压缩指令与首次播种共用同一语义，不在两处各写一份。 */
   customInstructions: string;
   /** 按发生顺序排列的导入历史。 */
@@ -213,6 +212,8 @@ export interface PiPortableHistoryImportResult {
   usage: CompactAgentSessionResult['usage'];
   /** 实际写入并压缩的批次数，供审计还原导入规模。 */
   batches: number;
+  /** Pi SDK 摘要覆盖的输入条数，从它保留的第一条原文反推。 */
+  summarizedEntries?: number;
 }
 
 /** 审查只接收已冻结的具体操作及用户授权上下文。 */
@@ -290,7 +291,7 @@ const maximumPiDispatchContextBytes = 8 * 1024 * 1024;
  * 会话档位是用户词（厂商口径），Pi 只认七个中转词，所以这里用同一个模型的档位清单换算：
  * 认不出就回落到清单默认档，清单为空时清除会话的档位，由供应商使用自己的默认值。
  */
-async function applySessionThinkingLevel(entry: PiSessionEntry, requested: string | null | undefined, loadRuntime: () => Promise<{ connections: PiRuntimeConnection[] }>): Promise<void> {
+async function applySessionThinkingLevel(entry: PiSessionEntry, requested: string | null | undefined, loadRuntime: () => Promise<{ connections: PiRuntimeConnection[] }>, compaction = false): Promise<void> {
   const sessionModel = entry.session.model;
   if (!sessionModel) return;
   const { connections } = await loadRuntime();
@@ -301,8 +302,8 @@ async function applySessionThinkingLevel(entry: PiSessionEntry, requested: strin
     if (entry.session.thinkingLevel !== 'off') entry.session.setThinkingLevel('off');
     return;
   }
-  if (!requested && definition.capability.reasoning.basis !== 'codex_catalog') return;
-  const piLevel = resolvePiThinkingLevel(definition.capability.reasoning, requested);
+  if (!requested && !compaction && definition.capability.reasoning.basis !== 'codex_catalog') return;
+  const piLevel = compaction ? lowestPortableHistoryEffort(definition.capability.reasoning.options.map((option) => option.piLevel)) : resolvePiThinkingLevel(definition.capability.reasoning, requested);
   if (piLevel && entry.session.thinkingLevel !== piLevel) entry.session.setThinkingLevel(piLevel);
 }
 
@@ -823,24 +824,42 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
         usage: compactionUsage(result.usage),
       };
     },
-    async importPortableHistory(input: PiPortableHistoryImportInput): Promise<PiPortableHistoryImportResult> {
+    async importPortableHistory(input: PiPortableHistoryImportInput, control?: PortableHistoryCompactionControl): Promise<PiPortableHistoryImportResult> {
       assertOpen();
       const entry = requireSession(input.session);
       if (!entry.session.isIdle || entry.activeRunId || entry.applicationContextUpdating) throw runtimeError('ZEUS_PI_HISTORY_IMPORT_SESSION_BUSY', 'Pi 会话正在执行，不能导入既有历史。');
       if (input.entries.length === 0) throw runtimeError('ZEUS_PI_HISTORY_IMPORT_EMPTY', 'Pi 历史导入缺少可导入条目。');
-      await applySessionThinkingLevel(entry, input.thinkingLevel, loadModelRuntime);
       const batches = splitPortableHistoryBatches(input.entries, portableHistoryBatchCharacters(input.batchTokens));
+      const previousEffort = entry.session.thinkingLevel;
+      const entryIndices = new Map<string, number>();
       let summary = '';
       let usage = compactionUsage(undefined);
-      for (const batch of batches) {
-        for (const portableEntry of batch) appendPortableEntry(entry.session.sessionManager, portableEntry);
-        // 每批写入后立即压缩：SDK 会把上一份摘要作为增量输入合并，历史顺序与一次性导入完全一致。
-        const compacted = await entry.session.compact(input.customInstructions);
-        summary = compacted.summary;
-        usage = compactionUsage(compacted.usage);
+      let summarizedEntries = 0;
+      const abort = () => entry.session.abortCompaction();
+      control?.signal.addEventListener('abort', abort, { once: true });
+      const unsubscribe = entry.session.subscribe((event) => {
+        // SDK 在启动整理的事件之前才建立内部 AbortController。
+        if (event.type === 'compaction_start' && control?.signal.aborted) abort();
+      });
+      try {
+        await applySessionThinkingLevel(entry, undefined, loadModelRuntime, true);
+        for (const [index, batch] of batches.entries()) {
+          control?.signal.throwIfAborted();
+          control?.onBatch(index + 1, batches.length);
+          for (const portableEntry of batch) entryIndices.set(appendPortableEntry(entry.session.sessionManager, portableEntry), entryIndices.size);
+          const compacted = await entry.session.compact(input.customInstructions);
+          summary = compacted.summary;
+          usage = compactionUsage(compacted.usage);
+          summarizedEntries = entryIndices.get(compacted.firstKeptEntryId) ?? 0;
+        }
+        control?.signal.throwIfAborted();
+        if (!summary) throw runtimeError('ZEUS_PI_HISTORY_IMPORT_SUMMARY_MISSING', 'Pi 历史导入没有返回可用摘要。');
+        return { summary, usage, batches: batches.length, summarizedEntries };
+      } finally {
+        unsubscribe();
+        control?.signal.removeEventListener('abort', abort);
+        if (entry.session.thinkingLevel !== previousEffort) entry.session.setThinkingLevel(previousEffort);
       }
-      if (!summary) throw runtimeError('ZEUS_PI_HISTORY_IMPORT_SUMMARY_MISSING', 'Pi 历史导入没有返回可用摘要。');
-      return { summary, usage, batches: batches.length };
     },
     async interruptRun(input: InterruptAgentRunInput): Promise<void> {
       const entry = requireSession(input.session);
@@ -1704,9 +1723,9 @@ function portableEntryText(entry: Record<string, unknown>): string {
 }
 
 /** 单条导入历史以自定义消息进入模型上下文，来源元数据只用于回看和审计。 */
-function appendPortableEntry(sessionManager: SessionManager, portableEntry: PortableHistoryEntry): void {
+function appendPortableEntry(sessionManager: SessionManager, portableEntry: PortableHistoryEntry): string {
   const record = asUnknownRecord(portableEntry);
-  sessionManager.appendCustomMessageEntry('zeus_portable_context_entry', portableEntryText(record), false, {
+  return sessionManager.appendCustomMessageEntry('zeus_portable_context_entry', portableEntryText(record), false, {
     sequence: record.sequence ?? null,
     sourceSegmentId: record.sourceSegmentId ?? null,
     toolPairId: record.toolPairId ?? null,

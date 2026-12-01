@@ -181,6 +181,8 @@ export function ConversationComposer(props: ConversationComposerProps) {
   const [selectedServiceTier, setSelectedServiceTier] = useState<NativeServiceTierSelection>(initialServiceTier);
   /** 本地送达等待不显示停止按钮，实际运行由 Provider 轮次接管。 */
   const active = selectHasActiveProviderTurn(props.state);
+  const compaction = props.state.transportState === 'ready' ? props.state.queue?.contextCompaction : null;
+  const stopTurnId = compaction?.turnId ?? (props.state.startedTurnId === props.state.activeTurnId ? props.state.activeTurnId : null);
   const busy = Boolean(props.state.busyOperation);
   const writable = props.readOnly !== true && props.state.conversationState !== 'legacy_readonly';
   const inputWritable = writable && props.inputBlocked !== true;
@@ -249,7 +251,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
     eligible: inputWritable && !busy && !goalInputActive && !goalOperationBusy && !isComposing && !inputResources.processing,
   });
   /** 发送只对已编辑或采用的正文及附加内容开放。 */
-  const showSendCommand = props.inputBlocked !== true && (goalInputActive || !active || hasDraft);
+  const showSendCommand = !compaction && props.inputBlocked !== true && (goalInputActive || !active || hasDraft);
 
   useEffect(() => {
     // 拼音尚未上屏时由编辑器本地值持有组合文本，避免会话快照或草稿持久化回写打断输入法。
@@ -712,12 +714,12 @@ export function ConversationComposer(props: ConversationComposerProps) {
                   unstyled
                   type="button"
                   className="session-stop-button"
-                  aria-label={busy ? (props.language === 'zh-CN' ? '正在暂停' : 'Pausing') : copy.stop}
-                  aria-busy={busy || undefined}
-                  onClick={() => props.state.activeTurnId && props.onInterrupt(props.state.activeTurnId)}
-                  disabled={!writable || !props.state.activeTurnId || props.state.startedTurnId !== props.state.activeTurnId || busy}
+                  aria-label={compaction ? (props.language === 'zh-CN' ? '停止整理历史' : 'Stop organizing history') : busy ? (props.language === 'zh-CN' ? '正在暂停' : 'Pausing') : copy.stop}
+                  aria-busy={busy || compaction?.stopping || undefined}
+                  onClick={() => stopTurnId && props.onInterrupt(stopTurnId)}
+                  disabled={!writable || !stopTurnId || busy || compaction?.stopping}
                 >
-                  {busy ? <span className="session-command-spinner" aria-hidden="true" /> : <Square aria-hidden="true" weight="fill" />}
+                  {busy || compaction?.stopping ? <span className="session-command-spinner" aria-hidden="true" /> : <Square aria-hidden="true" weight="fill" />}
                 </Button>
               )}
             </span>

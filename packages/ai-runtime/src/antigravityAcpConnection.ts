@@ -187,9 +187,11 @@ export async function openAcpConnection(options: {
   agentRulesDirectory: string;
   skillManifest?: string;
   summary?: boolean;
+  signal?: AbortSignal;
   onMessage(connection: AcpConnection, message: RpcMessage): void;
   onClose(connection: AcpConnection, error: Error): void;
 }): Promise<AcpConnection> {
+  options.signal?.throwIfAborted();
   const env = businessProcessEnvironment({ ...process.env, PATH: await resolveCliSearchPath() });
   for (const key of Object.keys(env)) {
     if (/^(?:GOOGLE_(?:APPLICATION_CREDENTIALS|GEMINI_BASE_URL|CLOUD_.*)|AGY_ADC_AUTH)$/iu.test(key) || /(?:_API_KEY|_ACCESS_TOKEN)$/iu.test(key)) delete env[key];
@@ -227,9 +229,15 @@ export async function openAcpConnection(options: {
     }
     const cwd = options.summary ? rulesDirectory : options.probeDirectory;
     const invocation = resolveExecutableInvocation(executable, args, { env, cwd });
+    options.signal?.throwIfAborted();
     const child = spawn(invocation.command, invocation.args, { cwd, env: invocation.env, windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments, stdio: 'pipe' });
     child.once('close', () => void cleanup());
-    const connection = new AcpConnection(child, diagnosticPath, cwd, options.onMessage, options.onClose);
+    const connection = new AcpConnection(child, diagnosticPath, cwd, options.onMessage, (source, error) => {
+      options.signal?.removeEventListener('abort', stop);
+      options.onClose(source, error);
+    });
+    const stop = () => connection.close();
+    options.signal?.addEventListener('abort', stop, { once: true });
     try {
       const result = record(await connection.request('initialize', { protocolVersion: 1, clientInfo: { name: 'zeus', version: '0.1.0' }, clientCapabilities: { elicitation: { form: {} } } }));
       if (result.protocolVersion !== 1) throw agyError('ZEUS_AGY_PROTOCOL', '当前 Antigravity CLI 的 ACP 协议不可用。');

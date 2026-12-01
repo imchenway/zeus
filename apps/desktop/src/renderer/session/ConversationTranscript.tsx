@@ -1,6 +1,6 @@
 import { reasoningTextSource, redactUserFacingErrorDetails } from '@zeus/shared';
 import { markConversationNavigationRenderReady } from '../performanceTraceContext.js';
-import type { ConversationSystemMessage, ConversationSystemMessageInput, ConversationTranscriptEnvelope } from '@zeus/shared';
+import type { ConversationSystemMessage, ConversationSystemMessageInput, ConversationTranscriptEnvelope, PortableContextCompactionProgress } from '@zeus/shared';
 import { systemMessageScope, useConversationSystemMessages, recordSystemMessage, recoverSystemMessage, setSystemMessageAnchor } from './conversationSystemMessages.js';
 import type { ConversationProcessGroup } from '@zeus/shared';
 import { matchingInlineResource } from './ConversationMarkdown.js';
@@ -1852,6 +1852,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
                 key={props.state.providerReconnectTurnId ?? activeTurnId ?? props.state.conversationId}
                 language={props.language}
                 kind={activeStatusKind}
+                compaction={props.state.queue?.contextCompaction}
                 reasoningItem={currentReasoningItem}
                 liveReasoning={historyPositioned && props.state.transportState === 'ready'}
                 reconnectAttempt={props.state.providerReconnectAttempt || props.state.reconnectAttempt}
@@ -2740,6 +2741,7 @@ export function transcriptRunStatus(state: NativeSessionState): 'starting' | 'ch
   if (state.transportState === 'failed') return null;
   if (state.transportState === 'reconnecting' && pendingMessage && pendingMessage.status !== 'unconfirmed') return 'reconnecting';
   if (state.queue?.waitReason === 'plugin_hook') return 'checking_plugin';
+  if (state.transportState === 'ready' && state.queue?.contextCompaction) return 'compacting';
   if (state.conversationState === 'starting_turn') return 'starting';
   /** 安全队首已经保存但尚未交给模型时，继续使用底部准备状态，不能因运行态暂为空闲而隐藏。 */
   const head = visibleQueuedSubmissions(state.queue).find((submission) => submission.status === 'queued' && !submission.providerTurnId);
@@ -2775,6 +2777,7 @@ export function transcriptRunStatus(state: NativeSessionState): 'starting' | 'ch
 function TranscriptActiveStatus(props: {
   language: SessionUiLanguage;
   kind: NonNullable<ReturnType<typeof transcriptRunStatus>>;
+  compaction?: PortableContextCompactionProgress | null;
   reconnectAttempt: number;
   reconnectAttempts: number;
   reasoningItem?: NativeSessionItemBuffer | null;
@@ -2816,6 +2819,13 @@ function TranscriptActiveStatus(props: {
         ? `正在连接... (${props.reconnectAttempt}/${props.reconnectAttempts})`
         : `Connecting... (${props.reconnectAttempt}/${props.reconnectAttempts})`
       : labels[props.kind][props.language === 'zh-CN' ? 0 : 1];
+  const compaction = props.kind === 'compacting' ? props.compaction : null;
+  let statusLabel = retryLabel;
+  if (compaction?.stopping) {
+    statusLabel = props.language === 'zh-CN' ? '正在停止整理历史' : 'Stopping history compaction';
+  } else if (compaction?.totalBatches) {
+    statusLabel = props.language === 'zh-CN' ? `正在整理历史（第 ${compaction.batch}/${compaction.totalBatches} 批）` : `Organizing history (${compaction.batch}/${compaction.totalBatches})`;
+  }
   return (
     <div className="session-transcript-thinking" role="status" aria-live="polite">
       {props.kind === 'reconnecting' && !reconnectPending ? sessionConnectionSymbol : null}
@@ -2828,7 +2838,7 @@ function TranscriptActiveStatus(props: {
           streaming={props.liveReasoning === true && props.kind === 'executing' && item.payload.v2SnapshotContentComplete !== true}
         />
       ) : null}
-      {!showSummary && <SessionSweepText className="session-current-status-text" text={retryLabel} active={props.kind !== 'executing' && props.kind !== 'cached_summary' && !reconnectPending} />}
+      {!showSummary && <SessionSweepText className="session-current-status-text" text={statusLabel} active={props.kind !== 'executing' && props.kind !== 'cached_summary' && !reconnectPending} />}
     </div>
   );
 }

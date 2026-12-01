@@ -18,6 +18,7 @@ import {
   type AgentSessionIdentity,
   AntigravityRuntimeDriver,
   antigravityHistoryContent,
+  estimateAntigravityTextTokens,
   type AntigravityRuntimeOptions,
   type AntigravityInteraction,
   CopilotRuntimeDriver,
@@ -896,9 +897,9 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         skillCatalog = [...skillCatalog, ...(pluginPreparation?.skills ?? [])];
         selectedSkills = selectAcpSkills(skillCatalog, selectedSkills, pluginReferences, input.displayText ?? input.prompt);
         if (input.segmentLifecycle?.portableContext) {
-          /** 每个 Skill 的正文、名称和路径按字节计量，并为文字标签及换行预留空间。 */
-          const skillBytes = selectedSkills.reduce((sum, skill) => sum + statSync(skill.path).size + Buffer.byteLength(JSON.stringify({ name: skill.name, path: skill.path })) + 64, 0);
-          input.segmentLifecycle.planPreparedHistory(Buffer.byteLength(providerPrompt) + Buffer.byteLength(pluginPreparation?.developerInstructions ?? '') + skillBytes + 128);
+          /** Skill 正文在驱动写前读取，此处取文件字节数上界并预留标签开销。 */
+          const skillTokens = selectedSkills.reduce((sum, skill) => sum + statSync(skill.path).size + estimateAntigravityTextTokens(JSON.stringify({ name: skill.name, path: skill.path })) + 64, 0);
+          input.segmentLifecycle.planPreparedHistory(estimateAntigravityTextTokens(providerPrompt) + estimateAntigravityTextTokens(pluginPreparation?.developerInstructions ?? '') + skillTokens + 128);
         }
       }
       providerMetadata = { ...piPluginMetadata(pluginPreparation, runtimeKind === 'antigravity' || input.segmentLifecycle?.contextCompactionPlan ? null : input.segmentLifecycle?.portableContext), zeusSkills: skillCatalog };
@@ -1041,30 +1042,26 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     let acceptedTurnProjection: ReturnType<typeof options.turns.upsert> | undefined;
     let run;
     let runCommand: PiProviderCommandAttempt | null = null;
-    let compactionFinished = false;
+    let compactionSignal: AbortSignal | undefined;
     let providerWriteStarted = false;
-    /** 第一批摘要或正式请求写出时登记一次外部请求边界。 */
-    const markProviderWriteStarted = () => {
-      if (!providerWriteStarted) input.providerWriteLifecycle?.markRpcStarted(input.submissionId);
-      providerWriteStarted = true;
-    };
     try {
       const lifecycle = input.segmentLifecycle;
       const plan = lifecycle?.contextCompactionPlan;
       if (plan && lifecycle) {
         await emitPluginCompactionHook({ plugins: options.plugins, event: 'PreCompact', conversationId: input.conversationId, cwd: input.cwd, model: piModelIdentity(input.model) });
-        await lifecycle.beginContextCompaction(options.now());
+        const control = await lifecycle.beginContextCompaction(options.now());
+        compactionSignal = control.signal;
         const historyInput = {
           session,
-          ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
           customInstructions: piHistoryCompactionInstructions,
-          entries: runtimeKind === 'antigravity' ? plan.prefixEntries : (lifecycle.portableContext?.entries ?? []),
+          entries: runtimeKind === 'pi' ? (lifecycle.portableContext?.entries ?? []) : plan.prefixEntries,
           batchTokens: plan.batchTokens,
         };
-        const imported = antigravityDriver ? await antigravityDriver.importPortableHistory(historyInput, markProviderWriteStarted) : await driver.importPortableHistory(historyInput);
+        const imported = await driver.importPortableHistory(historyInput, control);
         await lifecycle.completeContextCompaction({
           summary: imported.summary,
           usage: imported.usage,
+          summarizedEntries: imported.summarizedEntries,
           evidence: {
             adapter: messageSource,
             ...(runtimeKind === 'antigravity' ? { method: 'session/prompt', usageScope: 'last_batch', targetBudgetTokens: plan.targetBudgetTokens } : { method: 'AgentSession.compact' }),
@@ -1073,7 +1070,6 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           },
           completedAt: options.now(),
         });
-        compactionFinished = true;
         const pluginCompactContext = await emitPluginCompactionHook({ plugins: options.plugins, event: 'PostCompact', conversationId: input.conversationId, cwd: input.cwd, model: piModelIdentity(input.model) });
         if (pluginCompactContext) {
           providerPrompt = `${providerPrompt}\n\n[ZEUS_PLUGIN_COMPACT_HOOK_CONTEXT]\n${Object.values(pluginCompactContext)
@@ -1082,8 +1078,15 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         }
       }
       /** 摘要落盘后才构造交接正文及指纹，避免发送压缩前的旧历史。 */
-      const history = runtimeKind === 'antigravity' ? antigravityHistoryContent(lifecycle?.portableContext) : null;
-      const acpHistoryContext = history ? { fingerprint: stableSha256(history), content: history } : null;
+      const portableContext = lifecycle?.portableContext;
+      /** Copilot 的摘要在原生驱动注入，近期原文由交接正文单独传递。 */
+      const history =
+        runtimeKind === 'antigravity'
+          ? antigravityHistoryContent(portableContext)
+          : runtimeKind === 'copilot' && portableContext
+            ? antigravityHistoryContent(plan ? { ...portableContext, entries: plan.recentEntries } : portableContext)
+            : null;
+      const historyContext = history ? { fingerprint: stableSha256(history), content: history } : null;
       runCommand = providerCommands.prepare({
         operation: 'run_start',
         commandKey: input.submissionId,
@@ -1098,7 +1101,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           model: input.model,
           thinkingLevel: input.thinkingLevel ?? null,
           imagesSha256: stableSha256(JSON.stringify(attachmentInput.images)),
-          contextFingerprint: acpHistoryContext?.fingerprint ?? compiledDispatchContext?.compiled.fingerprint ?? null,
+          contextFingerprint: historyContext?.fingerprint ?? compiledDispatchContext?.compiled.fingerprint ?? null,
           skillIds: selectedSkills.map((skill) => skill.id),
         },
         providerGenerationId: session.runtimeInstanceId,
@@ -1115,7 +1118,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         clientRequestId: input.clientUserMessageId,
         model: input.model,
         ...toPiRunDispatchContext(compiledDispatchContext),
-        ...(acpHistoryContext ? { untrustedContext: acpHistoryContext } : {}),
+        ...(historyContext ? { untrustedContext: historyContext } : {}),
         skillCatalog,
         workMode: input.workMode ?? 'default',
         skills: selectedSkills,
@@ -1190,7 +1193,10 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             );
           }
         },
-        providerWriteMayStart: markProviderWriteStarted,
+        providerWriteMayStart: () => {
+          if (!providerWriteStarted) input.providerWriteLifecycle?.markRpcStarted(input.submissionId);
+          providerWriteStarted = true;
+        },
         ...(input.segmentLifecycle
           ? {
               providerPayloadObserved: (cacheDiagnostic: AgentProviderPayloadDiagnostic) =>
@@ -1202,9 +1208,14 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             }
           : {}),
       });
-    } catch (error) {
+    } catch (cause) {
+      let error: unknown = compactionSignal?.aborted ? compactionSignal.reason : cause;
       antigravityDriver?.releaseIdleSession(session);
-      if (input.segmentLifecycle?.contextCompactionPlan && !compactionFinished) await input.segmentLifecycle.failContextCompaction(error, options.now());
+      try {
+        await input.segmentLifecycle?.failContextCompaction(error, options.now());
+      } catch (settlementError) {
+        error = new AggregateError([error, settlementError], '整理历史后未能保存处理记录。');
+      }
       const runtimeRejected = isPiRuntimeRejected(error) && input.segmentLifecycle !== undefined;
       if (runCommand) {
         if (runtimeRejected && input.segmentLifecycle) await input.segmentLifecycle.rejectBeforeAcceptance(error, options.now());

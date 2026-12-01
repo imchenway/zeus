@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { CodexAppServerManager } from '@zeus/ai-runtime';
-import { splitPortableHistoryText, type PortableHistoryEntry } from '@zeus/shared';
+import { lowestPortableHistoryEffort, splitPortableHistoryText, type PortableHistoryCompactionControl, type PortableHistoryEntry } from '@zeus/shared';
 import { encodeCodexPortableAdditionalContext, type PortableContextCompactionPlan } from './conversationPortableContext.js';
 import type { CodexProviderCommandApplicationService } from './codexProviderCommandApplication.js';
 
@@ -11,7 +11,7 @@ export interface CodexPortableContextCompactionInput {
   conversationId: string;
   plan: PortableContextCompactionPlan;
   model: string;
-  effort: string | null;
+  control: PortableHistoryCompactionControl;
   serviceTier: string | null;
   cwd: string;
   issuedAt: string;
@@ -39,11 +39,14 @@ export interface CodexPortableContextCompactionResult {
  */
 export async function runCodexPortableContextCompaction(input: CodexPortableContextCompactionInput): Promise<CodexPortableContextCompactionResult> {
   const batches = splitPortableContextBatches(input.plan);
+  const attemptId = randomUUID();
   let summary = '';
   let usage = emptyCompactionUsage();
   let evidence: unknown = null;
   for (const [index, entries] of batches.entries()) {
-    const compacted = await compactPortableContextBatch(input, entries, index, index === 0 ? null : summary);
+    input.control.signal.throwIfAborted();
+    input.control.onBatch(index + 1, batches.length);
+    const compacted = await compactPortableContextBatch(input, entries, `context-compaction:${attemptId}:${index + 1}`, index === 0 ? null : summary);
     summary = compacted.summary;
     usage = compacted.usage;
     evidence = compacted.evidence;
@@ -57,11 +60,9 @@ export async function runCodexPortableContextCompaction(input: CodexPortableCont
 }
 
 /** 单批压缩沿用同一个临时线程生命周期，批次之间只通过摘要传递。 */
-async function compactPortableContextBatch(input: CodexPortableContextCompactionInput, entries: readonly PortableHistoryEntry[], batchIndex: number, previousSummary: string | null): Promise<CodexPortableContextCompactionResult> {
+async function compactPortableContextBatch(input: CodexPortableContextCompactionInput, entries: readonly PortableHistoryEntry[], operationIdentity: string, previousSummary: string | null): Promise<CodexPortableContextCompactionResult> {
   const throughSequence = entries.at(-1)?.sequence ?? 0;
-  /** 同一超长条目的多个片段有相同历史序号，各批仍需独立的命令身份。 */
-  const fragmentSuffix = entries.some((entry) => isRecord(entry.content) && entry.content.type === 'context_compaction_fragment') ? `:part-${batchIndex}` : '';
-  const operationIdentity = `context-compaction:${input.conversationId}:${throughSequence}${fragmentSuffix}`;
+  const { signal } = input.control;
   const threadRequest = {
     model: input.model,
     serviceTier: input.serviceTier,
@@ -89,8 +90,12 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
   });
   const threadGenerationId = input.manager.generationForThread(thread.id) ?? input.providerGenerationId;
   let providerTurnId: string | null = null;
+  let onAbort: (() => void) | undefined;
   const latestUsage: { current: Record<string, unknown> | null } = { current: null };
   try {
+    signal.throwIfAborted();
+    const model = threadGenerationId ? input.manager.capabilitiesForGeneration(threadGenerationId)?.models.find((candidate) => candidate.id === input.model || candidate.model === input.model) : undefined;
+    const effort = lowestPortableHistoryEffort(model?.supportedReasoningEfforts ?? []) ?? null;
     const summaryParts: string[] = [];
     let settled = false;
     let unsubscribe: () => void = () => undefined;
@@ -122,7 +127,11 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
       if (event.method === 'turn/completed') finishCompletion();
       else if (event.method === 'turn/failed' || event.method === 'turn/cancelled') finishCompletion(providerTurnFailure(params, eventTurnId ?? providerTurnId ?? 'unknown'));
     });
-    const clientUserMessageId = `zeus-compaction-${createHash('sha256').update(`${input.conversationId}\0${throughSequence}${fragmentSuffix}`).digest('hex').slice(0, 24)}`;
+    onAbort = () => finishCompletion(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    // 轮次终态或取消可能先于 turn/start 回执到达。
+    void completion.catch(() => undefined);
+    const clientUserMessageId = `zeus-compaction-${createHash('sha256').update(operationIdentity).digest('hex').slice(0, 24)}`;
     const turnRequest = {
       threadId: thread.id,
       clientUserMessageId,
@@ -141,12 +150,12 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
         capabilityLosses: [],
       })!,
       model: input.model,
-      ...(input.effort ? { effort: input.effort } : {}),
+      ...(effort ? { effort } : {}),
       serviceTier: input.serviceTier,
       summary: 'none' as const,
       collaborationMode: {
         mode: 'default' as const,
-        settings: { model: input.model, reasoning_effort: input.effort, developer_instructions: null },
+        settings: { model: input.model, reasoning_effort: effort, developer_instructions: null },
       },
       cwd: input.cwd,
       approvalPolicy: 'never',
@@ -163,7 +172,10 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
         requestIdentity: turnRequest,
         providerGenerationId: threadGenerationId,
         nativeSessionId: thread.id,
-        invoke: (traceIdentity) => input.manager.startTurn({ ...turnRequest, traceIdentity }),
+        invoke: (traceIdentity) => {
+          signal.throwIfAborted();
+          return input.manager.startTurn({ ...turnRequest, traceIdentity });
+        },
         nativeTurnId: (result) => result.id,
       })
       .catch((error: unknown) => {
@@ -172,6 +184,7 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
       });
     providerTurnId = turn.id;
     await completion;
+    signal.throwIfAborted();
     const summary = summaryParts.join('\n\n').trim();
     if (!summary) throw compactionError('ZEUS_CONTEXT_COMPACTION_EMPTY', 'Codex 上下文压缩已结束，但没有返回可用摘要。');
     const last = latestUsage.current ? (isRecord(latestUsage.current.last) ? latestUsage.current.last : latestUsage.current) : {};
@@ -187,7 +200,12 @@ async function compactPortableContextBatch(input: CodexPortableContextCompaction
       },
       evidence: { adapter: 'codex_app_server', method: 'turn/start', toolMode: 'disabled', ephemeralThreadId: thread.id, providerTurnId },
     };
+  } catch (error) {
+    signal.throwIfAborted();
+    throw error;
   } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+    if (signal.aborted && providerTurnId) await input.manager.interruptTurn({ threadId: thread.id, turnId: providerTurnId }).catch(() => undefined);
     await input.providerCommands
       .executeSession({
         operation: 'thread_archive',

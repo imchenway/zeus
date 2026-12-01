@@ -1167,7 +1167,7 @@ export function createConnectedSessionActions(input: { controller: SessionContro
     onStageBrowserComments: (prepared) => input.controller.stageBrowserComments(prepared),
     onRemoveBrowserSubmission: () => input.controller.setBrowserSubmission(null),
     onContextDraftChange: (draft) => input.controller.setContextDraft(draft),
-    onInterrupt: () => settle(input.controller.interruptActiveTurn()),
+    onInterrupt: (turnId) => settle(input.controller.interruptActiveTurn(turnId)),
     ...(input.onChooseAttachments
       ? {
           onChooseAttachments: async () => {
@@ -2689,7 +2689,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     setInterruptArmed(false);
     escapeController.reset();
     clearInterruptResetTimer(interruptResetTimerRef);
-  }, [escapeController, props.state?.activeTurnId]);
+  }, [escapeController, props.state?.activeTurnId, props.state?.queue?.contextCompaction?.turnId]);
 
   useEffect(
     () => () => {
@@ -2740,6 +2740,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       return;
     }
     const state = props.state;
+    const compaction = state?.transportState === 'ready' && !state.queue?.contextCompaction?.stopping ? state.queue?.contextCompaction : null;
     const active = state?.conversationState === 'active_prework' || state?.conversationState === 'active_final_answer';
     const result = resolveSessionWorkspaceEscape({
       controller: escapeController,
@@ -2747,9 +2748,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       composerTextarea: composerRef.current?.contains(event.target instanceof Node ? event.target : null) ? event.target : null,
       repeat: event.repeat,
       openLayers: [...(pendingRequests.length > 0 ? (['approval'] as const) : []), ...(terminalOpen ? (['terminal'] as const) : [])],
-      responding: active,
-      activeTurnId: state?.activeTurnId ?? null,
-      startedTurnId: state?.startedTurnId ?? null,
+      responding: Boolean(compaction) || active,
+      activeTurnId: compaction?.turnId ?? state?.activeTurnId ?? null,
+      startedTurnId: compaction?.turnId ?? state?.startedTurnId ?? null,
       now: Date.now(),
     });
     if (!result.consumed) return;
