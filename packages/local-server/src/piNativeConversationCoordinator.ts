@@ -1820,6 +1820,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   }
 
   async function steerMessage(input: {
+    /** 立即发送已接纳的队首时，复用其不可变请求身份。 */
+    fromQueue?: true;
     /** 原异步问题的答复关联。 */
     questionAnswer?: AsyncQuestionAnswer;
     conversation: ZeusConversationWithMessagesRecord;
@@ -1857,35 +1859,40 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     ].join('\n\n');
     if (runs.get(input.expectedTurnId) !== run) throw piError('ZEUS_PI_RUN_NOT_ACTIVE', '资源准备期间原轮次已经结束，请保留队列后继续发送。');
     const createdAt = options.now();
-    const submission = options.submissions.createOrGet({
-      id: input.submissionId,
-      conversationId: input.conversation.id,
-      idempotencyKey: input.idempotencyKey,
-      requestHash: input.idempotencyKey,
-      clientMessageId: input.clientUserMessageId,
-      kind: 'message',
-      requestedDelivery: 'send_now',
-      status: 'dispatching',
-      // 直接引导在创建时固定目标；既有队首仍按仓储允许的原子状态迁移绑定。
-      targetProviderTurnId: input.expectedTurnId,
-      providerTurnId: input.expectedTurnId,
-      // 明确拒绝后的替代提交继续使用原轮次已冻结的执行路由。
-      executionSnapshotId: segment.executionSnapshotId,
-      input: {
-        text: input.content,
-        attachments: attachmentInput.attachments,
-        skills: selectedSkills,
-        browserComments: input.browserComments,
-        browserCommentContent: input.browserCommentContent,
-        conversationContext: input.conversationContext,
-        ...(input.questionAnswer ? { questionAnswer: input.questionAnswer } : {}),
-        context: { agentKind: runtimeKind, projectLocalPath: context.cwd, workMode: context.workMode, permissionMode: context.permissionMode },
-        delivery: 'steer_now',
-        expectedTurnId: input.expectedTurnId,
-      },
-      createdAt,
-      dispatchedAt: createdAt,
-    });
+    /** 读取附件期间可能发生编辑、暂停或重排，派发前重新确认同一队首。 */
+    const head = input.fromQueue ? options.submissions.listQueueByConversation(input.conversation.id)[0] : undefined;
+    if (input.fromQueue && (head?.id !== input.submissionId || head.status !== 'queued')) throw Object.assign(piError('ZEUS_NATIVE_QUEUE_HEAD_REQUIRED', '队首消息已变化，请刷新队列后继续。'), { statusCode: 409 });
+    const submission =
+      head ??
+      options.submissions.createOrGet({
+        id: input.submissionId,
+        conversationId: input.conversation.id,
+        idempotencyKey: input.idempotencyKey,
+        requestHash: input.idempotencyKey,
+        clientMessageId: input.clientUserMessageId,
+        kind: 'message',
+        requestedDelivery: 'send_now',
+        status: 'dispatching',
+        // 直接引导在创建时固定目标；既有队首仍按仓储允许的原子状态迁移绑定。
+        targetProviderTurnId: input.expectedTurnId,
+        providerTurnId: input.expectedTurnId,
+        // 明确拒绝后的替代提交继续使用原轮次已冻结的执行路由。
+        executionSnapshotId: segment.executionSnapshotId,
+        input: {
+          text: input.content,
+          attachments: attachmentInput.attachments,
+          skills: selectedSkills,
+          browserComments: input.browserComments,
+          browserCommentContent: input.browserCommentContent,
+          conversationContext: input.conversationContext,
+          ...(input.questionAnswer ? { questionAnswer: input.questionAnswer } : {}),
+          context: { agentKind: runtimeKind, projectLocalPath: context.cwd, workMode: context.workMode, permissionMode: context.permissionMode },
+          delivery: 'steer_now',
+          expectedTurnId: input.expectedTurnId,
+        },
+        createdAt,
+        dispatchedAt: createdAt,
+      });
     // 队首引导复用既有提交时，先占住派发态，防止异步等待期间被下一轮队列再次选中。
     if (submission.status === 'queued') options.submissions.updateStatus(submission.id, 'dispatching', { dispatchedAt: createdAt, targetProviderTurnId: run.providerTurnId, providerTurnId: run.providerTurnId });
     projectLocallyAcceptedUserMessage({ conversations: options.conversations, submission, broadcast: options.publish });
@@ -3760,6 +3767,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     if (!snapshot || snapshot.routeFingerprint !== currentSnapshot?.routeFingerprint) throw piError('ZEUS_NATIVE_SUBMISSION_REROUTE_REQUIRED', '这条消息使用不同的执行配置，请等待下一轮发送。');
     if (!hasUnwrittenSubmissionEvidence(options.commandDeliveries, submission)) throw piError('ZEUS_NATIVE_SUBMISSION_DELIVERY_UNCONFIRMED', '消息是否送达尚未确认，请先检查处理状态。');
     return steerMessage({
+      fromQueue: true,
       attachments: Array.isArray(persisted.attachments) ? (persisted.attachments as NativeConversationAttachmentInput[]) : [],
       skills: readNativeSubmissionSkills(submission),
       browserComments: Array.isArray(persisted.browserComments) ? persisted.browserComments.filter(isRecord) : [],

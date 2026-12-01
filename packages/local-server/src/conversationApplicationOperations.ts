@@ -3885,7 +3885,11 @@ export function createConversationApplicationOperations(dependencies: Conversati
         // Worktree 就绪后再按相同稳定 ID 解析一次，确保 repo Skill 使用该工作目录中的真实文件。
         const projectSkill = await resolveWorkflowSkill(body.skillId, project.localPath);
         const taskEnvironment = directWorkspace ? null : await resolveTaskPushEnvironment(project, pushTask, body.workspace, stableOperationId);
-        const executionCwd = taskEnvironment?.cwd ?? project.localPath;
+        const workspace = taskEnvironment?.workspaces[0];
+        /** 只读任务从首轮起使用续发时复验的仓库目录。 */
+        const readOnlyWorktree = taskEnvironment !== null && permissionMode === 'read-only';
+        const executionCwd = readOnlyWorktree ? resolveTaskReadOnlyWorkspacePath(project, pushTask.id, workspace, taskEnvironment.environment) : (taskEnvironment?.cwd ?? project.localPath);
+        if (!executionCwd) throw nativeApiError('ZEUS_NATIVE_CONVERSATION_WORKTREE_UNAVAILABLE', '只读任务的仓库工作目录不可用。');
         const skill = taskEnvironment && projectSkill ? await resolveWorkflowSkill(projectSkill.id, executionCwd) : projectSkill;
         /** 数字团队权限只读取不可序列化的服务端冻结策略，并再次与任务授权取交集。 */
         const digitalTeamWriteNode = digitalTeamPolicy?.purpose === 'work';
@@ -3920,11 +3924,11 @@ export function createConversationApplicationOperations(dependencies: Conversati
             ...(taskEnvironment
               ? {
                   environmentId: taskEnvironment.environment.id,
-                  ...(taskEnvironment.workspaces[0] ? { workspaceId: taskEnvironment.workspaces[0].id } : {}),
+                  ...(workspace ? { workspaceId: workspace.id } : {}),
                 }
               : {}),
             executionWorkspaceMode: directWorkspace ? 'direct' : 'worktree',
-            writableRoots: digitalTeamPolicy && !allowDigitalTeamCodeChanges && !allowDigitalTeamTests ? [] : (taskEnvironment?.writableRoots ?? [project.localPath]),
+            writableRoots: readOnlyWorktree || (digitalTeamPolicy && !allowDigitalTeamCodeChanges && !allowDigitalTeamTests) ? [] : (taskEnvironment?.writableRoots ?? [project.localPath]),
             allowCodeChanges: allowDigitalTeamCodeChanges,
             allowTests: allowDigitalTeamTests,
             allowGitCommit: allowDigitalTeamGitCommit,

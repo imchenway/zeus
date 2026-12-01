@@ -1318,14 +1318,12 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       const unavailable = await reconcileTaskRepositories(project, task.id, true);
       if (unavailable.length) workspaceGitReject(409, 'ZEUS_TASK_WORKTREE_UNAVAILABLE', `以下仓库不可用：${unavailable.map((repository) => repository.relativePath).join('、')}。`);
     }
-    /** 批量操作锁定与执行同一份成员清单。 */
-    const members = !workspace && opaque.taskId && !opaque.repositoryId ? taskWorkspaces.listByTask(opaque.taskId) : [];
+    /** 游离工作树在发现目标后单独加锁，其他批量操作锁定其任务成员。 */
+    const members = !workspace && opaque.taskId && !opaque.repositoryId && input.commandType !== workspaceGitCommandTypes.taskDetachedWorktreesCheckout ? taskWorkspaces.listByTask(opaque.taskId) : [];
     const paths = workspace ? [workspace.repositoryPath || projects.getById(workspace.projectId)!.localPath] : members.map((item) => item.repositoryPath || projects.getById(item.projectId)!.localPath);
     /** 固定顺序消除多仓批量操作之间的锁顺序差异。 */
     const ordered = [...new Set(paths)].sort();
-    const lockedPaths = new Set(ordered);
-    const executeLocked = (index: number): Promise<WorkspaceGitRouteExecution> =>
-      index === ordered.length ? executeWorkspaceGitCommandUnlocked(input, members, lockedPaths) : withGitRepositoryOperation(ordered[index]!, () => executeLocked(index + 1));
+    const executeLocked = (index: number): Promise<WorkspaceGitRouteExecution> => (index === ordered.length ? executeWorkspaceGitCommandUnlocked(input, members) : withGitRepositoryOperation(ordered[index]!, () => executeLocked(index + 1)));
     return executeLocked(0).catch((error) => {
       if ((error as { code?: string }).code === 'ZEUS_GIT_BUSY') workspaceGitReject(409, 'ZEUS_GIT_BUSY', (error as Error).message);
       throw error;
@@ -1335,7 +1333,6 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
   async function executeWorkspaceGitCommandUnlocked(
     input: { commandType: WorkspaceGitCommandType; operationIdentity: string; prepared: PreparedWorkspaceGitCommand; value: Record<string, unknown> },
     members: ZeusTaskWorkspaceRecord[],
-    lockedPaths: ReadonlySet<string>,
   ): Promise<WorkspaceGitRouteExecution> {
     const opaque = input.prepared.opaque as WorkspaceGitPreparedOpaque;
     switch (input.commandType) {
@@ -1344,7 +1341,7 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       case workspaceGitCommandTypes.taskRepositoryAttach:
         return executeTaskRepositoryAttach(opaque, input.value);
       case workspaceGitCommandTypes.taskDetachedWorktreesCheckout:
-        return executeTaskDetachedWorktreesCheckout(opaque, input.value, lockedPaths);
+        return executeTaskDetachedWorktreesCheckout(opaque, input.value);
       case workspaceGitCommandTypes.workbenchAction:
         return executeWorkspaceGitWorkbenchAction(opaque, input.value);
       case workspaceGitCommandTypes.taskWorkspaceCommitAll:
@@ -1628,8 +1625,8 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
   const reconciledTaskRepositoriesCache = new Map<string, { rootPath: string; unavailable: UnavailableTaskRepository[]; expiresAt: number }>();
 
   /** 只登记 Git 已识别的任务工作树，目录和索引继续由原 checkout 持有。 */
-  async function reconcileTaskRepositories(project: ZeusProjectRecord, taskId: string, force = false): Promise<UnavailableTaskRepository[]> {
-    const unavailable = await mapTaskRepositoriesWithConcurrency(taskEnvironments.listByTask(taskId), async (environment) => {
+  async function reconcileTaskRepositories(project: ZeusProjectRecord, taskId: string, force = false, selectedEnvironment?: ZeusTaskEnvironmentRecord): Promise<UnavailableTaskRepository[]> {
+    const unavailable = await mapTaskRepositoriesWithConcurrency(selectedEnvironment ? [selectedEnvironment] : taskEnvironments.listByTask(taskId), async (environment) => {
       if (environment.projectId !== project.id || environment.state !== 'ready' || !environment.rootPath || attachingEnvironments.has(environment.id)) return [];
       if (force) reconciledTaskRepositoriesCache.delete(environment.id);
       else {
@@ -1764,7 +1761,7 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
   }
 
   /** 将任务隔离目录内已登记但处于游离 HEAD 的工作树统一切到当前任务分支，保留全部未提交改动。 */
-  async function executeTaskDetachedWorktreesCheckout(opaque: WorkspaceGitPreparedOpaque, value: Record<string, unknown>, lockedPaths: ReadonlySet<string>): Promise<WorkspaceGitRouteExecution> {
+  async function executeTaskDetachedWorktreesCheckout(opaque: WorkspaceGitPreparedOpaque, value: Record<string, unknown>): Promise<WorkspaceGitRouteExecution> {
     const task = requirePreparedTask(opaque);
     const project = projects.getById(task.projectId)!;
     const environmentId = requireWorkspaceGitIdentity(value.environmentId, 'environmentId');
@@ -1780,19 +1777,17 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     if (!branchName) workspaceGitReject(409, 'ZEUS_TASK_ENVIRONMENT_INVALID', '当前环境没有可沿用的任务分支。');
     const container = join(dirname(project.localPath), '.zeus-worktrees');
     if (!existsSync(container)) workspaceGitReject(409, 'ZEUS_TASK_WORKTREE_PATH_INVALID', '任务隔离根目录不存在。');
-    const [root, containerRoot] = await Promise.all([realpath(environment.rootPath), realpath(container)]);
-    if (root === containerRoot || !isPathInsideRoot(root, containerRoot)) workspaceGitReject(409, 'ZEUS_TASK_WORKTREE_PATH_INVALID', '目标目录不在当前项目的任务隔离目录内。');
-
-    const knownPaths = new Set<string>();
-    await Promise.all(
-      members.map(async (member) => {
-        if (member.worktreePath) knownPaths.add(await realpath(member.worktreePath).catch(() => resolve(member.worktreePath!)));
-      }),
-    );
-
     attachingEnvironments.add(environment.id);
     const switched: string[] = [];
     try {
+      const [root, containerRoot] = await Promise.all([realpath(environment.rootPath), realpath(container)]);
+      if (root === containerRoot || !isPathInsideRoot(root, containerRoot)) workspaceGitReject(409, 'ZEUS_TASK_WORKTREE_PATH_INVALID', '目标目录不在当前项目的任务隔离目录内。');
+      const knownPaths = new Set<string>();
+      await Promise.all(
+        members.map(async (member) => {
+          if (member.worktreePath) knownPaths.add(await realpath(member.worktreePath).catch(() => resolve(member.worktreePath!)));
+        }),
+      );
       const discovered = await discoverTaskRepositoryRoots(root, () => {});
       const roots = discovered.filter((entry) => !knownPaths.has(entry.localPath));
       const inspected = await mapTaskRepositoriesWithConcurrency(roots, async (entry) => {
@@ -1816,12 +1811,11 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
         const conflicted = targets.filter((item) => item.conflictCount > 0).map((item) => item.entry.relativePath);
         if (conflicted.length) workspaceGitReject(409, 'ZEUS_GIT_CHECKOUT_CONFLICTED', `以下游离工作树存在未解决冲突：${conflicted.join('、')}，请先处理后再切出任务分支。`);
 
-        /** 外部原仓可能不在已有成员锁集合内，统一规范路径后按固定顺序补锁，避免并发竞争或别名重入。 */
-        const normalizedLocked = new Set(await Promise.all([...lockedPaths].map((path) => realpath(path).catch(() => resolve(path)))));
-        const extraLocks = [...new Set(targets.map((item) => item.repositoryPath))].filter((path) => !normalizedLocked.has(path)).sort();
+        /** 按固定顺序锁定本次切分支的原仓，其他环境的历史目录不参与操作。 */
+        const repositoryPaths = [...new Set(targets.map((item) => item.repositoryPath))].sort();
         const runCheckout = async (index: number): Promise<void> => {
-          if (index < extraLocks.length) {
-            await withGitRepositoryOperation(extraLocks[index]!, () => runCheckout(index + 1));
+          if (index < repositoryPaths.length) {
+            await withGitRepositoryOperation(repositoryPaths[index]!, () => runCheckout(index + 1));
             return;
           }
           for (const target of targets) {
@@ -1831,11 +1825,16 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
         };
         await runCheckout(0);
       }
+    } catch (error) {
+      /** Git 未能启动且尚无仓库完成切换，能确认本次没有切出分支。 */
+      const failure = error as NodeJS.ErrnoException;
+      if (!switched.length && failure?.code === 'ENOENT' && failure.syscall === 'spawn git') workspaceGitReject(409, 'ZEUS_TASK_WORKTREE_UNAVAILABLE', '无法在任务工作树启动 Git，请检查 Git 和仓库目录是否可用。');
+      throw error;
     } finally {
       attachingEnvironments.delete(environment.id);
     }
     /** 释放环境锁后立即重新核对并纳管新切出的工作树，同步推送实时变更事件。 */
-    await reconcileTaskRepositories(project, task.id, true);
+    await reconcileTaskRepositories(project, task.id, true, environment);
     return workspaceGitResponse({ branchName, switched });
   }
 
