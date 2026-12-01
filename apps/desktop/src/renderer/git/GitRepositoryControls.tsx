@@ -1456,7 +1456,7 @@ export function BranchDirectoryTree(props: {
 }
 
 /** 按原分支名显示匹配文字，保留大小写。 */
-function branchSearchLabel(name: string, query?: string) {
+export function branchSearchLabel(name: string, query?: string) {
   const match = query ? name.toLocaleLowerCase().indexOf(query) : -1;
   if (!query || match < 0) return name;
   return (

@@ -404,6 +404,13 @@
   color: var(--zeus-product-text);
   font-weight: 650;
 }
+/* 无命中的顶级分组保留在下方占位，但不显示展开箭头。 */
+.macos-ai-app.zeus-shell .project-git-workbench .project-git-navigator > details[data-empty='true'] > .project-git-reference-section-heading {
+  cursor: default;
+}
+.macos-ai-app.zeus-shell .project-git-workbench .project-git-navigator > details[data-empty='true'] > .project-git-reference-section-heading::after {
+  display: none;
+}
 
 /* 分支搜索独立于 checkout，下滚分支树时仍可直接输入。 */
 .git-branch-tree-search {
@@ -455,11 +462,30 @@
 .git-branch-head-row[aria-current='true'] {
   background: var(--zeus-source-list-selected);
 }
+/* 分支名与部分仓库括号后缀紧邻单行展示，窄侧栏统一平滑省略。 */
+.project-git-branch-directory-tree button > .git-branch-row-label {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-git-branch-directory-tree button .git-branch-row-name,
+.project-git-branch-directory-tree button .git-branch-repo-suffix {
+  display: inline;
+  overflow: visible;
+}
+.project-git-branch-directory-tree button .git-branch-repo-suffix {
+  color: var(--zeus-product-muted);
+  font-weight: 400;
+}
 .project-git-branch-directory-tree mark {
-  background: var(--zeus-source-list-selected);
+  background: color-mix(in oklab, var(--zeus-warning, #f2b705) 30%, var(--zeus-warning-bg));
   color: var(--zeus-product-text);
   border-radius: 2px;
-  font-weight: 650;
+  padding-inline: 1px;
+  font-weight: 600;
 }
 .git-branch-no-matches {
   margin: 8px 12px;

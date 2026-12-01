@@ -16,6 +16,30 @@ export function groupRepositoriesByBranch<T>(repositories: readonly T[], readBra
   return [...groups].map(([branchName, members]) => ({ branchName, repositories: members }));
 }
 
+/** 多仓同名引用聚合为一条记录，先收齐所属仓库再按可见文本筛选。 */
+export function collectBranchOwners<Repository extends { name: string }>(repositories: readonly Repository[], readRefs: (repository: Repository) => readonly string[], query = ''): Map<string, { owners: Repository[]; isPartial: boolean }> {
+  const grouped = new Map<string, Repository[]>();
+  for (const repository of repositories) {
+    /** 同一仓库内去重，保持仓库原有展示顺序。 */
+    for (const ref of new Set(readRefs(repository))) {
+      const owners = grouped.get(ref);
+      if (owners) owners.push(repository);
+      else grouped.set(ref, [repository]);
+    }
+  }
+  const normalized = query.trim().toLocaleLowerCase();
+  const result = new Map<string, { owners: Repository[]; isPartial: boolean }>();
+  for (const [ref, owners] of grouped) {
+    /** 仅多仓项目且不属于全部仓库时标注仓库子集，单仓或全仓共有省略括号。 */
+    const isPartial = repositories.length > 1 && owners.length < repositories.length;
+    if (normalized && !ref.toLocaleLowerCase().includes(normalized) && !(isPartial && owners.some((repository) => repository.name.toLocaleLowerCase().includes(normalized)))) {
+      continue;
+    }
+    result.set(ref, { owners, isPartial });
+  }
+  return result;
+}
+
 /** Git 菜单和会话入口只把全部所选仓库都拥有的引用作为批量目标。 */
 export function intersectRepositoryValues<Repository extends ProjectGitBranchRepository>(repositories: readonly Repository[], read: (repository: Repository) => string[]): string[] {
   if (repositories.length === 0) return [];

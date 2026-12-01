@@ -14,6 +14,7 @@ import { Button } from '../ui/Button.js';
 import { MenuSurface } from '../ui/MenuSurface.js';
 import { ModalPortal } from '../ui/ModalPortal.js';
 import { repositoryColor } from './repositoryColor.js';
+import { collectBranchOwners } from './repositoryBranchGroups.js';
 
 /** 当前 Log 页的仓库、路径与提交筛选。null 根列表表示全部。 */
 export interface GitLogScope {
@@ -227,14 +228,26 @@ export function GitLogControls(props: {
   function datePreset(label: string, hours: number): void {
     props.onScope({ ...scope, dateLabel: label, filter: { ...filter, since: new Date(Date.now() - hours * 3600 * 1000).toISOString(), until: undefined } });
   }
+  /** 多仓项目聚合全部仓库的去重分支，部分仓库存在时标出所属仓。 */
+  const branchRepositories = props.repositories.length ? props.repositories : repository ? [repository] : [];
   const branchItems: GitToolbarItem[] = [
     { label: 'All', checked: !props.refName, run: () => props.onRef?.('') },
     { label: 'HEAD', checked: props.refName === 'HEAD', run: () => props.onRef?.('HEAD') },
     ...(['localBranches', 'remoteBranches', 'tags'] as const).flatMap((kind) =>
-      (repository?.snapshot[kind] ?? []).map((name) => {
-        const ref = 'refs/' + (kind === 'localBranches' ? 'heads' : kind === 'remoteBranches' ? 'remotes' : 'tags') + '/' + name;
-        return { label: name, checked: props.refName === ref, run: () => props.onRef?.(ref) };
-      }),
+      [...collectBranchOwners(branchRepositories, (item) => item.snapshot[kind]).entries()]
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([name, { owners, isPartial }]) => {
+          const ref = 'refs/' + (kind === 'localBranches' ? 'heads' : kind === 'remoteBranches' ? 'remotes' : 'tags') + '/' + name;
+          const label = isPartial ? `${name} (${owners.map((item) => item.name).join(', ')})` : name;
+          return {
+            label,
+            checked: props.refName === ref,
+            run: () => {
+              if (scope.roots && !owners.some((item) => scope.roots!.includes(item.id))) props.onScope({ ...scope, roots: null });
+              props.onRef?.(ref);
+            },
+          };
+        }),
     ),
   ];
   const pathCount = Object.values(scope.paths).reduce((count, paths) => count + paths.length, 0);

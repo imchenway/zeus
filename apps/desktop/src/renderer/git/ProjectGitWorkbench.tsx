@@ -23,6 +23,7 @@ import {
   visibleRepositoryFiles,
 } from './projectGitWorkbenchState.js';
 import { createProjectGitMergeAction } from './projectGitMergeAction.js';
+import { branchSwitchRepositories, collectBranchOwners, executeRepositoryBatch } from './repositoryBranchGroups.js';
 import {
   MergeBranchDialog,
   UpdateProjectDialog,
@@ -32,6 +33,8 @@ import {
   RemoteBranchCheckoutDialog,
   CheckoutRevisionDialog,
   BranchDirectoryTree,
+  branchSearchLabel,
+  remoteBranchLeaf,
   StashDialog,
   PullDialog,
   defaultPushTarget,
@@ -48,7 +51,7 @@ import { repositoryColor } from './repositoryColor.js';
 import { useGitOperationHistory } from './useGitOperationHistory.js';
 import { GitContextMenu, GitMenuActionDialog, type GitMenuItem, type GitMenuConfirmation } from './GitContextMenu.js';
 import { GitPaneSeparator } from './GitPaneSeparator.js';
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Fragment, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { FileTypeIcon } from '../code/FileTypeIcon.js';
 import { createPortal } from 'react-dom';
 import { ArchiveIcon as Archive } from '@phosphor-icons/react/dist/csr/Archive';
@@ -972,16 +975,24 @@ export function ProjectGitWorkbench(props: ProjectGitWorkbenchProps) {
   }
 
   /** 右键和键盘打开同一菜单，并将焦点还给触发行。 */
-  function showGitContextMenu(event: ReactMouseEvent, target: GitContextTarget, navigate?: GitCommitNavigation): void {
+  function openContextMenu(event: ReactMouseEvent, title: string, items: GitMenuItem[]) {
     event.preventDefault();
     event.stopPropagation();
-    const items = gitContextItems(target, undefined, navigate);
-    if (!items.length) return;
+    if (!items.length) return null;
     const trigger = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button') : null;
     const bounds = trigger?.getBoundingClientRect();
     trigger?.focus({ preventScroll: true });
-    const pending = { x: event.clientX || bounds?.left || 0, y: event.clientY || bounds?.bottom || 0, title: target.ref || repositories.find((item) => item.id === target.repositoryId)?.name || 'Git', items, anchor: trigger ?? undefined };
+    const pending = { x: event.clientX || bounds?.left || 0, y: event.clientY || bounds?.bottom || 0, title, items, anchor: trigger ?? undefined };
     setContextMenu(pending);
+    return pending;
+  }
+
+  /** 单个仓库目标的右键菜单，提交行按需异步补齐详情后再刷新菜单项。 */
+  function showGitContextMenu(event: ReactMouseEvent, target: GitContextTarget, navigate?: GitCommitNavigation): void {
+    const items = gitContextItems(target, undefined, navigate);
+    const title = target.ref || repositories.find((item) => item.id === target.repositoryId)?.name || 'Git';
+    const pending = openContextMenu(event, title, items);
+    if (!pending) return;
     if (target.kind === 'commit') {
       void props.client
         .loadProjectGitCommit(props.project.id, target.repositoryId, target.ref)
@@ -993,6 +1004,213 @@ export function ProjectGitWorkbench(props: ProjectGitWorkbenchProps) {
           setError(errorMessage(reason, zh));
         });
     }
+  }
+
+  /** 多仓同名本地分支顺序签出，跳过已在该分支或由父仓同步的子模块。 */
+  async function checkoutLocalBranchInRepositories(targets: ProjectGitRepositoryWorkbenchItem[], branchName: string): Promise<void> {
+    const checkoutTargets = branchSwitchRepositories(targets).filter((repository) => repository.snapshot.detached || repository.snapshot.branch !== branchName);
+    if (!checkoutTargets.length) return;
+    const result = await executeRepositoryBatch(checkoutTargets, (repository) => execute(repository, { type: 'checkout', branchName }, 'Checkout'));
+    if (result.stopped) return;
+    setHistoryRef('');
+    setSelectedCommit(null);
+  }
+
+  /** 多仓同名本地分支批量重命名。 */
+  function openMultiBranchRename(targets: ProjectGitRepositoryWorkbenchItem[], branch: string): void {
+    if (busy) return;
+    setMenuConfirmation({
+      title: 'Rename...',
+      description: `${targets.map((repository) => repository.name).join(', ')} · ${branch}`,
+      field: 'New name',
+      initialValue: branch,
+      run: async (newName) => {
+        const trimmed = newName.trim();
+        if (!trimmed || trimmed === branch) return false;
+        const result = await executeRepositoryBatch(targets, (repository) => execute(repository, { type: 'rename_branch', branchName: branch, newName: trimmed }, 'Rename Branch'));
+        return result.stopped === null;
+      },
+    });
+  }
+
+  /** 多仓同名远程分支按目标本地名批量签出或跟踪。 */
+  function openMultiRemoteCheckout(targets: ProjectGitRepositoryWorkbenchItem[], remoteRef: string): void {
+    if (busy) return;
+    const checkoutTargets = branchSwitchRepositories(targets);
+    setMenuConfirmation({
+      title: 'Checkout Remote Branch',
+      description: `${checkoutTargets.map((repository) => repository.name).join(', ')} · ${remoteRef}`,
+      field: 'Local branch name',
+      initialValue: remoteBranchLeaf(remoteRef),
+      actionLabel: 'Checkout',
+      run: async (value) => {
+        const branchName = value.trim();
+        if (!branchName) return false;
+        const result = await executeRepositoryBatch(checkoutTargets, (repository) => {
+          const hasLocal = repository.snapshot.localBranches.includes(branchName);
+          if (hasLocal && !repository.snapshot.detached && repository.snapshot.branch === branchName) return Promise.resolve('completed' as const);
+          return execute(repository, hasLocal ? { type: 'checkout', branchName } : { type: 'create_branch', branchName, baseRef: remoteRef, trackRemote: true }, 'Checkout Remote Branch');
+        });
+        if (result.stopped) return false;
+        setHistoryRef('');
+        setSelectedCommit(null);
+        return true;
+      },
+    });
+  }
+
+  /** 多仓聚合分支右键菜单：顶层批量操作，底部保留逐仓完整菜单。 */
+  function gitMultiRepositoryContextItems(kind: 'local' | 'remote' | 'tag', ref: string, owners: ProjectGitRepositoryWorkbenchItem[]): GitMenuItem[] {
+    const copy = (text: string) => navigator.clipboard.writeText(text);
+    const label = (cn: string, en: string) => (zh ? cn : en);
+    const items: GitMenuItem[] = [];
+    /** 多仓批量动作沿用单仓图标和顺序执行策略，遇失败或冲突立即停止。 */
+    const batchAction = (
+      title: string,
+      targets: ProjectGitRepositoryWorkbenchItem[],
+      iconType: ProjectGitAction['type'],
+      buildAction: (repository: ProjectGitRepositoryWorkbenchItem) => ProjectGitAction,
+      confirmation?: string,
+      danger = false,
+      separatorBefore = false,
+      onCompleted?: () => void,
+    ) =>
+      items.push({
+        label: title,
+        icon: gitContextActionIcons[iconType],
+        disabled: busy !== null || !targets.length,
+        danger,
+        separatorBefore,
+        run: async () => {
+          const executeBatch = async () => {
+            const result = await executeRepositoryBatch(targets, (repository) => execute(repository, buildAction(repository), title));
+            if (!result.stopped) onCompleted?.();
+            return result.stopped === null;
+          };
+          if (confirmation) {
+            setMenuConfirmation({
+              title,
+              description: `${targets.map((repository) => repository.name).join(', ')} · ${ref}\n${confirmation}`,
+              danger,
+              run: executeBatch,
+            });
+            return;
+          }
+          await executeBatch();
+        },
+      });
+    const newBranchFromRef = (title: string, baseRef: string) =>
+      items.push({
+        label: title,
+        icon: <GitBranch aria-hidden="true" />,
+        disabled: busy !== null,
+        run: () => {
+          const targets = branchSwitchRepositories(owners);
+          setMenuConfirmation({
+            title: 'New Branch',
+            description: `${targets.map((repository) => repository.name).join(', ')} · ${baseRef}`,
+            field: 'Branch name',
+            actionLabel: 'Create',
+            run: async (value) => {
+              const branchName = value.trim();
+              if (!branchName) return false;
+              const result = await executeRepositoryBatch(targets, (repository) => execute(repository, { type: 'create_branch', branchName, baseRef, checkout: true }, 'Create Branch'));
+              return result.stopped === null;
+            },
+          });
+        },
+      });
+    if (kind === 'local' || kind === 'remote') {
+      const branchRef = `refs/${kind === 'local' ? 'heads' : 'remotes'}/${ref}`;
+      const integratable = owners.filter(
+        (repository) => !(kind === 'local' && !repository.snapshot.detached && repository.snapshot.branch === ref) && !repository.snapshot.detached && !repository.snapshot.integrationState && Boolean(repository.snapshot.headSha),
+      );
+      if (kind === 'local') {
+        const checkoutTargets = branchSwitchRepositories(owners).filter((repository) => repository.snapshot.detached || repository.snapshot.branch !== ref);
+        batchAction(
+          'Checkout',
+          checkoutTargets,
+          'checkout',
+          () => ({ type: 'checkout', branchName: ref }),
+          undefined,
+          false,
+          false,
+          () => {
+            setHistoryRef('');
+            setSelectedCommit(null);
+          },
+        );
+      } else {
+        items.push({ icon: <GitBranch aria-hidden="true" />, label: 'Checkout', disabled: busy !== null, run: () => openMultiRemoteCheckout(owners, ref) });
+      }
+      newBranchFromRef(`New Branch from '${ref}'...`, branchRef);
+      if (kind === 'local') {
+        batchAction(
+          'Checkout and Rebase onto Current',
+          branchSwitchRepositories(integratable),
+          'checkout_rebase',
+          (repository) => ({ type: 'checkout_rebase', branchName: ref, expectedBranch: repository.snapshot.branch, expectedHeadSha: repository.snapshot.headSha }),
+          'This checks out the selected branch and rebases its commits onto each current HEAD.',
+          true,
+        );
+      }
+      batchAction(
+        `Rebase Current onto '${ref}'`,
+        integratable,
+        'rebase',
+        (repository) => ({ type: 'rebase', branchName: branchRef, expectedBranch: repository.snapshot.branch, expectedHeadSha: repository.snapshot.headSha }),
+        'This rewrites the current branch history in each matching repository.',
+        true,
+        true,
+      );
+      batchAction(`Merge '${ref}' into Current`, integratable, 'merge', (repository) => createProjectGitMergeAction(repository, branchRef), 'This may create a merge commit or conflicts.', false);
+      if (kind === 'local') {
+        const strategy = readUpdateStrategy(props.project.id);
+        const updatable = owners.filter((repository) => {
+          const current = !repository.snapshot.detached && repository.snapshot.branch === ref;
+          const tracking = repository.snapshot.branchUpstreams?.[ref] ?? (current ? repository.snapshot.upstream : null);
+          return !repository.snapshot.integrationState && repository.snapshot.remotes.some((remote) => tracking?.startsWith(`${remote}/`));
+        });
+        batchAction('Update', updatable, 'update_branch', () => ({ type: 'update_branch', branchName: ref, strategy }), undefined, false, true);
+        items.push({ icon: <PencilSimple aria-hidden="true" />, label: 'Rename...', shortcut: 'F2', separatorBefore: true, disabled: busy !== null, run: () => openMultiBranchRename(owners, ref) });
+        const deletable = owners.filter((repository) => repository.snapshot.detached || repository.snapshot.branch !== ref);
+        batchAction('Delete', deletable, 'delete_branch', () => ({ type: 'delete_branch', branchName: ref }), 'Git refuses to delete an unmerged local branch.', true);
+      } else {
+        const fetchable = owners.filter((repository) => repository.snapshot.remotes.some((name) => ref.startsWith(`${name}/`)));
+        batchAction(
+          'Fetch Remote',
+          fetchable,
+          'fetch',
+          (repository) => ({ type: 'fetch', remote: [...repository.snapshot.remotes].sort((left, right) => right.length - left.length).find((name) => ref.startsWith(`${name}/`))! }),
+          undefined,
+          false,
+          true,
+        );
+      }
+      items.push({ icon: <Copy aria-hidden="true" />, label: 'Copy Branch Name', separatorBefore: true, run: () => copy(ref) });
+    } else {
+      const revision = `refs/tags/${ref}`;
+      batchAction(
+        label('检出此版本…', 'Checkout revision…'),
+        branchSwitchRepositories(owners),
+        'checkout_revision',
+        () => ({ type: 'checkout_revision', revision }),
+        label('进入游离 HEAD 状态；若本地修改阻碍切换，将停止并提示，不自动贮藏。', 'Enter detached HEAD. Stop if local changes block checkout; do not auto-stash.'),
+      );
+      newBranchFromRef('New Branch...', revision);
+      batchAction(label('删除本地标签…', 'Delete local tag…'), owners, 'delete_tag', () => ({ type: 'delete_tag', tagName: ref }), label('仅删除本地标签，不删除远程标签。', 'Delete the local tag only.'), true);
+      items.push({ icon: <Copy aria-hidden="true" />, label: label('复制标签名', 'Copy tag name'), separatorBefore: true, run: () => copy(ref) });
+    }
+    /** 单仓专属动作（Compare / Diff / Push）及逐仓操作挂在仓库子菜单中。 */
+    owners.forEach((repository, index) => {
+      items.push({
+        label: repository.name,
+        separatorBefore: index === 0,
+        run: () => {},
+        children: gitContextItems({ kind, repositoryId: repository.id, ref }),
+      });
+    });
+    return items;
   }
 
   /** Log 和对比列表使用相同的提交快捷键及执行条件。 */
@@ -1022,99 +1240,138 @@ export function ProjectGitWorkbench(props: ProjectGitWorkbenchProps) {
       .catch((reason: unknown) => setError(errorMessage(reason, zh)));
   }
 
-  /** 分支命名空间先于仓库，同名引用按实际所属仓库分别显示。 */
+  /** 多仓同名分支聚合为单行，仅在部分仓库存在时追加括号标注。 */
   function renderBranchGroups() {
-    const groups = (
+    const sections = (
       [
         ['Local', 'localBranches', 'local', 'heads'],
         ['Remote', 'remoteBranches', 'remote', 'remotes'],
         ['Tags', 'tags', 'tag', 'tags'],
       ] as const
-    ).map(([title, field, kind, namespace]) => {
-      const owners = new Map<string, ProjectGitRepositoryWorkbenchItem[]>();
-      for (const repository of repositories) {
-        for (const ref of repository.snapshot[field]) {
-          if (branchSearch && !ref.toLocaleLowerCase().includes(branchSearch)) continue;
-          const previous = owners.get(ref);
-          if (previous) previous.push(repository);
-          else owners.set(ref, [repository]);
-        }
+    ).map(([title, field, kind, namespace]) => ({
+      title,
+      kind,
+      namespace,
+      entries: collectBranchOwners(repositories, (repository) => repository.snapshot[field], branchSearch),
+    }));
+    if (branchSearch && sections.every((section) => !section.entries.size)) {
+      return (
+        <p className="git-branch-no-matches" role="status">
+          No matching branches
+        </p>
+      );
+    }
+    return sections.map(({ title, kind, namespace, entries }) => {
+      if (!entries.size) {
+        return (
+          <details key={kind} data-empty="true" open={false}>
+            <summary className="project-git-reference-section-heading" tabIndex={-1} aria-disabled="true" onClick={(event) => event.preventDefault()}>
+              {title}
+            </summary>
+          </details>
+        );
       }
-      if (branchSearch && !owners.size) return null;
       return (
         <details key={branchSearch ? kind + ':search' : kind} open={kind === 'local' || Boolean(branchSearch)}>
           <summary className="project-git-reference-section-heading">{title}</summary>
           <BranchDirectoryTree
-            branches={[...owners.keys()]}
+            branches={[...entries.keys()]}
             searchQuery={branchSearch}
             current=""
             kind={kind === 'remote' ? kind : 'local'}
             zh={false}
-            renderBranch={(ref, name, depth) =>
-              owners.get(ref)?.map((repository, _, matches) => {
-                const revision = 'refs/' + namespace + '/' + ref;
-                const current = kind === 'local' && !repository.snapshot.detached && repository.snapshot.branch === ref;
-                const selected = tab === 'log' && selectedRepository?.id === repository.id && historyRef === revision;
-                const divergence = kind === 'local' ? (current ? repository.snapshot : repository.snapshot.branchDivergences?.[ref]) : undefined;
-                const tracking = [divergence?.ahead ? '↑' + divergence.ahead : '', divergence?.behind ? '↓' + divergence.behind : ''].filter(Boolean).join(' ');
-                return (
-                  <Button
-                    key={repository.id}
-                    type="button"
-                    unstyled
-                    className={selected ? 'is-current' : ''}
-                    data-checked-out={current || undefined}
-                    aria-current={selected ? 'true' : undefined}
-                    aria-keyshortcuts={kind === 'local' ? 'F2' : undefined}
-                    data-icon-tooltip={repository.relativePath + ' · ' + revision}
-                    style={{ paddingInlineStart: depth * 20 + 21 }}
-                    onClick={() => {
-                      setTab('log');
-                      setLogScope((scope) => ({ ...scope, roots: [repository.id] }));
-                      setHistoryRef(revision);
-                      selectCommit(repository, revision);
-                    }}
-                    onDoubleClick={() => {
-                      if (busy || kind === 'tag') return;
-                      if (kind === 'remote') setRemoteCheckoutTarget({ repositoryId: repository.id, remoteRef: ref });
-                      else
-                        void execute(repository, { type: 'checkout', branchName: ref }, 'Checkout').then((outcome) => {
-                          if (outcome !== 'completed') return;
-                          setHistoryRef('');
-                          setSelectedCommit(null);
-                        });
-                    }}
-                    onContextMenu={(event) => showGitContextMenu(event, { kind, repositoryId: repository.id, ref })}
-                    onKeyDown={(event) => {
-                      if (kind !== 'local' || event.key !== 'F2') return;
-                      event.preventDefault();
-                      openBranchRename(repository, ref);
-                    }}
-                  >
-                    {kind === 'tag' ? <Tag aria-hidden="true" /> : <GitBranch aria-hidden="true" />}
-                    <span>{name}</span>
-                    {matches.length > 1 ? <small title={repository.relativePath}>{repository.name}</small> : null}
-                    {current ? (
-                      <small className="git-checked-out-mark" aria-label="Checked out branch">
-                        ✓
-                      </small>
+            renderBranch={(ref, name, depth) => {
+              const entry = entries.get(ref);
+              if (!entry) return null;
+              const { owners, isPartial } = entry;
+              const singleRepository = owners.length === 1 ? owners[0]! : null;
+              const revision = 'refs/' + namespace + '/' + ref;
+              const checkedOutRepos = kind === 'local' ? owners.filter((repository) => !repository.snapshot.detached && repository.snapshot.branch === ref) : [];
+              const current = checkedOutRepos.length > 0;
+              const selected = tab === 'log' && historyRef === revision;
+              const trackingLabels =
+                kind === 'local'
+                  ? owners.map((repository) => {
+                      const divergence = !repository.snapshot.detached && repository.snapshot.branch === ref ? repository.snapshot : repository.snapshot.branchDivergences?.[ref];
+                      return [divergence?.ahead ? '↑' + divergence.ahead : '', divergence?.behind ? '↓' + divergence.behind : ''].filter(Boolean).join(' ');
+                    })
+                  : [];
+              /** 多仓同步数仅在全部所属仓库一致时合并展示，避免单仓数字误导。 */
+              const tracking = trackingLabels.length && trackingLabels.every((item) => item === trackingLabels[0]) ? trackingLabels[0]! : '';
+              const tooltip = singleRepository
+                ? singleRepository.relativePath + ' · ' + revision
+                : revision +
+                  ' · ' +
+                  owners.map((repository) => repository.name).join(', ') +
+                  (checkedOutRepos.length > 0 && checkedOutRepos.length < owners.length ? ` (Checked out: ${checkedOutRepos.map((repository) => repository.name).join(', ')})` : '');
+              return (
+                <Button
+                  key={ref}
+                  type="button"
+                  unstyled
+                  className={selected ? 'is-current' : ''}
+                  data-checked-out={current || undefined}
+                  aria-current={selected ? 'true' : undefined}
+                  aria-keyshortcuts={kind === 'local' ? 'F2' : undefined}
+                  data-icon-tooltip={tooltip}
+                  style={{ paddingInlineStart: depth * 20 + 21 }}
+                  onClick={() => {
+                    setTab('log');
+                    /** 保留用户已选 Roots，仅在现有 Roots 与该分支无交集时放宽为全仓。 */
+                    setLogScope((scope) => (scope.roots && !owners.some((repository) => scope.roots!.includes(repository.id)) ? { ...scope, roots: null } : scope));
+                    setHistoryRef(revision);
+                    if (singleRepository) selectCommit(singleRepository, revision);
+                    else setSelectedCommit(null);
+                  }}
+                  onDoubleClick={() => {
+                    if (busy || kind === 'tag') return;
+                    if (kind === 'remote') {
+                      if (singleRepository) setRemoteCheckoutTarget({ repositoryId: singleRepository.id, remoteRef: ref });
+                      else openMultiRemoteCheckout(owners, ref);
+                      return;
+                    }
+                    void checkoutLocalBranchInRepositories(owners, ref);
+                  }}
+                  onContextMenu={(event) => {
+                    if (singleRepository) showGitContextMenu(event, { kind, repositoryId: singleRepository.id, ref });
+                    else openContextMenu(event, ref, gitMultiRepositoryContextItems(kind, ref, owners));
+                  }}
+                  onKeyDown={(event) => {
+                    if (kind !== 'local' || event.key !== 'F2') return;
+                    event.preventDefault();
+                    if (singleRepository) openBranchRename(singleRepository, ref);
+                    else openMultiBranchRename(owners, ref);
+                  }}
+                >
+                  {kind === 'tag' ? <Tag aria-hidden="true" /> : <GitBranch aria-hidden="true" />}
+                  <span className="git-branch-row-label">
+                    <span className="git-branch-row-name">{name}</span>
+                    {isPartial ? (
+                      <span className="git-branch-repo-suffix">
+                        {' ('}
+                        {owners.map((repository, index) => (
+                          <Fragment key={repository.id}>
+                            {index > 0 ? ', ' : null}
+                            {branchSearchLabel(repository.name, branchSearch)}
+                          </Fragment>
+                        ))}
+                        {')'}
+                      </span>
                     ) : null}
-                    {tracking ? <small className="git-tracking-badge">{tracking}</small> : null}
-                  </Button>
-                );
-              })
-            }
+                  </span>
+                  {current ? (
+                    <small className="git-checked-out-mark" aria-label={checkedOutRepos.length === owners.length ? 'Checked out branch' : `Checked out in ${checkedOutRepos.map((repository) => repository.name).join(', ')}`}>
+                      ✓
+                    </small>
+                  ) : null}
+                  {tracking ? <small className="git-tracking-badge">{tracking}</small> : null}
+                </Button>
+              );
+            }}
           />
         </details>
       );
     });
-    return groups.some(Boolean) ? (
-      groups
-    ) : (
-      <p className="git-branch-no-matches" role="status">
-        No matching branches
-      </p>
-    );
   }
 
   /** 提交、分支和标签入口共用显式选择，后台刷新不再自动选中首条提交。 */
@@ -1761,16 +2018,16 @@ export function ProjectGitWorkbench(props: ProjectGitWorkbenchProps) {
                 type="button"
                 className="git-branch-head-row"
                 aria-current={tab === 'log' && historyRef === 'HEAD' ? 'true' : undefined}
-                disabled={!selectedRepository.snapshot.headSha}
+                disabled={!repositories.some((repository) => Boolean(repository.snapshot.headSha))}
                 onClick={() => {
                   setTab('log');
                   setHistoryRef('HEAD');
-                  setLogScope((scope) => ({ ...scope, roots: [selectedRepository.id] }));
-                  selectCommit(selectedRepository, 'HEAD');
+                  if (repositories.length === 1) selectCommit(selectedRepository, 'HEAD');
+                  else setSelectedCommit(null);
                 }}
               >
                 <GitBranch aria-hidden="true" />
-                <span>{selectedRepository.snapshot.detached ? 'HEAD (Detached)' : 'HEAD (Current Branch)'}</span>
+                <span>{repositories.every((repository) => repository.snapshot.detached) ? 'HEAD (Detached)' : 'HEAD (Current Branch)'}</span>
               </Button>
               {renderBranchGroups()}
             </>
