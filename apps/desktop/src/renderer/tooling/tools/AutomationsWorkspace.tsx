@@ -2,7 +2,7 @@ import { MotionPresence } from '../toolPageHost.js';
 import { formatVisibleApplicationError } from '../toolPageHost.js';
 import { temporaryWorkspaceId } from '../toolPageHost.js';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ClockTimeInput, automationEventTaskMissing, formatAutomationOnceInput, formatZeusDateTime, hasValidAutomationWeekdays, parseAutomationOnceInput } from '../toolPageHost.js';
+import { ClockTimeInput, automationEventTaskMissing, formatAutomationOnceInput, formatZeusDateTime, hasValidAutomationWeekdays, isAcpAgentKind, parseAutomationOnceInput } from '../toolPageHost.js';
 import { ArrowClockwiseIcon as Refresh } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { ClockCountdownIcon as Clock } from '@phosphor-icons/react/dist/csr/ClockCountdown';
 import { PauseIcon as Pause } from '@phosphor-icons/react/dist/csr/Pause';
@@ -129,6 +129,8 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
       active = false;
     };
   }, [draft.action?.kind, editingId, props.client, taskProjectId, taskSelection, zh]);
+  const selectedAgentKind = employees.find((employee) => employee.id === draft.action?.employeeId)?.agentKind;
+  const acpReadOnlyRuntime = (draft.permissionMode ?? 'read-only') === 'read-only' && isAcpAgentKind(selectedAgentKind) ? (selectedAgentKind === 'grok' ? 'Grok Build' : 'Google Antigravity') : null;
   const allProjectsSelected = userProjects.length > 0 && userProjects.every((project) => draft.projectIds.includes(project.id));
   const projectOptions = [
     { value: noProjectValue, label: zh ? '不使用任何项目' : 'Work without a project', group: zh ? '工作范围' : 'Work scope' },
@@ -557,6 +559,13 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
                       }}
                     />
                   </div>
+                  {acpReadOnlyRuntime ? (
+                    <small role="status">
+                      {zh
+                        ? `所选员工使用 ${acpReadOnlyRuntime}：只读模式下执行命令或访问工作区外文件会暂停等待审批；如需无人值守自动执行，请改用完全访问或切换为 Codex。`
+                        : `Selected employee uses ${acpReadOnlyRuntime}: in read-only mode, commands and access outside the workspace pause for approval. Use Full access or Codex for unattended runs.`}
+                    </small>
+                  ) : null}
                   {draft.permissionMode === 'full-access' ? (
                     <label className="automation-risk-ack">
                       <input type="checkbox" checked={fullAccessAcknowledged} onChange={(event) => setFullAccessAcknowledged(event.currentTarget.checked)} />

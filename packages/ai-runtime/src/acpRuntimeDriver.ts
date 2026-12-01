@@ -97,6 +97,10 @@ interface SessionBinding {
     tools: Map<string, Record<string, unknown>>;
     /** 当前连续的原生思考摘要与其过程身份。 */
     thought?: { id: string; text: string };
+    /** 本轮是否至少输出过一段可见正文，避免工具全部失败后静默结束。 */
+    emittedText: boolean;
+    /** 本轮是否存在未获批准的交互请求，用于区分权限拒绝导致的空终态。 */
+    deniedInteraction: boolean;
     /** 请求处理失败须与用户选择拒绝区分。 */
     interactionError?: Error;
     /** prompt 结果才提供整轮 Token，用量更新单独报告上下文占用。 */
@@ -356,6 +360,8 @@ export abstract class AcpRuntimeDriver {
       pendingNotice: '',
       abort: new AbortController(),
       tools: new Map(),
+      emittedText: false,
+      deniedInteraction: false,
       contextSize: contextWindow ?? undefined,
     };
     input.preflightResult?.(true);
@@ -392,7 +398,15 @@ export abstract class AcpRuntimeDriver {
             this.finish(session, false, failure.error);
             return;
           }
-          this.finish(session, cancelled, cancelled ? null : (run.interactionError ?? this.stopError(result.stopReason)));
+          const stopFailure = run.interactionError ?? this.stopError(result.stopReason);
+          // 所有工具均失败且模型未输出任何可见正文时，不能把空终态伪装成正常完成。
+          const emptyToolFailure =
+            !cancelled && !stopFailure && result.stopReason === 'end_turn' && !run.emittedText && !run.pendingNotice.trim() && run.tools.size > 0 && [...run.tools.values()].every((call) => call.status === 'failed')
+              ? run.deniedInteraction
+                ? this.error('PERMISSION_DENIED', `${this.name} 的操作权限未获批准，本轮未继续生成回复。`)
+                : this.error('RUN_FAILED', `${this.name} 所有工具调用均失败且未返回回复。`)
+              : null;
+          this.finish(session, cancelled, cancelled ? null : (stopFailure ?? emptyToolFailure));
         } catch (error) {
           if (session.run === run) {
             run.usage = this.readTurnUsage(record(error), session.modelId);
@@ -715,6 +729,7 @@ export abstract class AcpRuntimeDriver {
   private appendMessage(session: SessionBinding, run: NonNullable<SessionBinding['run']>, delta: string): void {
     if (!delta) return;
     if (!run.text) this.emit(session, 'message_start', { message: { id: run.messageId, role: 'assistant' } });
+    if (delta.trim()) run.emittedText = true;
     run.text += delta;
     this.emit(session, 'message_update', { message: { id: run.messageId, role: 'assistant' }, assistantMessageEvent: { type: 'text_delta', delta } });
   }
@@ -767,6 +782,7 @@ export abstract class AcpRuntimeDriver {
         const options = acpPermissionOptions(params);
         const response = await this.interact(request, { kind: 'permission', tool: operation, decisions: [...options.keys(), 'cancel'], delivered });
         const decision = record(response).decision;
+        if (decision !== 'accept') run.deniedInteraction = true;
         const option = decision === 'accept' || decision === 'decline' ? options.get(decision) : undefined;
         if (option) result = selected(option);
       }

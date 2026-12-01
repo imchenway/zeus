@@ -4197,6 +4197,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     normalizeTaskPushSupplementalAttachments,
     executeTaskConversationIdempotent: (project, task, body, idempotencyKey) => executeTaskConversationIdempotent(project, task, body, idempotencyKey),
     isTaskTerminal: taskManagementStatusIsTerminal,
+    resolveTaskManagementStatusConfig: resolveTaskManagementStatusConfigForProject,
     taskEvents,
     publishRealtimeEvent,
     transaction: (operation) => db.transaction(operation),

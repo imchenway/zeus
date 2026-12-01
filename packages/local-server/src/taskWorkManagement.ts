@@ -8,7 +8,7 @@ import { resolveEmployeeMemories } from './employeeMemoryContext.js';
 import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
 import { captureTaskWorkEvidence, captureDeploymentCommands } from './taskWorkEvidenceCapture.js';
 import { reworkReviewPath, type WorkArtifactDelivery } from './workArtifactDelivery.js';
-import type { AutomationExecutionReference, DigitalTeamStructuredResult } from '@zeus/shared';
+import type { AutomationExecutionReference, DigitalTeamStructuredResult, TaskManagementStatusConfig } from '@zeus/shared';
 import { mergeEmployeeWorkSettings, type EmployeeWorkSettings, type EmployeeWorkStageInput, type EmployeeTeamRecipe } from '@zeus/shared';
 import { LongTermMemoryRepository, TaskWorkReviewRepository, TaskWorkDeploymentRepository, TurnChangeSetRepository, ConversationProviderItemRepository, TaskWorkPlanningRepository } from '@zeus/storage';
 import { createHash } from 'node:crypto';
@@ -65,6 +65,7 @@ import { commandCenterCommandTypes, commandCenterInputSha256 } from './commandCe
 import { conversationDispatchCommandTypes, conversationDispatchInputSha256 } from './conversationDispatchCommandApplication.js';
 import type { ConversationCapabilityModel, ConversationCapabilityQueryApplication } from './conversationCapabilityQueryApplication.js';
 import { conversationWorkExecutionState } from './conversationWorkExecutionState.js';
+import { canTransitionTaskStatus, getNextTaskStatus } from './taskCore.js';
 import { WorkManagementCommandApplication, workManagementInputSha256, workManagementCommandHttpError, workManagementCommandTypes, type WorkManagementMutationRequest } from './workManagementCommandApplication.js';
 import type { ZeusPluginService } from './zeusPluginService.js';
 import type { ZeusSkillService } from './zeusSkillService.js';
@@ -244,6 +245,8 @@ interface TaskWorkManagementOptions {
   normalizeTaskPushSupplementalAttachments(value: unknown, projectLocalPath: string): { promptAttachments: TaskPushSupplementalAttachment[] };
   executeTaskConversationIdempotent(project: ZeusProjectRecord, task: ZeusTaskRecord, body: Record<string, unknown>, idempotencyKey: string): Promise<{ statusCode: number; body: unknown }>;
   isTaskTerminal(task: ZeusTaskRecord): boolean;
+  /** 解析任务所属项目的管理状态配置，用于工作失败/重试时联动收口与恢复。 */
+  resolveTaskManagementStatusConfig(projectId: string): TaskManagementStatusConfig;
   taskEvents: TaskEventRepository;
   publishRealtimeEvent(type: string, payload: Record<string, unknown>): unknown;
   /** 成果清单、运行状态和验收待办共用同一个数据库事务。 */
@@ -1027,6 +1030,7 @@ export function registerTaskWorkManagement(options: TaskWorkManagementOptions): 
       if (currentItem.status === 'queued') options.items.update(currentItem.id, { status: 'active' });
       const activeItem = options.items.getById(item.id)!;
       if (!['completed', 'failed', 'cancelled'].includes(activeItem.status)) options.items.update(activeItem.id, { status: outcome === 'succeeded' ? 'completed' : 'failed', completedAt });
+      if (outcome === 'failed') syncTaskStateOnWorkFailure(options, item.taskId, 'digital_team_failed');
     },
     freezeWorkflowDeliverable: async (input) => freezeWorkflowDeliverable(options, input),
     bindDigitalTeamTools: (tools, process) => {
@@ -1070,6 +1074,7 @@ export function registerTaskWorkManagement(options: TaskWorkManagementOptions): 
       options.runs.update(run.id, { expectedRevision: run.revision, status: 'active', retryConversationId: conversation.id, errorCode: null, errorMessage: null, completedAt: null });
       options.items.update(item.id, { expectedRevision: item.revision, status: 'active', completedAt: null });
     });
+    restoreTaskStateOnWorkResume(options, task.id, true);
     await options.save();
     publishChanged(options, task.id, item.id, 'agent_retry_resumed');
     kick();
@@ -1443,6 +1448,7 @@ export function registerTaskWorkManagement(options: TaskWorkManagementOptions): 
           options.runs.update(latest.id, { status: 'failed', errorCode: serialized.code, errorMessage: serialized.message, completedAt: options.now().toISOString() });
           const item = options.items.getById(latest.workItemId);
           if (item && !['completed', 'cancelled'].includes(item.status)) options.items.update(item.id, { status: 'failed' });
+          syncTaskStateOnWorkFailure(options, latest.taskId, serialized.code);
           publishChanged(options, latest.taskId, latest.workItemId, 'failed');
         }
       } finally {
@@ -2076,6 +2082,7 @@ async function dispatchAgent(options: TaskWorkManagementOptions, run: TaskWorkRu
   if ((workspace.mode === 'create' || workspace.mode === 'local') && !environmentId) throw new TaskWorkStoreError('ZEUS_TASK_WORK_ENVIRONMENT_MISSING', '任务分支没有返回任务环境身份。');
   if (workspace.mode === 'direct' && environmentId) throw new TaskWorkStoreError('ZEUS_TASK_WORK_ENVIRONMENT_MISMATCH', '项目目录直连会话意外绑定了任务环境。');
   const attached = options.runs.update(run.id, { status: 'active', conversationId, environmentId });
+  restoreTaskStateOnWorkResume(options, run.taskId, false);
   publishChanged(options, run.taskId, run.workItemId, 'agent_started');
   if (processAttached) await processAgentRun(options, attached);
   return { run: attached, submissionId };
@@ -2103,6 +2110,7 @@ function blockAgentRunForUnknownOutcome(options: TaskWorkManagementOptions, run:
       expiresAt: null,
     });
   });
+  syncTaskStateOnWorkFailure(options, run.taskId, code);
   publishChanged(options, run.taskId, run.workItemId, 'outcome_unknown');
 }
 
@@ -2118,6 +2126,7 @@ function blockAgentRunForProviderFailure(options: TaskWorkManagementOptions, run
     title: 'AI 服务暂时不可用，工作项已阻塞',
     payload: { workItemId: run.workItemId, runId: run.id, conversationId: run.conversationId, code, message },
   });
+  syncTaskStateOnWorkFailure(options, run.taskId, code);
   publishChanged(options, run.taskId, run.workItemId, 'provider_blocked');
 }
 
@@ -2338,6 +2347,7 @@ async function commandStartFailure(options: TaskWorkManagementOptions, item: Tas
     options.items.update(item.id, { status: 'failed' });
     createCommandFailureDecision(options, run, message, phase);
   }
+  syncTaskStateOnWorkFailure(options, run.taskId, statusCode >= 500 ? 'ZEUS_TASK_WORK_COMMAND_OUTCOME_UNKNOWN' : 'ZEUS_TASK_WORK_COMMAND_START_FAILED');
 }
 
 async function processCommandRun(options: TaskWorkManagementOptions, run: TaskWorkRunRecord): Promise<void> {
@@ -2382,7 +2392,10 @@ async function processCommandRun(options: TaskWorkManagementOptions, run: TaskWo
     completedAt: commandRun.endedAt ?? options.now().toISOString(),
   });
   options.items.update(item.id, { status: commandRun.status === 'cancelled' ? 'cancelled' : 'failed' });
-  if (commandRun.status !== 'cancelled') createCommandFailureDecision(options, run, commandRun.failureReason ?? commandRun.status, 'run');
+  if (commandRun.status !== 'cancelled') {
+    createCommandFailureDecision(options, run, commandRun.failureReason ?? commandRun.status, 'run');
+    syncTaskStateOnWorkFailure(options, run.taskId, 'ZEUS_TASK_WORK_COMMAND_FAILED');
+  }
   publishChanged(options, run.taskId, item.id, 'command_failed');
 }
 
@@ -2510,6 +2523,7 @@ function retryWorkItem(options: TaskWorkManagementOptions, item: TaskWorkItemRec
   const workspace = resolveTaskWorkContinuationWorkspace(options, previous, replacement);
   const next = cloneRun(options, item, previous, undefined, undefined, workspace);
   options.items.update(item.id, { expectedRevision, status: 'active', currentRunId: next.id });
+  restoreTaskStateOnWorkResume(options, item.taskId, false);
   for (const decision of options.decisions.listByTask(item.taskId))
     if (decision.workItemId === item.id && decision.status === 'pending') options.decisions.resolve(decision.id, decision.revision, { action: 'work_retried', runId: next.id }, 'dismissed');
   if (next.entrypointKind === 'command') {
@@ -2813,6 +2827,7 @@ function resolveUnknownOutcome(options: TaskWorkManagementOptions, decision: Tas
       /** 核对成功只恢复原运行的结果收集，后续仍检查自主目标、子工作和成果验收。 */
       options.runs.update(run.id, { status: 'active', errorCode: null, errorMessage: null, completedAt: null });
       options.items.update(item.id, { status: 'active', completedAt: null });
+      restoreTaskStateOnWorkResume(options, run.taskId, true);
     } else {
       options.runs.update(run.id, { status: 'succeeded', completedAt: options.now().toISOString() });
       options.items.update(item.id, { status: 'completed', completedAt: options.now().toISOString() });
@@ -3324,6 +3339,93 @@ function commandEnvelope<T extends object>(
     },
     input,
   };
+}
+
+/** 工作项失败或阻塞且任务无其余活跃工作时，收口任务执行态与默认推进阶段。 */
+function syncTaskStateOnWorkFailure(options: TaskWorkManagementOptions, taskId: string, reason: string): void {
+  const found = options.tasks.getById(taskId);
+  if (!found || options.isTaskTerminal(found)) return;
+  if (options.items.listByTask(taskId).some((item) => ['queued', 'active', 'waiting_manager'].includes(item.status))) return;
+  let current = found;
+  const changedFields: string[] = [];
+  if (canTransitionTaskStatus(current.status, 'failed')) {
+    const previous = current.status;
+    current = options.tasks.updateStatus(current.id, getNextTaskStatus(current.status, 'failed'));
+    changedFields.push('status');
+    options.taskEvents.create({
+      taskId: current.id,
+      eventType: 'task.status.changed',
+      title: '任务执行失败',
+      payload: { from: previous, to: current.status, source: 'task_work_failed', reason, suppressAutomation: true },
+    });
+  }
+  const statusConfig = options.resolveTaskManagementStatusConfig(current.projectId);
+  if (current.managementStatus === statusConfig.roles.pushedStatusId && statusConfig.statuses.some((status) => status.id === 'blocked')) {
+    const previous = current.managementStatus;
+    current = options.tasks.updateManagementStatus(current.id, 'blocked', current.updatedAt);
+    changedFields.push('managementStatus');
+    options.taskEvents.create({
+      taskId: current.id,
+      eventType: 'task.management_status.changed',
+      title: '任务因工作失败进入已阻塞状态',
+      payload: { from: previous, to: current.managementStatus, source: 'task_work_failed', reason, suppressAutomation: true },
+    });
+  }
+  if (changedFields.length > 0) {
+    options.publishRealtimeEvent('task.updated', {
+      taskId: current.id,
+      projectId: current.projectId,
+      status: current.status,
+      managementStatus: current.managementStatus,
+      changedFields,
+      updatedAt: current.updatedAt,
+    });
+  }
+}
+
+/** 失败工作重试或新工作恢复活跃时，将自动进入的失败与已阻塞状态恢复回推进态。 */
+function restoreTaskStateOnWorkResume(options: TaskWorkManagementOptions, taskId: string, toRunning: boolean): void {
+  const found = options.tasks.getById(taskId);
+  if (!found || options.isTaskTerminal(found)) return;
+  let current = found;
+  const changedFields: string[] = [];
+  if (current.status === 'failed') {
+    const steps: Array<'ready' | 'running'> = toRunning ? ['ready', 'running'] : ['ready'];
+    for (const target of steps) {
+      const previous = current.status;
+      current = options.tasks.updateStatus(current.id, getNextTaskStatus(current.status, target));
+      options.taskEvents.create({
+        taskId: current.id,
+        eventType: 'task.status.changed',
+        title: target === 'running' ? '任务已恢复运行' : '任务已就绪',
+        payload: { from: previous, to: current.status, source: 'task_work_resumed', suppressAutomation: true },
+      });
+    }
+    changedFields.push('status');
+  }
+  const statusConfig = options.resolveTaskManagementStatusConfig(current.projectId);
+  const pushedStatusId = statusConfig.roles.pushedStatusId;
+  if (current.managementStatus === 'blocked' && pushedStatusId !== 'blocked' && statusConfig.statuses.some((status) => status.id === pushedStatusId)) {
+    const previous = current.managementStatus;
+    current = options.tasks.updateManagementStatus(current.id, pushedStatusId, current.updatedAt);
+    changedFields.push('managementStatus');
+    options.taskEvents.create({
+      taskId: current.id,
+      eventType: 'task.management_status.changed',
+      title: '任务已恢复推进状态',
+      payload: { from: previous, to: current.managementStatus, source: 'task_work_resumed', suppressAutomation: true },
+    });
+  }
+  if (changedFields.length > 0) {
+    options.publishRealtimeEvent('task.updated', {
+      taskId: current.id,
+      projectId: current.projectId,
+      status: current.status,
+      managementStatus: current.managementStatus,
+      changedFields,
+      updatedAt: current.updatedAt,
+    });
+  }
 }
 
 function publishChanged(options: TaskWorkManagementOptions, taskId: string, workItemId: string, reason: string): void {

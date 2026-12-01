@@ -513,7 +513,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     const namedOperation = tool.kind === 'fetch' || tool.kind === 'search' || (typeof args.ServerName === 'string' && typeof args.ToolName === 'string');
     const actionable = file ? paths.length >= (tool.kind === 'move' ? 2 : 1) : nativeTool ? namedOperation && Object.keys(args).length > 0 : Boolean(tool.command);
 
-    if ((context.workMode === 'plan' || context.permissionMode === 'read-only') && !(file && read)) return { decision: 'decline' };
+    // 计划模式禁止直接改文件；其余超出只读文件范围的请求交由用户单次审批。
+    if (context.workMode === 'plan' && file && !read) return { decision: 'decline' };
     if (context.workMode !== 'plan' && context.permissionMode === 'full-access') return { decision: decisions.includes('accept') ? 'accept' : 'cancel' };
     // 原生 Auto 剩余的请求交给用户；普通档按 Zeus 已冻结的文件边界处理。
     const mayUseWorkspace = file && (read || context.permissionMode === 'auto') && context.permissionMode !== 'auto-review';
