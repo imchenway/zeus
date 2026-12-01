@@ -3238,10 +3238,13 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
           if (isNativeApiRecord(reference) && typeof reference.id === 'string' && typeof reference.updatedAt === 'string') archivedVersions.set(reference.id, reference.updatedAt);
         }
       }
-      return conversations
-        .listRecordsByTask(taskId, { archived: true })
-        .filter((conversation) => archivedVersions.get(conversation.id) === conversation.updatedAt)
-        .map((conversation) => conversation.id);
+      return (
+        conversations
+          .listRecordsByTask(taskId, { archived: true })
+          /** 已结束的冲突会话只保留归档历史，不能参与任务重开的自动恢复。 */
+          .filter((conversation) => archivedVersions.get(conversation.id) === conversation.updatedAt && !conversations.getDeliveryConflictOrigin(conversation.id)?.executionClosed)
+          .map((conversation) => conversation.id)
+      );
     },
     restoreTaskConversation: async (conversation, beforeRestoreWrite) => {
       if (!conversation.archived) return conversation;
