@@ -355,10 +355,7 @@ export abstract class AcpRuntimeDriver {
     const textBytes = Buffer.byteLength(text, 'utf8');
     // 图片通过 ACP 图片块传输；交接文本预算同时受 ACP 单条字节上限与目标模型窗口约束。
     // 若历史已降级为仅含 JSONL 路径头（<= 2 KiB），不因用户本轮自带长文误拒发送。
-    if (
-      input.untrustedContext &&
-      ((historyBytes > 2_048 && textBytes > acpMaxPromptUtf8Bytes) || estimateAcpTextTokens(text, this.kind) > portableHistoryInputBudget(this.historyWindow(input.model?.modelId)))
-    ) {
+    if (input.untrustedContext && ((historyBytes > 2_048 && textBytes > acpMaxPromptUtf8Bytes) || estimateAcpTextTokens(text, this.kind) > portableHistoryInputBudget(this.historyWindow(input.model?.modelId)))) {
       throw this.error('HISTORY_TOO_LARGE', `历史、Skill 和本轮输入合计超过 ${this.name} 交接预算，消息尚未发送。`);
     }
     const blocked = this.runBlocked();

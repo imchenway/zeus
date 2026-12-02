@@ -1050,7 +1050,10 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
 
     /** 进程退出后、删除任何嵌套工作树前，先保存所有将被回收的引用文件。 */
     const conversationIds = new Set([...cleanup.conversations.map((conversation) => conversation.id), ...(taskId ? taskWorktreeConversationIds(taskId) : [])]);
-    await dependencies.archiveWorktreeHtml?.([...conversationIds], [...cleanupPaths.keys()].filter((path) => !retainedPaths.includes(path) && !missingPaths.has(path)));
+    await dependencies.archiveWorktreeHtml?.(
+      [...conversationIds],
+      [...cleanupPaths.keys()].filter((path) => !retainedPaths.includes(path) && !missingPaths.has(path)),
+    );
 
     let removedWorktrees = 0;
     let removedIntegrationWorktrees = 0;

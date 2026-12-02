@@ -16,7 +16,9 @@ function isHtmlPath(path: unknown): path is string {
 
 /** 同一项目、同一原目录内的 HTML 共用归档目录，历史资源 ID 保持稳定。 */
 function archivePath(root: string, projectId: string, source: string): string {
-  const directory = createHash('sha256').update(JSON.stringify([projectId, dirname(source)])).digest('hex');
+  const directory = createHash('sha256')
+    .update(JSON.stringify([projectId, dirname(source)]))
+    .digest('hex');
   return join(root, 'worktree-html', directory, basename(source));
 }
 

@@ -321,8 +321,7 @@ async function responseError(response: Response, path: string): Promise<ZeusApiE
     operation?: { status?: string };
   } | null;
   const recoveryRequired = payload?.recoveryRequired === true || payload?.error === 'ZEUS_IDEMPOTENCY_RECOVERY_REQUIRED' || payload?.operation?.status === 'recovery_required';
-  const cleanupConfirmation =
-    payload?.error === 'ZEUS_TASK_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED' || payload?.error === 'ZEUS_CONVERSATION_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED' ? parseWorktreeCleanupConfirmation(payload) : undefined;
+  const cleanupConfirmation = payload?.error === 'ZEUS_TASK_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED' || payload?.error === 'ZEUS_CONVERSATION_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED' ? parseWorktreeCleanupConfirmation(payload) : undefined;
   return Object.assign(
     new ZeusApiError({
       status: response.status,

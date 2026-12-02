@@ -152,11 +152,7 @@ export function encodeCodexPortableAdditionalContext(context: PortableConversati
 }
 
 /** 计算单次交接允许内联的历史字节上限，同时受模型窗口与 ACP 单条输入天花板双重约束。 */
-export function portableInlineHistoryBudgetBytes(
-  runtime: PortableHistoryEntry['sourceRuntime'],
-  target: PortableContextTargetCapabilities,
-  preparedFixedInput?: { utf8Bytes: number; estimatedTokens?: number },
-): number {
+export function portableInlineHistoryBudgetBytes(runtime: PortableHistoryEntry['sourceRuntime'], target: PortableContextTargetCapabilities, preparedFixedInput?: { utf8Bytes: number; estimatedTokens?: number }): number {
   const acp = isAcpAgentKind(runtime);
   const fixedBytes = preparedFixedInput?.utf8Bytes ?? target.currentInputUtf8Bytes;
   const contextWindow = acp ? acpHistoryWindow(target.contextWindow) : target.contextWindow;
@@ -188,10 +184,7 @@ export function buildBoundedPortableContext(
   const compactFormat = isAcpAgentKind(options.runtime) || options.runtime === 'copilot';
   const measureContext = (candidate: PortableConversationContext): number => Buffer.byteLength(compactFormat ? (acpHistoryContent(candidate) ?? '') : JSON.stringify(candidate.entries), 'utf8');
   const measureEntry = (entry: PortableHistoryEntry): number =>
-    Buffer.byteLength(
-      compactFormat ? JSON.stringify({ role: entry.role, content: entry.content, ...(entry.toolPairId ? { toolPairId: entry.toolPairId } : {}) }) : JSON.stringify(entry),
-      'utf8',
-    ) + 1;
+    Buffer.byteLength(compactFormat ? JSON.stringify({ role: entry.role, content: entry.content, ...(entry.toolPairId ? { toolPairId: entry.toolPairId } : {}) }) : JSON.stringify(entry), 'utf8') + 1;
 
   if (measureContext(full) <= options.maxInlineBytes) return full;
 
@@ -761,12 +754,7 @@ function shrinkEntryToByteLimit(entry: PortableHistoryEntry, maximumBytes: numbe
 }
 
 /** 为被省略的较早确认历史生成按用户轮次聚合的轻量目录索引，固定保留首轮目标与最新省略轮次。 */
-function buildEarlierTurnsIndexEntry(
-  omitted: readonly PortableHistoryEntry[],
-  targetRuntime: PortableHistoryEntry['sourceRuntime'],
-  budgetBytes: number,
-  measureEntry: (entry: PortableHistoryEntry) => number,
-): PortableHistoryEntry | null {
+function buildEarlierTurnsIndexEntry(omitted: readonly PortableHistoryEntry[], targetRuntime: PortableHistoryEntry['sourceRuntime'], budgetBytes: number, measureEntry: (entry: PortableHistoryEntry) => number): PortableHistoryEntry | null {
   if (omitted.length === 0) return null;
   type TurnSummary = { lines: [number, number]; seq: [number, number]; user?: string; assistant?: string; toolCalls?: number };
   const turns: TurnSummary[] = [];
@@ -825,17 +813,13 @@ function buildEarlierTurnsIndexEntry(
   for (let index = turns.length - 1; index >= head.length; index--) {
     const candidateTail = [turns[index]!, ...tail];
     const collapsedCount = index - head.length;
-    const collapsed =
-      collapsedCount > 0 ? { omittedTurns: collapsedCount, lines: [turns[head.length]!.lines[0], turns[index - 1]!.lines[1]] as [number, number] } : undefined;
+    const collapsed = collapsedCount > 0 ? { omittedTurns: collapsedCount, lines: [turns[head.length]!.lines[0], turns[index - 1]!.lines[1]] as [number, number] } : undefined;
     const candidate = wrap([...head, ...candidateTail], collapsed);
     if (measureEntry(candidate) > budgetBytes) break;
     tail.unshift(turns[index]!);
   }
   const omittedMiddleCount = turns.length - head.length - tail.length;
-  const collapsed =
-    omittedMiddleCount > 0
-      ? { omittedTurns: omittedMiddleCount, lines: [turns[head.length]!.lines[0], turns[turns.length - tail.length - 1]!.lines[1]] as [number, number] }
-      : undefined;
+  const collapsed = omittedMiddleCount > 0 ? { omittedTurns: omittedMiddleCount, lines: [turns[head.length]!.lines[0], turns[turns.length - tail.length - 1]!.lines[1]] as [number, number] } : undefined;
   const candidate = wrap([...head, ...tail], collapsed);
   if (measureEntry(candidate) <= budgetBytes) return candidate;
   const minimal = wrap([], { omittedTurns: turns.length, lines: [1, omitted.length] });

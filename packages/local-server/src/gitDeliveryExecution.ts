@@ -448,7 +448,12 @@ export class GitDeliveryExecution {
                 state: 'pending',
                 attempt: step.attempt + 1,
                 message: null,
-                result: { ...step.result, phases, commitMessageFailed: undefined, ...(step.result?.cleanupConfirmation && request.body?.confirmWorktreeCleanup === true ? { cleanupConfirmation: undefined, confirmWorktreeCleanup: true } : {}) },
+                result: {
+                  ...step.result,
+                  phases,
+                  commitMessageFailed: undefined,
+                  ...(step.result?.cleanupConfirmation && request.body?.confirmWorktreeCleanup === true ? { cleanupConfirmation: undefined, confirmWorktreeCleanup: true } : {}),
+                },
               });
             }
           }

@@ -223,13 +223,7 @@ export function GlobalAgentSettingsPane(props: {
   const copyPathLabel = copiedPath ? (zh ? '已复制路径' : 'Path copied') : zh ? '复制路径' : 'Copy path';
 
   return (
-    <section
-      ref={rules}
-      className="settings-product-pane global-agent-settings"
-      aria-label={zh ? '全局规则' : 'Global rules'}
-      aria-busy={busy !== null}
-      onKeyDown={(event) => fileFindShortcut(event, openSourceFind)}
-    >
+    <section ref={rules} className="settings-product-pane global-agent-settings" aria-label={zh ? '全局规则' : 'Global rules'} aria-busy={busy !== null} onKeyDown={(event) => fileFindShortcut(event, openSourceFind)}>
       <header className="settings-page-heading">
         <span>
           <h2 className="settings-page-title">{zh ? '全局规则' : 'Global rules'}</h2>
@@ -286,16 +280,7 @@ export function GlobalAgentSettingsPane(props: {
             {status ? <span className="global-agent-settings-divider" aria-hidden="true" /> : null}
             <div className="global-agent-settings-view-modes" role="group" aria-label={zh ? '视图模式' : 'View mode'}>
               {rulesViewModes.map(({ id, zh: chinese, en, icon: Icon }) => (
-                <Button
-                  unstyled
-                  key={id}
-                  type="button"
-                  aria-label={zh ? chinese : en}
-                  data-icon-tooltip={zh ? chinese : en}
-                  aria-pressed={viewMode === id}
-                  disabled={!snapshot}
-                  onClick={() => setViewMode(id)}
-                >
+                <Button unstyled key={id} type="button" aria-label={zh ? chinese : en} data-icon-tooltip={zh ? chinese : en} aria-pressed={viewMode === id} disabled={!snapshot} onClick={() => setViewMode(id)}>
                   <Icon size={15} aria-hidden="true" />
                 </Button>
               ))}

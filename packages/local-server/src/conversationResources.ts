@@ -131,10 +131,12 @@ export function syncConversationResources(input: NormalizeConversationResourcesI
   /** 任务首发的链接以结构化正文为准，旧记录里的历史引用不能继续作为当前资源。 */
   const taskPush = input.item.itemType === 'userMessage' && parseTaskPushMessageLayout(input.payload.taskPushLayout);
   const merged = [...previous.filter((resource) => !incomingIds.has(resource.id) && (!taskPush || resource.kind === 'attachment')), ...normalized];
-  const changed = merged.length !== previous.length || normalized.some((resource) => {
-    const before = previousById.get(resource.id);
-    return !before || before.displayJson !== resource.displayJson || before.targetJson !== resource.targetJson || before.authorityJson !== resource.authorityJson;
-  });
+  const changed =
+    merged.length !== previous.length ||
+    normalized.some((resource) => {
+      const before = previousById.get(resource.id);
+      return !before || before.displayJson !== resource.displayJson || before.targetJson !== resource.targetJson || before.authorityJson !== resource.authorityJson;
+    });
   return (changed ? resources.replaceForItem(input.item.id, merged, input.now) : previous).map(toConversationResource).filter((resource): resource is ConversationResource => resource !== null);
 }
 

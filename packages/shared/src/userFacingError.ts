@@ -35,14 +35,8 @@ type ErrorExplanation = readonly [zh: string, en: string, action?: UserFacingErr
 /** 跨页面、原生窗口和通知共用的原因目录。每组只合并具有相同产品含义的错误。 */
 const explanations: ReadonlyArray<readonly [codes: readonly string[], explanation: ErrorExplanation]> = [
   // 终态与归档清理确认在任意兜底展示口保持界面语言一致，不裸露服务端英文原文。
-  [
-    ['ZEUS_TASK_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED'],
-    ['任务工作区需要确认清理。', 'Task worktrees need cleanup confirmation.'],
-  ],
-  [
-    ['ZEUS_CONVERSATION_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED'],
-    ['会话工作区需要确认清理。', 'Conversation worktrees need cleanup confirmation.'],
-  ],
+  [['ZEUS_TASK_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED'], ['任务工作区需要确认清理。', 'Task worktrees need cleanup confirmation.']],
+  [['ZEUS_CONVERSATION_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED'], ['会话工作区需要确认清理。', 'Conversation worktrees need cleanup confirmation.']],
   // 草稿生成的输入边界需要在现有错误入口明确说明。
   [['ZEUS_INPUT_SUGGESTION_INVALID'], ['输入建议请求无效，草稿最多支持 16,000 个字符。', 'The suggestion request is invalid. Drafts can contain up to 16,000 characters.']],
   // 空白或放弃标记属于无效正文，只提供主动重试入口。
@@ -299,7 +293,10 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
     ['ZEUS_CONVERSATION_RESOURCE_PATH_UNAVAILABLE', 'The conversation file or its folder is unavailable.'],
     ['无法访问这个会话文件。请检查文件和所在工作目录。', 'Cannot access this conversation file. Check the file and its working folder.'],
   ],
-  [['ZEUS_CONVERSATION_RESOURCE_LINK_EXPIRED', 'The local HTML link has expired.'], ['文件链接已失效。', 'The file link has expired.']],
+  [
+    ['ZEUS_CONVERSATION_RESOURCE_LINK_EXPIRED', 'The local HTML link has expired.'],
+    ['文件链接已失效。', 'The file link has expired.'],
+  ],
   [
     ['ZEUS_WORKING_DIRECTORY_UNAVAILABLE', 'The conversation working directory is unavailable or has changed.'],
     ['当前会话的工作目录已变化或无法访问，请确认目录后重试。', 'The working directory changed or cannot be accessed. Check its location and try again.'],

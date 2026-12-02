@@ -32,18 +32,7 @@ export function buildWorktreeCleanupFacts(details: WorktreeCleanupConfirmation |
         key: `workspace:${index}:${workspace.repositoryName}:${workspace.branchName}`,
         ...(hasBranch && workspace.repositoryName ? { repositoryName: workspace.repositoryName } : {}),
         label: workspace.branchName || workspace.repositoryName || (zh ? '未命名工作区' : 'Unnamed worktree'),
-        badge:
-          workspace.reason === 'unreadable'
-            ? zh
-              ? '不可读'
-              : 'Unreadable'
-            : workspace.changedFileCount
-              ? zh
-                ? `${workspace.changedFileCount} 个未提交`
-                : `${workspace.changedFileCount} dirty`
-              : zh
-                ? '未提交'
-                : 'Dirty',
+        badge: workspace.reason === 'unreadable' ? (zh ? '不可读' : 'Unreadable') : workspace.changedFileCount ? (zh ? `${workspace.changedFileCount} 个未提交` : `${workspace.changedFileCount} dirty`) : zh ? '未提交' : 'Dirty',
         danger: workspace.reason === 'unreadable',
         mono: hasBranch,
       });
@@ -136,14 +125,7 @@ export function WorktreeCleanupConfirmDialog(props: {
             : 'Clean up task workspace?';
 
   return (
-    <ModalPortal
-      rootClassName="task-terminal-cleanup-dialog-portal"
-      backdropClassName="task-create-modal-backdrop"
-      dismissDisabled={busy}
-      onDismiss={props.onClose}
-      role="alertdialog"
-      aria-labelledby={titleId}
-    >
+    <ModalPortal rootClassName="task-terminal-cleanup-dialog-portal" backdropClassName="task-create-modal-backdrop" dismissDisabled={busy} onDismiss={props.onClose} role="alertdialog" aria-labelledby={titleId}>
       <section className="worktree-cleanup-dialog zeus-solid-form-surface" data-modal-surface="alertdialog">
         <header className="worktree-cleanup-dialog-header">
           <span className="worktree-cleanup-dialog-icon" aria-hidden="true">

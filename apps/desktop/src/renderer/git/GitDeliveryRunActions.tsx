@@ -7,21 +7,11 @@ import { WorktreeCleanupConfirmDialog } from '../ui/WorktreeCleanupConfirmDialog
 import { resolveGitDeliveryTargetStatusLabel } from './GitDeliveryProgress.js';
 
 /** 卡片和交付窗口复用同一共享清理弹窗，继续操作不能绕过工作树删除确认。 */
-export function GitDeliveryCleanupConfirmation(props: {
-  run: GitDeliveryRun;
-  statuses?: readonly TaskManagementStatusDefinition[];
-  zh: boolean;
-  busy: boolean;
-  error: unknown;
-  onClose(): void;
-  onConfirm(): void | Promise<void>;
-}) {
+export function GitDeliveryCleanupConfirmation(props: { run: GitDeliveryRun; statuses?: readonly TaskManagementStatusDefinition[]; zh: boolean; busy: boolean; error: unknown; onClose(): void; onConfirm(): void | Promise<void> }) {
   const step = props.run.steps.find((item) => item.state === 'attention' && item.cleanupConfirmation) ?? props.run.steps.find((item) => item.cleanupConfirmation);
   const statusId = step?.cleanupConfirmation?.targetStatus ?? props.run.input.settings.finalTaskStatus;
   const matchedStatus = statusId ? props.statuses?.find((status) => status.id === statusId) : undefined;
-  const statusLabel = matchedStatus
-    ? formatTaskManagementStatusLabel(matchedStatus, props.zh ? 'zh-CN' : 'en-US')
-    : (resolveGitDeliveryTargetStatusLabel(props.run, step, props.zh) ?? undefined);
+  const statusLabel = matchedStatus ? formatTaskManagementStatusLabel(matchedStatus, props.zh ? 'zh-CN' : 'en-US') : (resolveGitDeliveryTargetStatusLabel(props.run, step, props.zh) ?? undefined);
   return (
     <WorktreeCleanupConfirmDialog
       statusLabel={step?.action === 'conversation_archive' ? undefined : statusLabel}

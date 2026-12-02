@@ -1830,12 +1830,7 @@ export class ConversationSnapshotV2Repository {
     const turnStatus = this.db.get<{ status: string }>(`SELECT status FROM conversation_turns WHERE conversation_id = ? AND id = ?`, [context.conversationId, turnId])?.status ?? null;
     const items = rows.map((row, index) => {
       /** 存量终态轮次若仍残留进行中过程项，只读投影直接收口，避免界面误报运行中。 */
-      const status =
-        row.status === 'in_progress' && (turnStatus === 'interrupted' || turnStatus === 'failed')
-          ? 'interrupted'
-          : row.status === 'in_progress' && turnStatus === 'completed'
-            ? 'unknown'
-            : row.status;
+      const status = row.status === 'in_progress' && (turnStatus === 'interrupted' || turnStatus === 'failed') ? 'interrupted' : row.status === 'in_progress' && turnStatus === 'completed' ? 'unknown' : row.status;
       const mutable = status === 'in_progress';
       const pairId = pairIds[index] ?? null;
       return {
