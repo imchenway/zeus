@@ -290,6 +290,7 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
     ['ZEUS_CONVERSATION_RESOURCE_PATH_UNAVAILABLE', 'The conversation file or its folder is unavailable.'],
     ['无法访问这个会话文件。请检查文件和所在工作目录。', 'Cannot access this conversation file. Check the file and its working folder.'],
   ],
+  [['ZEUS_CONVERSATION_RESOURCE_LINK_EXPIRED', 'The local HTML link has expired.'], ['文件链接已失效。', 'The file link has expired.']],
   [
     ['ZEUS_WORKING_DIRECTORY_UNAVAILABLE', 'The conversation working directory is unavailable or has changed.'],
     ['当前会话的工作目录已变化或无法访问，请确认目录后重试。', 'The working directory changed or cannot be accessed. Check its location and try again.'],

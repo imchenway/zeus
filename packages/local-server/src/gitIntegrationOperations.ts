@@ -98,6 +98,8 @@ export type GitIntegrationOperationDependencies = Record<string, any> & {
   conversationSubmissions: ConversationSubmissionRepository;
   conversationTurns: ConversationTurnRepository;
   conversations: ConversationRepository;
+  /** 工作树物理回收前归档仍由会话引用的本地 HTML。 */
+  archiveWorktreeHtml?(conversationIds: readonly string[], worktrees: readonly string[]): Promise<void>;
   /** 各执行器确认轮次停止后才允许清理目录。 */
   interruptConversationTurn(conversation: import('@zeus/storage').ZeusConversationWithMessagesRecord, providerTurnId: string): Promise<unknown>;
   db: ZeusDatabase;
@@ -601,6 +603,11 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     return conversations.listRecordsByTask(workspace.taskId).some((conversation) => (workspace.environmentId ? conversation.environmentId === workspace.environmentId : conversation.workspaceId === workspace.id));
   }
 
+  /** 已归档的会话仍可能保留工作树链接。 */
+  function taskWorktreeConversationIds(taskId: string): string[] {
+    return [...conversations.listRecordsByTask(taskId), ...conversations.listRecordsByTask(taskId, { archived: true })].map((conversation) => conversation.id);
+  }
+
   /** 本地合入只结束本次交付；仍有关联会话时保留目录，交由显式回收或任务终态清理。 */
   async function markTaskWorkspaceDelivered(workspace: ZeusTaskWorkspaceRecord): Promise<boolean> {
     if (workspace.kind === 'conflict') {
@@ -625,6 +632,7 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       return false;
     }
     try {
+      await dependencies.archiveWorktreeHtml?.(taskWorktreeConversationIds(workspace.taskId), [workspace.worktreePath]);
       const reclaimed = await reclaimDeliveredTaskWorktree({
         repositoryPath: workspace.repositoryPath || projects.getById(workspace.projectId)?.localPath || '',
         worktreePath: workspace.worktreePath,
@@ -659,6 +667,7 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     for (const candidate of candidates) {
       if (!candidate.worktreePath || candidate.worktreePath === candidate.repositoryPath || taskWorkspaceHasOpenConversation(candidate) || nestedTaskWorkspacesWithWorktree(candidate).length > 0) continue;
       try {
+        await dependencies.archiveWorktreeHtml?.(taskWorktreeConversationIds(candidate.taskId), [candidate.worktreePath]);
         const reclaimed = await reclaimDeliveredTaskWorktree({
           repositoryPath: candidate.repositoryPath || projects.getById(candidate.projectId)?.localPath || '',
           worktreePath: candidate.worktreePath,
@@ -998,6 +1007,10 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
         cancelled += 1;
       }
     }
+
+    /** 进程退出后、删除任何嵌套工作树前，先保存所有将被回收的引用文件。 */
+    const conversationIds = new Set([...cleanup.conversations.map((conversation) => conversation.id), ...(taskId ? taskWorktreeConversationIds(taskId) : [])]);
+    await dependencies.archiveWorktreeHtml?.([...conversationIds], [...cleanupPaths.keys()].filter((path) => !retainedPaths.includes(path) && !missingPaths.has(path)));
 
     let removedWorktrees = 0;
     let removedIntegrationWorktrees = 0;
@@ -1962,6 +1975,7 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       workspaceGitReject(409, 'ZEUS_TASK_WORKTREE_UNAVAILABLE', 'Task worktree is not available.');
     }
     assertNestedTaskWorktreesReclaimed(workspace);
+    await dependencies.archiveWorktreeHtml?.(taskWorktreeConversationIds(task.id), [workspace.worktreePath]);
     const result = await reclaimTaskWorktree({
       repositoryPath: workspace.repositoryPath || project.localPath,
       worktreePath: workspace.worktreePath,
@@ -2017,6 +2031,7 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       const nestedStillOpen = members.some((member) => member.id !== candidate.id && !removedWorkspaceIds.has(member.id) && Boolean(member.worktreePath) && isPathInsideRoot(member.worktreePath!, candidate.worktreePath!));
       if (nestedStillOpen) continue;
       try {
+        await dependencies.archiveWorktreeHtml?.(taskWorktreeConversationIds(candidate.taskId), [candidate.worktreePath]);
         const reclaimed = await reclaimDeliveredTaskWorktree({
           repositoryPath: candidate.repositoryPath || projects.getById(candidate.projectId)?.localPath || '',
           worktreePath: candidate.worktreePath,

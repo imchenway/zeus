@@ -4,7 +4,7 @@ import { isManagedCodexStandalone } from './runtimeQueryApplication.js';
 /** 桌面动态价格读取复用受限公网访问边界。 */
 export { readPricingDocument } from './modelPricingDocument.js';
 import { resolveContextCapacityPolicy, resolvePortableHistoryWindow } from './contextCapacitySupport.js';
-import { assertContextCapacitySupported, asyncMessageQuestions } from '@zeus/shared';
+import { assertContextCapacitySupported, asyncMessageQuestions, parseTaskPushMessageLayout } from '@zeus/shared';
 import type { ConversationWorktreeOptions } from '@zeus/shared';
 
 import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
@@ -164,6 +164,7 @@ import { ConversationQueueDispatchScheduler, mustWaitForInProcessRuntimeTurn, sh
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import { isObjectLike } from './conversationResourcePreview.js';
 import { syncConversationResources } from './conversationResources.js';
+import { archiveReferencedWorktreeHtml } from './conversationHtmlArchive.js';
 import { appendConversationResourceContext, readNativeSubmissionSkills, readNativeSubmissionTaskPushLayout } from './nativeConversationSubmissionInputs.js';
 import { ConversationSyncProtocol } from './conversationSyncProtocol.js';
 import { type ConversationRealtimeSocket } from './conversationSyncRoutes.js';
@@ -998,8 +999,8 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   const appShellSettingsKey = 'app.shell.settings';
   const codexAccountFingerprintSaltKey = 'codex.usage.account_fingerprint_salt';
   const conversationResourceBackfillSettingKey = 'conversation.resource_backfill';
-  /** 升级时补齐历史 HTML 预览与可重试的图片归档请求。 */
-  const conversationResourceBackfillRevision = 'absolute_markdown_file_links';
+  /** 升级时修正从任务推送历史正文误登记的会话链接。 */
+  const conversationResourceBackfillRevision = 'task_push_visible_resource_links';
   const localLogDirectory = dataLayout.localLogs;
   const localConfigPath = options.localConfigPath ?? dataLayout.localConfig;
   // 本地日志目录是设计书明确要求的物理落点；服务启动时创建，避免 UI 只展示一个不存在的路径。
@@ -2019,6 +2020,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     if (state?.revision === conversationResourceBackfillRevision) return;
     /** 只复用当前回填规则写下的进度。 */
     const progress = state?.pendingRevision === conversationResourceBackfillRevision ? state : undefined;
+    const taskPushOnly = state?.revision === 'absolute_markdown_file_links';
     /** 首次回填需要覆盖尚无资源记录的旧附件，整个任务按开始时的资源数判断。 */
     const existingResourceCount = progress?.existingResourceCount ?? db.get<{ count: number }>('SELECT COUNT(*) AS count FROM conversation_resources')?.count ?? 0;
     /** 按不可变条目 ID 扫描，避免同时到达的实时事件改变顺序。 */
@@ -2030,7 +2032,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       await new Promise<void>((resolve) => setTimeout(resolve, 25));
       if (startupRecoveryStopping) return;
       /** 读取的范围有界，即使这批没有资源候选也推进位置。 */
-      const page = conversationProviderItems.readResourceBackfillPage(cursor, existingResourceCount === 0);
+      const page = conversationProviderItems.readResourceBackfillPage(cursor, existingResourceCount === 0, taskPushOnly);
       if (!page) break;
       db.transaction(() => {
         /** 同一批只解析一次会话归属及原执行目录。 */
@@ -2048,6 +2050,15 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
           /** 旧用户条目的附件引用来自已接纳的原始提交。 */
           const submission = existingResourceCount === 0 && item.itemType === 'userMessage' ? conversationSubmissions.listByConversation(item.conversationId).find((candidate) => candidate.providerTurnId === item.providerTurnId) : undefined;
           const payload = parseJsonObject(item.payloadJson);
+          /** 旧 Codex 回显不带布局，按精确 Provider 条目读取已保存的任务首发快照。 */
+          if (item.itemType === 'userMessage' && !parseTaskPushMessageLayout(payload.taskPushLayout)) {
+            const message = db.get<{ metadata_json: string }>('SELECT metadata_json FROM conversation_messages WHERE conversation_id = ? AND provider_item_id = ?', [item.conversationId, item.providerItemId]);
+            const metadata = message && parseJsonObject(message.metadata_json);
+            if (metadata && parseTaskPushMessageLayout(metadata.taskPushLayout)) {
+              payload.taskPushLayout = metadata.taskPushLayout;
+              payload.attachments = metadata.attachments ?? payload.attachments;
+            }
+          }
           const previousCount = conversationResources.listByItem(item.id).length;
           const updatedResources = syncConversationResources(
             {
@@ -3868,6 +3879,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   } = conversationOperations;
   submitPluginHookContinuation = conversationOperations.submitPluginHookContinuation;
   const gitIntegrationOperations = createGitIntegrationOperations({
+    archiveWorktreeHtml: (conversationIds, worktrees) => archiveReferencedWorktreeHtml(conversationAttachmentRoot, conversationResources, conversationIds, worktrees),
     interruptConversationTurn: (conversation, providerTurnId) =>
       isManagedAgentKind(conversation.agentKind) ? managedCoordinatorFor(conversation.agentKind).interruptTurn({ conversation, providerTurnId }) : codexNativeCoordinator.interruptTurn({ conversationId: conversation.id, providerTurnId }),
     settings,

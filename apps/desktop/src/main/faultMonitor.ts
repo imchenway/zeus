@@ -29,7 +29,7 @@ export interface FaultMonitorPulse {
   /** 焦点只用于关联最后工作面，不触发任何窗口激活动作。 */
   activeWindowId?: number;
   processes: FaultProcessSnapshot[];
-  windows: Array<{ id: number; pid: number; startedAt: string; lastHeartbeatAt: string; ready: boolean; unresponsiveSince?: string; context: Record<string, string> }>;
+  windows: Array<{ id: number; pid: number; startedAt: string; lastHeartbeatAt: string; ready: boolean; scope: FaultWindowScope; unresponsiveSince?: string; context: Record<string, string> }>;
   configuration: Record<string, string | number | boolean | null>;
   /** 当前 Core 的控制通道回执时间以 Unix 毫秒计。 */
   core?: { pid: number; instanceId: string; lastControlHeartbeatAt?: number };
@@ -37,6 +37,17 @@ export interface FaultMonitorPulse {
   language: 'zh-CN' | 'en-US';
   appearance: 'dark' | 'light';
 }
+
+export type FaultWindowScope = 'application' | 'auxiliary' | 'background';
+
+export type FaultWatchdogWindowTimeout = {
+  kind: 'window-timeout';
+  windowId: number;
+  scope: FaultWindowScope;
+  startedAt: string;
+  lastHeartbeatAt: string;
+  reason: 'startup_timeout' | 'renderer_unresponsive';
+};
 
 /** Main 与独立守护之间的有界协议；业务正文不进入此通道。 */
 export type FaultWatchdogMessage =
@@ -53,6 +64,8 @@ export function startFaultMonitor(
   options: FaultMonitorBootstrap & {
     windows: () => BrowserWindow[];
     isReady: (window: BrowserWindow) => boolean;
+    windowScope: (window: BrowserWindow) => FaultWindowScope;
+    onWindowTimeout: (window: BrowserWindow, reason: FaultWatchdogWindowTimeout['reason']) => void;
     current: () => Pick<FaultMonitorPulse, 'reports' | 'configuration' | 'core' | 'language' | 'appearance'>;
     onUnavailable: () => void;
   },
@@ -71,7 +84,7 @@ export function startFaultMonitor(
   closeAndWait: () => Promise<void>;
 } {
   /** 窗口状态只由受信主框架和对应的 ping 回执更新。 */
-  const windows = new Map<number, { nonce: string; startedAt: string; lastHeartbeatAt: string; context: Record<string, string>; unresponsiveSince?: string; ready?: boolean }>();
+  const windows = new Map<number, { nonce: string; startedAt: string; lastHeartbeatAt: string; context: Record<string, string>; unresponsiveSince?: string; ready?: boolean; scope?: FaultWindowScope }>();
   /** Electron 的 Node 模式已有执行宿主先例，不增加可执行文件或构建入口配置。 */
   const child: ChildProcess = spawn(process.execPath, [fileURLToPath(new URL('./faultWatchdog.js', import.meta.url))], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ZEUS_FAULT_WATCHDOG: '1' },
@@ -93,8 +106,18 @@ export function startFaultMonitor(
   /** 只有子进程实际就绪才结束启动期限，spawn 成功不能代表监控有效。 */
   const readyTimer = setTimeout(reportUnavailable, 10_000);
   readyTimer.unref();
-  child.on('message', (message: { kind?: string }) => {
-    if (message.kind === 'ready') clearTimeout(readyTimer);
+  child.on('message', (message: { kind: 'ready' } | FaultWatchdogWindowTimeout) => {
+    if (message.kind === 'ready') {
+      clearTimeout(readyTimer);
+      return;
+    }
+    if (message.kind !== 'window-timeout' || closed || quitting) return;
+    const window = options.windows().find((candidate) => candidate.id === message.windowId && !candidate.isDestroyed());
+    const state = windows.get(message.windowId);
+    /** 已重新打开、重新加载或恢复心跳的窗口不处理旧的超时通知。 */
+    if (!window || !state || message.scope !== options.windowScope(window) || state.startedAt !== message.startedAt) return;
+    if (message.reason === 'startup_timeout' ? (state.ready ?? options.isReady(window)) : !state.unresponsiveSince && state.lastHeartbeatAt !== message.lastHeartbeatAt) return;
+    options.onWindowTimeout(window, message.reason);
   });
   /** 监控不可用会影响故障恢复，必须明确提示而不能只写控制台。 */
   function reportUnavailable(): void {
@@ -158,6 +181,13 @@ export function startFaultMonitor(
         state = { nonce: '', startedAt: at, lastHeartbeatAt: at, context: {} };
         windows.set(window.id, state);
       }
+      const scope = options.windowScope(window);
+      /** 从后台实例接管用户打开请求时，按本次首次展示重新计时。 */
+      if (state.scope === 'background' && scope === 'auxiliary') {
+        state.startedAt = state.lastHeartbeatAt = at;
+        state.unresponsiveSince = undefined;
+      }
+      state.scope = scope;
       state.nonce = randomUUID();
       window.webContents.send('zeus:health-ping', state.nonce);
       return {
@@ -166,6 +196,7 @@ export function startFaultMonitor(
         startedAt: state.startedAt,
         lastHeartbeatAt: state.lastHeartbeatAt,
         ready: state.ready ?? options.isReady(window),
+        scope,
         context: state.context,
         ...(state.unresponsiveSince ? { unresponsiveSince: state.unresponsiveSince } : {}),
       };

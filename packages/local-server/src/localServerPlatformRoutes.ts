@@ -2584,7 +2584,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     if (!record || record.projectId !== request.params.projectId || record.conversationId !== request.params.conversationId) {
       return reply.code(404).send({ error: 'ZEUS_CONVERSATION_RESOURCE_NOT_FOUND', message: 'Conversation resource not found' });
     }
-    return toConversationResourceOpenIntent(record);
+    return toConversationResourceOpenIntent(record, conversationAttachmentRoot);
   });
 
   server.get(
@@ -2600,7 +2600,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       }
       try {
         /** 源码与通用文件审阅使用相同的授权和 Git 比较口径。 */
-        const intent = toConversationResourceOpenIntent(record);
+        const intent = toConversationResourceOpenIntent(record, conversationAttachmentRoot);
         if (request.query.part === 'review') return (await readConversationFileReview(resource, intent)) ?? null;
         const preview = await readConversationResourcePreview(resource, intent, request.query.part === 'content');
         if (request.query.part === 'content') return preview;
@@ -3099,7 +3099,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       } else if (input.kind === 'resource') {
         const record = conversationResources.getById(input.resourceId);
         if (!record || record.projectId !== input.projectId || record.conversationId !== input.conversationId) throw new Error('会话资源不属于当前会话。');
-        const grant = toConversationResourceOpenIntent(record);
+        const grant = toConversationResourceOpenIntent(record, conversationAttachmentRoot);
         if (grant.kind === 'website') throw new Error('网站不是文件预览资源。');
         /** 已登记位置随通用预览返回，不依赖标题中的行号文字。 */
         const resource = toConversationResource(record);
@@ -3110,7 +3110,8 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         /** 工作树文件与资源展示名称分别保存。 */
         const path = String(grant.target.absolutePath || '');
         // 外部链接沿用会话中已登记的目标，预览不授予目录、Git 或写入权限。
-        if (grant.authority.systemOpenOnly === true && resource?.kind === 'file' && resource.externalReference && isAbsolute(path) && input.comparison === undefined) {
+        if (grant.authority.systemOpenOnly === true && resource?.kind === 'file') {
+          if (!isAbsolute(path) || input.comparison !== undefined) throw new Error('此文件没有工作区读取权限。');
           return { sides: [{ name: basename(path), label: '会话文件', path, exactFile: true, review }] } satisfies FilePreviewIntent;
         }
         if (typeof root !== 'string') throw new Error('此文件没有工作区读取权限。');

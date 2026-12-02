@@ -160,6 +160,14 @@ export interface TaskPushMessageLayout {
   supplementalAttachments: TaskPushSupplementalAttachment[];
 }
 
+/** 统一读取新旧任务首发快照，旧记录可能没有补充附件字段。 */
+export function parseTaskPushMessageLayout(value: unknown): TaskPushMessageLayout | null {
+  if (!value || typeof value !== 'object') return null;
+  const layout = value as Partial<TaskPushMessageLayout>;
+  if (layout.kind !== 'task_push' || !Array.isArray(layout.blocks) || typeof layout.supplementalInfo !== 'string' || (layout.supplementalAttachments !== undefined && !Array.isArray(layout.supplementalAttachments))) return null;
+  return { ...layout, supplementalAttachments: layout.supplementalAttachments ?? [] } as TaskPushMessageLayout;
+}
+
 export type TaskPushInputPart = { type: 'text'; text: string } | { type: 'attachment'; attachmentKey: string };
 
 /** 首发内容采用用户实际选择的任务分类名称。 */

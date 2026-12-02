@@ -124,7 +124,7 @@ export function sourcePreviewLineCount(content: string): number {
 
 /** 两类审阅在授权根内读取同一份 Git 状态，失败不阻断源码阅读。 */
 export async function readConversationFileReview(resource: Exclude<ConversationResource, { kind: 'website' }>, intent: ReturnType<typeof toConversationResourceOpenIntent>): Promise<FileReview | undefined> {
-  if (resource.kind !== 'file' || resource.externalReference) return undefined;
+  if (resource.kind !== 'file' || resource.externalReference || intent.authority.systemOpenOnly) return undefined;
   /** 行号来自登记资源，点击时可由渲染层覆盖本次定位。 */
   const review: FileReview = { location: resource.location };
   try {

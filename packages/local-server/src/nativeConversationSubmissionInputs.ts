@@ -1,4 +1,4 @@
-import { classifyAssistantMessage, emptyConversationContextDraft, serializeConversationContext, type ConversationContextDraft } from '@zeus/shared';
+import { classifyAssistantMessage, emptyConversationContextDraft, parseTaskPushMessageLayout, serializeConversationContext, type ConversationContextDraft } from '@zeus/shared';
 import type { AsyncQuestionAnswer } from '@zeus/shared';
 import type { TaskPushMessageLayout } from '@zeus/shared';
 import type { ConversationPlanActionRepository, ConversationProviderItemRepository, ConversationTurnRepository, ZeusConversationSubmissionRecord } from '@zeus/storage';
@@ -75,10 +75,9 @@ export function readNativeSubmissionRecoveryKind(submission: ZeusConversationSub
 export function readNativeSubmissionTaskPushLayout(submission: ZeusConversationSubmissionRecord): TaskPushMessageLayout | null {
   const value = parseJsonRecord(submission.inputJson).taskPushLayout;
   if (value === undefined) return null;
-  if (!isRecord(value) || value.kind !== 'task_push' || !Array.isArray(value.blocks) || typeof value.supplementalInfo !== 'string' || (value.supplementalAttachments !== undefined && !Array.isArray(value.supplementalAttachments))) {
-    throw coordinatorError('ZEUS_NATIVE_PERSISTED_STATE_INVALID', 'Persisted task push layout is invalid.');
-  }
-  return { ...value, supplementalAttachments: value.supplementalAttachments ?? [] } as unknown as TaskPushMessageLayout;
+  const layout = parseTaskPushMessageLayout(value);
+  if (!layout) throw coordinatorError('ZEUS_NATIVE_PERSISTED_STATE_INVALID', 'Persisted task push layout is invalid.');
+  return layout;
 }
 
 /** 新旧提交共用的资源读取边界；保持用户选择顺序并核对磁盘身份。 */

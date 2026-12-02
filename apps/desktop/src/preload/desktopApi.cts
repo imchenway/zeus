@@ -518,6 +518,7 @@ export function createDesktopApi(transport: DesktopTransport) {
     reportInputSuggestionDiagnostic: (entry: unknown) => transport.send('zeus:input-suggestion-diagnostic', entry),
     /** 通知宿主界面已完成首次启动。 */
     reportRendererBootstrapReady: () => rendererBootstrapReporter.reportReady(),
+    reportRendererBootstrapFailure: (detail: string) => rendererBootstrapReporter.reportFailure(detail),
     /** 通过原生选择器选择项目目录。 */
     chooseProjectDirectory: () => transport.invoke('zeus:choose-project-directory'),
     /** 通过宿主在系统文件管理器中显示项目。 */

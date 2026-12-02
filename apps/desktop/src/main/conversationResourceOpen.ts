@@ -276,8 +276,8 @@ async function listOpenTargetsForIntent(intent: ConversationResourceOpenIntent, 
   ];
   const externalFile = intent.kind === 'file' && intent.authority.systemOpenOnly === true;
   const registeredPath = typeof intent.target.absolutePath === 'string' ? intent.target.absolutePath : '';
-  const absolutePath = externalFile ? registeredPath : (await authorizedFile(intent)).absolutePath;
-  const localHtml = isAbsolute(absolutePath) && ['.html', '.htm'].includes(extname(absolutePath).toLocaleLowerCase());
+  const absolutePath = externalFile ? (isLocalHtmlPath(registeredPath) ? await systemFileLinkPath(registeredPath) : registeredPath) : (await authorizedFile(intent)).absolutePath;
+  const localHtml = isLocalHtmlPath(absolutePath);
   const sourcePreviewable = externalFile ? localHtml : isConversationSourcePreviewable(absolutePath);
   const imagePreviewable = !externalFile && isImagePreviewable(absolutePath);
   if (sourcePreviewable || imagePreviewable) {
@@ -539,7 +539,8 @@ async function authorizedFile(intent: ConversationResourceOpenIntent): Promise<{
   if (!isAbsolute(intent.target.absolutePath) || !isAbsolute(intent.authority.allowedRoot) || absolutePath === allowedRoot || !isInsideRoot(absolutePath, allowedRoot)) {
     throw resourceOpenError('ZEUS_CONVERSATION_RESOURCE_PATH_FORBIDDEN', 'Conversation file resource is outside its authorized root.');
   }
-  const [rootRealPath, fileRealPath] = await Promise.all([realPath(allowedRoot), realPath(absolutePath)]);
+  const localHtml = isLocalHtmlPath(absolutePath);
+  const [rootRealPath, fileRealPath] = await Promise.all([realPath(allowedRoot, localHtml), realPath(absolutePath, localHtml)]);
   if (!rootRealPath || !fileRealPath) throw resourceOpenError('ZEUS_CONVERSATION_RESOURCE_PATH_UNAVAILABLE', 'The conversation file or its folder is unavailable.');
   if (!isInsideRoot(fileRealPath, rootRealPath)) {
     throw resourceOpenError('ZEUS_CONVERSATION_RESOURCE_PATH_FORBIDDEN', 'Conversation file resource resolves outside its authorized root.');
@@ -553,18 +554,24 @@ async function systemFileLinkPath(target: unknown): Promise<string> {
     throw resourceOpenError('ZEUS_CONVERSATION_RESOURCE_PATH_INVALID', 'Conversation file link is not an absolute path.');
   }
   /** 复用原生文件与目录类型检查，过期引用在点击时反馈。 */
-  const absolutePath = await realPath(target);
+  const absolutePath = await realPath(target, isLocalHtmlPath(target));
   if (!absolutePath) throw resourceOpenError('ZEUS_CONVERSATION_RESOURCE_PATH_UNAVAILABLE', 'The conversation file or its folder is unavailable.');
   return absolutePath;
 }
 
-async function realPath(path: string): Promise<string | null> {
+function isLocalHtmlPath(path: string): boolean {
+  return isAbsolute(path) && ['.html', '.htm'].includes(extname(path).toLowerCase());
+}
+
+async function realPath(path: string, localHtml: boolean): Promise<string | null> {
   try {
     const { realpath, stat } = await import('node:fs/promises');
     const resolved = await realpath(path);
     const pathStat = await stat(resolved);
     return pathStat.isFile() || pathStat.isDirectory() ? resolved : null;
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (localHtml && (code === 'ENOENT' || code === 'ENOTDIR')) throw resourceOpenError('ZEUS_CONVERSATION_RESOURCE_LINK_EXPIRED', 'The local HTML link has expired.');
     return null;
   }
 }

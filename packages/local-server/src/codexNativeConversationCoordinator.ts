@@ -363,7 +363,8 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     const projectRoot = contexts.get(conversation.id)?.projectLocalPath ?? options.getProjectRoot(conversation.projectId) ?? null;
     if (!projectRoot) return [];
     const submission = item.itemType === 'userMessage' ? submissionForProviderUserItem(conversation.id, turn, payload) : undefined;
-    const resourcePayload = submission ? { ...payload, attachments: submissionAttachments(submission) } : payload;
+    const taskPushLayout = submission && readNativeSubmissionTaskPushLayout(submission);
+    const resourcePayload = submission ? { ...payload, attachments: submissionAttachments(submission), ...(taskPushLayout ? { taskPushLayout } : {}) } : payload;
     return syncConversationResources(
       {
         projectId: conversation.projectId,

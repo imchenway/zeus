@@ -804,8 +804,12 @@ hydrateRendererWithExecutionHostRecovery().catch((error: unknown) => {
           : 'Zeus dashboard hydration failed',
     error,
   );
+  if (auxiliarySurface && window.zeus?.reportRendererBootstrapFailure) {
+    window.zeus.reportRendererBootstrapFailure(describeUserFacingError(error, startupLanguage).message);
+    return;
+  }
   renderStartupFailure(error);
-  if (!auxiliarySurface) window.zeus?.reportRendererBootstrapReady?.();
+  window.zeus?.reportRendererBootstrapReady?.();
 });
 
 function reportSurfaceFatalError(error: Error, language: 'zh-CN' | 'en', source: string, componentStack?: string): void {
@@ -814,4 +818,6 @@ function reportSurfaceFatalError(error: Error, language: 'zh-CN' | 'en', source:
     language,
     componentStack,
   });
+  /** 可显示自己的报错弹窗的辅助界面已能响应，不再等待正常首帧。 */
+  window.zeus?.reportRendererBootstrapReady?.();
 }

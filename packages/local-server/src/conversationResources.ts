@@ -1,4 +1,4 @@
-import { classifyAssistantMessage, conversationFileLocationFromReference, conversationMarkdownReferences, filePreviewKind, filePreviewMime } from '@zeus/shared';
+import { classifyAssistantMessage, conversationFileLocationFromReference, conversationMarkdownReferences, filePreviewKind, filePreviewMime, parseTaskPushMessageLayout, renderTaskPushLayoutText } from '@zeus/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, constants as fsConstants, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -7,6 +7,7 @@ import type { ConversationAttachmentResource, ConversationFileIconKind, Conversa
 import type { ConversationResourceRepository, ZeusConversationItemRecord, ZeusConversationResourceRecord } from '@zeus/storage';
 import { conversationImageAttachmentRef } from '@zeus/storage';
 import type { BrowserLocalFileScope } from './browserAutomation.js';
+import { findArchivedConversationHtml } from './conversationHtmlArchive.js';
 
 interface ResourceCandidateBase {
   sourceIndex: number;
@@ -126,12 +127,14 @@ export function syncConversationResources(input: NormalizeConversationResourcesI
   });
   /** 内容相同时不重写位置、分页时钟或既有归档。 */
   const previousById = new Map(previous.map((resource) => [resource.id, resource]));
-  const changed = normalized.some((resource) => {
+  const incomingIds = new Set(normalized.map((resource) => resource.id));
+  /** 任务首发的链接以结构化正文为准，旧记录里的历史引用不能继续作为当前资源。 */
+  const taskPush = input.item.itemType === 'userMessage' && parseTaskPushMessageLayout(input.payload.taskPushLayout);
+  const merged = [...previous.filter((resource) => !incomingIds.has(resource.id) && (!taskPush || resource.kind === 'attachment')), ...normalized];
+  const changed = merged.length !== previous.length || normalized.some((resource) => {
     const before = previousById.get(resource.id);
     return !before || before.displayJson !== resource.displayJson || before.targetJson !== resource.targetJson || before.authorityJson !== resource.authorityJson;
   });
-  const incomingIds = new Set(normalized.map((resource) => resource.id));
-  const merged = [...previous.filter((resource) => !incomingIds.has(resource.id)), ...normalized];
   return (changed ? resources.replaceForItem(input.item.id, merged, input.now) : previous).map(toConversationResource).filter((resource): resource is ConversationResource => resource !== null);
 }
 
@@ -178,7 +181,8 @@ export function normalizeConversationResources(input: NormalizeConversationResou
     sourceIndex += 1;
   }
 
-  for (const link of conversationMarkdownReferences(input.text)) {
+  const taskPush = input.item.itemType === 'userMessage' && parseTaskPushMessageLayout(input.payload.taskPushLayout);
+  for (const link of conversationMarkdownReferences(taskPush ? renderTaskPushLayoutText(taskPush, false) : input.text)) {
     const linkSourceIndex = sourceIndex++;
     const candidate =
       (link.image
@@ -711,7 +715,7 @@ export function toConversationResource(record: ZeusConversationResourceRecord): 
 }
 
 /** 预览和打开都使用已登记的归档请求，重试沿用同一资源。 */
-export function toConversationResourceOpenIntent(record: ZeusConversationResourceRecord): ConversationResourceOpenIntent {
+export function toConversationResourceOpenIntent(record: ZeusConversationResourceRecord, htmlArchiveRoot?: string): ConversationResourceOpenIntent {
   const display = parseJsonRecord(record.displayJson);
   const authority = parseJsonRecord(record.authorityJson);
   const target = parseJsonRecord(record.targetJson);
@@ -743,6 +747,7 @@ export function toConversationResourceOpenIntent(record: ZeusConversationResourc
     }
     ensureAssistantImageArchive(absolutePath, authority.allowedRoot, { sourcePath: archivedSourcePath, mimeType: archivedMimeType });
   }
+  const archived = record.kind === 'file' ? findArchivedConversationHtml(htmlArchiveRoot, record.projectId, target.absolutePath) : undefined;
   return {
     id: record.id,
     projectId: record.projectId,
@@ -752,8 +757,8 @@ export function toConversationResourceOpenIntent(record: ZeusConversationResourc
     kind: record.kind,
     presentation: record.presentation,
     display,
-    target,
-    authority,
+    target: archived ? { absolutePath: archived, location: target.location } : target,
+    authority: archived ? { systemOpenOnly: true, allowedRoot: dirname(archived) } : authority,
   };
 }
 

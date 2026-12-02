@@ -28,7 +28,7 @@ import { inspectWindowsRuntimeIdentity, stopWindowsRuntimeIdentity } from '@zeus
 import { prepareFaultSubmission, saveFaultReport, uploadSavedFaultReport, writeFrozenFaultPacket } from './faultReporting.js';
 import { createExecutionHostControlClient, inspectExecutionHostKernelLease, readExecutionHostRendezvous } from './executionHostProtocol.js';
 import { sameZeusDataRootHostIdentity } from './dataRootIdentity.js';
-import type { FaultMonitorBootstrap, FaultMonitorPulse, FaultWatchdogMessage } from './faultMonitor.js';
+import type { FaultMonitorBootstrap, FaultMonitorPulse, FaultWatchdogMessage, FaultWatchdogWindowTimeout } from './faultMonitor.js';
 
 /** 原生采样最多运行四秒；工具自身失效也不能无限占住恢复过程。 */
 const execFile = promisify(execFileCallback);
@@ -156,6 +156,8 @@ async function runWatchdog(bootstrap: FaultMonitorBootstrap): Promise<void> {
   };
   /** 最后六十次脱敏操作；通过私有 IPC 到达时即记录，不等待下一次 Main 心跳。 */
   const breadcrumbs: FaultReportEvent[] = [];
+  /** 辅助窗口超时交回 Main，同一轮窗口加载只通知一次。 */
+  const timedOutAuxiliaryWindows = new Map<number, string>();
   /** IPC 断开后不能再向原 Main PID 发信号，避免进程号复用。 */
   let parentGone = !process.connected || process.ppid <= 1;
   /** 正常退出使用显式通知，不把退出信号当成一次故障。 */
@@ -539,9 +541,10 @@ async function runWatchdog(bootstrap: FaultMonitorBootstrap): Promise<void> {
   /** 故障窗口只在现场写入成功后提供上报动作。 */
   function showSaved(): void {
     const zh = pulse.language !== 'en-US';
+    const timedOut = lastFault?.reason === 'startup_timeout';
     show(
       'fault-saved',
-      zh ? 'Zeus 故障现场已保存' : 'Zeus evidence was saved',
+      timedOut ? (zh ? 'Zeus 窗口启动超时，现场已保存' : 'Zeus window startup timed out. Evidence was saved.') : zh ? 'Zeus 故障现场已保存' : 'Zeus evidence was saved',
       zh
         ? '上报包含诊断与进程转储，可能含业务数据，仅提交到私有诊断存储。单独选择重启会中断当前工作，未保存的内容可能丢失。'
         : 'Reporting sends diagnostics and process dumps, which may contain business data, to private diagnostic storage. Choosing Restart separately interrupts work and may lose unsaved changes.',
@@ -787,9 +790,13 @@ async function runWatchdog(bootstrap: FaultMonitorBootstrap): Promise<void> {
       }
     }
     const mainStalled = now - Math.max(Date.parse(pulse.at), resumedAt) >= unresponsiveMs;
-    const stalled = pulse.windows.find((window) =>
+    const stalledWindows = pulse.windows.filter((window) =>
       window.ready ? now - Math.max(Date.parse(window.unresponsiveSince ?? window.lastHeartbeatAt), resumedAt) >= unresponsiveMs : now - Math.max(Date.parse(window.startedAt), resumedAt) >= startupMs,
     );
+    const stalledIds = new Set(stalledWindows.map((window) => window.id));
+    /** 多主窗口时，一个仍能使用的工作区足以承接单窗口故障。 */
+    const workingApplicationWindow = pulse.windows.some((window) => window.scope === 'application' && window.ready && !stalledIds.has(window.id));
+    const stalled = workingApplicationWindow ? undefined : stalledWindows.find((window) => window.scope === 'application');
     if (fault) {
       // 关闭提示后等待真正恢复才重新布防，同一持续故障不能每两秒重新弹窗。
       if (!dismissed || recovering || mainStalled || stalled || coreFailureReachedDeadline(now)) return;
@@ -802,6 +809,22 @@ async function runWatchdog(bootstrap: FaultMonitorBootstrap): Promise<void> {
     if (stalled) {
       void detect(stalled.ready ? 'renderer_unresponsive' : 'startup_timeout', stalled.id);
       return;
+    }
+    for (const id of timedOutAuxiliaryWindows.keys()) {
+      if (!stalledIds.has(id)) timedOutAuxiliaryWindows.delete(id);
+    }
+    for (const window of stalledWindows) {
+      if (timedOutAuxiliaryWindows.get(window.id) === window.startedAt) continue;
+      timedOutAuxiliaryWindows.set(window.id, window.startedAt);
+      const message: FaultWatchdogWindowTimeout = {
+        kind: 'window-timeout',
+        windowId: window.id,
+        scope: window.scope,
+        startedAt: window.startedAt,
+        lastHeartbeatAt: window.lastHeartbeatAt,
+        reason: window.ready ? 'renderer_unresponsive' : 'startup_timeout',
+      };
+      if (process.connected) process.send?.(message, () => undefined);
     }
     if (!checkpointOperation) {
       checkpointOperation = checkpoint()

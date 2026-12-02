@@ -24,6 +24,7 @@ import {
   type ConversationResponseAnnotation,
   type ConversationResponseTextAnchor,
   parseCanonicalRequestUserInputQuestions,
+  parseTaskPushMessageLayout,
   type TaskPushMessageLayout,
 } from '@zeus/shared';
 import { ConversationGeneratedImage, ConversationPendingAttachmentImages, ConversationResourceCards, isImageResource, isPendingImageAttachment } from './ConversationResources.js';
@@ -176,14 +177,6 @@ export interface ThreadItemViewProps {
   onRetryExpertExecution?: (executionId: string) => void | Promise<void>;
 }
 
-function taskPushMessageLayout(value: unknown): TaskPushMessageLayout | null {
-  if (!value || typeof value !== 'object') return null;
-  const candidate = value as Partial<TaskPushMessageLayout>;
-  return candidate.kind === 'task_push' && Array.isArray(candidate.blocks) && typeof candidate.supplementalInfo === 'string' && (candidate.supplementalAttachments === undefined || Array.isArray(candidate.supplementalAttachments))
-    ? ({ ...candidate, supplementalAttachments: candidate.supplementalAttachments ?? [] } as TaskPushMessageLayout)
-    : null;
-}
-
 function digitalEmployeeActor(value: unknown): { name: string; role: string } | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const actor = value as Record<string, unknown>;
@@ -213,6 +206,8 @@ function TaskPushMessageContent(
   /** 原始文件与图片都保留打开入口，权威资源返回后按字段身份接管。 */
   const pendingAttachmentsByKey = new Map(props.pendingAttachments.flatMap((attachment) => (attachment.taskPushAttachmentKey ? [[attachment.taskPushAttachmentKey, attachment] as const] : [])));
   const supplementalAttachments = props.layout.supplementalAttachments ?? [];
+  /** 正文链接仍在原字段内匹配资源，历史引用不进入消息末尾的通用卡片区。 */
+  const inlineResources = props.resources.filter((resource) => resource.presentation === 'inline');
   return (
     <div className="session-task-push-layout">
       {props.layout.blocks.map((block) => (
@@ -252,7 +247,7 @@ function TaskPushMessageContent(
                     language={props.language}
                     documentMode={field.field === 'note'}
                     showDocumentOutline={false}
-                    resources={markdownResources}
+                    resources={[...markdownResources, ...inlineResources]}
                     onOpenResource={props.onOpenResource}
                     onLoadResourcePreview={props.onLoadResourcePreview}
                     onVisibleContentChange={props.onVisibleContentChange}
@@ -295,10 +290,7 @@ function TaskPushMessageContent(
               streamId={`${props.streamIdPrefix}:supplemental`}
               phase="final"
               language={props.language}
-              resources={supplementalAttachments.flatMap((attachment) => {
-                const resource = resourcesByKey.get(attachment.key);
-                return resource ? [resource] : [];
-              })}
+              resources={inlineResources}
               onOpenResource={props.onOpenResource}
               onLoadResourcePreview={props.onLoadResourcePreview}
               onVisibleContentChange={props.onVisibleContentChange}
@@ -481,7 +473,7 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
   /** 显式显示正文优先，内部任务布局仍保留在发送快照中供模型使用。 */
   const hasDisplayText = typeof props.item.payload.displayText === 'string' && Boolean(props.item.payload.displayText.trim());
   /** Provider 回显和历史快照均携带同一份任务显示正文。 */
-  const persistedTaskPushLayout = role === 'user' ? taskPushMessageLayout(props.item.payload.taskPushLayout) : null;
+  const persistedTaskPushLayout = role === 'user' ? parseTaskPushMessageLayout(props.item.payload.taskPushLayout) : null;
   const taskPushLayout = hasDisplayText || persistedTaskPushLayout?.displayText?.trim() ? null : persistedTaskPushLayout;
   /** 持久批注自带截图身份，统一交给专属预览，普通附件继续原有流程。 */
   const browserComments = role === 'user' && Array.isArray(props.item.payload.browserComments) ? (props.item.payload.browserComments as ZeusBrowserComment[]) : [];
@@ -517,13 +509,7 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
         ),
     );
   const showUserMessageAttachmentGroup = role === 'user' && !taskPushLayout;
-  const taskPushAttachmentKeys = new Set([...(taskPushLayout?.blocks.flatMap((block) => block.attachments.map((attachment) => attachment.key)) ?? []), ...(taskPushLayout?.supplementalAttachments ?? []).map((attachment) => attachment.key)]);
-  const itemResources = taskPushLayout
-    ? props.item.resources.filter((resource) => {
-        const key = resourceTaskPushAttachmentKey(resource);
-        return !key || !taskPushAttachmentKeys.has(key);
-      })
-    : props.item.resources.filter((resource) => !browserScreenshotNames.has(resource.displayName));
+  const itemResources = props.item.resources.filter((resource) => !browserScreenshotNames.has(resource.displayName));
   const unplacedResources = isAssistantDeliverableItem(props.item) ? itemResources.filter((resource) => resource.delivery === 'assistant') : itemResources;
   /** 子智能体输入保留发送方，原文不可读时展示本地化说明。 */
   const subagentInput = role === 'user' && isRecord(props.item.payload.subagentInput) ? props.item.payload.subagentInput : null;
@@ -793,7 +779,7 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
         <ItemAttachments item={props.item} language={props.language} hideImages={pendingImageAttachments.length > 0} excludedNames={browserScreenshotNames} onLoadResources={props.onLoadResources} />
       ) : null}
       {role !== 'error' && !showUserMessageAttachmentGroup ? <ConversationPendingAttachmentImages attachments={pendingImageAttachments} language={props.language} onVisibleContentChange={props.onVisibleContentChange} /> : null}
-      {role !== 'error' && !showUserMessageAttachmentGroup && role !== 'image' ? (
+      {role !== 'error' && !showUserMessageAttachmentGroup && !taskPushLayout && role !== 'image' ? (
         <ConversationResourceCards
           resources={unplacedResources}
           language={props.language}
@@ -1034,7 +1020,7 @@ export function transcriptItemText(item: NativeSessionItemBuffer, language: Sess
   const historicalContent = isRecord(item.payload.content) ? item.payload.content : null;
   if (typeof historicalContent?.displayText === 'string' && historicalContent.displayText.trim()) return historicalContent.displayText;
   /** 结构化任务回显可能不含顶层 displayText，沿用任务快照中的用户原文。 */
-  const taskLayout = taskPushMessageLayout(item.payload.taskPushLayout ?? historicalContent?.taskPushLayout);
+  const taskLayout = parseTaskPushMessageLayout(item.payload.taskPushLayout ?? historicalContent?.taskPushLayout);
   if (typeof taskLayout?.displayText === 'string' && taskLayout.displayText.trim()) return taskLayout.displayText;
   if (normalizeType(item.type) === 'reasoning') {
     if (isAntigravityReasoningText(item.payload)) return item.text;

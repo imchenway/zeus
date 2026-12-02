@@ -332,7 +332,7 @@ export class ConversationProviderItemRepository {
   }
 
   /** 先限制扫描条数，再筛选资源候选，避免一页没有匹配时遍历余下全部历史。 */
-  readResourceBackfillPage(afterId: string, includeLegacy: boolean): { endId: string; items: ZeusConversationItemRecord[] } | null {
+  readResourceBackfillPage(afterId: string, includeLegacy: boolean, taskPushOnly = false): { endId: string; items: ZeusConversationItemRecord[] } | null {
     /** 主键不会随条目状态修改，已提交的扫描位置可在重启后继续使用。 */
     const endId = this.db.select<{ id: string }>(`SELECT id FROM conversation_provider_item_states WHERE id > ? ORDER BY id LIMIT 64`, [afterId]).at(-1)?.id;
     if (endId === undefined) return null;
@@ -342,7 +342,14 @@ export class ConversationProviderItemRepository {
         `SELECT *
            FROM conversation_provider_item_states AS item
           WHERE item.id > ? AND item.id <= ? AND (
-            (? = 1 AND EXISTS (
+            (item.item_type = 'userMessage' AND (
+              json_extract(item.payload_projection_json, '$.taskPushLayout.kind') = 'task_push'
+              OR EXISTS (
+                SELECT 1 FROM conversation_messages AS message
+                 WHERE message.conversation_id = item.conversation_id AND message.provider_item_id = item.provider_item_id
+                   AND json_extract(message.metadata_json, '$.taskPushLayout.kind') = 'task_push'
+              )
+            )) OR (? = 0 AND ((? = 1 AND EXISTS (
               SELECT 1 FROM conversations AS conversation
                WHERE conversation.id = item.conversation_id AND conversation.transport_kind = 'codex_native'
                  AND conversation.provider_thread_id IS NOT NULL AND conversation.provider_state NOT IN ('closed', 'failed') AND conversation.archived = 0
@@ -351,10 +358,10 @@ export class ConversationProviderItemRepository {
               OR instr(item.payload_projection_json, 'Generated images are saved') > 0
               OR (item.phase = 'final_answer' AND instr(item.text_projection, '![') > 0)
               OR ((item.agent_kind = 'pi' OR item.item_type = 'agentMessage') AND (instr(item.text_projection, '](') > 0 OR instr(item.text_projection, '![') > 0))
-            ))
+            ))))
           )
           ORDER BY item.id`,
-        [afterId, endId, includeLegacy ? 1 : 0],
+        [afterId, endId, taskPushOnly ? 1 : 0, includeLegacy ? 1 : 0],
       )
       .map(mapRow);
     return { endId, items };

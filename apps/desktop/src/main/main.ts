@@ -43,7 +43,7 @@ import { ensureWindowsCodexRemoteControl, stopZeusCodexAppServer } from './codex
 import { exportPatchToFile } from './patchExport.js';
 import { exportRuntimeLogsToFile } from './runtimeLogExport.js';
 import { exportFaultReport, submitFaultReport } from './faultReporting.js';
-import { startFaultMonitor } from './faultMonitor.js';
+import { startFaultMonitor, type FaultWindowScope } from './faultMonitor.js';
 import { chooseProjectDirectory } from './projectDirectoryPicker.js';
 import { exportSettingsSnapshotToFile, importBusinessDataSnapshotFromFile, importSettingsSnapshotFromFile } from './settingsPortability.js';
 import { openSourceLocation, type SourceLocation } from './sourceOpen.js';
@@ -939,7 +939,9 @@ function configureWindowSecurity(window: BrowserWindow, rendererUrl: string): vo
   window.webContents.on('render-process-gone', (_event, details) => {
     if (details.reason === 'clean-exit' || window.isDestroyed()) return;
     const error = new Error(`Renderer process exited (${details.reason}, exit ${details.exitCode})`);
-    if (!rendererBootstrapMonitor.fail(window, error)) desktopFaultMonitor?.fault('renderer_crashed', window, error.message);
+    if (rendererBootstrapMonitor.fail(window, error)) return;
+    if (windows.has(window) && !hasReadyPeerWindow(window)) desktopFaultMonitor?.fault('renderer_crashed', window, error.message);
+    else handleLocalWindowFailure(window, error);
   });
   window.on('unresponsive', () => {
     desktopFaultMonitor?.responsive(window, false);
@@ -1565,6 +1567,19 @@ function isTrustedZeusRendererWindow(window: BrowserWindow): boolean {
   return windows.has(window) || fileSourceWorkspaces.has(window) || taskGitDeliveryTargetByWindowId.has(window.id) || projectGitDiffWindows.has(window) || menuBarUsageWindow === window || menuBarUsageCostDetailWindow === window;
 }
 
+/** 预热与停放实例只在后台清理，实际打开的辅助窗口单独提示。 */
+function faultWindowScope(window: BrowserWindow): FaultWindowScope {
+  if (windows.has(window)) return 'application';
+  if (window === preloadedTaskGitDeliveryWindow || window === parkedTaskGitDeliveryWindow) return 'background';
+  if ((window === menuBarUsageWindow || window === menuBarUsageCostDetailWindow) && !window.isVisible() && rendererBootstrapMonitor.isReady(window)) return 'background';
+  return 'auxiliary';
+}
+
+/** 仍有正常工作窗口时，单个窗口崩溃不进入整应用恢复流程。 */
+function hasReadyPeerWindow(window: BrowserWindow): boolean {
+  return [...windows].some((peer) => peer !== window && !peer.isDestroyed() && !peer.webContents.isDestroyed() && !peer.webContents.isCrashed() && rendererBootstrapMonitor.isReady(peer));
+}
+
 /** Cmd+N 是会话级动作：恢复主窗口并通知 Renderer 打开新会话草稿，不再创建额外窗口。 */
 async function startNewConversationFromMenu(): Promise<void> {
   await requestMainWindow();
@@ -1927,7 +1942,7 @@ function setupIpc(): void {
   /** 启动失败页走独立监控，Core 未启动时也能打开已保存现场。 */
   ipcMain.handle('zeus:startup-failure:report', (event, detail: unknown) => {
     const owner = BrowserWindow.fromWebContents(event.sender);
-    if (!owner || !isTrustedZeusRendererWindow(owner) || event.senderFrame !== event.sender.mainFrame || readOnlyValidationDescriptor) throw new Error('Fault reporting is unavailable in this window.');
+    if (!owner || !windows.has(owner) || event.senderFrame !== event.sender.mainFrame || readOnlyValidationDescriptor) throw new Error('Fault reporting is unavailable in this window.');
     if (!desktopFaultMonitor) throw new Error(nativeText('本机故障监控不可用。', 'Local fault monitoring is unavailable.'));
     desktopFaultMonitor.openStartupReport(owner, typeof detail === 'string' ? sanitizeRendererRuntimeLogDetail(detail) : '');
   });
@@ -4393,6 +4408,12 @@ async function initializeApplication(): Promise<void> {
       appearance: nativeTheme.shouldUseDarkColors ? 'dark' : 'light',
       windows: () => BrowserWindow.getAllWindows().filter(isTrustedZeusRendererWindow),
       isReady: (window) => rendererBootstrapMonitor.isReady(window),
+      windowScope: faultWindowScope,
+      onWindowTimeout: (window, reason) => {
+        const detail = reason === 'startup_timeout' ? nativeText('窗口在启动期限内未完成加载。', 'The window did not finish loading in time.') : nativeText('窗口持续无响应。', 'The window stopped responding.');
+        const error = new Error(detail);
+        handleLocalWindowFailure(window, error);
+      },
       onUnavailable: () => {
         void dialog
           .showMessageBox({
@@ -4818,21 +4839,21 @@ function handleFatalStartupError(error: unknown): void {
 }
 
 /** 页面和 preload 都可能损坏；系统对话框独立提供人工恢复，不重试结果未知的业务操作。 */
-async function showRendererBootstrapFailure(window: BrowserWindow, error: unknown): Promise<void> {
+async function showRendererBootstrapFailure(window: BrowserWindow, error: unknown, isMainWindow = true): Promise<void> {
   /** 复用运行日志脱敏，避免启动错误中的凭据进入日志或系统对话框。 */
   const detail = sanitizeRendererRuntimeLogDetail(error instanceof Error ? error.message : String(error));
   console.error('Zeus renderer bootstrap failed', detail);
   traceApplicationStartup('renderer_bootstrap_failed', detail, window.id);
   while (!window.isDestroyed()) {
-    /** 只有主窗口失败才退出整个应用；辅助窗口保留其他正在运行的窗口。 */
-    const isMainWindow = windows.has(window);
+    /** 冷启动中的辅助窗口可能尚未显示，沿用当前主窗口作为提示的所有者。 */
+    const owner = !window.isVisible() && mainWindow?.isVisible() ? mainWindow : window;
     /** 异步系统对话框不阻塞 Main 的宿主心跳和退出清理。 */
-    const answer = await dialog.showMessageBox(window, {
+    const answer = await dialog.showMessageBox(owner, {
       type: 'error',
       title: desktopDisplayName(),
-      message: nativeText('Zeus 窗口无法加载', 'Zeus could not load this window'),
-      detail: `${detail}\n\n${nativeText('重新启动会中断仍在运行的工作。', 'Restarting will interrupt any work still running.')}`,
-      buttons: [isMainWindow ? nativeText('退出 Zeus', 'Quit Zeus') : nativeText('关闭窗口', 'Close Window'), nativeText('打开运行日志', 'Open Logs'), nativeText('重新启动', 'Restart')],
+      message: isMainWindow ? nativeText('Zeus 窗口无法加载', 'Zeus could not load this window') : nativeText('当前 Zeus 窗口出现故障', 'This Zeus window encountered an error'),
+      detail: isMainWindow ? `${detail}\n\n${nativeText('重新启动会中断仍在运行的工作。', 'Restarting will interrupt any work still running.')}` : detail,
+      buttons: [isMainWindow ? nativeText('退出 Zeus', 'Quit Zeus') : nativeText('关闭窗口', 'Close Window'), nativeText('打开运行日志', 'Open Logs'), ...(isMainWindow ? [nativeText('重新启动', 'Restart')] : [])],
       defaultId: 1,
       cancelId: 0,
       noLink: true,
@@ -4844,9 +4865,25 @@ async function showRendererBootstrapFailure(window: BrowserWindow, error: unknow
     }
     if (answer.response === 2) requestFullAppRestart();
     else if (isMainWindow) app.quit();
-    else window.close();
+    else window.destroy();
     return;
   }
+}
+
+const auxiliaryWindowFailureNotices = new WeakSet<BrowserWindow>();
+
+/** 同一辅助窗口的失败只处理一次，后台实例由下次打开重新创建。 */
+function handleLocalWindowFailure(window: BrowserWindow, error: Error): void {
+  if (window.isDestroyed() || auxiliaryWindowFailureNotices.has(window)) return;
+  if (faultWindowScope(window) === 'background') {
+    traceApplicationStartup('background_window_discarded', sanitizeRendererRuntimeLogDetail(error.message), window.id);
+    window.destroy();
+    return;
+  }
+  auxiliaryWindowFailureNotices.add(window);
+  void showRendererBootstrapFailure(window, error, false)
+    .catch((failure: unknown) => console.error('Zeus 无法显示辅助窗口错误。', failure))
+    .finally(() => auxiliaryWindowFailureNotices.delete(window));
 }
 
 /** 应用初始化失败由协调器统一记录和唤回主窗口。 */
@@ -4858,8 +4895,11 @@ const startupCoordinator = createStartupCoordinator({
 /** 所有工作窗口共用首次就绪状态，实际加载失败只触发一次恢复。 */
 const rendererBootstrapMonitor = createRendererBootstrapMonitor<BrowserWindow>({
   onFailure: (window, error) => {
-    // 辅助窗口失败不能把整个应用标为启动失败。
-    if (windows.has(window)) void startupCoordinator.fail(error);
+    if (!windows.has(window) || hasReadyPeerWindow(window)) {
+      handleLocalWindowFailure(window, error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
+    void startupCoordinator.fail(error);
     if (desktopFaultMonitor) desktopFaultMonitor.fault('startup_failed', window, error instanceof Error ? (error.stack ?? error.message) : String(error));
     else void showRendererBootstrapFailure(window, error).catch((recoveryError: unknown) => console.error('Zeus 无法显示窗口加载错误。', recoveryError));
   },
