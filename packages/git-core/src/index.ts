@@ -1395,15 +1395,21 @@ export async function getTaskWorkspaceReview(cwd: string, ignoredPaths: string[]
   };
 }
 
-/** 只读取工作区是否干净，避免为能力列表生成完整差异。 */
-export async function getGitWorktreeClean(cwd: string, ignoredPaths: string[] = [], nestedPaths: string[] = []): Promise<boolean> {
+/** 统计工作区未提交与未跟踪路径数量，不生成完整差异。 */
+export async function countGitWorktreeChanges(cwd: string, ignoredPaths: string[] = [], nestedPaths: string[] = []): Promise<number> {
   const ignored = ignoredPaths.map((path) => requireSafeWorkspacePath(path));
   const pathspec = ['.', ...ignored.flatMap((path) => [`:(exclude)${path}`, `:(exclude)${path}/**`])];
   // 能力读取和后台发现不得让 Git 顺便刷新索引文件。
   const porcelain = (await runGit(cwd, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uall', '--', ...pathspec])).stdout;
-  if (!nestedPaths.length) return porcelain.length === 0;
+  if (!porcelain.length) return 0;
+  const entries = parseGitPorcelainEntries(porcelain);
   // 嵌套仓库自身单独检查，只忽略父仓的未跟踪目录占位，保留父仓已跟踪文件。
-  return !parseGitPorcelainEntries(porcelain).some((file) => !isNestedRepositoryPlaceholder(file, nestedPaths));
+  return nestedPaths.length ? entries.filter((file) => !isNestedRepositoryPlaceholder(file, nestedPaths)).length : entries.length;
+}
+
+/** 只读取工作区是否干净，避免为能力列表生成完整差异。 */
+export async function getGitWorktreeClean(cwd: string, ignoredPaths: string[] = [], nestedPaths: string[] = []): Promise<boolean> {
+  return (await countGitWorktreeChanges(cwd, ignoredPaths, nestedPaths)) === 0;
 }
 
 /** 只过滤嵌套 Git 仓库的未跟踪占位，父仓已跟踪的子模块引用仍可提交。 */

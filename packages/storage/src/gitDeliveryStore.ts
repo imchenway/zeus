@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { userFacingErrorCause, type GitDeliveryAction, type GitDeliveryInput, type GitDeliveryRun, type GitDeliveryStep, type GitDeliveryNotification, type GitDeliveryScope, type NotificationPosition } from '@zeus/shared';
+import { parseWorktreeCleanupConfirmation, userFacingErrorCause, type GitDeliveryAction, type GitDeliveryInput, type GitDeliveryRun, type GitDeliveryStep, type GitDeliveryNotification, type GitDeliveryScope, type NotificationPosition } from '@zeus/shared';
 import type { SqlValue, ZeusDatabasePort } from './databasePort.js';
 import { CommandDeliveryRepository } from './commandDeliveryStore.js';
 import { CommandRunRepository } from './commands.js';
@@ -319,6 +319,7 @@ export class GitDeliveryRepository {
       steps: run.steps.map(({ id, repositoryId, repositoryName, action, commandDefinitionId, state, message, conversationId, integrationId, result, commandId }) => {
         const runId = action === 'command' ? boundGitDeliveryCommandRunId(result) : undefined;
         const commandRun = runId ? commandRuns.getById(runId) : undefined;
+        const cleanupConfirmation = parseWorktreeCleanupConfirmation(result?.cleanupConfirmation);
         return {
           id,
           repositoryId,
@@ -334,7 +335,7 @@ export class GitDeliveryRepository {
           error: result?.commitMessageFailed !== true && (state === 'attention' || state === 'unknown') ? this.commandError(commandId) : undefined,
           conversationId,
           integrationId,
-          ...(result?.cleanupConfirmation ? { cleanupConfirmation: result.cleanupConfirmation as NonNullable<GitDeliveryStep['cleanupConfirmation']> } : {}),
+          ...(cleanupConfirmation ? { cleanupConfirmation } : {}),
         };
       }),
     };

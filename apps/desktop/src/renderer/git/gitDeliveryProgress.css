@@ -201,6 +201,46 @@
   line-height: 16px;
   white-space: pre-line;
 }
+/* 清理确认阻塞事实以紧凑胶囊行展示，窄侧栏单行截断不挤占来源区。 */
+.git-delivery-cleanup-facts {
+  display: grid;
+  gap: 4px;
+  margin-block-start: 4px;
+  min-inline-size: 0;
+}
+.git-delivery-cleanup-fact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-inline-size: 0;
+  padding: 4px 7px;
+  border-radius: 7px;
+  background: var(--zeus-product-panel-muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+.git-delivery-cleanup-fact-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--zeus-product-muted);
+}
+.git-delivery-cleanup-fact-name[data-mono='true'] {
+  font-family: var(--zeus-font-mono, 'SFMono-Regular', Consolas, monospace);
+  color: var(--zeus-product-text);
+}
+.git-delivery-cleanup-fact-badge {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--zeus-status-warning-text, #98620d);
+  white-space: nowrap;
+}
+.git-delivery-cleanup-fact-badge[data-tone='danger'] {
+  color: var(--zeus-danger-text);
+}
 /* 在窄进度卡片里完整显示结果摘要，详情按钮保留独立焦点。 */
 .macos-ai-app .git-delivery-progress-step-error .application-error-inline-summary {
   white-space: normal;

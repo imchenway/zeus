@@ -8,6 +8,7 @@ import {
   type TaskBoardMoveRequest,
   type TaskBoardViewSnapshot,
   type TaskManagementStatusConfig,
+  type WorktreeCleanupConfirmation,
   taskNoteMaxLength,
 } from '@zeus/shared';
 import { isTaskPriority, isTaskType, TaskBoardRepository, type TaskManagementStatus, type TaskPriority, TaskRepository, type ZeusProjectRecord, type ZeusTaskRecord } from '@zeus/storage';
@@ -108,7 +109,7 @@ export class WorkManagementTaskOperations<TCleanup, TConversation extends Reopen
       isManagementStatusTerminal(task: ZeusTaskRecord): boolean;
       taskBoardGroupValues(task: ZeusTaskRecord, property: TaskBoardGroupProperty): string[];
       inspectTerminalCleanup(taskId: string, projectLocalPath: string): Promise<TCleanup>;
-      cleanupRequiresConfirmation(cleanup: TCleanup): { required: boolean; dirtyWorkspaceCount: number; activeConversationCount: number; activeRuntimeSessionCount: number };
+      cleanupRequiresConfirmation(cleanup: TCleanup): WorktreeCleanupConfirmation & { required: boolean };
       closeTerminalResources(taskId: string, cleanup: TCleanup): Promise<void>;
       listTaskConversationHistory(taskId: string, projectId: string): TConversation[];
       /** 只返回有任务自动归档来源、且此后未被改动的会话身份。 */
@@ -192,11 +193,15 @@ export class WorkManagementTaskOperations<TCleanup, TConversation extends Reopen
       cleanup = await this.options.inspectTerminalCleanup(existing.id, project.localPath);
       const confirmation = this.options.cleanupRequiresConfirmation(cleanup);
       if (confirmation.required && input.confirmWorktreeCleanup !== true) {
+        const targetStatusLabel = statusConfig.statuses.find((status) => status.id === targetStatus)?.label ?? null;
         throw new WorkManagementRouteError(409, {
           error: 'ZEUS_TASK_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED',
           message: 'Task worktrees contain local changes or active sessions. Confirm to stop and archive task sessions and permanently remove the worktrees.',
           targetStatus,
+          ...(targetStatusLabel ? { targetStatusLabel } : {}),
           dirtyWorkspaceCount: confirmation.dirtyWorkspaceCount,
+          ...(confirmation.dirtyWorkspaces ? { dirtyWorkspaces: confirmation.dirtyWorkspaces } : {}),
+          ...(confirmation.integrationWorktreeCount ? { integrationWorktreeCount: confirmation.integrationWorktreeCount } : {}),
           activeConversationCount: confirmation.activeConversationCount,
           activeRuntimeSessionCount: confirmation.activeRuntimeSessionCount,
         });

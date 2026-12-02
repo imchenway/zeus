@@ -1,4 +1,4 @@
-import { commandEnvelopeSchemaGeneration, normalizePerformanceTraceIdentity, parseCommandEnvelope, userFacingErrorCause, type UserFacingErrorCause } from '@zeus/shared';
+import { commandEnvelopeSchemaGeneration, normalizePerformanceTraceIdentity, parseCommandEnvelope, parseWorktreeCleanupConfirmation, userFacingErrorCause, type UserFacingErrorCause, type WorktreeCleanupConfirmation } from '@zeus/shared';
 import { currentConversationNavigationTraceId, markConversationNavigationSnapshotSettled } from '../performanceTraceContext.js';
 import { prepareRendererCommandRequest, settleRendererCommandRequest, type RendererCommandPayload } from '../commandRequest.js';
 import type { CommandEnvelope } from '@zeus/shared';
@@ -53,15 +53,18 @@ export class ZeusApiError extends Error {
   readonly status: number;
   readonly error: string | null;
   readonly recoveryRequired: boolean;
+  /** 清理确认 409 响应附带的受影响工作区事实。 */
+  readonly cleanupConfirmation?: WorktreeCleanupConfirmation;
   /** 服务端包装错误中的原始原因。 */
   override readonly cause?: UserFacingErrorCause;
 
-  constructor(input: { status: number; error?: string | null; message: string; recoveryRequired?: boolean; cause?: UserFacingErrorCause; retryAfterMs?: number }) {
+  constructor(input: { status: number; error?: string | null; message: string; recoveryRequired?: boolean; cleanupConfirmation?: WorktreeCleanupConfirmation; cause?: UserFacingErrorCause; retryAfterMs?: number }) {
     super(input.message);
     this.name = 'ZeusApiError';
     this.status = input.status;
     this.error = input.error ?? null;
     this.recoveryRequired = input.recoveryRequired ?? false;
+    if (input.cleanupConfirmation) this.cleanupConfirmation = input.cleanupConfirmation;
     if (input.cause) this.cause = userFacingErrorCause(input.cause);
     if (input.retryAfterMs !== undefined) this.retryAfterMs = input.retryAfterMs;
   }
@@ -318,10 +321,13 @@ async function responseError(response: Response, path: string): Promise<ZeusApiE
     operation?: { status?: string };
   } | null;
   const recoveryRequired = payload?.recoveryRequired === true || payload?.error === 'ZEUS_IDEMPOTENCY_RECOVERY_REQUIRED' || payload?.operation?.status === 'recovery_required';
+  const cleanupConfirmation =
+    payload?.error === 'ZEUS_TASK_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED' || payload?.error === 'ZEUS_CONVERSATION_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED' ? parseWorktreeCleanupConfirmation(payload) : undefined;
   return Object.assign(
     new ZeusApiError({
       status: response.status,
       error: payload?.error,
+      ...(cleanupConfirmation ? { cleanupConfirmation } : {}),
       ...(payload?.cause ? { cause: userFacingErrorCause(payload.cause) } : {}),
       message: payload?.message ?? `Zeus local API request failed: ${path} ${response.status}`,
       recoveryRequired,

@@ -1,4 +1,4 @@
-import { discoverGitRepositories, getGitRepositoryContext, getGitWorktreeClean, prepareTaskWorktree, readGitBranchSourceHead, removeTaskWorktreeForTerminalStatus, withLocalGitObjects } from '@zeus/git-core';
+import { countGitWorktreeChanges, discoverGitRepositories, getGitRepositoryContext, getGitWorktreeClean, prepareTaskWorktree, readGitBranchSourceHead, removeTaskWorktreeForTerminalStatus, withLocalGitObjects } from '@zeus/git-core';
 import {
   ConversationWorktreeRecoveryRepository,
   type ConversationRepository,
@@ -31,8 +31,14 @@ export interface ConversationWorktreeLifecyclePorts {
 
 /** 清理前固定 Git 身份及是否需要用户确认丢弃未提交内容。 */
 export interface ConversationWorktreeCleanup extends ConversationWorktreeRecovery {
-  /** true 表示存在未提交或未跟踪内容。 */
+  /** 仓库显示名。 */
+  repositoryName: string;
+  /** true 表示存在未提交、未跟踪或状态不可读内容。 */
   force: boolean;
+  /** 需要确认的具体原因。 */
+  reason?: 'dirty' | 'unreadable';
+  /** 未提交与未跟踪文件数。 */
+  changedFileCount?: number;
 }
 
 /** 回收计划与保留原因分开记录，目录不可回收不代表任务不能结束。 */
@@ -108,8 +114,23 @@ export async function inspectConversationWorktrees(ports: ConversationWorktreeLi
         retainedWorktrees.push({ path: member.localPath, reason: '新增仓库或包含新增仓库的工作树已保留，需以后单独清理。' });
         continue;
       }
-      const [git, clean] = await Promise.all([getGitRepositoryContext(member.localPath), getGitWorktreeClean(member.localPath)]);
-      result.push({ projectId: project.id, rootPath, repositoryPath: member.repositoryPath, worktreePath: member.localPath, branchName: git.detached ? '' : git.branch, headSha: git.headSha, force: !clean });
+      const inspectedMember = await Promise.all([getGitRepositoryContext(member.localPath), countGitWorktreeChanges(member.localPath)]).catch(() => null);
+      if (!inspectedMember) {
+        result.push({ projectId: project.id, rootPath, repositoryPath: member.repositoryPath, worktreePath: member.localPath, repositoryName: member.name, branchName: '', headSha: '', force: true, reason: 'unreadable' });
+        continue;
+      }
+      const [git, changedFileCount] = inspectedMember;
+      result.push({
+        projectId: project.id,
+        rootPath,
+        repositoryPath: member.repositoryPath,
+        worktreePath: member.localPath,
+        repositoryName: member.name,
+        branchName: git.detached ? '' : git.branch,
+        headSha: git.headSha,
+        force: changedFileCount > 0,
+        ...(changedFileCount > 0 ? { reason: 'dirty' as const, changedFileCount } : {}),
+      });
     }
   }
   return { worktrees: result, retainedWorktrees };

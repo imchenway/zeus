@@ -138,7 +138,9 @@ export function registerConversationCommandRoutes(options: {
         message: error instanceof Error ? error.message : String(error),
         ...((error as { code: string }).code === 'ZEUS_CONVERSATION_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED'
           ? {
+              dirtyWorkspaces: (error as { dirtyWorkspaces?: unknown }).dirtyWorkspaces,
               dirtyWorkspaceCount: (error as { dirtyWorkspaceCount?: number }).dirtyWorkspaceCount ?? 0,
+              integrationWorktreeCount: (error as { integrationWorktreeCount?: number }).integrationWorktreeCount ?? 0,
               activeConversationCount: 0,
               activeRuntimeSessionCount: (error as { activeRuntimeSessionCount?: number }).activeRuntimeSessionCount ?? 0,
             }

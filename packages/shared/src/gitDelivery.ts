@@ -115,6 +115,61 @@ export type GitDeliveryAction = 'commit' | 'merge' | 'push' | 'command' | 'task_
 /** 未知结果与确定失败分开，不能直接重放。 */
 export type GitDeliveryStepState = 'pending' | 'running' | 'waiting' | 'attention' | 'unknown' | 'succeeded';
 
+/** 清理确认中单个受影响工作区的只读事实，不包含服务端绝对路径。 */
+export interface WorktreeCleanupWorkspaceItem {
+  /** 仓库显示名。 */
+  repositoryName: string;
+  /** 分支名；游离 HEAD 时为空串。 */
+  branchName: string;
+  /** 未提交修改或目录状态不可读。 */
+  reason: 'dirty' | 'unreadable';
+  /** 未提交与未跟踪文件数；目录不可读时省略。 */
+  changedFileCount?: number;
+}
+
+/** 终态清理与会话归档共用的二次确认载荷，兼容仅含计数的历史记录。 */
+export interface WorktreeCleanupConfirmation {
+  dirtyWorkspaceCount: number;
+  activeConversationCount: number;
+  activeRuntimeSessionCount: number;
+  integrationWorktreeCount?: number;
+  dirtyWorkspaces?: WorktreeCleanupWorkspaceItem[];
+  targetStatus?: string;
+  targetStatusLabel?: string | null;
+}
+
+/** 从 409 响应或历史步骤快照提取清理确认载荷，忽略无效字段。 */
+export function parseWorktreeCleanupConfirmation(value: unknown): WorktreeCleanupConfirmation | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const count = (key: string): number => (typeof record[key] === 'number' && Number.isFinite(record[key]) && record[key] >= 0 ? Math.trunc(record[key]) : 0);
+  const workspaces = Array.isArray(record.dirtyWorkspaces)
+    ? record.dirtyWorkspaces.flatMap((entry): WorktreeCleanupWorkspaceItem[] => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+        const item = entry as Record<string, unknown>;
+        if (typeof item.repositoryName !== 'string' || typeof item.branchName !== 'string' || (item.reason !== 'dirty' && item.reason !== 'unreadable')) return [];
+        return [
+          {
+            repositoryName: item.repositoryName,
+            branchName: item.branchName,
+            reason: item.reason,
+            ...(typeof item.changedFileCount === 'number' && Number.isFinite(item.changedFileCount) && item.changedFileCount > 0 ? { changedFileCount: Math.trunc(item.changedFileCount) } : {}),
+          },
+        ];
+      })
+    : undefined;
+  const integrationWorktreeCount = count('integrationWorktreeCount');
+  return {
+    dirtyWorkspaceCount: count('dirtyWorkspaceCount'),
+    activeConversationCount: count('activeConversationCount'),
+    activeRuntimeSessionCount: count('activeRuntimeSessionCount'),
+    ...(integrationWorktreeCount > 0 ? { integrationWorktreeCount } : {}),
+    ...(workspaces ? { dirtyWorkspaces: workspaces } : {}),
+    ...(typeof record.targetStatus === 'string' && record.targetStatus ? { targetStatus: record.targetStatus } : {}),
+    ...(typeof record.targetStatusLabel === 'string' ? { targetStatusLabel: record.targetStatusLabel } : {}),
+  };
+}
+
 /** Renderer 只接收显示所需事实，不接收服务端工作目录。 */
 export interface GitDeliveryStep {
   /** 持久步骤身份。 */
@@ -141,8 +196,8 @@ export interface GitDeliveryStep {
   stopped?: boolean;
   /** 原命令回执中的脱敏失败详情，不被后续结果核对提示覆盖。 */
   error?: UserFacingErrorCause;
-  /** 终态清理需要用户再次确认，保留服务端实际数量。 */
-  cleanupConfirmation?: { dirtyWorkspaceCount: number; activeConversationCount: number; activeRuntimeSessionCount: number };
+  /** 终态清理需要用户再次确认，保留服务端实际受影响范围。 */
+  cleanupConfirmation?: WorktreeCleanupConfirmation;
   /** 可打开的冲突会话。 */
   conversationId: string | null;
   /** 可打开的任务冲突现场。 */

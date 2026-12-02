@@ -19127,12 +19127,13 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   justify-content: flex-end;
 }
 
-/* 任务终态确认把不可恢复影响和保留内容分开呈现，避免系统确认框把风险压成一段正文。 */
+/* 终态与归档共用纯事实清理确认弹窗，避免长段说明和零数量占位。 */
 .task-terminal-cleanup-dialog-portal.macos-ai-app {
   background: transparent;
 }
 
-.macos-ai-app .task-terminal-cleanup-dialog {
+.macos-ai-app .worktree-cleanup-dialog {
+  box-sizing: border-box;
   background: var(--zeus-solid-surface-bg);
   border: 1px solid var(--zeus-product-line);
   border-radius: 14px;
@@ -19140,84 +19141,118 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   color: var(--zeus-product-text);
   display: grid;
   gap: 14px;
-  inline-size: min(500px, calc(100vw - 32px));
-  padding: 20px;
+  inline-size: min(440px, calc(100vw - 32px));
+  max-block-size: calc(100dvh - 40px);
+  padding: 18px 20px;
   pointer-events: auto;
 }
 
-.macos-ai-app .task-terminal-cleanup-dialog header {
-  align-items: start;
+.macos-ai-app .worktree-cleanup-dialog-header {
+  align-items: center;
   display: grid;
-  gap: 12px;
-  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 10px;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
 }
 
-.macos-ai-app .task-terminal-cleanup-dialog header > span:last-child {
-  display: grid;
-  gap: 6px;
+.macos-ai-app .worktree-cleanup-dialog-header h2 {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 21px;
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
-.macos-ai-app .task-terminal-cleanup-dialog-icon {
+.macos-ai-app .worktree-cleanup-dialog-icon {
   color: var(--zeus-danger-text);
   display: inline-flex;
 }
 
-.macos-ai-app .task-terminal-cleanup-dialog-icon svg {
-  block-size: 24px;
-  inline-size: 24px;
+.macos-ai-app .worktree-cleanup-dialog-icon svg {
+  block-size: 20px;
+  inline-size: 20px;
 }
 
-.macos-ai-app .task-terminal-cleanup-dialog header strong {
-  font-size: 15px;
-  line-height: 21px;
+.macos-ai-app .worktree-cleanup-dialog-header .zeus-form-dialog-close svg {
+  block-size: 16px;
+  inline-size: 16px;
+  flex-shrink: 0;
 }
 
-.macos-ai-app .task-terminal-cleanup-dialog header p,
-.macos-ai-app .task-terminal-cleanup-dialog-preserved {
-  color: var(--zeus-product-muted);
-  font-size: 12px;
-  line-height: 18px;
+.macos-ai-app .worktree-cleanup-dialog-list {
+  background: var(--zeus-product-panel-muted);
+  border: 1px solid var(--zeus-product-line);
+  border-radius: 10px;
+  list-style: none;
   margin: 0;
+  max-block-size: min(180px, 40dvh);
+  overflow-y: auto;
+  padding: 0;
 }
 
-.macos-ai-app .task-terminal-cleanup-dialog ul {
-  display: grid;
-  gap: 7px;
-  margin: 0 0 0 40px;
-  padding-inline-start: 16px;
-}
-
-.macos-ai-app .task-terminal-cleanup-dialog li {
+.macos-ai-app .worktree-cleanup-dialog-item {
+  align-items: center;
+  border-block-end: 1px solid var(--zeus-product-line-soft);
+  display: flex;
   font-size: 12px;
-  line-height: 18px;
-  padding-inline-start: 2px;
+  gap: 10px;
+  justify-content: space-between;
+  line-height: 17px;
+  padding: 8px 11px;
 }
 
-.macos-ai-app .task-terminal-cleanup-dialog li:last-child {
-  color: var(--zeus-danger-text);
+.macos-ai-app .worktree-cleanup-dialog-item:last-child {
+  border-block-end: 0;
+}
+
+.macos-ai-app .worktree-cleanup-dialog-item-main {
+  align-items: baseline;
+  display: flex;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.macos-ai-app .worktree-cleanup-dialog-repo {
+  flex: none;
   font-weight: 600;
 }
 
-.macos-ai-app .task-terminal-cleanup-dialog-preserved {
-  background: var(--zeus-product-panel-muted);
-  border-radius: 8px;
-  margin-inline-start: 40px;
-  padding: 9px 11px;
+.macos-ai-app .worktree-cleanup-dialog-branch,
+.macos-ai-app .worktree-cleanup-dialog-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.macos-ai-app .task-terminal-cleanup-dialog footer {
+.macos-ai-app .worktree-cleanup-dialog-branch {
+  font-family: var(--zeus-font-mono, 'SFMono-Regular', Consolas, monospace);
+  font-size: 11.5px;
+}
+
+.macos-ai-app .worktree-cleanup-dialog-label {
+  font-weight: 600;
+}
+
+.macos-ai-app .worktree-cleanup-dialog-pill {
+  background: color-mix(in srgb, var(--zeus-status-warning-text, #98620d) 11%, transparent);
+  border-radius: 999px;
+  color: var(--zeus-status-warning-text, #98620d);
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+
+.macos-ai-app .worktree-cleanup-dialog-pill[data-tone='danger'] {
+  background: color-mix(in srgb, var(--zeus-danger-text) 12%, transparent);
+  color: var(--zeus-danger-text);
+}
+
+.macos-ai-app .worktree-cleanup-dialog-footer {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
-  margin-block-start: 2px;
-}
-
-@media (max-width: 520px) {
-  .macos-ai-app .task-terminal-cleanup-dialog ul,
-  .macos-ai-app .task-terminal-cleanup-dialog-preserved {
-    margin-inline-start: 0;
-  }
 }
 
 .macos-ai-app .task-enum-order-grid {

@@ -45,7 +45,7 @@ import {
   writeTaskIntegrationDraft,
   writeTaskIntegrationResolution,
 } from '@zeus/git-core';
-import { buildTaskCommitMessageSuggestion, defaultGitDeliveryMergeMode, type TaskWorkspaceConflictRecovery, type UnavailableTaskRepository } from '@zeus/shared';
+import { buildTaskCommitMessageSuggestion, defaultGitDeliveryMergeMode, type TaskWorkspaceConflictRecovery, type UnavailableTaskRepository, type WorktreeCleanupWorkspaceItem } from '@zeus/shared';
 import {
   ConversationRepository,
   ConversationSubmissionRepository,
@@ -861,21 +861,57 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     return workspace.environmentId ? conversations.listByEnvironment(workspace.environmentId) : conversations.listByWorkspace(workspace.id);
   }
 
+  /** 汇总需要二次确认的工作区事实，按物理目录去重。 */
+  function collectDirtyWorkspaces(
+    workspaces: Array<{ workspace: ZeusTaskWorkspaceRecord; force: boolean; reason?: 'dirty' | 'unreadable'; changedFileCount?: number }>,
+    conversationWorktrees: Array<{ repositoryName: string; branchName: string; worktreePath: string; force: boolean; reason?: 'dirty' | 'unreadable'; changedFileCount?: number }>,
+  ): WorktreeCleanupWorkspaceItem[] {
+    const items: WorktreeCleanupWorkspaceItem[] = [];
+    const seen = new Set<string>();
+    for (const entry of workspaces) {
+      if (!entry.force) continue;
+      const key = entry.workspace.worktreePath ? resolve(entry.workspace.worktreePath) : entry.workspace.id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        repositoryName: entry.workspace.repositoryName || entry.workspace.repositoryRelativePath,
+        branchName: entry.workspace.branchName,
+        reason: entry.reason ?? 'dirty',
+        ...(entry.changedFileCount ? { changedFileCount: entry.changedFileCount } : {}),
+      });
+    }
+    for (const entry of conversationWorktrees) {
+      if (!entry.force) continue;
+      const key = resolve(entry.worktreePath);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        repositoryName: entry.repositoryName,
+        branchName: entry.branchName,
+        reason: entry.reason ?? 'dirty',
+        ...(entry.changedFileCount ? { changedFileCount: entry.changedFileCount } : {}),
+      });
+    }
+    return items;
+  }
+
   async function inspectTaskTerminalCleanup(taskId: string, fallbackRepositoryPath: string, includeConversationWorktrees = true) {
     const workspacePlans = await Promise.all(
       taskWorkspaces.listByTask(taskId).map(async (workspace) => {
         if (!workspace.worktreePath) return { workspace, repositoryPath: workspace.repositoryPath || fallbackRepositoryPath, headSha: workspace.headSha, force: false };
         try {
           const review = await readTaskWorkspaceReview(workspace);
+          const changedFileCount = review.clean ? 0 : new Set([...review.stagedFiles, ...review.unstagedFiles, ...review.untrackedFiles].map((file) => file.path)).size;
           return {
             workspace,
             repositoryPath: workspace.repositoryPath || fallbackRepositoryPath,
             headSha: review.headSha,
             force: !review.clean,
+            ...(!review.clean ? { reason: 'dirty' as const, changedFileCount } : {}),
           };
         } catch {
           // 无法读取的任务目录不能被当作干净目录；只有用户确认后才允许强制移除。
-          return { workspace, repositoryPath: workspace.repositoryPath || fallbackRepositoryPath, headSha: workspace.headSha, force: true };
+          return { workspace, repositoryPath: workspace.repositoryPath || fallbackRepositoryPath, headSha: workspace.headSha, force: true, reason: 'unreadable' as const };
         }
       }),
     );
@@ -907,6 +943,8 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       ? await inspectConversationWorktrees(dependencies, [...conversations.listRecordsByTask(taskId), ...conversations.listRecordsByTask(taskId, { archived: true })])
       : { worktrees: [], retainedWorktrees: [] };
     const conversationWorktrees = conversationInspection.worktrees;
+    const dirtyWorkspaces = collectDirtyWorkspaces(workspacePlans, conversationWorktrees);
+    const integrationWorktreeCount = integrationWorktreePaths.size;
     const activeConversationCount = taskConversations.filter((conversation) => taskConversationHasActiveWork(conversation)).length;
     const taskRuntimeSessions = runtimeSessions.list({ taskId, archived: false });
     const activeRuntimeSessionCount = taskRuntimeSessions.filter((session) => !runtimeSessionIsConfirmedTerminal(session)).length;
@@ -917,10 +955,12 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       runtimeSessions: taskRuntimeSessions,
       conversationWorktrees,
       retainedConversationWorktrees: conversationInspection.retainedWorktrees,
-      dirtyWorkspaceCount: workspacePlans.filter((entry) => entry.force).length + conversationWorktrees.filter((entry) => entry.force).length,
+      dirtyWorkspaces,
+      dirtyWorkspaceCount: dirtyWorkspaces.length,
+      integrationWorktreeCount,
       activeConversationCount,
       activeRuntimeSessionCount,
-      requiresConfirmation: workspacePlans.some((entry) => entry.force) || conversationWorktrees.some((entry) => entry.force) || integrationWorktreePaths.size > 0 || activeConversationCount > 0 || activeRuntimeSessionCount > 0,
+      requiresConfirmation: dirtyWorkspaces.length > 0 || integrationWorktreeCount > 0 || activeConversationCount > 0 || activeRuntimeSessionCount > 0,
     };
   }
 
@@ -1129,7 +1169,9 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
           runtimeSessions: [],
           conversationWorktrees: [],
           retainedConversationWorktrees: [],
+          dirtyWorkspaces: [],
           dirtyWorkspaceCount: 0,
+          integrationWorktreeCount: 0,
           activeConversationCount: 0,
           activeRuntimeSessionCount: 0,
           requiresConfirmation: false,
@@ -1176,13 +1218,17 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     cleanup.runtimeSessions = runtimeSessions.list({ projectId: conversation.projectId, archived: false }).filter((session) => cleanupRoots.some((root) => resolve(session.cwd) === resolve(root) || isPathInsideRoot(session.cwd, root)));
     cleanup.activeConversationCount = 0;
     cleanup.activeRuntimeSessionCount = cleanup.runtimeSessions.filter((session) => !runtimeSessionIsConfirmedTerminal(session)).length;
-    cleanup.dirtyWorkspaceCount = cleanup.workspaces.filter((entry) => entry.force).length + cleanup.conversationWorktrees.filter((entry) => entry.force).length;
-    cleanup.requiresConfirmation = cleanup.dirtyWorkspaceCount > 0 || cleanup.activeRuntimeSessionCount > 0 || cleanup.integrations.length > 0;
+    cleanup.dirtyWorkspaces = collectDirtyWorkspaces(cleanup.workspaces, cleanup.conversationWorktrees);
+    cleanup.dirtyWorkspaceCount = cleanup.dirtyWorkspaces.length;
+    cleanup.integrationWorktreeCount = cleanup.integrations.length;
+    cleanup.requiresConfirmation = cleanup.dirtyWorkspaceCount > 0 || cleanup.activeRuntimeSessionCount > 0 || cleanup.integrationWorktreeCount > 0;
     if (cleanup.requiresConfirmation && !confirmed)
       throw Object.assign(new Error('工作树包含未提交内容、合入现场或活动进程。确认归档后将停止相关进程并清理这些工作树；Git 分支会保留。'), {
         code: 'ZEUS_CONVERSATION_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED',
         statusCode: 409,
+        dirtyWorkspaces: cleanup.dirtyWorkspaces,
         dirtyWorkspaceCount: cleanup.dirtyWorkspaceCount,
+        integrationWorktreeCount: cleanup.integrationWorktreeCount,
         activeRuntimeSessionCount: cleanup.activeRuntimeSessionCount,
       });
     return async (beforeExternalWrite) => {

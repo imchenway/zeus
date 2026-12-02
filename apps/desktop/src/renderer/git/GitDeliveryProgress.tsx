@@ -1,5 +1,14 @@
 import { createContext, useContext } from 'react';
-import { describeUserFacingError, redactUserFacingErrorDetails, type CommandRun, type GitDeliveryInput, type GitDeliveryRun, type GitDeliveryStep } from '@zeus/shared';
+import {
+  describeUserFacingError,
+  formatTaskManagementStatusLabel,
+  redactUserFacingErrorDetails,
+  type CommandRun,
+  type GitDeliveryInput,
+  type GitDeliveryRun,
+  type GitDeliveryStep,
+  type WorktreeCleanupConfirmation,
+} from '@zeus/shared';
 import { ArrowRightIcon } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { CheckIcon } from '@phosphor-icons/react/dist/csr/Check';
 import { CircleNotchIcon } from '@phosphor-icons/react/dist/csr/CircleNotch';
@@ -7,6 +16,7 @@ import { StopIcon } from '@phosphor-icons/react/dist/csr/Stop';
 import { WarningCircleIcon } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { Button } from '../ui/Button.js';
+import { buildWorktreeCleanupFacts } from '../ui/WorktreeCleanupConfirmDialog.js';
 import './gitDeliveryProgress.css';
 
 /** 工作台用既有命令页展示步骤指向的原执行记录。 */
@@ -25,8 +35,50 @@ export function gitDeliveryActionLabel(action: GitDeliveryStep['action'], zh: bo
   }[action];
 }
 
+/** 进度卡片中渲染清理确认的非零阻塞事实行，最多截断展示前若干工作区。 */
+function GitDeliveryCleanupFacts({ confirmation, zh, maxWorkspaces }: { confirmation: WorktreeCleanupConfirmation; zh: boolean; maxWorkspaces?: number }) {
+  const allFacts = buildWorktreeCleanupFacts(confirmation, zh);
+  const workspaceFacts = allFacts.filter((fact) => fact.key.startsWith('workspace:'));
+  const otherFacts = allFacts.filter((fact) => !fact.key.startsWith('workspace:'));
+  const shownWorkspaces = maxWorkspaces !== undefined ? workspaceFacts.slice(0, maxWorkspaces) : workspaceFacts;
+  const hiddenWorkspaceCount = workspaceFacts.length - shownWorkspaces.length;
+  const rows = [...shownWorkspaces, ...otherFacts];
+  if (!rows.length && hiddenWorkspaceCount <= 0) return null;
+  return (
+    <span className="git-delivery-cleanup-facts">
+      {rows.map((fact) => (
+        <span key={fact.key} className="git-delivery-cleanup-fact">
+          <span className="git-delivery-cleanup-fact-name" data-mono={fact.mono || undefined} title={fact.repositoryName ? `${fact.repositoryName} · ${fact.label}` : fact.label}>
+            {fact.label}
+          </span>
+          <span className="git-delivery-cleanup-fact-badge" data-tone={fact.danger ? 'danger' : 'warning'}>
+            {fact.badge}
+          </span>
+        </span>
+      ))}
+      {hiddenWorkspaceCount > 0 ? (
+        <span className="git-delivery-cleanup-fact">
+          <span className="git-delivery-cleanup-fact-name">{zh ? `另有 ${hiddenWorkspaceCount} 个工作区` : `+${hiddenWorkspaceCount} more worktrees`}</span>
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** 根据交付步骤与确认载荷推导目标任务状态显示名。 */
+export function resolveGitDeliveryTargetStatusLabel(run: GitDeliveryRun, step: GitDeliveryStep | undefined, zh: boolean): string | null {
+  const statusId = step?.cleanupConfirmation?.targetStatus ?? run.input.settings.finalTaskStatus;
+  if (!statusId) return null;
+  return formatTaskManagementStatusLabel({ id: statusId, label: step?.cleanupConfirmation?.targetStatusLabel ?? null }, zh ? 'zh-CN' : 'en-US');
+}
+
 /** 两个入口共用失败阶段和脱敏后的具体原因。 */
 function gitDeliveryStepErrorSummary(step: GitDeliveryStep, zh: boolean): string | undefined {
+  if (step.state === 'attention' && !step.stopped && step.cleanupConfirmation) {
+    const facts = buildWorktreeCleanupFacts(step.cleanupConfirmation, zh);
+    if (facts.length) return facts.map((fact) => `${fact.label} · ${fact.badge}`).join(zh ? '；' : '; ');
+    return zh ? '需要确认清理工作区。' : 'Worktree cleanup confirmation required.';
+  }
   if (step.state === 'unknown') {
     if (step.action === 'push') {
       /** 连接错误由 Git 诊断确认，推送结果仍以远端核对为准。 */
@@ -67,6 +119,9 @@ function describeGitDeliveryCommandFailure(step: GitDeliveryStep, zh: boolean) {
 
 /** 结果待核对时用业务状态作摘要，原始命令与连接错误留在完整说明中。 */
 export function GitDeliveryStepError({ step, zh, mode, summary, commandRunLinked = false }: { step: GitDeliveryStep; zh: boolean; mode: GitDeliveryInput['mode']; summary?: string; commandRunLinked?: boolean }) {
+  if (step.state === 'attention' && !step.stopped && step.cleanupConfirmation) {
+    return <GitDeliveryCleanupFacts confirmation={step.cleanupConfirmation} zh={zh} />;
+  }
   /** 首屏使用当前界面语言，详情保留真实错误链。 */
   const language = zh ? 'zh-CN' : 'en';
   const visibleSummary = summary ?? (step.state === 'unknown' || step.commitMessageFailed || step.mergeMode ? gitDeliveryStepErrorSummary(step, zh) : (step.message ?? undefined));
@@ -167,7 +222,9 @@ export function GitDeliveryProgress({ run, zh, showErrorSummaries = false }: { r
     const mode = first.mergeMode ?? run.input.mode;
     /** 混合方式的结果用通用合入标签，不把旧结果标成这次选择。 */
     const mixedModes = action === 'merge' && steps.some((item) => (item.mergeMode ?? run.input.mode) !== mode);
-    const label = action === 'command' ? `${gitDeliveryActionLabel(action, zh)} · ${first.repositoryName}` : current ? detail : mixedModes ? (zh ? '合入' : 'Integration') : gitDeliveryActionLabel(action, zh, mode);
+    const targetStatusLabel = action === 'task_status' && first.cleanupConfirmation && first.state === 'attention' && !first.stopped ? resolveGitDeliveryTargetStatusLabel(run, first, zh) : null;
+    const baseLabel = action === 'command' ? `${gitDeliveryActionLabel(action, zh)} · ${first.repositoryName}` : current ? detail : mixedModes ? (zh ? '合入' : 'Integration') : gitDeliveryActionLabel(action, zh, mode);
+    const label = targetStatusLabel ? `${baseLabel} → ${targetStatusLabel}` : baseLabel;
     /** 分组计数与总进度采用相同的成功状态口径。 */
     const completed = steps.filter((item) => item.state === 'succeeded').length;
     /** 异常优先于活动状态，部分完成不等同于整组完成。 */
@@ -244,7 +301,9 @@ export function GitDeliveryProgress({ run, zh, showErrorSummaries = false }: { r
                 {showErrorSummaries
                   ? group.errors.map(({ step, summary }) => (
                       <span key={step.id} className="git-delivery-progress-step-error">
-                        {step.state === 'unknown' || step.action === 'command' ? (
+                        {step.state === 'attention' && !step.stopped && step.cleanupConfirmation ? (
+                          <GitDeliveryCleanupFacts confirmation={step.cleanupConfirmation} zh={zh} maxWorkspaces={2} />
+                        ) : step.state === 'unknown' || step.action === 'command' ? (
                           <GitDeliveryStepError step={step} zh={zh} mode={run.input.mode} summary={summary} commandRunLinked={Boolean(group.commandRunId && openCommandRun)} />
                         ) : (
                           summary

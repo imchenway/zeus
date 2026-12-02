@@ -24,7 +24,6 @@ import { usePresenceOpen } from '../../ui/MotionPresence.js';
 import { retainInputFocus } from '../../ui/retainInputFocus.js';
 import { VisibleApplicationError } from '../../ui/ApplicationErrorDialog.js';
 import { type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react';
-import { WarningCircleIcon as WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import { PENDING_RESOURCE_LONG_TEXT_THRESHOLD } from '../../ui/pendingResourcePolicy.js';
 import { clipboardNeedsResourceRead, clipboardTextAfterResources, dataTransferFiles, usePendingResourcePreviews } from '../../ui/usePendingResourcePreviews.js';
 import type { PendingResourceCardItem } from '../../ui/PendingResourceCards.js';
@@ -2382,90 +2381,6 @@ export function TaskTableLayoutDecisionDialog(props: { open: boolean; title: str
     </ModalPortal>
   );
   return surface;
-}
-
-/** 单任务、整批任务和会话归档共用清理风险说明，并明确本次操作范围。 */
-export function TaskTerminalCleanupDialog(props: {
-  confirmation: { statusLabel: string; /** 本批需要变更的任务数，单任务和会话归档不提供。 */ taskCount?: number; archiveConversation?: boolean } | null;
-  language: AppLanguage;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  if (!props.confirmation) return null;
-  const zh = props.language === 'zh-CN';
-  /** 单会话归档不改变整个任务的状态或其他会话。 */
-  const archiving = props.confirmation.archiveConversation === true;
-  /** 批量确认先于任何任务修改，数量仅包含实际需要变更的任务。 */
-  const taskCount = props.confirmation.taskCount;
-  /** 标题区分会话归档、批量状态变更和单任务状态变更。 */
-  const title = archiving
-    ? zh
-      ? '清理工作树并归档会话？'
-      : 'Clean up worktrees and archive this conversation?'
-    : taskCount !== undefined
-      ? zh
-        ? `将 ${taskCount} 个任务标记为“${props.confirmation.statusLabel}”？`
-        : `Mark ${taskCount} tasks “${props.confirmation.statusLabel}”?`
-      : zh
-        ? `清理工作现场并标记为“${props.confirmation.statusLabel}”？`
-        : `Clean up the workspace and mark it “${props.confirmation.statusLabel}”?`;
-  return (
-    <ModalPortal
-      rootClassName="task-terminal-cleanup-dialog-portal"
-      backdropClassName="task-create-modal-backdrop"
-      onDismiss={props.onCancel}
-      role="alertdialog"
-      aria-labelledby="task-terminal-cleanup-dialog-title"
-      aria-describedby="task-terminal-cleanup-dialog-description task-terminal-cleanup-dialog-effects task-terminal-cleanup-dialog-preserved"
-    >
-      <section className="task-terminal-cleanup-dialog zeus-solid-form-surface" data-modal-surface="alertdialog">
-        <header>
-          <span className="task-terminal-cleanup-dialog-icon" aria-hidden="true">
-            <WarningCircle weight="fill" />
-          </span>
-          <span>
-            <strong id="task-terminal-cleanup-dialog-title">{title}</strong>
-            <p id="task-terminal-cleanup-dialog-description">
-              {archiving
-                ? zh
-                  ? '会话工作树包含未提交内容、合入现场或活动进程。继续后，Zeus 会：'
-                  : 'The conversation worktrees contain local changes, integration work or active processes. If you continue, Zeus will:'
-                : taskCount !== undefined
-                  ? zh
-                    ? `继续后，Zeus 会对这 ${taskCount} 个任务执行以下操作：`
-                    : `If you continue, Zeus will do the following for these ${taskCount} tasks:`
-                  : zh
-                    ? '这个任务还有未提交内容或活动会话。继续后，Zeus 会：'
-                    : 'This task still has local changes or active sessions. If you continue, Zeus will:'}
-            </p>
-          </span>
-        </header>
-        <ul id="task-terminal-cleanup-dialog-effects">
-          <li>
-            {archiving
-              ? zh
-                ? '停止工作树内的进程并归档当前会话；消息记录仍可查看。'
-                : 'Stop processes in these worktrees and archive this conversation; its message history remains available.'
-              : zh
-                ? '停止并归档关联会话；消息记录仍可查看。'
-                : 'Stop and archive related sessions; their message history remains available.'}
-          </li>
-          <li>{zh ? '永久删除待清理工作树中的未提交和未跟踪文件。' : 'Permanently delete uncommitted and untracked files from the worktrees being cleaned up.'}</li>
-        </ul>
-        <p className="task-terminal-cleanup-dialog-preserved" id="task-terminal-cleanup-dialog-preserved">
-          {zh ? '已提交的代码、Git 分支和代码交付记录不会删除。' : 'Committed code, Git branches, and delivery records will not be deleted.'}
-        </p>
-        <footer>
-          <Button variant="secondary" onClick={props.onCancel}>
-            {taskCount !== undefined ? (zh ? '取消整批操作' : 'Cancel batch') : zh ? '先保留现场' : 'Keep workspace'}
-          </Button>
-          <Button variant="danger" onClick={props.onConfirm}>
-            {archiving ? (zh ? '清理并归档' : 'Clean up and archive') : zh ? `清理并标记为“${props.confirmation.statusLabel}”` : `Clean up and mark “${props.confirmation.statusLabel}”`}
-          </Button>
-        </footer>
-      </section>
-    </ModalPortal>
-  );
 }
 
 export function TaskDeleteRelationshipDialog(props: { task?: TaskRecord; allTasks: TaskRecord[]; busy: boolean; language: AppLanguage; onCancel: () => void; onConfirm: (input: DeleteTaskRequest) => void }) {

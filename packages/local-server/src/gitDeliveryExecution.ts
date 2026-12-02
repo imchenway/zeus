@@ -12,6 +12,7 @@ import {
   canSkipTaskMergeWithoutSource,
   gitPushRejectionCause,
   normalizeCommandRunParameters,
+  parseWorktreeCleanupConfirmation,
   userFacingErrorCause,
   type CommandDefinition,
   type CommandRun,
@@ -447,7 +448,7 @@ export class GitDeliveryExecution {
                 state: 'pending',
                 attempt: step.attempt + 1,
                 message: null,
-                result: { ...step.result, phases, commitMessageFailed: undefined, ...(step.result?.cleanupConfirmation && request.body?.confirmWorktreeCleanup === true ? { confirmWorktreeCleanup: true } : {}) },
+                result: { ...step.result, phases, commitMessageFailed: undefined, ...(step.result?.cleanupConfirmation && request.body?.confirmWorktreeCleanup === true ? { cleanupConfirmation: undefined, confirmWorktreeCleanup: true } : {}) },
               });
             }
           }
@@ -838,7 +839,7 @@ export class GitDeliveryExecution {
               ? {
                   result: {
                     ...latest.result,
-                    cleanupConfirmation: { dirtyWorkspaceCount: details?.dirtyWorkspaceCount, activeConversationCount: details?.activeConversationCount, activeRuntimeSessionCount: details?.activeRuntimeSessionCount },
+                    cleanupConfirmation: parseWorktreeCleanupConfirmation(details),
                   },
                 }
               : {}),

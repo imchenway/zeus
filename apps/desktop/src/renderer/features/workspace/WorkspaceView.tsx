@@ -79,9 +79,9 @@ import {
   TaskEnumOrderEditor,
   taskHierarchyDepth,
   TaskTableLayoutDecisionDialog,
-  TaskTerminalCleanupDialog,
   isTaskModelPushOriginCurrent,
 } from './workspaceSupport.js';
+import { WorktreeCleanupConfirmDialog } from '../../ui/WorktreeCleanupConfirmDialog.js';
 import type { WorkspaceQueryState } from './useWorkspaceQueryState.js';
 import type { WorkspaceDomainActions } from './useWorkspaceDomainActions.js';
 import type { WorkspaceOperations } from './useWorkspaceOperations.js';
@@ -1076,10 +1076,13 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       </MotionPresence>
       <MotionPresence>
         {taskTerminalCleanupConfirmation ? (
-          <TaskTerminalCleanupDialog
-            confirmation={taskTerminalCleanupConfirmation}
-            language={appShellSettings.appLanguage}
-            onCancel={() => resolveTaskTerminalCleanupConfirmation(false)}
+          <WorktreeCleanupConfirmDialog
+            statusLabel={taskTerminalCleanupConfirmation.statusLabel}
+            taskCount={taskTerminalCleanupConfirmation.taskCount}
+            archiveConversation={taskTerminalCleanupConfirmation.archiveConversation}
+            details={taskTerminalCleanupConfirmation.details}
+            zh={appShellSettings.appLanguage === 'zh-CN'}
+            onClose={() => resolveTaskTerminalCleanupConfirmation(false)}
             onConfirm={() => resolveTaskTerminalCleanupConfirmation(true)}
           />
         ) : null}

@@ -1,4 +1,4 @@
-import type { AsyncQuestionNotification, FilePreviewSourceWorkspace } from '@zeus/shared';
+import type { AsyncQuestionNotification, FilePreviewSourceWorkspace, WorktreeCleanupConfirmation } from '@zeus/shared';
 import { mergeTaskProjection } from '../tasks/taskQueryStore.js';
 import { compareConversationWorkStartedDesc, cloneTaskManagementStatusConfig, defaultTaskManagementStatusConfig, matchesTaskDeadline, projectTerminalOutput, type TaskDeadlineFilter, temporaryWorkspaceId } from '@zeus/shared';
 import type { DigitalTeamEntrySelection } from '../digital-teams/DigitalTeamWorkspace.js';
@@ -269,6 +269,8 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     taskCount?: number;
     /** 会话归档复用清理确认框，但不表示任务进入终态。 */
     archiveConversation?: boolean;
+    /** 服务端 409 返回的受影响工作区、合入目录与活动运行事实。 */
+    details?: WorktreeCleanupConfirmation;
     resolve: (confirmed: boolean) => void;
   } | null>(null);
   const archivedConversations = conversationQuery.archived;

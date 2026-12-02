@@ -1,37 +1,38 @@
 import { useRef, useState } from 'react';
-import type { GitDeliveryRun } from '@zeus/shared';
+import { formatTaskManagementStatusLabel, type GitDeliveryRun, type TaskManagementStatusDefinition } from '@zeus/shared';
 import type { DashboardClient } from '../apiClient.js';
 import { Button } from '../ui/Button.js';
-import { FormDialog } from '../ui/FormDialog.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
+import { WorktreeCleanupConfirmDialog } from '../ui/WorktreeCleanupConfirmDialog.js';
+import { resolveGitDeliveryTargetStatusLabel } from './GitDeliveryProgress.js';
 
-/** 卡片和交付窗口复用同一清理确认，继续操作不能绕过工作树删除确认。 */
-export function GitDeliveryCleanupConfirmation(props: { run: GitDeliveryRun; zh: boolean; busy: boolean; error: unknown; onClose(): void; onConfirm(): void | Promise<void> }) {
+/** 卡片和交付窗口复用同一共享清理弹窗，继续操作不能绕过工作树删除确认。 */
+export function GitDeliveryCleanupConfirmation(props: {
+  run: GitDeliveryRun;
+  statuses?: readonly TaskManagementStatusDefinition[];
+  zh: boolean;
+  busy: boolean;
+  error: unknown;
+  onClose(): void;
+  onConfirm(): void | Promise<void>;
+}) {
+  const step = props.run.steps.find((item) => item.state === 'attention' && item.cleanupConfirmation) ?? props.run.steps.find((item) => item.cleanupConfirmation);
+  const statusId = step?.cleanupConfirmation?.targetStatus ?? props.run.input.settings.finalTaskStatus;
+  const matchedStatus = statusId ? props.statuses?.find((status) => status.id === statusId) : undefined;
+  const statusLabel = matchedStatus
+    ? formatTaskManagementStatusLabel(matchedStatus, props.zh ? 'zh-CN' : 'en-US')
+    : (resolveGitDeliveryTargetStatusLabel(props.run, step, props.zh) ?? undefined);
   return (
-    <FormDialog
-      danger
-      title={props.zh ? '确认任务结束清理' : 'Confirm task cleanup'}
-      description={props.zh ? '该状态变更需要停止并归档任务会话，并永久移除任务工作树。未提交的修改会被删除。' : 'This status change stops and archives task sessions and permanently removes task worktrees, including uncommitted changes.'}
+    <WorktreeCleanupConfirmDialog
+      statusLabel={step?.action === 'conversation_archive' ? undefined : statusLabel}
+      archiveConversation={step?.action === 'conversation_archive'}
+      details={step?.cleanupConfirmation}
       zh={props.zh}
       busy={props.busy}
-      submitLabel={props.zh ? '确认清理并继续' : 'Confirm cleanup and continue'}
+      error={props.error}
       onClose={props.onClose}
-      onSubmit={(event) => {
-        event.preventDefault();
-        return props.onConfirm();
-      }}
-    >
-      {props.run.steps
-        .filter((step) => step.cleanupConfirmation)
-        .map((step) => (
-          <p key={step.id}>
-            {props.zh
-              ? `有修改的工作区：${step.cleanupConfirmation!.dirtyWorkspaceCount}；活动会话：${step.cleanupConfirmation!.activeConversationCount}；活动运行：${step.cleanupConfirmation!.activeRuntimeSessionCount}`
-              : `${step.cleanupConfirmation!.dirtyWorkspaceCount} modified worktrees; ${step.cleanupConfirmation!.activeConversationCount} active conversations; ${step.cleanupConfirmation!.activeRuntimeSessionCount} active runtimes`}
-          </p>
-        ))}
-      {props.error ? <VisibleApplicationError error={props.error} language={props.zh ? 'zh-CN' : 'en'} /> : null}
-    </FormDialog>
+      onConfirm={props.onConfirm}
+    />
   );
 }
 
@@ -50,10 +51,27 @@ export function GitDeliveryRunActions(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [confirmCleanup, setConfirmCleanup] = useState(false);
+  const cleanupStep = props.run.steps.find((step) => step.state === 'attention' && step.cleanupConfirmation);
+  const onlyCleanupAttention = Boolean(cleanupStep) && props.run.steps.every((step) => step.id === cleanupStep!.id || (step.state !== 'attention' && step.state !== 'unknown'));
+  const resumeLabel = onlyCleanupAttention
+    ? cleanupStep!.action === 'conversation_archive'
+      ? props.zh
+        ? '清理并归档'
+        : 'Clean & archive'
+      : (cleanupStep!.cleanupConfirmation?.targetStatus ?? props.run.input.settings.finalTaskStatus) === 'completed'
+        ? props.zh
+          ? '清理并完成'
+          : 'Clean & finish'
+        : props.zh
+          ? '清理并更新'
+          : 'Clean & update'
+    : props.zh
+      ? '继续交付'
+      : 'Continue delivery';
   /** 继续只作用于当前运行，后端核对最新身份并重新排队。 */
   async function control(action: 'stop' | 'resume', confirm = false): Promise<void> {
     if (pending.current || props.disabled || props.run.stopping) return;
-    if (action === 'resume' && !props.onResume && !confirm && props.run.steps.some((step) => step.state === 'attention' && step.cleanupConfirmation)) {
+    if (action === 'resume' && !props.onResume && !confirm && cleanupStep) {
       setConfirmCleanup(true);
       return;
     }
@@ -85,7 +103,7 @@ export function GitDeliveryRunActions(props: {
       ) : null}
       {props.run.state === 'attention' && !props.run.stopping ? (
         <Button size="compact" disabled={busy || props.disabled} onClick={() => control('resume')}>
-          {props.zh ? '继续交付' : 'Continue delivery'}
+          {resumeLabel}
         </Button>
       ) : null}
       {error ? (

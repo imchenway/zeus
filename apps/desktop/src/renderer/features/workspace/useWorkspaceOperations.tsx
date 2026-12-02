@@ -781,7 +781,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
         const boardSettings = taskBoardSnapshots[projectId]?.settings;
         const statusId = boardSettings?.groupBy === 'managementStatus' ? input.target.groupId : boardSettings?.subgroupBy === 'managementStatus' ? input.target.subgroupId : null;
         const statusLabel = statusId ? formatConfiguredTaskManagementStatus(statusId, activeTaskManagementStatusConfig, appShellSettings.appLanguage) : appShellSettings.appLanguage === 'zh-CN' ? '终态' : 'terminal status';
-        const confirmed = await requestTaskTerminalCleanupConfirmation(statusLabel);
+        const confirmed = await requestTaskTerminalCleanupConfirmation(statusLabel, undefined, error.cleanupConfirmation);
         if (!confirmed) throw new Error(appShellSettings.appLanguage === 'zh-CN' ? '已取消移动。' : 'Move cancelled.');
         result = await props.nativeConversationClient.moveTaskBoardTask(projectId, { ...input, confirmWorktreeCleanup: true });
       }

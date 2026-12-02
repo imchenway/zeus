@@ -3286,7 +3286,9 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     inspectTerminalCleanup: inspectTaskTerminalCleanup,
     cleanupRequiresConfirmation: (cleanup) => ({
       required: cleanup.requiresConfirmation,
+      dirtyWorkspaces: cleanup.dirtyWorkspaces,
       dirtyWorkspaceCount: cleanup.dirtyWorkspaceCount,
+      integrationWorktreeCount: cleanup.integrationWorktreeCount,
       activeConversationCount: cleanup.activeConversationCount,
       activeRuntimeSessionCount: cleanup.activeRuntimeSessionCount,
     }),

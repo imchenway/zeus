@@ -603,7 +603,7 @@ export function GitDeliveryRunControl(props: {
             </section>
           );
         })}
-        {cleanupRun ? <GitDeliveryCleanupConfirmation run={cleanupRun} zh={props.zh} busy={busy} error={error} onClose={() => setCleanupRun(null)} onConfirm={() => resume(cleanupRun, true)} /> : null}
+        {cleanupRun ? <GitDeliveryCleanupConfirmation run={cleanupRun} statuses={statuses} zh={props.zh} busy={busy} error={error} onClose={() => setCleanupRun(null)} onConfirm={() => resume(cleanupRun, true)} /> : null}
         {settingsOpen && settings.resolveConflicts && draft ? (
           <FormDialog
             title={props.zh ? '交付设置' : 'Delivery settings'}

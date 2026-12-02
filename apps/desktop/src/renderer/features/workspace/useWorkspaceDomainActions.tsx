@@ -39,6 +39,7 @@ import {
   temporaryWorkspaceId,
   type AsyncQuestionNotification,
   type ThirdPartyTaskExtract,
+  type WorktreeCleanupConfirmation,
   userFacingErrorCause,
   userFacingNetworkIssue,
 } from '@zeus/shared';
@@ -1783,7 +1784,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     } catch (error) {
       if (!(error instanceof ZeusApiError && error.error === 'ZEUS_CONVERSATION_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED')) throw error;
       /** 与任务完成共用明确的丢弃确认，取消时保留会话和目录。 */
-      const confirmed = await new Promise<boolean>((resolve) => setTaskTerminalCleanupConfirmation({ statusLabel: '', archiveConversation: true, resolve }));
+      const confirmed = await new Promise<boolean>((resolve) => setTaskTerminalCleanupConfirmation({ statusLabel: '', archiveConversation: true, details: error.cleanupConfirmation, resolve }));
       if (!confirmed) return;
       await client.archiveNativeConversation(conversation.projectId, conversation.id, { confirmWorktreeCleanup: true });
     }
@@ -2413,9 +2414,9 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     }
   }
 
-  /** 复用清理确认框；批量操作携带本批待变更任务数。 */
-  function requestTaskTerminalCleanupConfirmation(statusLabel: string, taskCount?: number): Promise<boolean> {
-    return new Promise((resolve) => setTaskTerminalCleanupConfirmation({ statusLabel, taskCount, resolve }));
+  /** 复用清理确认框；批量操作携带本批待变更任务数，单任务透传服务端阻塞事实。 */
+  function requestTaskTerminalCleanupConfirmation(statusLabel: string, taskCount?: number, details?: WorktreeCleanupConfirmation): Promise<boolean> {
+    return new Promise((resolve) => setTaskTerminalCleanupConfirmation({ statusLabel, taskCount, details, resolve }));
   }
 
   function resolveTaskTerminalCleanupConfirmation(confirmed: boolean): void {
@@ -2485,7 +2486,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
           nextSnapshot = await updateManagementStatus(taskId, status, expectedUpdatedAt, options.confirmWorktreeCleanup, options.reopenConversationId);
         } catch (error) {
           if (!(terminalStatus && options.confirmWorktreeCleanup !== true && error instanceof ZeusApiError && error.error === 'ZEUS_TASK_WORKTREE_CLEANUP_CONFIRMATION_REQUIRED')) throw error;
-          const confirmed = await requestTaskTerminalCleanupConfirmation(statusLabel);
+          const confirmed = await requestTaskTerminalCleanupConfirmation(statusLabel, undefined, error.cleanupConfirmation);
           if (!confirmed) {
             clearOptimisticTerminalStatus();
             setActionState('idle');
