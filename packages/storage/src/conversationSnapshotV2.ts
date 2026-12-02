@@ -1827,8 +1827,16 @@ export class ConversationSnapshotV2Repository {
     );
     const pairIds = rows.map((row) => conversationProcessProviderItemId(row.source_event_id));
     const toolResults = this.toolResultsByPair(context.conversationId, pairIds);
+    const turnStatus = this.db.get<{ status: string }>(`SELECT status FROM conversation_turns WHERE conversation_id = ? AND id = ?`, [context.conversationId, turnId])?.status ?? null;
     const items = rows.map((row, index) => {
-      const mutable = row.status === 'in_progress';
+      /** 存量终态轮次若仍残留进行中过程项，只读投影直接收口，避免界面误报运行中。 */
+      const status =
+        row.status === 'in_progress' && (turnStatus === 'interrupted' || turnStatus === 'failed')
+          ? 'interrupted'
+          : row.status === 'in_progress' && turnStatus === 'completed'
+            ? 'unknown'
+            : row.status;
+      const mutable = status === 'in_progress';
       const pairId = pairIds[index] ?? null;
       return {
         id: row.id,
@@ -1839,7 +1847,7 @@ export class ConversationSnapshotV2Repository {
         protocolFamily: row.protocol_family,
         stageId: row.stage_id,
         kind: row.kind,
-        status: row.status,
+        status,
         title: row.title,
         sourceEventId: row.source_event_id,
         startedAt: row.started_at,
@@ -2844,7 +2852,9 @@ export class ConversationSnapshotV2Repository {
                 length(detail_json) AS total_characters,
                 length(CAST(detail_json AS BLOB)) AS total_bytes,
                 status || ':' || COALESCE(completed_at, '') AS revision,
-                CASE WHEN status = 'in_progress' THEN 1 ELSE 0 END AS transitioning
+                CASE WHEN status = 'in_progress'
+                      AND EXISTS (SELECT 1 FROM conversation_turns WHERE conversation_id = conversation_process_items.conversation_id AND id = conversation_process_items.turn_id AND status NOT IN ('completed', 'interrupted', 'failed'))
+                     THEN 1 ELSE 0 END AS transitioning
            FROM conversation_process_items
           WHERE conversation_id = ? AND turn_id = ? AND process_sequence = ?`,
         [sliceStart, sliceCharacters, payload.conversationId, payload.turnId, numericIdentity(payload.identity)],

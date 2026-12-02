@@ -202,7 +202,7 @@ export interface ConversationProcessItemRecord {
   segmentId: string;
   processSequence: number;
   kind: ConversationProcessKind;
-  status: 'in_progress' | 'completed' | 'failed';
+  status: 'in_progress' | 'completed' | 'failed' | 'interrupted';
   title: string;
   detailJson: string;
   sourceEventId: string | null;
@@ -1444,6 +1444,16 @@ export class ConversationExecutionRepository {
     return row ? mapProcessItem(row) : undefined;
   }
 
+  /** 轮次中断时收口该轮残留的进行中过程项，避免历史界面长期误报运行中。 */
+  settleInProgressProcessItems(conversationId: string, turnId: string, completedAt: string): void {
+    this.db.execute(
+      `UPDATE conversation_process_items
+          SET status = 'interrupted', completed_at = COALESCE(completed_at, ?)
+        WHERE conversation_id = ? AND turn_id = ? AND status = 'in_progress'`,
+      [completedAt, conversationId, turnId],
+    );
+  }
+
   /** 同一工具调用只保存首个完整结果；后续完成通知复用其不可变句柄。 */
   recordToolResult(input: ConversationToolResultRecord): ConversationToolResultRecord {
     /** 句柄不能被另一调用、轮次或内容重新占用。 */
@@ -2428,7 +2438,7 @@ interface ProcessItemRow {
   segment_id: string;
   process_sequence: number;
   kind: ConversationProcessKind;
-  status: 'in_progress' | 'completed' | 'failed';
+  status: 'in_progress' | 'completed' | 'failed' | 'interrupted';
   title: string;
   detail_json: string;
   source_event_id: string | null;
@@ -2866,7 +2876,7 @@ function mapContextCompactionStatus(row: ProcessItemRow): ConversationContextCom
   const detail = parseJsonRecord(row.detail_json);
   const evidence = parseJsonRecord(detail.evidence);
   return {
-    status: row.status,
+    status: row.status === 'interrupted' ? 'failed' : row.status,
     title: row.title,
     segmentId: row.segment_id,
     sourceEventId: row.source_event_id,

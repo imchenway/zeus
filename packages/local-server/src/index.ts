@@ -2893,14 +2893,15 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       const segment = conversationExecution.currentSegment(turn.conversationId);
       if (!segment || segment.runtimeKind !== turn.agentKind || segment.nativeSessionId !== turn.providerThreadId) continue;
       const copilot = turn.agentKind === 'copilot';
-      const grok = turn.agentKind === 'grok';
-      const needsReconciliation = copilot || grok;
+      const acp = isAcpAgentKind(turn.agentKind);
+      const needsReconciliation = copilot || acp;
       const failure = copilot
         ? { code: 'ZEUS_COPILOT_RESULT_REQUIRES_RECONCILIATION', message: 'Zeus 重启时 Copilot 轮次尚未确认终态；请核对原生历史后再继续。' }
-        : grok
-          ? { code: 'ZEUS_PROVIDER_WORKER_RESULT_UNKNOWN', message: 'Zeus 重启前 Grok Build 尚未确认轮次终态，请核对原生历史后再继续。' }
+        : acp
+          ? { code: 'ZEUS_PROVIDER_WORKER_RESULT_UNKNOWN', message: `Zeus 重启前 ${turn.agentKind === 'antigravity' ? 'Antigravity' : 'Grok Build'} 尚未确认轮次终态，请核对原生历史后再继续。` }
           : { code: 'ZEUS_PI_RUN_INTERRUPTED_BY_RESTART', message: 'Zeus 重启后确认此前 Pi 运行内核已结束；已接纳轮次保留为中断。' };
       conversationTurns.upsert({ ...turn, status: 'interrupted', error: failure, completedAt: interruptedAt, updatedAt: interruptedAt });
+      conversationExecution.settleInProgressProcessItems(turn.conversationId, turn.id, interruptedAt);
       if (turn.clientSubmissionId) {
         const submission = conversationSubmissions.getById(turn.clientSubmissionId);
         if (submission && (submission.status === 'dispatching' || submission.status === 'active')) {
@@ -2952,6 +2953,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         completedAt: interruptedAt,
         updatedAt: interruptedAt,
       });
+      conversationExecution.settleInProgressProcessItems(turn.conversationId, turn.id, interruptedAt);
       conversationExecution.persistWarning({
         conversationId: turn.conversationId,
         warningKind: 'stale_active_turn_interrupted_after_restart',

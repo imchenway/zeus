@@ -1571,9 +1571,12 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     if (row.kind === 'turn_failure') {
       /** 最新明确失败的轮次允许手动续跑；错误分类只解释原因，不隐藏恢复入口。 */
       const retryable =
+        row.status === 'failed' &&
         // 送达尚未核对的提交只开放原恢复入口，不能从旧失败卡发起另一条续接。
-        !props.state.queue?.submissions.some((submission) => ['queued', 'paused', 'dispatching', 'active'].includes(submission.status)) && !props.state.activeTurnId && latestTurn?.providerTurnId === row.turnId;
-      return <TurnFailureCard failure={row.failure} occurredAt={row.occurredAt} language={props.language} onRetry={retryable && props.onRetryFailedTurn ? () => props.onRetryFailedTurn?.(row.turnId) : undefined} />;
+        !props.state.queue?.submissions.some((submission) => ['queued', 'paused', 'dispatching', 'active'].includes(submission.status)) &&
+        !props.state.activeTurnId &&
+        latestTurn?.providerTurnId === row.turnId;
+      return <TurnFailureCard failure={row.failure} status={row.status} occurredAt={row.occurredAt} language={props.language} onRetry={retryable && props.onRetryFailedTurn ? () => props.onRetryFailedTurn?.(row.turnId) : undefined} />;
     }
     /** 邻近视口的预读失败留在原位；只有显式跳转失败才生成系统消息。 */
     if (row.kind === 'navigation_placeholder')
@@ -1763,7 +1766,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
               turn={handoff || (!isActiveHorizonTail && ((turnActive && !row.replyVisible) || !isTurnSummary)) ? undefined : turn}
               replyVisible={row.replyVisible}
               requests={props.state.pendingRequests}
-              itemCount={row.replyVisible || (handoff && isTurnSummary) ? undefined : processActivityCount}
+              itemCount={row.replyVisible || (isTurnSummary && (handoff || !turnActive)) ? undefined : processActivityCount}
               loading={Boolean(row.loadMore && processPaging?.loading)}
               error={row.loadMore ? processPaging?.error : null}
               contentPending={processContentPending}
@@ -2245,7 +2248,7 @@ export function SystemMessageNotice(props: { message: ConversationSystemMessageI
 }
 
 /** 终态说明沿用本轮发生时间及用户发起的恢复操作。 */
-function TurnFailureCard(props: { failure: NativeTurnFailureSnapshot; occurredAt: string; language: SessionUiLanguage; onRetry?: () => void | Promise<void> }) {
+function TurnFailureCard(props: { failure: NativeTurnFailureSnapshot; status?: 'failed' | 'interrupted'; occurredAt: string; language: SessionUiLanguage; onRetry?: () => void | Promise<void> }) {
   /** 请求提交期间禁用重复点击，失败原因保留在原提示中。 */
   const [pending, setPending] = useState(false);
   /** 手动续跑失败不能覆盖原轮次的官方错误。 */
@@ -2265,8 +2268,9 @@ function TurnFailureCard(props: { failure: NativeTurnFailureSnapshot; occurredAt
   }
   /** 错误名称和详情入口使用同一语言。 */
   const zh = props.language === 'zh-CN';
+  const label = props.status === 'interrupted' ? (zh ? '本轮已中断' : 'Turn interrupted') : zh ? '本轮执行失败' : 'Turn failed';
   return (
-    <ConversationErrorNotice error={{ ...props.failure, occurredAt: props.occurredAt }} language={props.language} label={zh ? '本轮执行失败' : 'Turn failed'}>
+    <ConversationErrorNotice error={{ ...props.failure, occurredAt: props.occurredAt }} language={props.language} label={label}>
       {retryError ? (
         <Button unstyled type="button" className="application-error-details-link" onClick={() => reportApplicationError(retryError, { language: zh ? 'zh-CN' : 'en', showDetails: true })}>
           {zh ? '重试失败原因' : 'Retry failure details'}
@@ -2364,7 +2368,7 @@ type TranscriptViewportRow =
   | TranscriptTurnRow
   | { kind: 'system_message'; key: string; message: ConversationSystemMessageInput & { transcript?: ConversationTranscriptEnvelope } }
   | { kind: 'navigation_placeholder'; key: string; entry: TranscriptNavigationEntry }
-  | { kind: 'turn_failure'; key: string; turnId: string; occurredAt: string; failure: NativeTurnFailureSnapshot };
+  | { kind: 'turn_failure'; key: string; turnId: string; status: 'failed' | 'interrupted'; occurredAt: string; failure: NativeTurnFailureSnapshot };
 
 /** 从真实可见行取得已有位置，不用更新时间重排普通消息。 */
 function systemMessageRowPlacement(row: TranscriptViewportRow): { entryId: string; order: number | null } | undefined {
@@ -2449,13 +2453,14 @@ export function projectTranscriptFailureRows(rows: readonly TranscriptViewportRo
   const knownTurns = [...new Map(Object.values(turns).map((turn) => [turn.id, turn])).values()].sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
   /** 已由后续轮次接管的旧续接错误不进入虚拟列表，避免空行留下估算高度。 */
   const latestTurn = knownTurns.at(-1);
-  /** 重连进度由活动轮次显示，终态网络失败与其他失败共用原轮次的提示。 */
+  /** 重连进度由活动轮次显示，终态失败与带明确原因的中断共用原轮次提示。 */
   const failures: Extract<TranscriptViewportRow, { kind: 'turn_failure' }>[] = knownTurns
-    .filter((turn) => turn.status === 'failed' && turn.error && (turn.error.code !== 'ZEUS_MODEL_RESPONSE_RETRYING' || turn === latestTurn))
+    .filter((turn) => (turn.status === 'failed' || turn.status === 'interrupted') && turn.error && (turn.error.code !== 'ZEUS_MODEL_RESPONSE_RETRYING' || turn === latestTurn))
     .map<Extract<TranscriptViewportRow, { kind: 'turn_failure' }>>((turn) => ({
       kind: 'turn_failure',
       key: `turn-failure:${turn.id}`,
       turnId: turn.providerTurnId ?? turn.id,
+      status: turn.status === 'interrupted' ? 'interrupted' : 'failed',
       occurredAt: turn.completedAt ?? turn.updatedAt ?? turn.createdAt,
       failure: turn.error!,
     }))

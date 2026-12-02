@@ -75,7 +75,7 @@ export function activityOutcome(item: ActivityItem): ActivityOutcome {
     return 'terminated';
   if (command && noMatchSearch(item.payload)) return 'no_matches';
   if (item.status === 'failed' || status === 'failed' || item.payload.success === false || item.payload.isError === true || (typeof item.payload.exitCode === 'number' && item.payload.exitCode !== 0)) return 'failed';
-  if (result.outcome === 'unknown' || record(result.action).outcome === 'unknown' || ['timed_out', 'observation_failed'].includes(String(record(result.confirmation).status)) || status === 'unknown') return 'unknown';
+  if (item.status === 'unknown' || result.outcome === 'unknown' || record(result.action).outcome === 'unknown' || ['timed_out', 'observation_failed'].includes(String(record(result.confirmation).status)) || status === 'unknown') return 'unknown';
   if (native?.kind === 'computer') {
     /** 原生暂停表示用户正在操作，结束调用不能覆盖这一控制状态。 */
     if (record(result.zeus_control).paused === true) return 'waiting';

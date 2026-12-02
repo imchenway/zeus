@@ -708,6 +708,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   }
 
   function settleInterruptedRun(run: PiRunContext, timestamp: string): void {
+    options.execution.settleInProgressProcessItems(run.conversationId, run.turnId, timestamp);
     const submissions = options.submissions.listByConversation(run.conversationId);
     const unsent = submissions.filter((submission) => !submission.providerTurnId && (submission.status === 'queued' || submission.status === 'paused'));
     for (const submission of unsent) {
@@ -2924,12 +2925,14 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         if (interrupted) {
           settleInterruptedRun(run, event.createdAt);
         } else if (requiresRecovery) {
+          options.execution.settleInProgressProcessItems(run.conversationId, run.turnId, event.createdAt);
           options.submissions.updateStatus(run.submissionId, 'paused', { pausedReason: 'recovery_required', error: payload, updatedAt: event.createdAt });
           options.conversations.updateAgentRuntime(run.conversationId, {
             providerState: 'paused',
             status: 'open',
           });
         } else {
+          if (failed) options.execution.settleInProgressProcessItems(run.conversationId, run.turnId, event.createdAt);
           options.submissions.updateStatus(run.submissionId, failed ? 'failed' : 'completed', { ...(failed ? { error: payload } : {}), resolvedAt: event.createdAt, updatedAt: event.createdAt });
           options.conversations.updateAgentRuntime(run.conversationId, {
             providerState: warning || !failed ? 'ready' : 'failed',

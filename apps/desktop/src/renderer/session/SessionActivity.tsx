@@ -209,7 +209,7 @@ function sameActivityGroupProps(previous: Readonly<SessionActivityGroupProps>, n
 }
 
 export function isLiveActivityItem(item: Pick<NativeSessionItemBuffer, 'status'>): boolean {
-  return item.status !== 'completed' && item.status !== 'failed';
+  return item.status !== 'completed' && item.status !== 'failed' && item.status !== 'interrupted' && item.status !== 'unknown';
 }
 
 /** 简洁活动行显示当前或最近动作；只有进行中的变化需要主动播报。 */

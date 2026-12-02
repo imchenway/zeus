@@ -986,6 +986,7 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
       'model_settings',
     ],
   ],
+  [['ZEUS_FORCED_QUIT_INTERRUPTED'], ['用户停止活动工作并退出 Zeus。', 'Stopped active work and exited Zeus.']],
   [['ZEUS_CODEX_LOGIN_TIMED_OUT'], ['登录等待超时，配置已保留。请重新登录。', 'Sign-in timed out. Your configuration is preserved; try again.', 'sign_in']],
   [['ZEUS_CODEX_LOGIN_FAILED'], ['这次 Codex 登录未完成，请重新登录；具体原因可查看详情。', 'This Codex sign-in did not complete. Sign in again and check the details for the cause.', 'sign_in']],
   [['ZEUS_CODEX_LOGIN_UNAVAILABLE'], ['这次 Codex 登录已失效，请重新发起登录。', 'This Codex sign-in is no longer available. Start a new sign-in.', 'sign_in']],

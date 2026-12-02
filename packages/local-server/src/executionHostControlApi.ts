@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import type { AiRuntimeSessionManager, CodexAppServerManager } from '@zeus/ai-runtime';
+import { isManagedAgentKind, type AiRuntimeSessionManager, type CodexAppServerManager } from '@zeus/ai-runtime';
 import type { ExecutionHostStopActiveCommandRequest, ExecutionHostStopActiveFailure, ExecutionHostStopActiveResult } from '@zeus/shared';
 import {
+  ConversationExecutionRepository,
   ConversationGoalRepository,
   ConversationRepository,
   ConversationServerRequestRepository,
@@ -59,6 +60,9 @@ interface ExecutionHostControlApiOptions {
   };
   piCoordinator: { interruptTurn(input: { conversation: ZeusConversationRecord; providerTurnId: string }): Promise<unknown> };
   copilotCoordinator: { interruptTurn(input: { conversation: ZeusConversationRecord; providerTurnId: string }): Promise<unknown> };
+  antigravityCoordinator: { interruptTurn(input: { conversation: ZeusConversationRecord; providerTurnId: string }): Promise<unknown> };
+  grokCoordinator: { interruptTurn(input: { conversation: ZeusConversationRecord; providerTurnId: string }): Promise<unknown> };
+  execution: ConversationExecutionRepository;
   goals: ConversationGoalRepository;
   conversations: ConversationRepository;
   turns: ConversationTurnRepository;
@@ -180,8 +184,14 @@ function prepareStopActiveWork(options: ExecutionHostControlApiOptions, parsed: 
       agentKind: conversation?.agentKind ?? 'codex',
       invoke: async () => {
         if (!conversation) return Promise.reject(new Error('活动轮次缺少本机会话身份。'));
-        if (conversation.agentKind === 'pi' || conversation.agentKind === 'copilot') {
-          await (conversation.agentKind === 'copilot' ? options.copilotCoordinator : options.piCoordinator).interruptTurn({ conversation, providerTurnId: input.providerTurnId });
+        if (isManagedAgentKind(conversation.agentKind)) {
+          const coordinator = {
+            pi: options.piCoordinator,
+            copilot: options.copilotCoordinator,
+            antigravity: options.antigravityCoordinator,
+            grok: options.grokCoordinator,
+          }[conversation.agentKind];
+          await coordinator.interruptTurn({ conversation, providerTurnId: input.providerTurnId });
           return { terminalConfirmed: true };
         }
         if (!conversation.providerThreadId) return Promise.reject(new Error('活动轮次缺少 Provider 会话身份。'));
@@ -284,6 +294,7 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
           })
         : forcedExitError;
     options.turns.upsert({ ...turn, status: 'interrupted', error, completedAt: requestedAt, updatedAt: requestedAt });
+    options.execution.settleInProgressProcessItems(turn.conversationId, turn.id, requestedAt);
     if (stopPending) providerStopPendingConversationIds.add(turn.conversationId);
     interruptedConversationIds.add(turn.conversationId);
   }
@@ -305,6 +316,7 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
       completedAt: existingTurn.completedAt ?? requestedAt,
       updatedAt: requestedAt,
     });
+    options.execution.settleInProgressProcessItems(existingTurn.conversationId, existingTurn.id, existingTurn.completedAt ?? requestedAt);
   }
   let closedSubmissionCount = 0;
   for (const planned of plan.recoverableSubmissions) {
