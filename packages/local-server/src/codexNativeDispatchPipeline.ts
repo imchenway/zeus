@@ -620,7 +620,8 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
           model: context.model,
           ...(wireEffort ? { effort: wireEffort } : {}),
           ...(Object.prototype.hasOwnProperty.call(context, 'serviceTier') ? { serviceTier: context.serviceTier } : {}),
-          summary: 'auto',
+          // 请求详细推理摘要，让思考实时窗口持续展示段落正文而不只剩零散标题。
+          summary: 'detailed',
           collaborationMode,
           cwd: context.projectLocalPath,
           approvalPolicy: profile.approvalPolicy,

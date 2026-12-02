@@ -45,26 +45,35 @@ export function useMotionPresence<T extends HTMLElement>(open: boolean, animateH
         }
         /** 无旧高度表示首次挂载，虚拟列表恢复不重复播放入场。 */
         const initial = !Number.isFinite(targetHeight);
-        /** 只有正在播放的动画需要读取当前位置，其余情况复用上次真实高度。 */
-        const from = initial ? to : revealAnimation.current ? element.getBoundingClientRect().height : targetHeight;
+        /** 只有正在播放的动画需要读取当前位置与透明度，其余情况复用上次真实高度。 */
+        const activeAnimation = revealAnimation.current;
+        const from = initial ? to : activeAnimation ? element.getBoundingClientRect().height : targetHeight;
+        const fromOpacity = from < 1 ? 0 : activeAnimation ? Number.parseFloat(getComputedStyle(element).opacity) || 1 : 1;
+        const toOpacity = to < 1 ? 0 : 1;
         targetHeight = to;
-        revealAnimation.current?.cancel();
+        activeAnimation?.cancel();
         revealAnimation.current = null;
         element.style.blockSize = `${to}px`;
-        if (initial || Math.abs(from - to) < 1 || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const delta = Math.abs(from - to);
+        if (initial || delta < 1 || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          element.style.contain = '';
           if (!open) setRetained(false);
           return;
         }
         /** 只有实际播放过渡时才读取共享样式中的时长和缓动。 */
         const style = getComputedStyle(element);
-        const duration =
+        const baseDuration =
           (open ? heightMotionTiming?.enterMs : heightMotionTiming?.exitMs) ?? (Number.parseFloat(style.getPropertyValue(open ? '--zeus-motion-duration-layer-enter' : '--zeus-motion-duration-layer-exit')) || (open ? 160 : 120));
+        /** 大幅展开或收起按位移适度放缓并封顶 320ms，小幅增量保持原节奏。 */
+        const duration = delta > 320 ? Math.min(320, Math.round(baseDuration + (delta - 320) * 0.08)) : baseDuration;
         const easing = heightMotionTiming?.easing ?? (style.getPropertyValue('--zeus-motion-ease-out').trim() || 'ease-out');
+        /** 过渡期间隔离布局与绘制范围，避免长过程列表开合触发外层连锁重绘。 */
+        element.style.contain = 'layout paint';
         /** 开合与异步补载共用同一条可中断的高度过渡。 */
         const animation = element.animate(
           [
-            { blockSize: `${from}px`, opacity: 1, overflow: 'clip' },
-            { blockSize: `${to}px`, opacity: 1, overflow: 'clip' },
+            { blockSize: `${from}px`, opacity: fromOpacity, overflow: 'clip' },
+            { blockSize: `${to}px`, opacity: toOpacity, overflow: 'clip' },
           ],
           { duration, easing },
         );
@@ -73,6 +82,7 @@ export function useMotionPresence<T extends HTMLElement>(open: boolean, animateH
           .then(() => {
             if (revealAnimation.current !== animation) return;
             revealAnimation.current = null;
+            element.style.contain = '';
             if (!open) setRetained(false);
           })
           .catch(() => {

@@ -21,7 +21,7 @@ export interface ThreadScrollController {
   /** 明确定位历史时先暂停跟随，等待目标真实挂载。 */
   onExplicitHistoryRequest(): void;
   onDelta(): ThreadScrollEffect;
-  /** 多轮会话发送新消息进入顶部锚定舞台；首轮直接贴顶自然生长。 */
+  /** 多轮会话发送新消息进入自适应动态尾台；首轮直接贴顶自然生长。 */
   onMessageSubmitted(hasPriorHistory?: boolean): ThreadScrollEffect;
   /** 本轮内容撑满视口且动态尾台归零后，无缝交棒给底部跟随。 */
   onStageFilled(): void;

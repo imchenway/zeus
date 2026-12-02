@@ -1,8 +1,8 @@
 import { memo, useContext, useEffect, useRef, useState } from 'react';
 import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 
-/** 实时思考窗口约八行，单位为 CSS 像素。 */
-const liveHeightPx = 176;
+/** 实时思考窗口约十三行，单位为 CSS 像素。 */
+const liveHeightPx = 280;
 /** 墨迹落定后并回段落文本，单位为毫秒。 */
 const inkSettleDurationMs = 300;
 
@@ -103,6 +103,7 @@ export const SessionReasoningText = memo(function SessionReasoningText(props: {
     const offset = { value: 0, velocity: 0 };
     const fade = { value: 0, velocity: 0 };
     let committed = '';
+    let pendingNewlines = 0;
     let initialized = false;
     let offscreen = false;
     let resumeFromSnapshot = false;
@@ -115,9 +116,10 @@ export const SessionReasoningText = memo(function SessionReasoningText(props: {
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
     const awake = () => latest.current.visible && !offscreen && !document.hidden;
 
-    function createParagraph(text = '') {
+    function createParagraph(text = '', paraBreak = false) {
       const el = document.createElement('p');
       el.className = 'session-reasoning-para';
+      if (paraBreak) el.dataset.paraBreak = 'true';
       const settled = document.createTextNode(text);
       el.appendChild(settled);
       track!.appendChild(el);
@@ -160,26 +162,43 @@ export const SessionReasoningText = memo(function SessionReasoningText(props: {
       pending.length = 0;
       activeSpans = credit = 0;
       committed = text;
-      // 快照只从末尾取足以填满窗口的行，展开全文时另用原始正文。
+      const unified = text.replace(/\r\n?/gu, '\n');
+      pendingNewlines = unified.match(/\n+$/u)?.[0].length ?? 0;
+      const normalized = pendingNewlines ? unified.slice(0, -pendingNewlines) : unified;
+      // 快照只从末尾取足以填满窗口的非空行，展开全文时另用原始正文。
       let start = 0;
       if (bounded) {
-        let newline = text.length;
-        for (let lines = Math.ceil(cap / 22) + 2; lines > 0 && newline > 0; lines--) newline = text.lastIndexOf('\n', newline - 1);
+        let newline = normalized.length;
+        for (let lines = Math.ceil(cap / 22) + 4; lines > 0 && newline > 0; lines--) newline = normalized.lastIndexOf('\n', newline - 1);
         start = newline > 0 ? newline + 1 : 0;
       }
       clipped = start > 0;
       offset.value = 0;
-      if (text) for (const line of text.slice(start).split('\n')) createParagraph(line);
+      if (normalized) {
+        let blankSeen = false;
+        for (const line of normalized.slice(start).split('\n')) {
+          if (!line.trim()) {
+            if (paras.length) blankSeen = true;
+            continue;
+          }
+          createParagraph(line, blankSeen);
+          blankSeen = false;
+        }
+      }
       layout(0);
     }
 
     function emitUnit(unit: string, now: number, palette: ReturnType<typeof readInkPalette>) {
+      if (unit === '\r') return;
       if (unit === '\n') {
-        createParagraph();
+        // 延迟到下一段真实正文到达再建段落，避免尾部 \n\n 生成空 <p> 撑出底部残轨。
+        if (paras.length) pendingNewlines++;
         return;
       }
-      const para = paras.at(-1) ?? createParagraph();
       const isText = /^[ \t]+$/u.test(unit);
+      if (isText && (!paras.length || pendingNewlines > 0)) return;
+      const para = !paras.length || pendingNewlines > 0 ? createParagraph('', paras.length > 0 && pendingNewlines >= 2) : paras.at(-1)!;
+      pendingNewlines = 0;
       if (isText && !para.queue.length) {
         para.settled.appendData(unit);
         return;

@@ -4107,6 +4107,8 @@
   --session-header: var(--session-canvas);
   --session-code: var(--session-canvas);
   --session-shimmer: rgb(255 255 255 / 0.72);
+  /* 运行状态标题中性银灰扫光高光，保留品牌紫仅作首点信标。 */
+  --session-title-shimmer: rgb(166 171 180);
   --session-shadow: rgb(34 37 41 / 0.09);
   --session-shadow-soft: rgb(34 37 41 / 0.05);
   --session-gutter: clamp(20px, 3vw, 44px);
@@ -4182,6 +4184,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   --session-warning: rgb(234 190 119);
 
   --session-shimmer: rgb(235 237 240 / 0.2);
+  --session-title-shimmer: rgb(255 255 255 / 0.4);
   --session-shadow: rgb(0 0 0 / 0.32);
   --session-shadow-soft: rgb(0 0 0 / 0.2);
   /* 正文、标题、代码块与信息卡保持同色，输入单独提亮。 */
@@ -4232,6 +4235,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
     --session-warning: rgb(234 190 119);
 
     --session-shimmer: rgb(235 237 240 / 0.2);
+    --session-title-shimmer: rgb(255 255 255 / 0.4);
     --session-shadow: rgb(0 0 0 / 0.32);
     --session-shadow-soft: rgb(0 0 0 / 0.2);
     /* 正文、标题、代码块与信息卡保持同色，输入单独提亮。 */
@@ -5895,6 +5899,10 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   white-space: pre-wrap;
 }
 
+.session-codex-parity-v1 .session-reasoning-para[data-para-break='true'] {
+  margin-block-start: 6px;
+}
+
 /* 独立状态与活动阶段共用同一行，真实标题决定元信息的起点。 */
 .session-codex-parity-v1 :is(.session-process-header, .session-standalone-status) {
   align-items: center;
@@ -5912,23 +5920,16 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   flex: 0 0 7px;
   position: relative;
 }
-.session-codex-parity-v1 .session-live-beacon[data-state='running'] {
-  box-shadow: 0 0 8px color-mix(in srgb, var(--zeus-brand-primary, var(--session-accent)) 36%, transparent);
-}
-.session-codex-parity-v1 .session-live-beacon[data-state='running']:not([data-paused])::before,
-.session-codex-parity-v1 .session-live-beacon[data-state='running']:not([data-paused])::after {
-  animation: session-beacon-pulse 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+.session-codex-parity-v1 .session-live-beacon[data-state='running']:not([data-paused])::before {
+  animation: session-beacon-pulse 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
   background: transparent;
-  border: 1.5px solid var(--zeus-brand-primary, var(--session-accent));
+  border: 1.25px solid color-mix(in srgb, var(--zeus-brand-primary, var(--session-accent)) 52%, transparent);
   border-radius: inherit;
   content: '';
   inset: -3px;
   opacity: 0;
   pointer-events: none;
   position: absolute;
-}
-.session-codex-parity-v1 .session-live-beacon[data-state='running']:not([data-paused])::after {
-  animation-delay: 0.9s;
 }
 .session-codex-parity-v1 .session-live-beacon.is-completing {
   animation: session-beacon-complete 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
@@ -5989,8 +5990,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   white-space: nowrap;
 }
 .session-codex-parity-v1 .session-process-header:not([data-waiting]):not(:has([data-paused])) .session-status-title-current:not([data-swapped]) {
-  animation: session-title-shimmer 2.6s ease-in-out infinite;
-  background: linear-gradient(100deg, var(--session-text) 0%, var(--session-text) 36%, var(--zeus-brand-highlight, var(--zeus-brand-primary)) 50%, var(--session-text) 64%, var(--session-text) 100%) 0 0 / 240% 100%;
+  animation: session-title-shimmer 2.4s ease-in-out infinite;
+  background: linear-gradient(100deg, var(--session-text) 0%, var(--session-text) 38%, var(--session-title-shimmer) 50%, var(--session-text) 62%, var(--session-text) 100%) 0 0 / 240% 100%;
   background-clip: text;
   -webkit-background-clip: text;
   color: transparent;
@@ -6073,36 +6074,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   background: color-mix(in srgb, var(--session-text) 12%, transparent);
 }
 .session-codex-parity-v1 .session-live-stream-shell:not([data-paused])::after {
-  animation: session-live-rail 2.4s cubic-bezier(0.37, 0, 0.63, 1) infinite;
-  background: linear-gradient(
-      180deg,
-      transparent 0%,
-      color-mix(in srgb, var(--zeus-brand-primary, var(--session-accent)) 74%, transparent) 42%,
-      color-mix(in srgb, var(--zeus-brand-highlight, var(--zeus-brand-primary)) 92%, transparent) 62%,
-      transparent 100%
-    )
-    top / 100% 42px no-repeat;
-}
-.session-codex-parity-v1 .session-live-earlier-trigger {
-  align-self: flex-start;
-  background: none;
-  border: 0;
-  border-radius: 6px;
-  color: var(--session-text-muted);
-  cursor: pointer;
-  font: inherit;
-  font-size: 11.5px;
-  line-height: 18px;
-  margin-inline-start: -6px;
-  padding: 2px 6px;
-  text-align: start;
-  transition:
-    background-color 140ms var(--session-ease-out),
-    color 140ms var(--session-ease-out);
-}
-.session-codex-parity-v1 .session-live-earlier-trigger:hover {
-  background: color-mix(in srgb, var(--session-text) 5%, transparent);
-  color: var(--session-text);
+  animation: session-live-rail 2.6s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--session-text) 44%, transparent) 52%, transparent 100%) top / 100% 36px no-repeat;
 }
 .session-codex-parity-v1 .session-live-stream-shell :is(summary, button):focus-visible {
   outline: 2px solid var(--session-focus-outline);
@@ -6123,6 +6096,9 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   margin: 0;
   overflow-wrap: anywhere;
   padding: 0 4px;
+}
+.session-codex-parity-v1 .session-live-ops-list + .session-live-heading-history {
+  margin-block-start: 2px;
 }
 .session-codex-parity-v1 .session-live-thought-box {
   max-inline-size: 100%;
@@ -6208,15 +6184,47 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   margin-block-end: 0;
 }
 
+/* 7-B：外置流式正文尾部附柔和中性呼吸光标，停顿准备工具期间仍保留活态反馈。 */
+.session-codex-parity-v1 .session-conversation-markdown[data-markdown-phase='streaming'] > .markstream-react.markdown-renderer > .node-slot:last-child > .node-content > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+.session-codex-parity-v1 .session-conversation-markdown[data-markdown-phase='streaming'] > .markstream-react.markdown-renderer > .node-slot:last-child > .node-content > blockquote:last-child > p:last-child::after,
+.session-codex-parity-v1 .session-conversation-markdown[data-markdown-phase='streaming'] > .markstream-react.markdown-renderer > .node-slot:last-child > .node-content > :is(ul, ol):last-child > li:last-child > p:last-child::after,
+.session-codex-parity-v1 .session-conversation-markdown[data-markdown-phase='streaming'] > .markstream-react.markdown-renderer > .node-slot:last-child > .node-content > :is(ul, ol):last-child > li:last-child:not(:has(> p))::after,
+.session-codex-parity-v1 .session-streamdown-markdown[data-markdown-phase='streaming'] > .session-streamdown-root > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+.session-codex-parity-v1 .session-streamdown-markdown[data-markdown-phase='streaming'] > .session-streamdown-root > blockquote:last-child > p:last-child::after,
+.session-codex-parity-v1 .session-streamdown-markdown[data-markdown-phase='streaming'] > .session-streamdown-root > :is(ul, ol):last-child > li:last-child > p:last-child::after,
+.session-codex-parity-v1 .session-streamdown-markdown[data-markdown-phase='streaming'] > .session-streamdown-root > :is(ul, ol):last-child > li:last-child:not(:has(> p))::after {
+  animation: session-stream-caret-breathe 1.1s ease-in-out infinite alternate;
+  background: color-mix(in srgb, var(--session-text) 65%, transparent);
+  block-size: 14px;
+  border-radius: 1px;
+  content: '';
+  display: inline-block;
+  inline-size: 2px;
+  margin-inline-start: 3px;
+  pointer-events: none;
+  vertical-align: -2px;
+}
+
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
   .session-codex-parity-v1 .session-live-beacon[data-state='running']:not([data-paused])::before,
-  .session-codex-parity-v1 .session-live-beacon[data-state='running']:not([data-paused])::after,
   .session-codex-parity-v1 .session-live-beacon.is-completing,
   .session-codex-parity-v1 .session-live-stream-shell:not([data-paused])::after,
   .session-codex-parity-v1 .session-activity-body > ol > li[data-status='running']::after,
   .session-codex-parity-v1 .session-plan-summary[data-streaming='true']::before,
   .session-codex-parity-v1 .session-status-title-leaving {
     display: none;
+  }
+
+  .session-codex-parity-v1 .session-conversation-markdown[data-markdown-phase='streaming'] > .markstream-react.markdown-renderer > .node-slot:last-child > .node-content > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  .session-codex-parity-v1 .session-conversation-markdown[data-markdown-phase='streaming'] > .markstream-react.markdown-renderer > .node-slot:last-child > .node-content > blockquote:last-child > p:last-child::after,
+  .session-codex-parity-v1 .session-conversation-markdown[data-markdown-phase='streaming'] > .markstream-react.markdown-renderer > .node-slot:last-child > .node-content > :is(ul, ol):last-child > li:last-child > p:last-child::after,
+  .session-codex-parity-v1 .session-conversation-markdown[data-markdown-phase='streaming'] > .markstream-react.markdown-renderer > .node-slot:last-child > .node-content > :is(ul, ol):last-child > li:last-child:not(:has(> p))::after,
+  .session-codex-parity-v1 .session-streamdown-markdown[data-markdown-phase='streaming'] > .session-streamdown-root > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  .session-codex-parity-v1 .session-streamdown-markdown[data-markdown-phase='streaming'] > .session-streamdown-root > blockquote:last-child > p:last-child::after,
+  .session-codex-parity-v1 .session-streamdown-markdown[data-markdown-phase='streaming'] > .session-streamdown-root > :is(ul, ol):last-child > li:last-child > p:last-child::after,
+  .session-codex-parity-v1 .session-streamdown-markdown[data-markdown-phase='streaming'] > .session-streamdown-root > :is(ul, ol):last-child > li:last-child:not(:has(> p))::after {
+    animation: none;
+    opacity: 0.72;
   }
 
   .session-codex-parity-v1 .session-process-header:not([data-waiting]):not(:has([data-paused])) .session-status-title-current:not([data-swapped]) {
@@ -6365,13 +6373,13 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .session-activity-body > ol > li[data-status='running']::before {
-  background: color-mix(in srgb, var(--zeus-brand-primary, var(--session-accent)) 6%, transparent);
+  background: color-mix(in srgb, var(--session-text) 4%, transparent);
 }
 
 /* 运行中首行纯 GPU transform 扫光，零主线程 Paint 重绘。 */
 .session-codex-parity-v1 .session-activity-body > ol > li[data-status='running']::after {
   animation: session-row-sweep 2s ease-in-out infinite;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--zeus-brand-primary, var(--session-accent)) 14%, transparent), transparent);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--session-text) 7%, transparent), transparent);
   block-size: 25px;
   border-radius: 7px;
   content: '';
@@ -6389,11 +6397,37 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .session-activity-body > ol > li[data-status='running'] :where(.session-activity-item-icon, .session-activity-verb) {
-  color: var(--zeus-brand-text, var(--zeus-brand-primary));
+  color: var(--session-text);
 }
 
 .session-codex-parity-v1 .session-activity-body > ol > li[data-status='running'] .session-activity-verb {
   font-weight: 520;
+}
+
+/* 跨 Provider 阶段进度播报（Codex commentary / AGY 前置说明）：在单块活体轨道内原位渲染，不拆分轮次。 */
+.session-codex-parity-v1 .session-activity-body > ol > li.session-live-progress-note {
+  background: color-mix(in srgb, var(--session-text) 3.5%, transparent);
+  border-radius: 6px;
+  color: var(--session-text);
+  display: block;
+  font-size: 12.5px;
+  line-height: 1.55;
+  margin-block: 2px;
+  margin-inline-start: 0;
+  min-block-size: 0;
+  overflow-wrap: anywhere;
+  padding: 4px 8px;
+}
+
+.session-codex-parity-v1 .session-activity-body > ol > li.session-live-progress-note::before {
+  display: none;
+}
+
+.session-codex-parity-v1 .session-activity-body > ol > li.session-live-progress-note > span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
 }
 
 .session-codex-parity-v1 .session-activity-body > ol > li[data-kind='edit'][data-status='completed'] > .session-activity-item-icon {
@@ -6430,7 +6464,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 
 .session-codex-parity-v1 .session-activity-item-spinner {
   animation: session-working-spin 900ms linear infinite;
-  color: var(--zeus-brand-primary, var(--session-accent));
   transform-origin: center;
   will-change: transform;
 }
@@ -11896,6 +11929,14 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   font-weight: 400;
 }
 
+.session-codex-parity-v1 .session-turn-summary-parts {
+  align-items: baseline;
+  display: inline-flex;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+  gap: 0 6px;
+}
+
 .session-codex-parity-v1 .session-turn-process-control:empty {
   display: none;
 }
@@ -11994,7 +12035,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .session-turn-process[data-active='true'] .session-turn-process-body::before {
-  background: color-mix(in srgb, var(--zeus-brand-primary, var(--session-accent)) 28%, color-mix(in srgb, var(--session-text) 10%, transparent));
+  background: color-mix(in srgb, var(--session-text) 18%, transparent);
 }
 
 .session-codex-parity-v1 .session-turn-process-body[hidden] {
@@ -14078,12 +14119,20 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
 }
 @keyframes session-beacon-pulse {
   from {
-    opacity: 0.72;
-    transform: scale(0.75);
+    opacity: 0.55;
+    transform: scale(0.8);
   }
   to {
     opacity: 0;
-    transform: scale(2.35);
+    transform: scale(2);
+  }
+}
+@keyframes session-stream-caret-breathe {
+  from {
+    opacity: 0.18;
+  }
+  to {
+    opacity: 0.92;
   }
 }
 @keyframes session-beacon-complete {

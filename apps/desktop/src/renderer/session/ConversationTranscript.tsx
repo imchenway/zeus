@@ -884,6 +884,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
           language: props.language,
           compaction: props.state.queue?.contextCompaction,
           reasoningItem: currentReasoningItem,
+          reasoningItems: activeStatusPresentation.reasoningItems,
           liveItems,
           itemOrder: props.state.itemOrder,
           backgroundOperationCount,
@@ -998,7 +999,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     },
     [cancelScrollSpring, synchronizeTranscriptViewport],
   );
-  /** 仅在多轮发送后的顶部锚定态按真实轮次高度动态收缩尾台，撑满视口后无缝切回贴底跟随。 */
+  /** 仅在多轮发送后按窗口与消息高度自适应锚定：小屏保底回复跑道自然贴顶，中屏居中，超大屏封顶跑道防大片留白。 */
   const syncTailStage = useCallback(
     (container: HTMLElement, animate = false): boolean => {
       const spacer = tailSpacerRef.current;
@@ -1011,11 +1012,15 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       const markerRect = marker.getBoundingClientRect();
       const containerRect = container.getBoundingClientRect();
       const turnHeight = Math.max(0, markerRect.top - anchorRect.top);
-      // 顶部 24px 安全阅读线 + 底部 72px 滚动呼吸区
-      const needed = Math.max(0, Math.round(container.clientHeight - turnHeight - 24 - 72));
+      // 下方回复跑道：小屏保底 260px，中屏约 45%，超大屏封顶 420px；顶部安全线 24px、底部呼吸区 72px。
+      const runway = Math.min(420, Math.max(260, Math.round((container.clientHeight - 72) * 0.45)));
+      const anchorOffset = Math.max(24, container.clientHeight - Math.round(anchorRect.height) - runway - 72);
+      const rawTargetTop = container.scrollTop + (anchorRect.top - containerRect.top - anchorOffset);
+      // 历史较短、消息自然已位于目标锚线之上时不加尾台，避免凭空撑出多余滚动条。
+      const needed = rawTargetTop > 0 ? Math.max(0, Math.round(container.clientHeight - anchorOffset - turnHeight - 72)) : 0;
       spacer.style.blockSize = `${needed}px`;
       if (needed > 0) {
-        const targetTop = Math.max(0, container.scrollTop + (anchorRect.top - containerRect.top - 24));
+        const targetTop = Math.max(0, rawTargetTop);
         if (animate) {
           springScrollTo(container, targetTop, 13);
         } else if (!scrollSpringRef.current && Math.abs(container.scrollTop - targetTop) > 1) {
@@ -1546,7 +1551,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     turnRowsByKey,
   ]);
 
-  /** 首条消息直接贴顶自然生长，第 2/N 条进入动态尾台并弹簧滚动至视口顶部安全线。 */
+  /** 首条消息直接贴顶自然生长，第 2/N 条进入自适应动态尾台并弹簧滚动至合适阅读位。 */
   const submitFollowLatest = useCallback(
     (container: HTMLElement) => {
       pendingStageBaselineKeyRef.current = null;
@@ -1742,6 +1747,28 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       });
   }
 
+  /** 正文已外置流式输出但所属轮次仍在运行时，统一判定是否保持顶部单一活体标题（兼容本地与 Provider 双轮次身份）。 */
+  const isStreamingReplyTurn = (turnId: string, turn: NativeTurnSnapshot | undefined, replyVisible: boolean, handoff: boolean): boolean => {
+    if (!replyVisible || handoff || !showActiveStatus || !activeTurnId) return false;
+    if (activeStatusKind !== 'executing' && activeStatusKind !== 'cached_summary') return false;
+    if (activeTurnId !== turnId && activeTurnId !== turn?.id && activeTurnId !== turn?.providerTurnId) return false;
+    if (props.state.terminalTurnIds[turnId] || (turn?.id && props.state.terminalTurnIds[turn.id]) || (turn?.providerTurnId && props.state.terminalTurnIds[turn.providerTurnId])) return false;
+    return turn ? isActiveSessionTurn(turn) : true;
+  };
+  const renderStreamingReplyHeader = (turn: NativeTurnSnapshot | undefined, itemCount?: number): ReactNode => (
+    <SessionProcessStatusHeader
+      language={props.language}
+      titleText={props.language === 'zh-CN' ? '正在执行' : 'Executing'}
+      waiting={false}
+      paused={activeStatusKind === 'cached_summary'}
+      compacting={false}
+      compactingRatio={null}
+      turn={turn}
+      requests={props.state.pendingRequests}
+      itemCount={itemCount}
+    />
+  );
+
   const renderTranscriptTurnRow = (row: TranscriptViewportRow): ReactNode => {
     if (row.kind === 'system_message')
       return (
@@ -1825,7 +1852,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       const turnActive = turn ? isActiveSessionTurn(turn) : row.live;
       /** 只有当前输入所属的活动轮次显示外置进展。 */
       const processLive = row.live && turnActive;
-      /** 逐段进展使用真实操作数量；最终正文可见后的整轮入口改用实际用时。 */
+      /** 逐段进展与整轮收起态统一使用真实操作数量。 */
       const processActivityCount = Math.max(row.systemMessageBoundary ? 0 : (row.processGroup?.itemCount ?? 0), turnProcessActivityCount(row.segments));
       /** 过程展开后保留原始顺序；完成轮次的中途说明也在这里回看。 */
       const renderProcessSegments = (active: boolean): ReactNode =>
@@ -1877,10 +1904,12 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       const headerOnly = tailStatus?.showFeed === false;
       const rowExpanded = !headerOnly && expandedRowKeys.has(expansionKey);
       const loadFullProcess = turnCompleted || Boolean(tailStatus);
-      const count = row.replyVisible || ((handoff || !turnActive) && isTurnSummary) ? undefined : processActivityCount;
-      if (tailStatus) liveHeaderSeenTurnsRef.current.add(row.turnId);
-      const completedFromLive = !tailStatus && Boolean(row.replyVisible) && liveHeaderSeenTurnsRef.current.has(row.turnId);
-      const closingLiveSnapshot = completedFromLive && !completedHandoffConsumedRef.current.has(row.turnId) ? liveHandoffByTurnRef.current.get(row.turnId) : undefined;
+      const count = handoff && isTurnSummary ? undefined : processActivityCount || undefined;
+      const replyStillStreaming = Boolean(!tailStatus && isTurnSummary && turnActive && isStreamingReplyTurn(row.turnId, turn, Boolean(row.replyVisible), handoff));
+      if (tailStatus || replyStillStreaming) liveHeaderSeenTurnsRef.current.add(row.turnId);
+      const completedFromLive = !tailStatus && !replyStillStreaming && Boolean(row.replyVisible) && liveHeaderSeenTurnsRef.current.has(row.turnId);
+      const closingLiveSnapshot = (completedFromLive || replyStillStreaming) && !completedHandoffConsumedRef.current.has(row.turnId) ? liveHandoffByTurnRef.current.get(row.turnId) : undefined;
+      const activeSummaryHeader = tailStatus ? <SessionProcessStatusHeader {...tailStatus} turn={turn} requests={props.state.pendingRequests} itemCount={count} /> : replyStillStreaming ? renderStreamingReplyHeader(turn, count) : null;
       return (
         <>
           {hasProcessDetails ? (
@@ -1903,17 +1932,16 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
                 completedHandoffConsumedRef.current.add(row.turnId);
                 liveHandoffByTurnRef.current.delete(row.turnId);
               }}
-              statusHeader={tailStatus && <SessionProcessStatusHeader {...tailStatus} turn={turn} requests={props.state.pendingRequests} itemCount={count} />}
+              statusHeader={activeSummaryHeader}
               renderLiveStream={
                 tailStatus?.showFeed
-                  ? (expandAll) => {
+                  ? () => {
                       const feed = (
                         <TranscriptV2ContentBoundary item={tailStatus.liveThought?.item} onLoadContent={renderProps.onLoadV2Content}>
                           <SessionLiveProcessFeed
                             {...tailStatus}
                             totalCount={count}
                             enteringItemKeys={enteringItemIds}
-                            onExpandAll={expandAll}
                             onOpenResource={renderProps.onOpenResource}
                             onLoadResourcePreview={renderProps.onLoadResourcePreview}
                             onLoadToolResult={renderProps.onLoadV2ToolResult}
@@ -1927,6 +1955,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
                         </TranscriptV2ContentBoundary>
                       );
                       const measuredHeight = containerRef.current?.querySelector<HTMLElement>('.session-live-stream-shell')?.getBoundingClientRect().height ?? 96;
+                      completedHandoffConsumedRef.current.delete(row.turnId);
                       liveHandoffByTurnRef.current.set(row.turnId, { node: feed, height: Math.max(36, Math.round(measuredHeight)) });
                       return feed;
                     }
@@ -1941,7 +1970,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
               }}
             >
               {earlierProcess ? pageSentinel : null}
-              {rowExpanded || !tailStatus ? renderProcessSegments(processLive) : null}
+              {rowExpanded || (!headerOnly && !tailStatus?.showFeed) ? renderProcessSegments(processLive) : null}
               {rowExpanded && tailStatus?.liveThought && !tailStatus.thoughtInProcess ? (
                 <TranscriptV2ContentBoundary item={tailStatus.liveThought.item} onLoadContent={renderProps.onLoadV2Content}>
                   <SessionReasoningText
@@ -1989,6 +2018,9 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     // 都不能凭最终回答臆造一个展开后为空的“查看处理过程”。
     const historicalProcessAvailable = Boolean(v2Turn?.process.available);
     const showV2DeferredDetails = Boolean(isTurnSummary && historicalProcessAvailable && (replyVisible || !turn || !isActiveSessionTurn(turn)));
+    const deferredReplyStillStreaming = isTurnSummary && isStreamingReplyTurn(lastRowItem.turnId, turn, replyVisible, handoff);
+    if (deferredReplyStillStreaming) liveHeaderSeenTurnsRef.current.add(lastRowItem.turnId);
+    const deferredCompletedFromLive = !deferredReplyStillStreaming && replyVisible && liveHeaderSeenTurnsRef.current.has(lastRowItem.turnId);
     /** 只剩用户输入的结束轮次仍先显示输入，随后显示其耗时。 */
     const opensWithUserMessage = itemRole(lastRowItem) === 'user';
     /** 同一消息仅渲染一次，根据消息角色决定它与轮次摘要的先后关系。 */
@@ -2009,6 +2041,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             error={v2ProcessPaging?.error}
             contentPending={Boolean(turnCompleted && renderProps.onLoadTurnProcess && (!v2ProcessPaging?.loaded || v2ProcessPaging.hasMore))}
             open={expandedRowKeys.has(expansionKey)}
+            completedFromLive={deferredCompletedFromLive}
+            statusHeader={deferredReplyStillStreaming ? renderStreamingReplyHeader(turn) : undefined}
             onOpenChange={(open, trigger) => setTranscriptRowExpanded(expansionKey, open, trigger)}
             onOpen={async () => {
               if (turnProcessNeedsLoad(v2ProcessPaging, turnCompleted)) await renderProps.onLoadTurnProcess?.(lastRowItem.turnId, turnCompleted);
@@ -2018,9 +2052,11 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             {null}
           </SessionTurnProcessDisclosure>
         ) : null}
-        {/* 无过程的轮次在可见正文前显示耗时，不生成空的展开按钮。 */}
+        {/* 无过程的轮次在可见正文前显示耗时；流式进行中沿用单一活体标题，不提前冒充完成态「用时」。 */}
         {isTurnSummary && !showV2DeferredDetails && (summaryLabel || (!handoff && turn && (replyVisible || !isActiveSessionTurn(turn)))) ? (
-          <div className="session-turn-process-control">{summaryLabel ?? (turn ? <SessionTurnDuration turn={turn} requests={props.state.pendingRequests} language={props.language} replyVisible={replyVisible} /> : null)}</div>
+          <div className="session-turn-process-control">
+            {summaryLabel ?? (turn ? deferredReplyStillStreaming ? renderStreamingReplyHeader(turn) : <SessionTurnDuration turn={turn} requests={props.state.pendingRequests} language={props.language} replyVisible={replyVisible} /> : null)}
+          </div>
         ) : null}
         {!showV2DeferredDetails ? agentProgress : null}
         {opensWithUserMessage ? null : content}
@@ -3085,7 +3121,7 @@ export function transcriptRunStatus(state: NativeSessionState): 'starting' | 'ch
   const pendingMessage = selectPendingExecutionMessage(state);
   if (state.transportState === 'failed') return null;
   if (state.transportState === 'reconnecting' && pendingMessage && pendingMessage.status !== 'unconfirmed') return 'reconnecting';
-  if (state.queue?.waitReason === 'plugin_hook') return 'checking_plugin';
+  if (state.queue?.state.type === 'dispatching' && state.queue.waitReason === 'plugin_hook' && !selectHasActiveProviderTurn(state)) return 'checking_plugin';
   if (state.transportState === 'ready' && state.queue?.contextCompaction) return 'compacting';
   if (state.conversationState === 'starting_turn') return 'starting';
   /** 安全队首已经保存但尚未交给模型时，继续使用底部准备状态，不能因运行态暂为空闲而隐藏。 */
@@ -3118,8 +3154,8 @@ export function transcriptRunStatus(state: NativeSessionState): 'starting' | 'ch
   return 'executing';
 }
 
-/** 判断条目是否为已可见且外置展示的助手正文，排除思考、规则更新、交接与异步提问。 */
-function isVisibleAssistantReplyItem(item: NativeSessionItemBuffer): boolean {
+/** 判断条目是否携带可读的助手文字或资源，排除思考、规则更新、交接与异步提问。 */
+function hasVisibleAssistantContent(item: NativeSessionItemBuffer): boolean {
   if (item.status === 'failed' || item.payload.operationHandoff === true) return false;
   const type = normalizeItemType(item.type);
   if (type === 'reasoning' || type === 'contextupdate') return false;
@@ -3127,6 +3163,12 @@ function isVisibleAssistantReplyItem(item: NativeSessionItemBuffer): boolean {
   if (role !== 'assistant' && role !== 'commentary') return false;
   if (role === 'assistant' && classifyAssistantMessage(item.payload, item.phase) === 'question') return false;
   return Boolean(transcriptItemText(item).trim()) || item.resources.length > 0;
+}
+
+/** 判断条目是否为外置展示的助手正文（最终回答、计划或尚未定型的 SDK 流式回复）；中途说明统一归入过程块。 */
+function isVisibleAssistantReplyItem(item: NativeSessionItemBuffer): boolean {
+  if (!hasVisibleAssistantContent(item)) return false;
+  return isFinalAnswerItem(item) || isStreamingSdkReply(item) || normalizeItemType(item.type) === 'plan';
 }
 
 /** 比较同轮两条记录在时间线中的先后，优先采用同一代次的持久化显示全序。 */
@@ -3150,11 +3192,12 @@ function resolveActiveStatusPresentation(
   activeTurnId: string | null,
   activeStatusKind: ReturnType<typeof transcriptRunStatus>,
   rawReasoningItem: NativeSessionItemBuffer | null,
-): { reasoningItem: NativeSessionItemBuffer | null; hideStatus: boolean; backgroundOperationCount: number } {
-  if (!activeTurnId) return { reasoningItem: rawReasoningItem, hideStatus: false, backgroundOperationCount: 0 };
+): { reasoningItem: NativeSessionItemBuffer | null; reasoningItems: NativeSessionItemBuffer[]; hideStatus: boolean; backgroundOperationCount: number } {
+  if (!activeTurnId) return { reasoningItem: rawReasoningItem, reasoningItems: [], hideStatus: false, backgroundOperationCount: 0 };
   const activeTurn = turnByAnyIdentity(turnsByProviderId, activeTurnId);
   const activeTurnIds = new Set([activeTurnId, activeTurn?.id, activeTurn?.providerTurnId].filter((id): id is string => Boolean(id)));
   const activeItems = items.filter((item) => activeTurnIds.has(item.turnId));
+  const isSummaryReasoning = (item: NativeSessionItemBuffer) => normalizeItemType(item.type) === 'reasoning' && !isReasoningProcessText(item) && item.status !== 'failed';
   let latestReplyIndex = -1;
   for (let index = activeItems.length - 1; index >= 0; index -= 1) {
     if (isVisibleAssistantReplyItem(activeItems[index]!)) {
@@ -3162,13 +3205,14 @@ function resolveActiveStatusPresentation(
       break;
     }
   }
-  if (latestReplyIndex < 0) return { reasoningItem: rawReasoningItem, hideStatus: false, backgroundOperationCount: 0 };
+  if (latestReplyIndex < 0) return { reasoningItem: rawReasoningItem, reasoningItems: activeItems.filter(isSummaryReasoning), hideStatus: false, backgroundOperationCount: 0 };
 
   const latestReply = activeItems[latestReplyIndex]!;
   if ((isFinalAnswerItem(latestReply) || (latestReplyIndex === activeItems.length - 1 && isStreamingSdkReply(latestReply))) && (activeStatusKind === 'executing' || activeStatusKind === 'cached_summary')) {
-    return { reasoningItem: null, hideStatus: true, backgroundOperationCount: 0 };
+    return { reasoningItem: null, reasoningItems: [], hideStatus: true, backgroundOperationCount: 0 };
   }
   const reasoningItem = rawReasoningItem && isItemStrictlyAfter(rawReasoningItem, latestReply, itemOrder) ? rawReasoningItem : null;
+  const reasoningItems = activeItems.slice(latestReplyIndex + 1).filter((item) => isSummaryReasoning(item) && isItemStrictlyAfter(item, latestReply, itemOrder));
   const hasLaterWork = Boolean(reasoningItem) || activeItems.slice(latestReplyIndex + 1).some((item) => !isHiddenTranscriptProcessItem(item) && isItemStrictlyAfter(item, latestReply, itemOrder));
   /** 早于正文启动且仍未结束的操作（如超时转入后台的命令）会阻塞轮次结束，需在正文下方明示。 */
   const backgroundOperationCount = !hasLaterWork
@@ -3176,16 +3220,25 @@ function resolveActiveStatusPresentation(
     : 0;
   const replyOwnsTail = !hasLaterWork && backgroundOperationCount === 0 && (latestReply.status === 'in_progress' || isFinalAnswerItem(latestReply) || normalizeItemType(latestReply.type) === 'plan');
   const hideStatus = replyOwnsTail && (activeStatusKind === 'executing' || activeStatusKind === 'cached_summary');
-  return { reasoningItem, hideStatus, backgroundOperationCount };
+  return { reasoningItem, reasoningItems, hideStatus, backgroundOperationCount };
 }
 
-/** 阶段中工具与原文思考保持原有顺序，不跨越同轮的阶段说明。 */
+/** 判断条目是否为归入统一实时过程轨的中途进度说明（如 Codex commentary 或 SDK toolUse 前置说明）。 */
+function isLiveProgressNoteItem(item: NativeSessionItemBuffer): boolean {
+  if (isReasoningProcessText(item) || isFinalAnswerItem(item) || isStreamingSdkReply(item)) return false;
+  const type = normalizeItemType(item.type);
+  if (type === 'reasoning' || type === 'contextupdate' || type === 'plan') return false;
+  const role = itemRole(item);
+  return role === 'assistant' || role === 'commentary';
+}
+
+/** 阶段中工具、原文思考与中途说明保持原有顺序，全供应商共用同一实时过程轨。 */
 function collectLiveTurnWorkItems(segments?: readonly TranscriptTurnProcessSegment[]) {
   const items: NativeSessionItemBuffer[] = [];
   for (const segment of segments ?? []) {
     for (const row of segment.rows) {
       if (row.kind === 'activity') items.push(...row.items);
-      else if (row.kind === 'item' && isReasoningProcessText(row.item) && row.item.text.trim()) items.push(row.item);
+      else if (row.kind === 'item' && (isReasoningProcessText(row.item) || isLiveProgressNoteItem(row.item)) && row.item.text.trim()) items.push(row.item);
     }
   }
   return items;
@@ -3203,12 +3256,16 @@ function useDelayedReconnectStatus(reconnecting: boolean, turnId?: string | null
   return reconnecting && visible;
 }
 
+/** 单次思考阶段最多保留八条前序标题，避免长思考无限撑高实时窗口。 */
+const liveHeadingHistoryLimit = 8;
+
 /** 顶栏与实时窗口取自同一次投影，按持久顺序交接正在思考和正在运行的工具。 */
 function buildLiveProcessDescriptor(input: {
   language: SessionUiLanguage;
   kind: NonNullable<ReturnType<typeof transcriptRunStatus>>;
   compaction?: PortableContextCompactionProgress | null;
   reasoningItem?: NativeSessionItemBuffer | null;
+  reasoningItems?: readonly NativeSessionItemBuffer[];
   itemOrder?: readonly string[];
   liveItems?: NativeSessionItemBuffer[];
   backgroundOperationCount?: number;
@@ -3223,17 +3280,38 @@ function buildLiveProcessDescriptor(input: {
   const waiting = kind === 'waiting_input' || kind === 'waiting_approval';
   const reconnecting = kind === 'reconnecting' && input.reconnectVisible;
   const reconnectPending = kind === 'reconnecting' && !reconnecting;
-  const showFeed = waiting || reconnectPending || kind === 'executing' || kind === 'cached_summary';
   const liveItems = input.liveItems ?? [];
+  const showFeed = waiting || reconnectPending || kind === 'executing' || kind === 'cached_summary' || ((kind === 'checking_plugin' || kind === 'starting') && liveItems.length > 0);
+  const itemOrder = input.itemOrder ?? [];
   const tail = liveItems.at(-1);
   const reasoningItem = input.reasoningItem ?? (tail && isReasoningProcessText(tail) && tail.status === 'in_progress' ? tail : null);
   const lastOp = liveItems.findLast(isOperationalActivityItem);
   const running = liveItems.findLast((item) => isOperationalActivityItem(item) && isLiveActivityItem(item));
-  const afterThought = (item: NativeSessionItemBuffer) => !reasoningItem || isItemStrictlyAfter(item, reasoningItem, input.itemOrder ?? []);
-  const readingThought = showFeed && reasoningItem && !(isReasoningProcessText(reasoningItem) && lastOp && afterThought(lastOp));
-  const parsed = readingThought ? parseReasoningPresentation(reasoningItem) : null;
+  const afterThought = (item: NativeSessionItemBuffer) => !reasoningItem || isItemStrictlyAfter(item, reasoningItem, itemOrder);
+  /** 最近操作晚于当前思考时，旧思考标题仅作阶段名参考，不再把过期思考挂在操作下方。 */
+  const thinkingActive = Boolean(showFeed && reasoningItem && (!lastOp || !afterThought(lastOp)));
+  const parsed = showFeed && reasoningItem && (thinkingActive || !isReasoningProcessText(reasoningItem)) ? parseReasoningPresentation(reasoningItem) : null;
+  /** 聚合当前思考阶段内连续的 Codex 推理块，避免每次新开块都把前序标题清零。 */
+  let activeHeading = parsed?.heading ?? null;
+  let earlierHeadings: string[] = [];
+  if (thinkingActive && reasoningItem && !isReasoningProcessText(reasoningItem)) {
+    const burstItems = (input.reasoningItems ?? []).filter((entry) => !lastOp || isItemStrictlyAfter(entry, lastOp, itemOrder));
+    const matchedIndex = burstItems.findIndex((entry) => isSameTranscriptItem(entry, reasoningItem));
+    if (matchedIndex >= 0) burstItems[matchedIndex] = reasoningItem;
+    else burstItems.push(reasoningItem);
+    const burstHeadings: string[] = [];
+    for (const entry of burstItems) {
+      const entryParsed = entry === reasoningItem ? parsed : parseReasoningPresentation(entry);
+      if (!entryParsed) continue;
+      for (const title of [...entryParsed.earlierHeadings, ...(entryParsed.heading ? [entryParsed.heading] : [])]) {
+        if (title && burstHeadings.at(-1) !== title) burstHeadings.push(title);
+      }
+    }
+    activeHeading = burstHeadings.pop() ?? activeHeading;
+    earlierHeadings = burstHeadings.slice(-liveHeadingHistoryLimit);
+  }
   const liveThought =
-    parsed?.body && reasoningItem
+    thinkingActive && parsed?.body && reasoningItem
       ? {
           key: reasoningItem.key,
           item: reasoningItem,
@@ -3259,8 +3337,8 @@ function buildLiveProcessDescriptor(input: {
   else if (kind === 'checking_plugin') titleText = zh ? '正在检查插件' : 'Checking plugins';
   else if (running && (!parsed || afterThought(running))) {
     /** 正在运行的操作已在下方活体轨展示时，顶栏改为阶段短语避免与末行复读。 */
-    titleText = items.slice(-liveProcessItemLimit).includes(running) ? (parsed?.heading ?? liveRunningPhaseLabel(running, language)) : activityItemTitle(running, language);
-  } else if (parsed?.heading) titleText = parsed.heading;
+    titleText = items.slice(-liveProcessItemLimit).includes(running) ? (activeHeading ?? liveRunningPhaseLabel(running, language)) : activityItemTitle(running, language);
+  } else if (activeHeading) titleText = activeHeading;
   else if (liveThought) titleText = zh ? '思考中' : 'Thinking';
   else if (input.backgroundOperationCount) {
     const count = input.backgroundOperationCount;
@@ -3277,7 +3355,7 @@ function buildLiveProcessDescriptor(input: {
     showFeed,
     liveThought,
     thoughtInProcess: Boolean(thoughtInProcess),
-    earlierHeadings: !items.length && parsed ? parsed.earlierHeadings : [],
+    earlierHeadings,
     items,
   };
 }
@@ -3855,8 +3933,10 @@ function isTurnProcessRow(row: TranscriptRow, collapseAssistantMessages = false)
   if (row.item.type === 'plan' || isAssistantDeliverableItem(row.item)) return false;
   // 思考与规则更新都归入处理过程，实际类型分别保留。
   if (normalizeItemType(row.item.type) === 'reasoning' || normalizeItemType(row.item.type) === 'contextupdate') return true;
-  // 运行中助手消息从创建起固定在主会话，完成后才将非最终说明收进过程。
-  if (itemRole(row.item) === 'assistant' || itemRole(row.item) === 'commentary') return collapseAssistantMessages && !isFinalAnswerItem(row.item);
+  // 除最终回答与尚未定型的 SDK 流式回复外，中途助手说明在运行中与完成后均统一归入当前过程块。
+  if (itemRole(row.item) === 'assistant' || itemRole(row.item) === 'commentary') {
+    return !isFinalAnswerItem(row.item) && (collapseAssistantMessages || !isStreamingSdkReply(row.item));
+  }
   // 明确失败需要直接可见，不能因为没有最终答复而藏进过程入口。
   if (itemRole(row.item) === 'error') return false;
   return itemRole(row.item) !== 'user' && !isFinalAnswerItem(row.item);
@@ -3915,7 +3995,7 @@ export function isFinalAnswerItem(item: NativeSessionItemBuffer): boolean {
 
 /** SDK 不带最终用途的流式正文先接管显示，明确的工具交接、提问和阶段说明仍走原入口。 */
 function isStreamingSdkReply(item: NativeSessionItemBuffer): boolean {
-  return item.status === 'in_progress' && item.payload.pendingReplyPhase === true && isVisibleAssistantReplyItem(item);
+  return item.status === 'in_progress' && item.payload.pendingReplyPhase === true && hasVisibleAssistantContent(item);
 }
 
 function isTurnCompletionOutputItem(item: NativeSessionItemBuffer): boolean {

@@ -119,8 +119,8 @@ interface SessionActivityGroupProps {
   onLoadContent?: (handle: string) => Promise<void>;
 }
 
-/** 活动阶段保留最近五条记录，单条详情沿用全量时间线的阅读状态。 */
-export const liveProcessItemLimit = 5;
+/** 活动阶段保留最近八条记录，单条详情沿用全量时间线的阅读状态。 */
+export const liveProcessItemLimit = 8;
 
 export const SessionLiveProcessFeed = memo(function SessionLiveProcessFeed(
   props: Pick<SessionActivityGroupProps, 'items' | 'language' | 'enteringItemKeys' | 'onOpenResource' | 'onLoadToolResult' | 'onLoadContent' | 'onLoadResourcePreview'> & {
@@ -128,28 +128,26 @@ export const SessionLiveProcessFeed = memo(function SessionLiveProcessFeed(
     earlierHeadings: string[];
     liveThought: { key: string; text: string; streaming: boolean; rollingTail: boolean } | null;
     paused: boolean;
-    onExpandAll?: () => void;
     renderThoughtDetail?: (item: NativeSessionItemBuffer) => ReactNode;
   },
 ) {
   const recent = useMemo(() => props.items.slice(-liveProcessItemLimit), [props.items]);
   const visible = useNamedSkillItems(recent);
   if (!visible.length && !props.earlierHeadings.length && !props.liveThought) return null;
-  // 目录只计工具操作。之前的思考可占一行，但不从目录的工具总数扣除。
-  const visibleOperations = visible.filter((item) => normalizeType(item.type) !== 'reasoning').length;
-  const hiddenCount = Math.max(props.items.length - visible.length, (props.totalCount ?? 0) - visibleOperations);
+  // 目录只计工具操作。顶部仅保留淡出提示，展开全部统一走顶栏入口。
+  const visibleOperations = visible.filter(isOperationalActivityItem).length;
+  const clipped = props.items.length > visible.length || (props.totalCount ?? 0) > visibleOperations;
   return (
     <div className="session-live-stream-shell session-activity-body" data-paused={props.paused || undefined}>
-      {hiddenCount > 0 && props.onExpandAll ? (
-        <Button unstyled type="button" className="session-live-earlier-trigger" onClick={props.onExpandAll}>
-          {props.language === 'zh-CN' ? `前 ${hiddenCount} 项操作 · 展开全部` : `${hiddenCount} earlier · Show all`}
-        </Button>
-      ) : null}
       {visible.length ? (
-        <ol className="session-live-ops-list" data-clipped={hiddenCount > 0 || undefined}>
+        <ol className="session-live-ops-list" data-clipped={clipped || undefined}>
           {visible.map((item) =>
             normalizeType(item.type) === 'reasoning' ? (
               <CompletedThoughtRow key={item.key} item={item} language={props.language} renderDetail={props.renderThoughtDetail} />
+            ) : !isOperationalActivityItem(item) ? (
+              <li key={item.key} className="session-live-progress-note">
+                <span>{item.text.trim()}</span>
+              </li>
             ) : (
               <ActivityItemRow
                 key={item.key}
@@ -165,7 +163,8 @@ export const SessionLiveProcessFeed = memo(function SessionLiveProcessFeed(
             ),
           )}
         </ol>
-      ) : props.earlierHeadings.length ? (
+      ) : null}
+      {props.earlierHeadings.length ? (
         <ul className="session-live-heading-history">
           {props.earlierHeadings.map((heading, index) => (
             <li key={index}>{heading}</li>
@@ -796,6 +795,8 @@ export function SessionTurnDuration(props: {
   paused?: boolean;
   /** 时长实际可展示时附带的前置分隔符，避免 duration 缺失时残留孤立分隔点。 */
   prefix?: ReactNode;
+  /** 时长实际可展示时附带的后置分隔符，避免 duration 缺失时残留孤立分隔点。 */
+  suffix?: ReactNode;
 }) {
   /** 隐藏保留页暂停每秒计时器，切回可见时再立即校准。 */
   const retainedVisible = useContext(ConversationVisibilityContext);
@@ -855,6 +856,7 @@ export function SessionTurnDuration(props: {
       <time className="session-turn-duration" dateTime={`PT${totalSeconds}S`} data-active={active || undefined} data-status={active ? 'active' : terminalStatus}>
         {label}
       </time>
+      {props.suffix}
     </>
   );
 }
@@ -904,7 +906,7 @@ export function SessionProcessStatusHeader(props: {
   );
 }
 
-/** 阶段入口显示真实操作数，整轮入口沿用轮次用时，时间缺失时保留原有文案。 */
+/** 阶段入口显示真实操作数，整轮入口同时展示轮次用时与真实操作数，时间缺失时保留原有文案。 */
 export function SessionTurnProcessDisclosure(props: {
   language: SessionUiLanguage;
   children: ReactNode;
@@ -925,7 +927,7 @@ export function SessionTurnProcessDisclosure(props: {
   turn?: NativeTurnSnapshot;
   /** 计时扣除本轮等待用户回应的时间。 */
   requests?: NativePendingRequest[];
-  /** 阶段内已加载的真实操作数量；整轮回看不传该值。 */
+  /** 阶段与整轮入口共用的真实操作数量。 */
   itemCount?: number;
   /** 最终正文已经显示，用于切换用时文案，真实计时仍随轮次终态停止。 */
   replyVisible?: boolean;
@@ -941,7 +943,7 @@ export function SessionTurnProcessDisclosure(props: {
   closingLiveStream?: { node: ReactNode; height: number };
   onClosingLiveStreamDone?: () => void;
   /** 全量关闭时才挂载最近操作；展开后焦点留在持续存在的顶栏按钮。 */
-  renderLiveStream?: (expandAll: () => void) => ReactNode;
+  renderLiveStream?: () => ReactNode;
 }) {
   /** 未受外层控制的阶段列表保留独立开合选择。 */
   const [internalOpen, setInternalOpen] = useState(false);
@@ -952,7 +954,6 @@ export function SessionTurnProcessDisclosure(props: {
   onOpenRef.current = props.onOpen;
   /** 固定内容区身份供原生按钮与辅助技术关联。 */
   const bodyId = useId();
-  const triggerRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open || !onOpenRef.current) return;
     void Promise.resolve(onOpenRef.current()).catch(() => undefined);
@@ -976,33 +977,51 @@ export function SessionTurnProcessDisclosure(props: {
         : open
           ? 'Hide process'
           : 'View process';
-  /** 阶段入口保持固定数量，整轮入口未传数量时显示真实用时。 */
+  /** 阶段入口保持固定数量，整轮入口同时展示真实用时与操作数。 */
   const visibleCountLabel = props.labelKind !== 'details' ? countLabel : null;
   /** 悬停提示和无障碍名称仍说明查看或收起动作，并保留真实操作数量。 */
   const detailLabel = props.summaryLabel ?? countLabel;
   const accessibleLabel = detailLabel ? `${label}${props.language === 'zh-CN' ? '，' : ', '}${detailLabel}` : label;
-  const durationNode = props.turn ? <SessionTurnDuration turn={props.turn} requests={props.requests ?? []} language={props.language} fallback={label} replyVisible={props.replyVisible} /> : null;
+  const separator = <span aria-hidden="true">·</span>;
+  const durationNode = props.turn ? (
+    <SessionTurnDuration turn={props.turn} requests={props.requests ?? []} language={props.language} fallback={visibleCountLabel ? undefined : label} replyVisible={props.replyVisible} suffix={visibleCountLabel ? separator : undefined} />
+  ) : null;
+  const summaryContent =
+    props.summaryLabel ??
+    (durationNode && visibleCountLabel ? (
+      <span className="session-turn-summary-parts">
+        {durationNode}
+        <span>{visibleCountLabel}</span>
+      </span>
+    ) : (
+      (visibleCountLabel ?? durationNode ?? label)
+    ));
   const terminalAlert = props.turn?.status === 'interrupted' || props.turn?.status === 'failed';
-  /** 回复到达时通过 240ms 连续高度过渡平滑收口活体流，消除 0ms 瞬塌跳屏。 */
+  /** 展开/收起与活体流收口共用单一容器高度过渡，避免双容器互斥造成的 0ms 瞬塌与空白壳。 */
   const liveCollapseTiming = useMemo(() => ({ enterMs: 220, exitMs: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }), []);
   const liveOpen = !open && !props.headerOnly && Boolean(props.renderLiveStream);
-  const expandAllLive = useCallback(() => {
-    const trigger = triggerRef.current!;
-    trigger.focus({ preventScroll: true });
-    if (props.open === undefined) setInternalOpen(true);
-    props.onOpenChange?.(true, trigger);
-  }, [props.onOpenChange, props.open]);
-  const liveNode = liveOpen ? props.renderLiveStream?.(expandAllLive) : null;
+  const panelOpen = !props.headerOnly && (open || liveOpen);
+  const liveNode = liveOpen ? props.renderLiveStream?.() : null;
+  const lastPanelModeRef = useRef<'expanded' | 'live'>(liveOpen ? 'live' : 'expanded');
   const lastLiveNodeRef = useRef<ReactNode>(null);
-  if (liveNode) lastLiveNodeRef.current = liveNode;
-  if (open || props.headerOnly) lastLiveNodeRef.current = null;
+  if (open) {
+    lastPanelModeRef.current = 'expanded';
+    lastLiveNodeRef.current = null;
+  } else if (liveOpen) {
+    lastPanelModeRef.current = 'live';
+    lastLiveNodeRef.current = liveNode;
+  } else if (props.headerOnly) {
+    lastLiveNodeRef.current = null;
+  }
   useEffect(() => {
-    if (liveOpen || !lastLiveNodeRef.current) return;
+    if (panelOpen || !lastLiveNodeRef.current) return;
     const timer = window.setTimeout(() => {
       lastLiveNodeRef.current = null;
-    }, 260);
+    }, 340);
     return () => window.clearTimeout(timer);
-  }, [liveOpen]);
+  }, [panelOpen]);
+  const showExpandedBody = open || (!liveOpen && lastPanelModeRef.current === 'expanded');
+  const liveContent = liveOpen ? liveNode : lastLiveNodeRef.current;
   const [handoffClosing, setHandoffClosing] = useState(() => Boolean(!liveOpen && !open && !props.headerOnly && props.closingLiveStream));
   const onClosingDoneRef = useRef(props.onClosingLiveStreamDone);
   onClosingDoneRef.current = props.onClosingLiveStreamDone;
@@ -1035,7 +1054,6 @@ export function SessionTurnProcessDisclosure(props: {
     <section className="session-turn-process" data-label-kind={props.labelKind ?? 'process'} data-open={open || undefined} data-active={Boolean(props.statusHeader) || undefined} aria-busy={props.loading || undefined}>
       <div className="session-turn-process-control">
         <Button
-          ref={triggerRef}
           unstyled
           type="button"
           aria-label={props.headerOnly ? undefined : accessibleLabel}
@@ -1051,7 +1069,7 @@ export function SessionTurnProcessDisclosure(props: {
           ) : completingFromLive ? (
             <span aria-hidden="true" className="session-live-beacon is-completing" data-state="completed" />
           ) : null}
-          {props.statusHeader ?? <span className={completingFromLive ? 'session-turn-duration-handoff' : undefined}>{props.summaryLabel ?? visibleCountLabel ?? durationNode ?? label}</span>}
+          {props.statusHeader ?? <span className={completingFromLive ? 'session-turn-duration-handoff' : undefined}>{summaryContent}</span>}
           {props.headerOnly ? null : <CaretDown className="session-turn-process-caret" aria-hidden="true" weight="bold" />}
         </Button>
       </div>
@@ -1060,16 +1078,10 @@ export function SessionTurnProcessDisclosure(props: {
         <div className="session-live-collapse-content is-handoff-closing" data-closing="true" style={{ '--session-collapse-from': `${props.closingLiveStream.height}px` } as CSSProperties} aria-hidden="true">
           {props.closingLiveStream.node}
         </div>
-      ) : !open && !props.headerOnly && (liveOpen || lastLiveNodeRef.current) ? (
-        <Collapsible open={liveOpen} animateHeight heightMotionTiming={liveCollapseTiming}>
-          <div className="session-live-collapse-content" data-closing={!liveOpen || undefined}>
-            {liveNode ?? lastLiveNodeRef.current}
-          </div>
-        </Collapsible>
       ) : null}
       {!props.headerOnly && (
-        <Collapsible id={bodyId} open={open} animateHeight heightMotionTiming={liveCollapseTiming}>
-          {open || !props.statusHeader ? (
+        <Collapsible id={bodyId} open={panelOpen} animateHeight heightMotionTiming={liveCollapseTiming}>
+          {showExpandedBody ? (
             <div className="session-turn-process-body">
               {props.loading || (props.contentPending && !props.error) ? (
                 <p className="session-v2-page-status" role="status" aria-live="polite">
@@ -1082,6 +1094,10 @@ export function SessionTurnProcessDisclosure(props: {
                   <VisibleApplicationError error={props.error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
                 </p>
               ) : null}
+            </div>
+          ) : liveContent ? (
+            <div className="session-live-collapse-content" data-closing={!liveOpen || undefined}>
+              {liveContent}
             </div>
           ) : null}
         </Collapsible>

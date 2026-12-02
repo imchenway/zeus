@@ -1142,6 +1142,8 @@ function reduceNativeEvent(state: NativeSessionState, event: NativeConversationE
               ...turnBase.queue,
               throughEventSeq: payload.sequence,
               state: { type: 'active' as const, turnId, phase: 'prework' as const },
+              // 轮次已进入运行态，同步清除派发前的 plugin_hook 等旧等待原因。
+              waitReason: 'current_turn' as const,
               // 回显前的待确认展示仍由权威队列接管；不能仅凭轮次开始删除提交。
               submissions: turnBase.queue.submissions,
             }
