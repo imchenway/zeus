@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* global console, process */
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -128,24 +128,24 @@ async function main() {
       return;
     }
   }
-  /** 同一快照决定活跃运行与原始发布运行，避免重新打包同版本制品。 */
-  const workflowRuns = listReleaseRuns(preflight.headSha).value;
-  /** 原始发布运行优先于后续活跃运行，不能让新构建绕过已绑定的制品。 */
-  let workflowRun = resumeReleasePublication(workflowRuns, preflight.headSha, cdnFiles.length > 0);
+  /** 回执随版本和候选保存，独立执行 release:publish 也能恢复同一次派发。 */
+  const receiptDirectory = resolve(repositoryRoot, git(['rev-parse', '--git-common-dir']), 'zeus-release', tag, 'publish');
+  const receiptPath = join(receiptDirectory, `workflow-${preflight.headSha}.id`);
+  const receipt = existsSync(receiptPath) ? readFileSync(receiptPath, 'utf8').trim() : null;
+  // 列表中即使只有一个同 SHA 的运行，也不能据此认定它就是回包丢失的那次派发。
+  if (receipt === '') throw new ReleasePublicationUnconfirmedError(`上次派发尚未取得编号，请先核对 GitHub Actions。确认运行后可将其编号填入回执，确认未派发才可移除空回执：${receiptPath}`);
+  const dispatchedRun = receipt ? readReleaseRun(Number(receipt), preflight.headSha) : null;
+  let workflowRun = resumeReleasePublication(preflight.headSha, cdnFiles.length > 0, dispatchedRun);
   if (!release.exists && !workflowRun) {
-    const dispatchedAt = Date.now();
-    dispatchReleaseWorkflow(tag, preflight.headSha, requireAppleDistribution);
-    workflowRun = await waitForDispatchedRun(preflight.headSha, dispatchedAt);
+    mkdirSync(receiptDirectory, { recursive: true, mode: 0o700 });
+    workflowRun = dispatchReleaseWorkflow(tag, preflight.headSha, requireAppleDistribution, receiptPath);
   }
-
-  if (!release.exists && !workflowRun) {
-    throw new Error('已请求快速发布，但未找到对应的 Release Workflow 运行。请重新执行本命令继续。');
-  }
+  if (workflowRun) console.log(`Release Workflow：${workflowRun.url}`);
 
   if (workflowRun && !waitForCompletion) {
+    if (!workflowRun.headSha) workflowRun = readReleaseRun(workflowRun.databaseId, preflight.headSha);
     const resultPath = join(outputDirectory, `Zeus-${releaseVersion}-publish-dispatched.md`);
     writeFileSync(resultPath, buildDispatchedResult({ releaseVersion, tag, headSha: preflight.headSha, workflowRun }), { mode: 0o600 });
-    console.log(`Release Workflow 已触发：${workflowRun.url}`);
     console.log(`ZEUS_ARTIFACT_FILE=${resultPath}`);
     return;
   }
@@ -589,40 +589,57 @@ function readRelease(tag, options = {}) {
 /** 一次读取候选运行列表，读取失败时禁止猜测并重复触发发布。 */
 function listReleaseRuns(headSha) {
   const result = ghJson(['api', '--paginate', '--slurp', `repos/${repository}/actions/workflows/release.yml/runs?event=workflow_dispatch&head_sha=${headSha}&per_page=100`], true);
-  if (!result.ok || !Array.isArray(result.value) || result.value.some((page) => !Array.isArray(page?.workflow_runs))) throw new Error(`无法确认候选提交是否已有 Release Workflow：${result.error || 'GitHub 返回了无效运行列表'}`);
-  return {
-    ...result,
-    value: result.value.flatMap((page) =>
-      page.workflow_runs.map((run) => ({ databaseId: run.id, status: run.status, conclusion: run.conclusion, headSha: run.head_sha, url: run.html_url, createdAt: run.created_at, attempt: run.run_attempt })),
-    ),
-  };
+  if (!result.ok || !Array.isArray(result.value) || result.value.some((page) => !Array.isArray(page?.workflow_runs)))
+    throw new ReleasePublicationUnconfirmedError(`无法确认候选提交是否已有 Release Workflow：${result.error || 'GitHub 返回了无效运行列表'}`);
+  return result.value.flatMap((page) => page.workflow_runs.map((run) => ({ databaseId: run.id, createdAt: run.created_at })));
+}
+
+/** 按编号核对候选和最新作业，保留读取失败信息以供等待循环判断。 */
+function queryReleaseRun(databaseId, headSha, options) {
+  if (!Number.isSafeInteger(databaseId) || databaseId <= 0) throw new ReleasePublicationUnconfirmedError('发布回执中的运行编号无效，请核对 GitHub Actions。');
+  const result = ghJson(['run', 'view', String(databaseId), '--repo', repository, '--json', 'databaseId,workflowName,event,createdAt,headSha,status,conclusion,url,attempt,jobs'], true, options);
+  if (!result.ok) return result;
+  const workflowRun = result.value;
+  if (workflowRun?.databaseId !== databaseId || typeof workflowRun.status !== 'string' || !Array.isArray(workflowRun.jobs) || !Number.isSafeInteger(workflowRun.attempt)) return { ok: false, error: 'GitHub 返回了无效的运行详情' };
+  if (workflowRun.workflowName !== 'Release' || workflowRun.event !== 'workflow_dispatch') throw new Error(`运行 #${databaseId} 不是由 workflow_dispatch 触发的 Release 工作流。`);
+  if (workflowRun.headSha !== headSha) throw new Error(`Release Workflow #${databaseId} 的提交与候选不一致：expected=${headSha} actual=${workflowRun.headSha}`);
+  return result;
+}
+
+/** 恢复作业前必须取得同一运行的最新状态。 */
+function readReleaseRun(databaseId, headSha) {
+  const result = queryReleaseRun(databaseId, headSha);
+  if (!result.ok) throw new ReleasePublicationUnconfirmedError(`无法读取 Release Workflow #${databaseId}：${result.error}`);
+  return result.value;
 }
 
 /** 优先复用已经进入分发的运行；打包阶段失败也保留同一候选的成功制品。 */
-function resumeReleasePublication(workflowRuns, headSha, hasStoredFiles) {
+function resumeReleasePublication(headSha, hasStoredFiles, dispatchedRun) {
+  /** 有回执直接接续；已有 CDN 制品时，仍需核对是否有更早进入分发的原始运行。 */
+  const workflowRuns = !dispatchedRun || hasStoredFiles ? listReleaseRuns(headSha) : [];
+  if (dispatchedRun && !workflowRuns.some((run) => run.databaseId === dispatchedRun.databaseId)) workflowRuns.push(dispatchedRun);
   /** 尚未进入发布的活跃运行仅作后备，已有原始发布制品时不能抢占恢复入口。 */
   let activeRun = null;
   /** 公开输入已经验证的打包运行，可以在上传开始前接续失败分支。 */
   let buildRun = null;
   /** 版本目录已有制品时，必须优先恢复最早进入分发的原始运行。 */
   let publicationRun = null;
-  for (const workflowRun of [...workflowRuns].sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt))) {
+  for (const candidate of workflowRuns.sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt))) {
     /** 读取该运行的最新 attempt，避免对过时的失败状态重复提交重跑。 */
-    const result = ghJson(['run', 'view', String(workflowRun.databaseId), '--repo', repository, '--json', 'databaseId,headSha,status,conclusion,url,attempt,jobs'], true);
-    if (!result.ok || result.value?.headSha !== headSha || !Array.isArray(result.value.jobs) || !Number.isSafeInteger(result.value.attempt)) throw new Error(`无法确认原发布作业，未重新创建 Workflow：${result.error || workflowRun.url}`);
+    const workflowRun = candidate.databaseId === dispatchedRun?.databaseId ? dispatchedRun : readReleaseRun(candidate.databaseId, headSha);
     /** 矩阵上传可能在 publish 启动前失败，也必须复用这一运行的原始构建。 */
-    const publicationJobs = result.value.jobs.filter((job) => (job.name === 'publish' || job.name.startsWith('stage-cdn')) && job.conclusion !== 'skipped' && Date.parse(job.startedAt) > 0);
+    const publicationJobs = workflowRun.jobs.filter((job) => (job.name === 'publish' || job.name.startsWith('stage-cdn')) && job.conclusion !== 'skipped' && Date.parse(job.startedAt) > 0);
     if (publicationJobs.length) {
-      publicationRun = result.value;
+      publicationRun = workflowRun;
       break;
     }
-    if (['queued', 'in_progress', 'waiting', 'requested', 'pending'].includes(result.value.status)) activeRun ??= result.value;
+    if (['queued', 'in_progress', 'waiting', 'requested', 'pending'].includes(workflowRun.status)) activeRun ??= workflowRun;
     // 只构建模式会跳过该步骤，不能把它误认为已通过公开发布输入校验的运行。
-    if (result.value.jobs.some((job) => job.name === 'preflight' && Array.isArray(job.steps) && job.steps.some((step) => step.name === '校验公开发布输入、目标占用与必要凭据' && step.conclusion === 'success'))) buildRun ??= result.value;
+    if (workflowRun === dispatchedRun || workflowRun.jobs.some((job) => job.name === 'preflight' && job.steps?.some((step) => step.name === '校验公开发布输入、目标占用与必要凭据' && step.conclusion === 'success'))) buildRun ??= workflowRun;
   }
-  if (hasStoredFiles && !publicationRun) throw new Error('CDN 已有固定版本制品，但找不到原始发布运行；禁止重新打包覆盖同版本，请设置 RELEASE_VERSION 为更高的未占用版本后执行 pnpm release。');
   /** 已有活跃运行时先等待，不能为较早的打包失败再启动并行恢复。 */
   const recoveryRun = publicationRun ?? activeRun ?? buildRun;
+  if (hasStoredFiles && !publicationRun) throw new Error('CDN 已有固定版本制品，但找不到原始发布运行；禁止重新打包覆盖同版本，请设置 RELEASE_VERSION 为更高的未占用版本后执行 pnpm release。');
   if (!recoveryRun || recoveryRun.status !== 'completed' || recoveryRun.conclusion === 'success') return recoveryRun;
   if (!['failure', 'cancelled', 'timed_out'].includes(recoveryRun.conclusion)) throw new Error(`原发布作业状态未知，未重新打包：${recoveryRun.url}`);
   /** 发布作业下载原运行的附件，不接受其他运行的同名安装包。 */
@@ -649,36 +666,43 @@ function resumeReleasePublication(workflowRuns, headSha, hasStoredFiles) {
   return { ...recoveryRun, attempt: recoveryRun.attempt + 1 };
 }
 
-function dispatchReleaseWorkflow(tag, commitSha, requireAppleDistribution) {
-  run('gh', [
-    'workflow',
-    'run',
-    'Release',
-    '--repo',
-    repository,
-    '--ref',
-    'main',
-    '--field',
-    `commit_sha=${commitSha}`,
-    '--field',
-    `tag=${tag}`,
-    '--field',
-    'publish_release=true',
-    '--field',
-    `require_apple_distribution=${requireAppleDistribution ? 'true' : 'false'}`,
-  ]);
-}
-
-async function waitForDispatchedRun(headSha, dispatchedAt) {
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    const result = listReleaseRuns(headSha);
-    if (result.ok && Array.isArray(result.value)) {
-      const run = result.value.find((candidate) => candidate.headSha === headSha && Date.parse(candidate.createdAt) >= dispatchedAt - 10_000);
-      if (run) return run;
-    }
-    await delay(2_000);
+/** 空回执表示派发结果待确认，收到 GitHub 的运行编号后再原子替换。 */
+function dispatchReleaseWorkflow(tag, headSha, requireAppleDistribution, receiptPath) {
+  try {
+    writeFileSync(receiptPath, '', { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    if (error.code === 'EEXIST') throw new ReleasePublicationUnconfirmedError(`同一候选已有派发记录，请接续该运行：${receiptPath}`);
+    throw error;
   }
-  return null;
+  // 派发只执行一次。连接中断时，GitHub 可能已经创建运行。
+  const inputs = { commit_sha: headSha, tag, publish_release: true, require_apple_distribution: requireAppleDistribution };
+  const result = spawnSync(
+    'gh',
+    ['api', '--hostname', 'github.com', '--method', 'POST', '-H', 'X-GitHub-Api-Version: 2026-03-10', `repos/${repository}/actions/workflows/release.yml/dispatches`, '--input', '-', '--jq', '.workflow_run_id'],
+    {
+      cwd: repositoryRoot,
+      encoding: 'utf8',
+      input: JSON.stringify({ ref: 'main', inputs }),
+    },
+  );
+  const databaseId = Number(result.stdout?.trim());
+  if (!commandResultSucceeded(result) || !Number.isSafeInteger(databaseId) || databaseId <= 0) {
+    const reason = commandResultSucceeded(result) ? 'GitHub 未返回有效的运行编号' : commandFailureDetail(result);
+    if (result.error?.code === 'ENOENT' || /\bHTTP (?:400|401|403|404|422|429)\b/u.test(reason)) {
+      rmSync(receiptPath);
+      throw new Error(`未能派发 Release Workflow：${reason}`);
+    }
+    throw new ReleasePublicationUnconfirmedError(`Release Workflow 派发结果未确认：${reason}。请核对 GitHub Actions 后继续：${receiptPath}`);
+  }
+  const workflowRun = { databaseId, url: `https://github.com/${repository}/actions/runs/${databaseId}` };
+  const temporary = `${receiptPath}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, `${workflowRun.databaseId}\n`, { mode: 0o600 });
+    renameSync(temporary, receiptPath);
+  } catch (error) {
+    throw new ReleasePublicationUnconfirmedError(`Release Workflow 已派发，回执保存失败：${workflowRun.url}（${error.message}）`);
+  }
+  return workflowRun;
 }
 
 /** 在剩余预算内读取公开事实；轮询只尝试一次，下一轮负责继续恢复。 */
@@ -730,16 +754,17 @@ export async function waitForPublishedRelease(workflowRun, input) {
     }
     if (beforeRead.timedOut) throw releaseWorkflowWaitTimeoutError(workflowRun, previousSnapshot, beforeRead, lastVerificationFailure);
 
-    const result = ghJson(['run', 'view', String(workflowRun.databaseId), '--repo', repository, '--json', 'databaseId,status,conclusion,url,attempt,jobs'], true, {
+    const result = queryReleaseRun(workflowRun.databaseId, input.headSha, {
       attempts: 1,
       timeout: Math.max(1, Math.min(releaseRemoteReadTimeoutMs, beforeRead.remainingMs)),
     });
-    if (!result.ok || !result.value || typeof result.value.status !== 'string' || !Number.isSafeInteger(result.value.attempt)) {
+    if (!result.ok) {
       consecutiveReadFailures += 1;
       const reason = result.error || 'GitHub CLI 返回了无效响应';
       // 网络故障由同一等待预算约束，不能在三次瞬时失败后提前放弃已派发的发布。
       // 确定的权限、命令或响应错误仍先回验实际交付，再结束本地等待。
-      if (!result.transient) {
+      const awaitingVisibility = !workflowRun.headSha && !previousSnapshot && /\bHTTP 404\b/iu.test(reason);
+      if (!result.transient && !awaitingVisibility) {
         try {
           /** 状态读取确定不可继续时，完整公开证据仍能证明真实发布结果。 */
           const verification = await readVerifiedPublishedRelease(verificationInput);
