@@ -18,16 +18,31 @@ function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-/** 额度和用量必须为有限的非负美元数，缺字段不能冒充零。 */
-function dollars(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error('额度字段无效');
+/** 额度和用量必须为有限美元数，缺字段不能冒充零；账户总余额允许流式结算产生的微额透支。 */
+function dollars(value: unknown, allowNegative = false): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || (!allowNegative && value < 0)) throw new Error('额度字段无效');
   return value;
 }
 
-/** 解析官方 tRPC 订阅快照；取消且已失效的订阅不再展示周期额度。 */
+/** 将请求或解析异常映射为不含响应正文与凭据的安全摘要。 */
+function describeKiloError(reason: unknown): string {
+  if (reason instanceof Error) {
+    if (reason.name === 'TimeoutError') return '请求超时';
+    const status = /^HTTP (\d{3})$/u.exec(reason.message)?.[1];
+    if (status === '401') return 'HTTP 401（密钥无效或已过期）';
+    if (status === '403') return 'HTTP 403（无权访问）';
+    if (status === '429') return 'HTTP 429（请求过于频繁）';
+    if (status) return `HTTP ${status}`;
+    if (reason.message === '额度字段无效' || reason.message === '套餐响应无效' || reason.message === '套餐字段无效') return '响应格式无效';
+  }
+  return '网络或代理异常';
+}
+
+/** 解析官方 tRPC 订阅快照；无订阅或取消且已失效的订阅不再展示周期额度。 */
 function parsePass(value: unknown): KiloPassUsage | null {
   const item = Array.isArray(value) ? value[0] : value;
   const data = record(record(record(item)?.result)?.data);
+  if (data && Object.hasOwn(data, 'json') && data.json === null) return null;
   const root = record(data?.json) ?? data ?? record(value);
   if (!root || !Object.hasOwn(root, 'subscription')) throw new Error('套餐响应无效');
   if (root.subscription === null) return null;
@@ -91,14 +106,25 @@ export function createKiloAccountUsageService(options: {
       const apiKey = await options.readApiKey(connection.id);
       if (!apiKey) throw new Error('未配置 Kilo API Key');
       const params = new URLSearchParams({ batch: '1', input: JSON.stringify({ '0': null }) });
-      const [balance, pass] = await Promise.allSettled([request('/api/profile/balance', apiKey).then((value) => dollars(record(value)?.balance)), request(`/api/trpc/kiloPass.getState?${params}`, apiKey).then(parsePass)]);
-      const errors = [balance.status === 'rejected' ? 'Kilo 余额查询失败' : null, pass.status === 'rejected' ? 'Kilo Pass 查询失败' : null].filter(Boolean);
+      const [balance, pass] = await Promise.allSettled([request('/api/profile/balance', apiKey).then((value) => dollars(record(value)?.balance, true)), request(`/api/trpc/kiloPass.getState?${params}`, apiKey).then(parsePass)]);
+      const balanceError = balance.status === 'rejected' ? describeKiloError(balance.reason) : null;
+      const passError = pass.status === 'rejected' ? describeKiloError(pass.reason) : null;
+      const error =
+        balanceError && passError
+          ? balanceError === passError
+            ? `Kilo 余额与 Pass 查询失败：${balanceError}`
+            : `Kilo 余额查询失败（${balanceError}）；Kilo Pass 查询失败（${passError}）`
+          : balanceError
+            ? `Kilo 余额查询失败：${balanceError}`
+            : passError
+              ? `Kilo Pass 查询失败：${passError}`
+              : null;
       snapshot = {
         balanceUsd: balance.status === 'fulfilled' ? balance.value : previous.balanceUsd,
         pass: pass.status === 'fulfilled' ? pass.value : previous.pass,
         checkedAt: options.now(),
-        stale: errors.length > 0,
-        error: errors.length ? errors.join('；') : null,
+        stale: error !== null,
+        error,
       };
     } catch {
       snapshot = { ...previous, checkedAt: options.now(), stale: true, error: 'Kilo 账户查询失败，请检查连接密钥或稍后刷新。' };

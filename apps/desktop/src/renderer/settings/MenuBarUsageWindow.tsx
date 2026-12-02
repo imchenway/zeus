@@ -447,6 +447,11 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
   };
   /** Tab 和列表渲染同一份自动排序结果。 */
   const providers = snapshot?.providers ?? [];
+  const providerOrderKey = providers.map((provider) => provider.providerId).join('\0');
+  /** 切换或重排后确保当前选中的供应源 Tab 完整滚入视口。 */
+  useEffect(() => {
+    surfaceRef.current?.querySelector<HTMLElement>('.menu-bar-usage-tabs [aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [selection, providerOrderKey]);
   const selectedProvider = providers.find((provider) => provider.providerId === selection) ?? null;
   // 顶部时间表示本次用量读取完成时间，供应源数据的新鲜度仍由卡片单独提示。
   const updatedAt = snapshot?.updatedAt;
@@ -727,7 +732,7 @@ function readMetricValues(provider: UsageProviderSummary, language: Language, ra
     { label: text.tokens, value: formatIncompleteTokens(local.totalTokens, summary.complete, language) },
     {
       label: equivalentCost ? text.equivalentCost : text.cost,
-      value: formatUsd(local.apiEquivalentUsd, local.priceCoverage, language, complete ? text.noPrice : '—'),
+      value: local.turnCount === 0 ? '—' : formatUsd(local.apiEquivalentUsd, local.priceCoverage, language, complete ? text.noPrice : '—'),
       detail: costBreakdown.length || coverage.coverageNote ? { kind: 'cost', label: equivalentCost ? text.equivalentCostDetail : text.costDetail, entries: costBreakdown, equivalentCost, ...coverage } : undefined,
     },
     { label: text.cacheHit, value: cacheAvailable ? formatPercent(local.cacheHitRate, language, '—') : text.cacheUnsupported },
@@ -1376,12 +1381,14 @@ function formatRateAmount(value: number, currency: string, language: Language): 
 
 /** 费用金额固定保留两位小数；费率继续由独立格式化函数保留必要精度。 */
 function formatCostAmount(value: number, currency: string, language: Language): string {
-  /** 非零的小额费用不能四舍五入成零，使用最小展示单位表达。 */
-  const lessThanMinimum = value > 0 && value < 0.01;
-  const amount = new Intl.NumberFormat(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
-  if (currency === 'USD') return `${lessThanMinimum ? '<' : ''}$${lessThanMinimum ? '0.01' : amount}`;
-  if (currency === 'CNY') return `${lessThanMinimum ? '<' : ''}¥${lessThanMinimum ? '0.01' : amount}`;
-  return `${currency} ${lessThanMinimum ? '<0.01' : amount}`;
+  /** 非零的小额费用不能四舍五入成零，使用最小展示单位表达；账户余额允许负值。 */
+  const sign = value < 0 ? '-' : '';
+  const abs = Math.abs(value);
+  const lessThanMinimum = abs > 0 && abs < 0.01;
+  const amount = new Intl.NumberFormat(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(abs);
+  if (currency === 'USD') return `${sign}${lessThanMinimum ? '<' : ''}$${lessThanMinimum ? '0.01' : amount}`;
+  if (currency === 'CNY') return `${sign}${lessThanMinimum ? '<' : ''}¥${lessThanMinimum ? '0.01' : amount}`;
+  return `${sign}${currency} ${lessThanMinimum ? '<0.01' : amount}`;
 }
 
 function UsageSkeleton(props: { label: string }) {

@@ -21,6 +21,7 @@
   align-items: center;
   gap: 6px;
   min-inline-size: 0;
+  max-inline-size: 100%;
   vertical-align: middle;
 }
 

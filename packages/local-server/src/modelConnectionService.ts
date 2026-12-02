@@ -1,5 +1,5 @@
 import { createModelPricingService } from './modelPricingService.js';
-import { createKiloAccountUsageService } from './kiloAccountUsage.js';
+import { createKiloAccountUsageService, isKiloConnection } from './kiloAccountUsage.js';
 import { parseModelPricingProfile, userFacingErrorCause, type UserFacingErrorCause } from '@zeus/shared';
 import { randomUUID } from 'node:crypto';
 import {
@@ -129,6 +129,8 @@ export function createModelConnectionService(options: {
   readCodexReasoningCatalog?: () => ReadonlyMap<string, CodexReasoningCatalogEntry> | undefined;
   /** 共用目录刷新后的补价入口。 */
   onPricingUpdated?: (connection: ModelConnectionRecord, catalog: import('@zeus/shared').ModelPricingCatalog) => Promise<void>;
+  /** Kilo 连接更新并重查账户余额后通知用量界面刷新。 */
+  onKiloUsageUpdated?: (connection: ModelConnectionRecord) => void;
 }): ModelConnectionService {
   const now = options.now ?? (() => new Date().toISOString());
   const fetcher = options.fetch ?? fetch;
@@ -273,6 +275,13 @@ export function createModelConnectionService(options: {
     /** 新价格配置保存后立即加入同步，常规设置保存不重复拉取。 */
     if (record.enabled && pricing.source(record) && (record.pricingProfile !== existing?.pricingProfile || record.pricingUrl !== existing?.pricingUrl || pricingCredentialId !== oldPricingCredentialId)) {
       void pricing.refresh(record).catch(() => undefined);
+    }
+    /** 替换 Kilo 密钥或启用/切换官方地址后立刻重查余额，无需等待后台周期。 */
+    if (record.enabled && isKiloConnection(record) && (Boolean(apiKey) || record.baseUrl !== existing?.baseUrl || record.enabled !== existing?.enabled)) {
+      void kiloUsage
+        .refreshDue()
+        .then(() => options.onKiloUsageUpdated?.(record))
+        .catch(() => undefined);
     }
     return { ...record, apiKeyConfigured: Boolean(apiKey || existing?.apiKeyConfigured), pricingCatalog: pricing.read(record) };
   }

@@ -1327,6 +1327,9 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       publishRealtimeEvent('usage.changed', { providerId: `api:${connection.id}`, scope: 'pricing', updatedAt: now().toISOString() });
       for (const conversationId of affected) publishRealtimeEvent('codex.usage.changed', { providerId: `api:${connection.id}`, conversationId, updatedAt: now().toISOString() });
     },
+    onKiloUsageUpdated(connection) {
+      publishRealtimeEvent('usage.changed', { providerId: `api:${connection.id}`, scope: 'kilo', updatedAt: now().toISOString() });
+    },
     settings,
     secretStore,
     save: () => db.save(),

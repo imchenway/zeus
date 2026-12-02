@@ -501,11 +501,13 @@
   /* 自由表单和多组内容复用现有容器，不把页面本身包成大卡片。 */
   .settings-card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 20px;
     padding: var(--settings-card-padding);
   }
   .settings-group-stack {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 24px;
     min-inline-size: 0;
   }
@@ -1114,6 +1116,7 @@
   .model-connection-editor {
     animation: zeus-settings-content-enter var(--zeus-motion-duration-object) var(--zeus-motion-ease-out) both;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     align-content: start;
     gap: 18px;
     min-inline-size: 0;
