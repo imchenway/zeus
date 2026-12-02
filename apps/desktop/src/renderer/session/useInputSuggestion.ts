@@ -143,14 +143,8 @@ export function useInputSuggestion(options: {
     },
     [session, automaticSession, completion.dismiss],
   );
-  /** 后台状态自身拥有完成轮次；展示核对当前草稿和模型，不依赖本地轮次水合。 */
-  const visible = Boolean(
-    result &&
-    result.sourceDraft === options.draft &&
-    result.modelKey === modelKey &&
-    (!options.settings?.followConversationModel || !result.text || result.modelRef === options.conversationModelRef) &&
-    (result.trigger === 'manual' ? result.key === resultKey : enabled),
-  );
+  /** 仅展示当前草稿和建议配置对应的结果。 */
+  const visible = Boolean(result && result.sourceDraft === options.draft && result.modelKey === modelKey && (result.trigger === 'manual' ? result.key === resultKey : enabled));
   /** 输入暂时不可用时仍显示进度和失败原因，只有采用内容继续遵守输入限制。 */
   const usable = visible && options.eligible && (result?.trigger === 'manual' || options.automaticEligible === true);
   /** 有原文的手动结果用预览，空输入继续用灰字。 */

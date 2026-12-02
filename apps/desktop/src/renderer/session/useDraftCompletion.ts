@@ -13,7 +13,7 @@ export function useDraftCompletion(options: {
   enabled: boolean;
   /** 未提交的当前原文，最多沿用服务端允许的一万六千字符。 */
   draft: string;
-  /** 专用模型或当前跟随模型，用于拒收旧模型结果。 */
+  /** 切换所选模型时重新请求当前草稿的补全。 */
   modelRef: string | null;
   /** 已建立会话同时携带项目归属。 */
   projectId?: string;
@@ -75,7 +75,7 @@ export function useDraftCompletion(options: {
     session.dismiss();
   }, [session]);
   /** 结果只与生成时的原文、配置和编辑状态匹配，不把隐藏候选回填。 */
-  const visible = active && options.enabled && result?.sourceDraft === options.draft && result.modelKey === options.modelKey && (!options.modelRef || result.modelRef === options.modelRef);
+  const visible = active && options.enabled && result?.sourceDraft === options.draft && result.modelKey === options.modelKey;
   /** 只有当前候选参与 Tab 和 Escape，隐藏的旧请求不占用工作区快捷键。 */
   const text = visible ? result.text : null;
   /** 编辑器核对真实正文及光标，尝试后关闭本次候选，保留之后生成的结果。 */

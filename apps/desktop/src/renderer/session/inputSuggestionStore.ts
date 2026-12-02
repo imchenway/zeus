@@ -256,7 +256,7 @@ class InputSuggestionSession {
     modelKey: string;
     /** 润色绑定原文；空输入建议不依赖用户后来输入的文字。 */
     sourceDraft: string;
-    /** 专用模型核对回执身份；跟随模式由服务端解析并核对当前会话。 */
+    /** 等待生成时记录的模型，实际生成模型随回执更新。 */
     modelRef: string | null;
     /** 生成请求继续使用现有 HTTP 通路。 */
     request: InputSuggestionRequest;
@@ -340,7 +340,7 @@ class InputSuggestionSession {
             record('ui_discarded', 'request_replaced_or_cancelled');
             return;
           }
-          if ((options.modelRef !== null && response.modelRef !== options.modelRef) || (response.text && !response.modelRef) || (options.request.trigger === 'automatic' && response.completedTurnId !== options.request.completedTurnId)) {
+          if (options.request.trigger === 'automatic' && response.completedTurnId !== options.request.completedTurnId) {
             record('ui_discarded', 'identity_changed');
             this.publish(null);
             return;
