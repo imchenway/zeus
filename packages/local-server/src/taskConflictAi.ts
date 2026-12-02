@@ -80,7 +80,12 @@ export function buildGitConflictIntentContext(input: {
     ...messages
       .slice(0, 12)
       .reverse()
-      .map((message) => JSON.stringify({ ...message, content: `${message.content}${message.contentLength > 1000 ? '\n[正文已截断]' : ''}` })),
+      .map((message, index) => {
+        const meta = [message.title.trim(), message.createdAt].filter(Boolean).join(' · ');
+        const trimmed = message.content.trim();
+        const body = trimmed ? `${trimmed}${message.contentLength > 1000 ? '\n[正文已截断]' : ''}` : '[无文本正文]';
+        return `历史消息 ${index + 1}${meta ? `（${meta}）` : ''}：\n${body}`;
+      }),
     messages.length > 12
       ? '[更早的会话消息已省略；不能将摘录当作完整任务历史，请结合 docs 与 Git 补充核对。]'
       : messages.length

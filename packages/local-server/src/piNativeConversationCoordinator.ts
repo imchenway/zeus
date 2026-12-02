@@ -95,7 +95,7 @@ import { isQueueMemberStatus, projectAntigravityReasoningText, projectConversati
 import type { ModelConnectionService } from './modelConnectionService.js';
 import type { BrowserAutomationPort } from './browserAutomation.js';
 import type { CreateCodexNativeConversationCoordinatorOptions, NativeConversationAttachmentInput, NativeConversationSkillInput } from './codexNativeConversationContracts.js';
-import { appendConversationResourceContext, conversationTurnHasCompletedOutput, readNativeSubmissionSkills } from './nativeConversationSubmissionInputs.js';
+import { appendConversationResourceContext, conversationTurnHasCompletedOutput, readNativeSubmissionSkills, releaseHeldConversationSubmissions } from './nativeConversationSubmissionInputs.js';
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import type { ConversationSegmentLifecycle } from './conversationExecutionCoordinator.js';
 import type { ManagedConversationToolResultStore } from './conversationPortableContext.js';
@@ -861,50 +861,65 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         collaborationMode: input.workMode ?? 'default',
       });
       const createdAt = options.now();
-      const submission = options.submissions.createOrGet({
-        id: input.submissionId,
-        conversationId: input.conversationId,
-        idempotencyKey: input.idempotencyKey,
-        requestHash: input.idempotencyKey,
-        clientMessageId: input.clientUserMessageId,
-        kind: 'message',
-        requestedDelivery: 'queue',
-        status: 'queued',
-        input: {
-          text: input.prompt,
-          ...(input.pluginReferences?.length ? { pluginReferences: input.pluginReferences } : {}),
-          ...(input.displayText ? { displayText: input.displayText } : {}),
-          ...(orderedAttachments.length > 0 ? { attachments: orderedAttachments } : {}),
-          ...(input.taskPushLayout ? { taskPushLayout: input.taskPushLayout } : {}),
-          ...(input.browserComments?.length ? { browserComments: input.browserComments } : {}),
-          ...(input.goalObjective ? { goalObjective: input.goalObjective } : {}),
-          ...(input.browserCommentContent ? { browserCommentContent: input.browserCommentContent } : {}),
-          ...(input.conversationContext ? { conversationContext: input.conversationContext } : {}),
-          ...((input.skills ?? (input.skill ? [input.skill] : undefined)) ? { skills: input.skills ?? [input.skill!] } : {}),
-          ...(input.computerUseRequested ? { computerUseRequested: true } : {}),
-          context: {
-            projectId: input.projectId,
-            taskId: input.taskId ?? null,
-            projectLocalPath: input.cwd,
-            ...(input.executionWorkspaceMode ? { executionWorkspaceMode: input.executionWorkspaceMode } : {}),
-            model: input.model.modelId,
-            modelSourceId: input.model.sourceId,
-            agentKind: runtimeKind,
-            thinkingLevel: input.thinkingLevel,
-            permissionMode: input.permissionMode,
-            ...(input.holdDispatch ? { holdDispatch: true } : {}),
-            ...(allowedResourceRoots.length ? { allowedAttachmentRoots: allowedResourceRoots } : {}),
-            ...(writableRoots.length ? { writableRoots } : {}),
-            ...(input.operationContext ? { operationContext: input.operationContext } : {}),
+      const submissionContext: Record<string, unknown> = {
+        projectId: input.projectId,
+        taskId: input.taskId ?? null,
+        projectLocalPath: input.cwd,
+        ...(input.executionWorkspaceMode ? { executionWorkspaceMode: input.executionWorkspaceMode } : {}),
+        model: input.model.modelId,
+        modelSourceId: input.model.sourceId,
+        agentKind: runtimeKind,
+        ...(input.workMode ? { workMode: input.workMode } : {}),
+        thinkingLevel: input.thinkingLevel,
+        permissionMode: input.permissionMode,
+        ...(input.holdDispatch ? { holdDispatch: true } : {}),
+        ...(allowedResourceRoots.length ? { allowedAttachmentRoots: allowedResourceRoots } : {}),
+        ...(writableRoots.length ? { writableRoots } : {}),
+        ...(input.operationContext ? { operationContext: input.operationContext } : {}),
+      };
+      const releasedSubmissions = input.holdDispatch
+        ? new Map<string, ZeusConversationSubmissionRecord>()
+        : releaseHeldConversationSubmissions({
+            submissions: options.submissions,
+            conversationId: input.conversationId,
+            context: submissionContext,
+            primarySubmissionId: input.submissionId,
+            primaryPrompt: input.prompt,
+            refreshPrimaryExecutionSnapshot: Boolean(input.segmentLifecycle),
+            updatedAt: createdAt,
+          });
+      const submission =
+        releasedSubmissions.get(input.submissionId) ??
+        options.submissions.createOrGet({
+          id: input.submissionId,
+          conversationId: input.conversationId,
+          idempotencyKey: input.idempotencyKey,
+          requestHash: input.idempotencyKey,
+          clientMessageId: input.clientUserMessageId,
+          kind: 'message',
+          requestedDelivery: 'queue',
+          status: 'queued',
+          input: {
+            text: input.prompt,
+            ...(input.pluginReferences?.length ? { pluginReferences: input.pluginReferences } : {}),
+            ...(input.displayText ? { displayText: input.displayText } : {}),
+            ...(orderedAttachments.length > 0 ? { attachments: orderedAttachments } : {}),
+            ...(input.taskPushLayout ? { taskPushLayout: input.taskPushLayout } : {}),
+            ...(input.browserComments?.length ? { browserComments: input.browserComments } : {}),
+            ...(input.goalObjective ? { goalObjective: input.goalObjective } : {}),
+            ...(input.browserCommentContent ? { browserCommentContent: input.browserCommentContent } : {}),
+            ...(input.conversationContext ? { conversationContext: input.conversationContext } : {}),
+            ...((input.skills ?? (input.skill ? [input.skill] : undefined)) ? { skills: input.skills ?? [input.skill!] } : {}),
+            ...(input.computerUseRequested ? { computerUseRequested: true } : {}),
+            context: submissionContext,
+            ...(input.internalOperation ? { internalOperation: true } : {}),
           },
-          ...(input.internalOperation ? { internalOperation: true } : {}),
-        },
-        createdAt,
-      });
+          createdAt,
+        });
       projectLocallyAcceptedUserMessage({ conversations: options.conversations, submission, broadcast: options.publish, requestQueueDispatch: false });
       await input.segmentLifecycle?.prepare(submission);
       await options.db.save();
-      await input.providerWriteLifecycle?.markPrepared(input.submissionId);
+      await input.providerWriteLifecycle?.markPrepared(submission.id);
       return { conversationId: input.conversationId, submissionId: submission.id, providerThreadId: null, providerTurnId: null, status: 'queued' as const };
     }
     let attachmentInput: PiAttachmentResolution = { attachments: orderedAttachments, images: [], pathReferences: [], allowedRoots: allowedResourceRoots };

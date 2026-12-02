@@ -13,7 +13,6 @@ import {
   type ZeusConversationSubmissionRecord,
   type ZeusConversationTurnRecord,
   type ZeusConversationWithMessagesRecord,
-  isQueueMemberStatus,
 } from '@zeus/storage';
 import { randomUUID } from 'node:crypto';
 import { ConversationQueueDispatchScheduler } from './conversationQueueDispatchScheduler.js';
@@ -106,6 +105,7 @@ import {
   readNativeSubmissionRecoveryKind,
   readNativeSubmissionSkills,
   readNativeSubmissionTaskPushLayout,
+  releaseHeldConversationSubmissions,
 } from './nativeConversationSubmissionInputs.js';
 import { inferNativeConversationRunState } from './codexNativeRunStateProjection.js';
 import { chooseNativeUserMessageContent, type NativeUserMessageProjection, reconcileNativeUserMessageAcceptance, resolveNativeUserMessageSubmission } from './codexNativeUserMessageProjection.js';
@@ -901,8 +901,20 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     options.conversations.updateNextTurnSettings(conversation.id, nextTurnSettingsFromContext(context));
     contexts.set(conversation.id, context);
     runStates.set(conversation.id, { type: 'idle' });
-    const releasedSubmissions = input.holdDispatch ? new Map<string, ZeusConversationSubmissionRecord>() : releaseHeldSubmissions(conversation.id, context);
-    const submission = (input.submissionId ? releasedSubmissions.get(input.submissionId) : undefined) ?? createSubmission(conversation.id, input.prompt, input, context);
+    const releasedSubmissions = input.holdDispatch
+      ? new Map<string, ZeusConversationSubmissionRecord>()
+      : releaseHeldConversationSubmissions({
+          submissions: options.submissions,
+          conversationId: conversation.id,
+          context: context as unknown as Record<string, unknown>,
+          primarySubmissionId: input.submissionId,
+          primaryPrompt: input.prompt,
+          refreshPrimaryExecutionSnapshot: Boolean(input.segmentLifecycle),
+          updatedAt: now(),
+        });
+    const releasedPrimary = input.submissionId ? releasedSubmissions.get(input.submissionId) : undefined;
+    if (releasedPrimary) projectLocallyAcceptedUserMessage({ conversations: options.conversations, submission: releasedPrimary, broadcast: options.broadcast, requestQueueDispatch: false });
+    const submission = releasedPrimary ?? createSubmission(conversation.id, input.prompt, input, context);
     await input.segmentLifecycle?.prepare(submission);
     await persist();
     await input.providerWriteLifecycle?.markPrepared(submission.id);
@@ -2922,28 +2934,6 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
       if (!current || compareConversationQueueOrder(submission, current) < 0) heads.set(submission.conversationId, submission);
     }
     return [...heads.values()].sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
-  }
-
-  function releaseHeldSubmissions(conversationId: string, context: ConversationDispatchContext): Map<string, ZeusConversationSubmissionRecord> {
-    const replacements = new Map<string, ZeusConversationSubmissionRecord>();
-    for (const submission of options.submissions.listByConversation(conversationId)) {
-      if (submission.providerTurnId || !isQueueMemberStatus(submission.status)) continue;
-      const input = parseJsonRecord(submission.inputJson) as unknown as PersistedSubmissionInput;
-      if (!isRecord(input.context) || input.context.holdDispatch !== true) continue;
-      const nextInput: PersistedSubmissionInput = { ...input, context: { ...input.context, ...context } };
-      delete nextInput.context.holdDispatch;
-      replacements.set(
-        submission.id,
-        options.submissions.createReplacement(submission.id, {
-          requestHash: requestHash(nextInput),
-          input: nextInput,
-          reason: 'release_hold',
-          clientMessageId: submission.clientMessageId,
-          updatedAt: now(),
-        }),
-      );
-    }
-    return replacements;
   }
 
   /** 与 SQL 的 ORDER BY queue_position 语义保持一致：空位置在 SQLite 里排最前，比较器不得自行改成队尾。 */

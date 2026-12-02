@@ -1,11 +1,11 @@
 import { classifyAssistantMessage, emptyConversationContextDraft, parseTaskPushMessageLayout, serializeConversationContext, type ConversationContextDraft } from '@zeus/shared';
 import type { AsyncQuestionAnswer } from '@zeus/shared';
 import type { TaskPushMessageLayout } from '@zeus/shared';
-import type { ConversationPlanActionRepository, ConversationProviderItemRepository, ConversationTurnRepository, ZeusConversationSubmissionRecord } from '@zeus/storage';
+import { isQueueMemberStatus, type ConversationPlanActionRepository, type ConversationProviderItemRepository, type ConversationSubmissionRepository, type ConversationTurnRepository, type ZeusConversationSubmissionRecord } from '@zeus/storage';
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { ConversationDispatchContext, NativeConversationAttachmentInput, NativeConversationSkillInput, NativeSubmissionRecoveryKind } from './codexNativeConversationContracts.js';
-import { coordinatorError, isRecord, parseJsonRecord } from './codexNativeConversationPolicy.js';
+import { coordinatorError, isRecord, parseJsonRecord, requestHash } from './codexNativeConversationPolicy.js';
 
 /** 用户手动重试从原失败处继续，先核对已完成操作以免重复执行。 */
 export const failedTurnRetryPrompt = '请从上次失败的中断处继续完成我的请求。先检查已经完成的操作，避免重复执行。';
@@ -136,4 +136,42 @@ export function appendConversationResourceContext(prompt: string, browserComment
   const sourceContext = draft?.sourceConversation ? serializeConversationContext({ ...emptyConversationContextDraft, sourceConversation: draft.sourceConversation }) : '';
   const missingReadableContext = readableContext && !prompt.includes(readableContext) ? readableContext : '';
   return [prompt, browserContext && !prompt.includes(browserContext) ? browserContext : '', missingReadableContext, sourceContext && !prompt.includes(sourceContext) ? sourceContext : ''].filter((part) => part.trim()).join('\n\n');
+}
+
+/** 准备阶段完成后解除同会话挂起提交，同步就绪目录与主提交正文，并为即将重新冻结的主提交刷新执行快照。 */
+export function releaseHeldConversationSubmissions(input: {
+  submissions: ConversationSubmissionRepository;
+  conversationId: string;
+  context: Record<string, unknown>;
+  primarySubmissionId?: string;
+  primaryPrompt?: string;
+  refreshPrimaryExecutionSnapshot?: boolean;
+  updatedAt: string;
+}): Map<string, ZeusConversationSubmissionRecord> {
+  const replacements = new Map<string, ZeusConversationSubmissionRecord>();
+  for (const submission of input.submissions.listByConversation(input.conversationId)) {
+    if (submission.providerTurnId || !isQueueMemberStatus(submission.status)) continue;
+    const persisted = parseJsonRecord(submission.inputJson);
+    if (!isRecord(persisted.context) || persisted.context.holdDispatch !== true) continue;
+    const nextContext: Record<string, unknown> = { ...persisted.context, ...input.context };
+    delete nextContext.holdDispatch;
+    const isPrimary = Boolean(input.primarySubmissionId && submission.id === input.primarySubmissionId);
+    const nextInput: Record<string, unknown> = {
+      ...persisted,
+      ...(isPrimary && input.primaryPrompt !== undefined ? { text: input.primaryPrompt } : {}),
+      context: nextContext,
+    };
+    replacements.set(
+      submission.id,
+      input.submissions.createReplacement(submission.id, {
+        requestHash: requestHash(nextInput),
+        input: nextInput,
+        reason: 'release_hold',
+        clientMessageId: submission.clientMessageId,
+        inheritExecutionSnapshot: !(isPrimary && input.refreshPrimaryExecutionSnapshot),
+        updatedAt: input.updatedAt,
+      }),
+    );
+  }
+  return replacements;
 }
