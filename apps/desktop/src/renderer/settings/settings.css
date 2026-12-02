@@ -54,10 +54,10 @@
   [hidden] {
     display: none !important;
   }
-  :where(h2, h3, h4, p, dl) {
+  :where(:is(h2, h3, h4, p, dl):not(.session-markdown *)) {
     margin: 0;
   }
-  :where(h3, h4) {
+  :where(:is(h3, h4):not(.session-markdown *)) {
     font-size: 15px;
     font-weight: 650;
     line-height: 1.5;
@@ -215,27 +215,247 @@
     gap: 32px;
     padding: 0;
   }
-  /* 全局规则沿用设置页比例，文件路径换行，编辑器独立滚动。 */
+  /* 全局规则占满设置详情页剩余视口，单层卡片内独立滚动并支持源码与预览切换。 */
+  .settings-content-column:has(.global-agent-settings) {
+    flex: 1 0 auto;
+    block-size: 100%;
+    min-block-size: 480px;
+    padding-block: 28px 24px;
+  }
   .global-agent-settings {
-    gap: 32px;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-block-size: 0;
+    gap: 20px;
   }
-  .global-agent-settings-info {
-    display: grid;
+  .global-agent-settings-surface {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-inline-size: 0;
+    min-block-size: 0;
+    overflow: hidden;
+    border: 1px solid var(--zeus-card-border);
+    border-radius: var(--settings-card-radius);
+    background: var(--zeus-card-background);
+  }
+  .global-agent-settings-filebar {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    min-block-size: 44px;
+    padding: 6px 12px 6px 16px;
+    border-block-end: 1px solid var(--zeus-card-border);
+    background: color-mix(in srgb, var(--zeus-product-text) 2.5%, var(--zeus-card-background));
+  }
+  .global-agent-settings-identity {
+    display: flex;
+    align-items: center;
     gap: 8px;
-    font-size: 12px;
+    flex: 1 1 200px;
+    min-inline-size: 0;
   }
-  .global-agent-settings-info p {
-    margin: 0;
+  .global-agent-settings-filename {
+    flex: 0 0 auto;
+    color: var(--zeus-product-text);
+    font-size: 13px;
+    font-weight: 600;
   }
   .global-agent-settings-path {
-    overflow-wrap: anywhere;
+    min-inline-size: 0;
+    overflow: hidden;
+    color: var(--zeus-product-subtle);
+    font-family: 'SFMono-Regular', 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .global-agent-settings-filebar-actions {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .global-agent-settings-filebar button {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    inline-size: 28px;
+    block-size: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--zeus-product-muted);
+    cursor: pointer;
+    transition:
+      background-color 120ms,
+      color 120ms;
+  }
+  .global-agent-settings-filebar button > svg {
+    flex: 0 0 auto;
+    inline-size: 15px;
+    block-size: 15px;
+  }
+  .global-agent-settings-filebar button:hover:not(:disabled) {
+    background: var(--zeus-interaction-hover);
+    color: var(--zeus-product-text);
+  }
+  .global-agent-settings-filebar button[aria-pressed='true'] {
+    background: var(--zeus-product-selected);
+    color: var(--zeus-brand-text);
+  }
+  .global-agent-settings-filebar button[data-copied='true'] {
+    color: var(--zeus-status-success-text);
+  }
+  .global-agent-settings-filebar button:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .global-agent-settings-view-modes {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--zeus-product-text) 4.5%, transparent);
+  }
+  .global-agent-settings-view-modes button {
+    inline-size: 26px;
+    block-size: 26px;
+  }
+  .global-agent-settings-divider {
+    flex: 0 0 auto;
+    inline-size: 1px;
+    block-size: 16px;
+    margin-inline: 4px;
+    background: var(--zeus-card-border);
+  }
+  .global-agent-settings-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--zeus-product-text) 5%, transparent);
+    color: var(--zeus-product-muted);
+    font-size: 11.5px;
+    font-weight: 550;
+    white-space: nowrap;
+  }
+  .global-agent-settings-status:empty {
+    display: none;
+  }
+  .global-agent-settings-status[data-state='dirty'] {
+    background: color-mix(in srgb, light-dark(#9a5b13, #f0b857) 12%, transparent);
+    color: light-dark(#9a5b13, #f0b857);
+  }
+  .global-agent-settings-status[data-state='dirty']::before {
+    inline-size: 6px;
+    block-size: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    content: '';
+  }
+  .global-agent-settings-status[data-state='saved'] {
+    background: color-mix(in srgb, var(--zeus-status-success-text) 12%, transparent);
+    color: var(--zeus-status-success-text);
+  }
+  .global-agent-settings-status[data-state='error'] {
+    background: color-mix(in srgb, var(--zeus-danger-text) 12%, transparent);
+    color: var(--zeus-danger-text);
+  }
+  .global-agent-settings-banner {
+    flex: 0 0 auto;
+    padding: 9px 16px;
+    border-block-end: 1px solid var(--zeus-card-border);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .global-agent-settings-banner[data-tone='info'] {
+    background: color-mix(in srgb, var(--zeus-product-text) 2.5%, var(--zeus-card-background));
+    color: var(--zeus-product-muted);
+  }
+  .global-agent-settings-banner[data-tone='error'] {
+    border-block-end-color: color-mix(in srgb, var(--zeus-danger-text) 24%, transparent);
+    background: color-mix(in srgb, var(--zeus-danger-text) 8%, var(--zeus-card-background));
+    color: var(--zeus-danger-text);
+  }
+  .global-agent-settings-views {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    flex: 1 1 0;
+    min-inline-size: 0;
+    min-block-size: 0;
+    overflow: hidden;
+  }
+  .global-agent-settings-views[data-view-mode='split'] {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
   .global-agent-settings-editor {
-    height: clamp(260px, 48vh, 640px);
-    min-width: 0;
+    min-inline-size: 0;
+    min-block-size: 0;
     overflow: hidden;
-    border: 1px solid var(--zeus-control-border);
-    border-radius: 8px;
+  }
+  /* 规则正文偏长文编辑，适度放大行距并弱化行号与折叠符号干扰。 */
+  .global-agent-settings-editor .cm-scroller {
+    font-size: 13px;
+    line-height: 1.7;
+  }
+  .global-agent-settings-editor .cm-gutters {
+    padding-inline: 8px 4px;
+    color: var(--zeus-product-subtle);
+  }
+  .global-agent-settings-editor .cm-lineNumbers .cm-gutterElement {
+    min-inline-size: 30px;
+    padding-inline: 0 6px;
+    font-size: 11.5px;
+    opacity: 0.72;
+  }
+  .global-agent-settings-editor .cm-foldGutter .cm-gutterElement {
+    opacity: 0;
+    transition: opacity 120ms;
+  }
+  .global-agent-settings-editor .cm-gutters:hover .cm-foldGutter .cm-gutterElement,
+  .global-agent-settings-editor .cm-foldGutter .cm-gutterElement:focus-within {
+    opacity: 0.85;
+  }
+  @media (hover: none) {
+    .global-agent-settings-editor .cm-foldGutter .cm-gutterElement {
+      opacity: 0.72;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .global-agent-settings-editor .cm-foldGutter .cm-gutterElement {
+      transition: none;
+    }
+  }
+  .global-agent-settings-editor .cm-content {
+    padding: 14px 20px 36px 8px;
+  }
+  .global-agent-settings-preview {
+    min-inline-size: 0;
+    min-block-size: 0;
+    block-size: 100%;
+    overflow: auto;
+    padding: 20px 28px 36px;
+    background: var(--zeus-card-background);
+    font-size: 14px;
+    --session-markdown-max: 100%;
+  }
+  .global-agent-settings-views[data-view-mode='split'] .global-agent-settings-preview {
+    border-inline-start: 1px solid var(--zeus-card-border);
+  }
+  .global-agent-settings-empty {
+    margin: 0;
+    padding: 24px 20px;
+    color: var(--zeus-product-muted);
+    font-size: 13px;
   }
   :where(.settings-product-pane, .settings-product-section, .codex-remote-control-settings) {
     border: 0 !important;
@@ -353,8 +573,8 @@
     font-size: 15px;
   }
 
-  /* 原生按钮与已有 Button 共用尺寸；图标按钮和整行选择在下方声明对应布局。 */
-  .settings-content-column :where(button:not(.digital-employee-list-row):not(.task-field-tab):not(.employee-avatar-option), a.settings-action) {
+  /* 原生按钮与已有 Button 共用尺寸；图标按钮、规则工作面内部控件和整行选择保留各自布局。 */
+  .settings-content-column :where(button:not(.digital-employee-list-row):not(.task-field-tab):not(.employee-avatar-option):not(.global-agent-settings-surface *), a.settings-action) {
     box-sizing: border-box;
     display: inline-flex;
     justify-content: center;
@@ -379,10 +599,10 @@
       background-color 120ms,
       border-color 120ms;
   }
-  .settings-content-column :where(button):hover:not(:disabled):not([aria-disabled='true']) {
+  .settings-content-column :where(button:not(.global-agent-settings-surface *)):hover:not(:disabled):not([aria-disabled='true']) {
     background: var(--zeus-control-bg-hover);
   }
-  .settings-content-column :where(button):disabled {
+  .settings-content-column :where(button:not(.global-agent-settings-surface *)):disabled {
     opacity: 0.45;
     cursor: default;
   }
@@ -400,12 +620,12 @@
     border-color: color-mix(in srgb, var(--zeus-danger-text) 25%, transparent);
     background: transparent;
   }
-  .settings-content-column button > svg {
+  .settings-content-column :where(button:not(.global-agent-settings-surface *)) > svg {
     flex: 0 0 auto;
     inline-size: 16px;
     block-size: 16px;
   }
-  .settings-content-column :where(input:not([type='checkbox']):not([type='radio']):not([type='color']), select, textarea) {
+  .settings-content-column :where(input:not([type='checkbox']):not([type='radio']):not([type='color']):not(.global-agent-settings-surface *), select:not(.global-agent-settings-surface *), textarea:not(.global-agent-settings-surface *)) {
     box-sizing: border-box;
     min-inline-size: 0;
     inline-size: 100%;
@@ -422,7 +642,7 @@
     line-height: 20px;
     box-shadow: none;
   }
-  .settings-content-column textarea {
+  .settings-content-column :where(textarea:not(.global-agent-settings-surface *)) {
     block-size: auto;
     min-block-size: 88px;
     resize: vertical;
@@ -447,7 +667,7 @@
   .settings-content-column label:has(> input[type='checkbox']) {
     align-items: center;
   }
-  .settings-content-column button[aria-pressed='true'] {
+  .settings-content-column :where(button:not(.global-agent-settings-surface *))[aria-pressed='true'] {
     color: var(--zeus-brand-text);
     border-color: var(--zeus-product-accent);
     background: var(--zeus-product-selected);
@@ -1742,6 +1962,14 @@
     .settings-content-column {
       padding-inline: 24px;
     }
+    .global-agent-settings-views[data-view-mode='split'] {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    }
+    .global-agent-settings-views[data-view-mode='split'] .global-agent-settings-preview {
+      border-inline-start: 0;
+      border-block-start: 1px solid var(--zeus-card-border);
+    }
     .model-connections-layout {
       grid-template-columns: 144px minmax(0, 1fr);
       gap: 18px;
@@ -1851,6 +2079,17 @@
     }
     .settings-content-column {
       padding: 20px 16px 40px;
+    }
+    .settings-content-column:has(.global-agent-settings) {
+      min-block-size: 520px;
+      padding: 20px 16px 24px;
+    }
+    .global-agent-settings-filebar {
+      flex-wrap: wrap;
+      padding: 8px 12px;
+    }
+    .global-agent-settings-preview {
+      padding: 16px 16px 28px;
     }
     :where(.native-control-row, .settings-config-row, .settings-matrix-row, .settings-state-row, .settings-log-row, .settings-data-portability-row, .release-update-command-row, .release-update-version-row, .release-update-artifact-row) {
       grid-template-columns: 1fr;
