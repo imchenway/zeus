@@ -459,7 +459,7 @@ export interface SessionController {
   cancelPendingSend(clientUserMessageId: string): Promise<void>;
   /** 临时卡片保存前需取得服务端提交身份。 */
   editQueuedSubmission(submissionId: string, content: string, attachments?: NativeConversationAttachment[], localOnly?: boolean): Promise<NativeQueueSnapshot>;
-  retryQueuedSubmission(submissionId: string): Promise<NativeQueueSnapshot>;
+  retryQueuedSubmission(submissionId: string, rerouteSettings?: NativeNextTurnSettings): Promise<NativeQueueSnapshot>;
   rerouteQueuedSubmission(submissionId: string, settings: NativeNextTurnSettings): Promise<NativeQueueSnapshot>;
   /** 删除仅作用于原消息对应的服务端提交。 */
   deleteQueuedSubmission(submissionId: string, localOnly?: boolean): Promise<NativeQueueSnapshot>;
@@ -4113,7 +4113,7 @@ export function createSessionController(options: CreateSessionControllerOptions)
         return queue;
       });
     },
-    retryQueuedSubmission(submissionId) {
+    retryQueuedSubmission(submissionId, rerouteSettings) {
       return runOperation(
         `queue:retry:${submissionId}`,
         async () => {
@@ -4131,8 +4131,11 @@ export function createSessionController(options: CreateSessionControllerOptions)
             return state.queue ?? queue;
           }
           // 服务端在同一事务内再次核对未发送证据和队首身份，防止检查后的竞态。
-          /** 服务端已建立替代提交，旧失败气泡应与旧提交一起退出待发区。 */
-          const replacementQueue = await options.client.retryNativeQueuedSubmission(options.projectId, options.conversationId, submissionId);
+          /** 写前失败的普通提交按当前输入框模型改路由重建，避免切模型后重试仍沿用失效快照。 */
+          const shouldReroute = Boolean(recoveredStatus !== 'failed' && submission && !submission.internalOperation && submission.pausedReason !== 'recovered_unsent' && rerouteSettings?.model.trim());
+          const replacementQueue = shouldReroute
+            ? await options.client.rerouteNativeQueuedSubmission(options.projectId, options.conversationId, submissionId, pickRerouteSettings(rerouteSettings!))
+            : await options.client.retryNativeQueuedSubmission(options.projectId, options.conversationId, submissionId);
           await applyAuthoritativeQueue(replacementQueue, submissionId);
           return replacementQueue;
         },
@@ -4140,9 +4143,10 @@ export function createSessionController(options: CreateSessionControllerOptions)
       );
     },
     rerouteQueuedSubmission(submissionId, settings) {
+      const normalized = pickRerouteSettings(settings);
       return runOperation(
-        `queue:reroute:${submissionId}:${JSON.stringify(settings)}`,
-        () => options.client.rerouteNativeQueuedSubmission(options.projectId, options.conversationId, submissionId, settings),
+        `queue:reroute:${submissionId}:${JSON.stringify(normalized)}`,
+        () => options.client.rerouteNativeQueuedSubmission(options.projectId, options.conversationId, submissionId, normalized),
         (queue) => applyAuthoritativeQueue(queue, submissionId),
       );
     },
@@ -4731,6 +4735,17 @@ function snapshotItemClientUserMessageId(item: { type: string; payload: Record<s
 
 function isManualConfirmationSubmission(submission: NativeSubmissionReceipt): boolean {
   return (submission.status === 'queued' || submission.status === 'paused') && submission.pausedReason === 'user_confirmation' && !submission.providerTurnId;
+}
+
+/** 改路由接口仅接受模型与模式 5 项白名单字段，剥离 contextCapacityTokens 等扩展项。 */
+function pickRerouteSettings(settings: NativeNextTurnSettings): NativeNextTurnSettings {
+  return {
+    model: settings.model,
+    ...(settings.effort !== undefined ? { effort: settings.effort } : {}),
+    ...(settings.serviceTier !== undefined ? { serviceTier: settings.serviceTier } : {}),
+    permissionMode: settings.permissionMode,
+    collaborationMode: settings.collaborationMode,
+  };
 }
 
 function toSessionError(error: unknown, retryable: boolean): NativeSessionError {

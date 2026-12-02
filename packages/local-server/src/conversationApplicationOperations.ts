@@ -13,7 +13,7 @@ import { resolveConversationGitWorkspace } from './conversationGitWorkspace.js';
 import { prepareProjectConversationWorkspace } from './projectConversationWorkspace.js';
 import { localConversationPlaceholderTitle, localConversationTitle } from './nativeConversationTitle.js';
 import { routeFingerprint } from './conversationExecutionCoordinator.js';
-import { canRecoverQueueSubmission, interruptedSubmissionDelivery } from './conversationQueueCoreMutationApplication.js';
+import { canRecoverQueueSubmission, interruptedSubmissionDelivery, isNonBlockingFailedSubmission } from './conversationQueueCoreMutationApplication.js';
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import { restrictToolPermission } from './conversationToolPolicy.js';
 import type { ConversationSubagentSummary } from './codexSubagentQueryApplication.js';
@@ -1619,10 +1619,20 @@ export function createConversationApplicationOperations(dependencies: Conversati
     }
     const dispatching = conversationSubmissions.listByConversation(conversation.id).find((submission) => submission.status === 'dispatching' && !submission.providerTurnId);
     if (dispatching) return { type: 'dispatching' as const, submissionId: dispatching.id };
-    const paused = conversationSubmissions.listByConversation(conversation.id).filter((submission) => submission.status === 'paused' && !submission.providerTurnId);
+    const turns = conversationTurns.listByConversation(conversation.id);
+    const latestTurnCreatedAt = turns.reduce<string | null>((latest, turn) => (!latest || turn.createdAt > latest ? turn.createdAt : latest), null);
+    /** 明确未发送的写前失败或已被更新轮次越过的非阻塞失败不把会话锁死在暂停态。 */
+    const paused = conversationSubmissions
+      .listByConversation(conversation.id)
+      .filter(
+        (submission) =>
+          submission.status === 'paused' &&
+          !submission.providerTurnId &&
+          !(isNonBlockingFailedSubmission(submission) && (submission.pausedReason === 'preflight_failed' || (latestTurnCreatedAt !== null && submission.createdAt < latestTurnCreatedAt))),
+      );
     if (paused.some((submission) => submission.pausedReason === 'provider_stop_pending')) return { type: 'paused' as const, reason: 'provider_stop_pending' as const };
     if (paused.some((submission) => submission.pausedReason === 'recovered_unsent')) return { type: 'paused' as const, reason: 'recovered_unsent' as const };
-    if (conversation.providerState === 'paused' && conversationTurns.listByConversation(conversation.id).some(isProviderStopPendingTurn)) {
+    if (conversation.providerState === 'paused' && turns.some(isProviderStopPendingTurn)) {
       return { type: 'paused' as const, reason: 'provider_stop_pending' as const };
     }
     if (paused.some((submission) => submission.pausedReason === 'runtime_rejected')) return { type: 'paused' as const, reason: 'runtime_rejected' as const };
@@ -1696,7 +1706,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
         turn?.providerTurnId !== retryOfTurnId ||
         turn.status !== 'failed' ||
         conversationTurns.getLatestActiveByConversation(conversation.id) ||
-        conversationSubmissions.listQueueProjectionByConversation(conversation.id).some((submission) => ['queued', 'paused', 'dispatching', 'active'].includes(submission.status))
+        conversationSubmissions.listQueueProjectionByConversation(conversation.id).some((submission) => ['queued', 'paused', 'dispatching', 'active'].includes(submission.status) && !isNonBlockingFailedSubmission(submission))
       ) {
         throw Object.assign(nativeApiError('ZEUS_CONVERSATION_RETRY_NOT_READY', '该轮次已改变，或仍有消息尚未确认，请先检查处理状态。'), { statusCode: 409 });
       }
@@ -1934,7 +1944,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     ) {
       throw Object.assign(nativeApiError('ZEUS_NATIVE_QUEUE_REROUTE_STALE', '队首提交在改路由准备后已经变化，请刷新后重试。'), { statusCode: 409 });
     }
-    if (current.pausedReason === 'route_switch_failed' && !hasUnwrittenSubmissionEvidence(commandDeliveries, current, 'turn')) {
+    if (!hasUnwrittenSubmissionEvidence(commandDeliveries, current, current.pausedReason === 'route_switch_failed' || current.pausedReason === 'preflight_failed' ? 'turn' : undefined)) {
       throw nativeApiError('ZEUS_NATIVE_SUBMISSION_DELIVERY_UNCONFIRMED', '尚未确认这条消息未发送，不能安全改路由。');
     }
     const replacedAt = now().toISOString();
@@ -2290,7 +2300,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
         latest.status !== 'failed' ||
         idempotencyKey !== `connection-retry:${latest.providerTurnId}` ||
         conversationTurns.getLatestActiveByConversation(conversation.id) ||
-        conversationSubmissions.listQueueProjectionByConversation(conversation.id).some((submission) => ['queued', 'paused', 'dispatching', 'active'].includes(submission.status))
+        conversationSubmissions.listQueueProjectionByConversation(conversation.id).some((submission) => ['queued', 'paused', 'dispatching', 'active'].includes(submission.status) && !isNonBlockingFailedSubmission(submission))
       ) {
         throw nativeApiError('ZEUS_CONVERSATION_RETRY_NOT_READY', '会话状态已改变，请先检查处理状态。');
       }

@@ -56,7 +56,7 @@ import { captureTranscriptViewportAnchor, restoreTranscriptViewportAnchor, type 
 import { reportApplicationError, VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { isImageResource } from './ConversationResources.js';
 import { ConversationImageResourcesContext } from './ConversationMarkdown.js';
-import { composerQueuedSubmissions, isUnacceptedTranscriptMessage, orderTranscriptItemsWithQueue, visibleQueuedSubmissions } from './conversationQueuePresentation.js';
+import { composerQueuedSubmissions, isHistoricalFailedTranscriptMessage, isPreDispatchFailedPausedReason, isUnacceptedTranscriptMessage, orderTranscriptItemsWithQueue, visibleQueuedSubmissions } from './conversationQueuePresentation.js';
 import { selectHasActiveProviderTurn, selectPendingExecutionMessage } from './sessionSelectors.js';
 import type { McpAppToolCall, McpAppToolResult } from './McpAppFrame.js';
 import { ConversationNavigation, mergeNavigationEntries, navigationRowKey, useConversationNavigation, type TranscriptNavigationEntry } from './ConversationNavigation.js';
@@ -2475,8 +2475,8 @@ export function projectTranscriptFailureRows(rows: readonly TranscriptViewportRo
     while (cursor < failures.length) {
       /** 未被模型接手的后续消息仍属于队尾，即使排队提交早于本轮失败。 */
       const failure = failures[cursor]!;
-      /** 同轮开场消息不能因缺少原生身份而被误判为下一次待发送消息。 */
-      const pendingAfterFailure = row.kind === 'item' && isUnacceptedTranscriptMessage(row.item) && row.item.turnId !== failure.turnId;
+      /** 同轮开场消息和已归位的历史失败消息不能被误判为队尾待发消息。 */
+      const pendingAfterFailure = row.kind === 'item' && isUnacceptedTranscriptMessage(row.item) && !isHistoricalFailedTranscriptMessage(row.item) && row.item.turnId !== failure.turnId;
       if (!pendingAfterFailure && (occurredAt < failure.occurredAt || (occurredAt === failure.occurredAt && transcriptTurnRowTurnId(row) === failure.turnId))) break;
       result.push(failure);
       cursor += 1;
@@ -3198,7 +3198,7 @@ export function MessageDeliveryOutcomeFeedback(props: {
   }
   const deliveryError = nativeSessionErrorFrom(props.item.payload.deliveryError) ?? nativeSessionErrorFrom(props.item.payload.error);
   /** 运行内核和发送前检查明确拒绝时，持久暂停状态也表示未发送。 */
-  const failed = props.item.status === 'failed' || pausedReason === 'preflight_failed' || pausedReason === 'runtime_rejected';
+  const failed = props.item.status === 'failed' || isPreDispatchFailedPausedReason(pausedReason);
   /** 只有尚无明确拒绝事实的暂停或未知状态才显示待确认。 */
   const unconfirmed = !failed && (props.item.status === 'unconfirmed' || props.item.status === 'paused');
   // 正常内部续接由底部运行状态承载，不再额外显示带感叹号的系统操作横条。
@@ -3229,8 +3229,10 @@ export function MessageDeliveryOutcomeFeedback(props: {
   const pendingRetryLabel = checkingDelivery ? (zh ? '正在核对…' : 'Checking…') : zh ? '正在重试…' : 'Retrying…';
   /** 已落库消息沿用提交身份，本地发送失败沿用原客户端消息身份。 */
   const canRetry = props.submissionId ? Boolean(props.onRetryQueuedSubmission) : Boolean(props.clientUserMessageId && props.onRetryPendingSend);
-  /** 只有明确失败消息可以本地取消；结果未知不能伪装成未发送。 */
+  /** 只有明确未发送的失败消息可以取消；结果未知和退出恢复记录不能直接删除。 */
+  const canCancelQueued = failed && !recoveredAfterQuit && Boolean(props.submissionId && props.onCancelQueuedSubmission);
   const canCancelLocalSend = failed && !props.submissionId && Boolean(props.clientUserMessageId && props.onCancelPendingSend);
+  const canCancel = canCancelQueued || canCancelLocalSend;
   /** 现有重试先读取原请求，只有确认未发送才发送；组件不创建新的恢复或重发流程。 */
   async function retryDelivery(): Promise<void> {
     if (pendingAction || !canRetry) return;
@@ -3251,11 +3253,15 @@ export function MessageDeliveryOutcomeFeedback(props: {
 
   /** 取消只清理原消息；明确失败已经提前释放会话发送锁。 */
   async function cancelDelivery(): Promise<void> {
-    if (pendingAction || !canCancelLocalSend || !props.clientUserMessageId) return;
+    if (pendingAction || !canCancel) return;
     setPendingAction('cancel');
     setActionError(null);
     try {
-      await props.onCancelPendingSend?.(props.clientUserMessageId);
+      if (canCancelQueued && props.submissionId) {
+        await props.onCancelQueuedSubmission?.(props.submissionId);
+      } else if (props.clientUserMessageId) {
+        await props.onCancelPendingSend?.(props.clientUserMessageId);
+      }
     } catch (error) {
       setActionError(error);
     } finally {
@@ -3266,7 +3272,7 @@ export function MessageDeliveryOutcomeFeedback(props: {
   return (
     <ConversationNotice deliveryState={feedbackState} label={zh ? '请求错误' : 'Request error'}>
       <span data-zeus-selectable="text">{message}</span>
-      {canRetry || canCancelLocalSend || feedbackError ? (
+      {canRetry || canCancel || feedbackError ? (
         <div className="session-message-delivery-actions">
           {feedbackError ? (
             <Button unstyled type="button" className="application-error-details-link" onClick={() => reportApplicationError(feedbackError, { language: zh ? 'zh-CN' : 'en', summary: message, showDetails: true })}>
@@ -3278,7 +3284,7 @@ export function MessageDeliveryOutcomeFeedback(props: {
               {pendingAction === 'retry' ? pendingRetryLabel : retryLabel}
             </Button>
           ) : null}
-          {canCancelLocalSend ? (
+          {canCancel ? (
             <Button unstyled type="button" disabled={pendingAction !== null} onClick={() => cancelDelivery()}>
               {pendingAction === 'cancel' ? (zh ? '正在取消…' : 'Cancelling…') : zh ? '取消发送' : 'Cancel send'}
             </Button>
@@ -3296,8 +3302,7 @@ function shouldShowPendingMessageDeliveryFeedback(item: NativeSessionItemBuffer,
   if (item.status === 'paused')
     return (
       Boolean(item.payload.deliveryError || item.payload.error) ||
-      item.payload.pausedReason === 'preflight_failed' ||
-      item.payload.pausedReason === 'runtime_rejected' ||
+      isPreDispatchFailedPausedReason(item.payload.pausedReason) ||
       item.payload.pausedReason === 'outcome_unknown' ||
       item.payload.pausedReason === 'recovery_required' ||
       item.payload.pausedReason === 'provider_stop_pending' ||

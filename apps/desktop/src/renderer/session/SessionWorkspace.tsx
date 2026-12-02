@@ -263,7 +263,7 @@ export interface SessionWorkspaceActions {
   onRemoveAttachment?: (attachment: NativeConversationAttachment) => void;
   /** 队列编辑携带提交或客户端消息身份。 */
   onEditQueuedSubmission?: QueuedConversationMessagesProps['onEdit'];
-  onRetryQueuedSubmission?: (submissionId: string) => void | Promise<void>;
+  onRetryQueuedSubmission?: (submissionId: string, rerouteSettings?: NativeNextTurnSettings) => void | Promise<void>;
   /** 网络失败停止后，只续跑用户明确选择的最新轮次。 */
   onRetryFailedTurn?: (providerTurnId: string) => void | Promise<void>;
   onRetryPendingSend?: (clientUserMessageId: string, intent: 'check' | 'continue') => void | Promise<void>;
@@ -1204,8 +1204,8 @@ export function createConnectedSessionActions(input: { controller: SessionContro
       await input.controller.editQueuedSubmission(submissionId, content, attachments, localOnly);
     },
     // 重试失败必须回到原消息旁，不能吞掉拒绝原因或重复弹出全局错误。
-    onRetryQueuedSubmission: async (submissionId) => {
-      await input.controller.retryQueuedSubmission(submissionId);
+    onRetryQueuedSubmission: async (submissionId, rerouteSettings) => {
+      await input.controller.retryQueuedSubmission(submissionId, rerouteSettings);
     },
     // 本地未接受消息的重试/取消必须把拒绝原因返回给气泡，不能像全局状态操作一样静默吞掉。
     onRetryPendingSend: async (clientUserMessageId, intent) => {
@@ -3682,7 +3682,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     onRetryFailedTurn={transcriptInteractionsEnabled || historyComposerWritable ? actions.onRetryFailedTurn : undefined}
                     onReconnectCodex={transcriptInteractionsEnabled ? actions.onReconnectCodex : undefined}
                     onInterrupt={!props.historyOnly && actions.onInterrupt ? actions.onInterrupt : undefined}
-                    onRetryQueuedSubmission={transcriptInteractionsEnabled ? actions.onRetryQueuedSubmission : undefined}
+                    onRetryQueuedSubmission={transcriptInteractionsEnabled && actions.onRetryQueuedSubmission ? (submissionId) => actions.onRetryQueuedSubmission?.(submissionId, composerRuntimeSettings ?? undefined) : undefined}
                     onRetryPendingSend={transcriptInteractionsEnabled ? actions.onRetryPendingSend : undefined}
                     onCancelPendingSend={transcriptInteractionsEnabled ? actions.onCancelPendingSend : undefined}
                     onCancelQueuedSubmission={transcriptInteractionsEnabled ? actions.onDeleteQueuedSubmission : undefined}

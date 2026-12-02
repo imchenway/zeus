@@ -10,19 +10,35 @@ export function interruptedSubmissionDelivery(deliveries: CommandDeliveryReposit
   return hasUnwrittenSubmissionEvidence(deliveries, submission, 'turn') ? 'not_sent' : 'outcome_unknown';
 }
 
+const nonBlockingFailedPausedReasons = new Set(['preflight_failed', 'route_switch_failed', 'runtime_rejected', 'semantic_route_changed', 'upgrade_interrupted', 'configuration_mismatch', 'conflict_preparation_failed']);
+
+/** 结果未知、退出待确认或停止待确认属于安全闸机，自动排空不得越过。 */
+export function isDispatchBlockingSubmission(submission: Pick<ZeusConversationSubmissionRecord, 'status' | 'providerTurnId'> & Partial<Pick<ZeusConversationSubmissionRecord, 'pausedReason' | 'submissionOutcome'>>): boolean {
+  if (submission.providerTurnId) return false;
+  return submission.submissionOutcome === 'outcome_unknown' || submission.pausedReason === 'outcome_unknown' || submission.pausedReason === 'recovered_unsent' || submission.pausedReason === 'provider_stop_pending';
+}
+
+/** 明确未写入 Provider 的失败提交保留为可手动重试/改路由/删除的历史项，不阻塞后续新消息。 */
+export function isNonBlockingFailedSubmission(submission: Pick<ZeusConversationSubmissionRecord, 'status' | 'providerTurnId'> & Partial<Pick<ZeusConversationSubmissionRecord, 'pausedReason' | 'submissionOutcome'>>): boolean {
+  if (submission.providerTurnId || isDispatchBlockingSubmission(submission)) return false;
+  return submission.status === 'failed' || (submission.status === 'paused' && nonBlockingFailedPausedReasons.has(submission.pausedReason ?? ''));
+}
+
 /**
- * 自动排空只选择仍处于 queued 的最早提交。paused/failed 是需要人工处理或保留审计的
- * 历史状态，不能因为排在更早位置就永久遮挡用户在活动轮次中新增的 queued 消息。
- * `blocked_by_head` 后续项本身也会被暂停，因此不会绕过真正的阻塞队首。
+ * 自动排空只选择仍处于 queued 的最早提交；存在送达未确认等安全闸机时禁止越队派发。
+ * 明确未写入的失败项保留为历史状态，不永久遮挡后续新增的 queued 消息。
  */
-export function selectAutomaticQueueDispatchCandidate<T extends Pick<ZeusConversationSubmissionRecord, 'status' | 'providerTurnId'>>(submissions: readonly T[]): T | undefined {
+export function selectAutomaticQueueDispatchCandidate<T extends Pick<ZeusConversationSubmissionRecord, 'status' | 'providerTurnId'> & Partial<Pick<ZeusConversationSubmissionRecord, 'pausedReason' | 'submissionOutcome'>>>(
+  submissions: readonly T[],
+): T | undefined {
+  if (submissions.some(isDispatchBlockingSubmission)) return undefined;
   return submissions.find((submission) => submission.status === 'queued' && !submission.providerTurnId);
 }
 
-/** 切换失败的消息可以单独恢复，但仍须等待真正阻塞队列的提交。 */
+/** 非阻塞失败提交可以单独恢复，但仍须等待真正阻塞队列的提交。 */
 export function canRecoverQueueSubmission(submission: ZeusConversationSubmissionRecord, queue: readonly ZeusConversationSubmissionRecord[]): boolean {
-  const head = queue.find((entry) => entry.pausedReason !== 'route_switch_failed');
-  return head?.id === submission.id || (submission.pausedReason === 'route_switch_failed' && (!head || head.status === 'queued'));
+  const head = queue.find((entry) => !isNonBlockingFailedSubmission(entry));
+  return head?.id === submission.id || (isNonBlockingFailedSubmission(submission) && (!head || head.status === 'queued'));
 }
 
 /**
@@ -124,7 +140,9 @@ export class ConversationQueueCoreMutationApplication {
     const deletedAt = this.options.now();
     this.options.execution.cancelOpenSwitchForSubmission({ conversationId: input.conversationId, submissionId: submission.id, reason: 'submission_deleted', occurredAt: deletedAt });
     this.options.submissions.updateStatus(submission.id, 'deleted', { resolvedAt: deletedAt });
-    if (queuedBeforeDelete.find((entry) => entry.pausedReason !== 'route_switch_failed')?.id === submission.id) this.options.execution.resumeQueueBlockedByHead(input.conversationId, deletedAt);
+    const remaining = queuedBeforeDelete.filter((entry) => entry.id !== submission.id);
+    const hasBlockingHead = remaining.some((entry) => isDispatchBlockingSubmission(entry) || (entry.status === 'paused' && entry.pausedReason !== 'blocked_by_head' && !isNonBlockingFailedSubmission(entry)));
+    if (!hasBlockingHead) this.options.execution.resumeQueueBlockedByHead(input.conversationId, deletedAt);
     this.options.submissions.reorderQueued(
       input.conversationId,
       this.queueEntries(input.conversationId).map((entry) => entry.id),
@@ -147,7 +165,7 @@ export class ConversationQueueCoreMutationApplication {
       throw mutationError('ZEUS_NATIVE_SUBMISSION_NOT_RETRYABLE', '只有 Provider 写入前失败且未产生 turn 的队首可以重试。');
     }
     /** 退出记录的未发送状态已在当前事务内核对原轮次的外发证据。 */
-    if (!restartInterrupted && !hasUnwrittenSubmissionEvidence(this.options.commandDeliveries, submission, submission.pausedReason === 'route_switch_failed' ? 'turn' : undefined)) {
+    if (!restartInterrupted && !hasUnwrittenSubmissionEvidence(this.options.commandDeliveries, submission, submission.pausedReason === 'route_switch_failed' || submission.pausedReason === 'preflight_failed' ? 'turn' : undefined)) {
       throw mutationError('ZEUS_NATIVE_SUBMISSION_DELIVERY_UNCONFIRMED', '尚未确认这条消息未发送，不能安全重试。');
     }
     if (submission.pausedReason === 'semantic_route_changed' || submission.pausedReason === 'upgrade_interrupted' || !submission.executionSnapshotId) {
@@ -166,10 +184,10 @@ export class ConversationQueueCoreMutationApplication {
 
   reorder(input: { conversationId: string; orderedSubmissionIds: string[] }): unknown {
     const queueEntries = this.queueEntries(input.conversationId);
-    /** 失败的切换保留原位置，重排时只检查仍可阻塞队列的提交顺序。 */
-    const failedSwitchIds = new Set(queueEntries.filter((entry) => entry.pausedReason === 'route_switch_failed').map((entry) => entry.id));
-    const blockedHead = queueEntries.find((entry) => !failedSwitchIds.has(entry.id));
-    if (blockedHead && blockedHead.status !== 'queued' && input.orderedSubmissionIds.find((id) => !failedSwitchIds.has(id)) !== blockedHead.id) {
+    /** 非阻塞失败提交保留原位置，重排时只检查仍可阻塞队列的提交顺序。 */
+    const nonBlockingFailedIds = new Set(queueEntries.filter(isNonBlockingFailedSubmission).map((entry) => entry.id));
+    const blockedHead = queueEntries.find((entry) => !nonBlockingFailedIds.has(entry.id));
+    if (blockedHead && blockedHead.status !== 'queued' && input.orderedSubmissionIds.find((id) => !nonBlockingFailedIds.has(id)) !== blockedHead.id) {
       throw mutationError('ZEUS_NATIVE_QUEUE_HEAD_BLOCKS_REORDER', '暂停或失败的队首必须先重试、改路由替换或取消，不能通过重排绕过。');
     }
     const controlIds = queueEntries.filter((submission) => planControlModeForSubmission(submission)).map((submission) => submission.id);

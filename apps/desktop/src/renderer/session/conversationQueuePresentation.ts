@@ -11,6 +11,13 @@ export function queuedSubmissionIdentity(submission: NativeQueuedSubmission): st
   return submission.clientUserMessageId || submission.id;
 }
 
+const historicalFailedPausedReasons = new Set(['preflight_failed', 'route_switch_failed', 'runtime_rejected', 'semantic_route_changed', 'upgrade_interrupted', 'configuration_mismatch', 'conflict_preparation_failed']);
+
+/** 判断暂停原因是否属于明确未写入 Provider 的写前失败。 */
+export function isPreDispatchFailedPausedReason(reason: unknown): boolean {
+  return typeof reason === 'string' && historicalFailedPausedReasons.has(reason);
+}
+
 /** 仅未确认接纳的本地消息进入待发区域；等待原生回显不等于仍在排队。 */
 export function isUnacceptedTranscriptMessage(item: NativeSessionItemBuffer): boolean {
   if (item.payload.recoveredAfterQuit || !item.optimistic || item.providerItemId || item.status === 'active' || item.status === 'completed' || item.status === 'resolved') return false;
@@ -18,7 +25,19 @@ export function isUnacceptedTranscriptMessage(item: NativeSessionItemBuffer): bo
   return !(item.payload.delivery === 'steer_now' && item.status === 'steering');
 }
 
-/** 待发送消息按权威队列顺序放在记录末尾，恢复时不会被提交时间插回旧回复之前。 */
+/** 明确未写入 Provider 的失败提交按原发生时间归位，不再强行沉底到后续新轮次下方。 */
+export function isHistoricalFailedTranscriptMessage(item: NativeSessionItemBuffer): boolean {
+  if (!isUnacceptedTranscriptMessage(item)) return false;
+  const pausedReason = typeof item.payload.pausedReason === 'string' ? item.payload.pausedReason : null;
+  if (pausedReason === 'outcome_unknown' || pausedReason === 'recovered_unsent') return false;
+  return item.status === 'failed' || (item.status === 'paused' && isPreDispatchFailedPausedReason(pausedReason));
+}
+
+function itemOccurredAt(item: NativeSessionItemBuffer): string {
+  return item.messageCreatedAt ?? item.timelineAt ?? '';
+}
+
+/** 待发送消息按权威队列顺序放在记录末尾，历史失败与退出恢复按原时间留在轮次边界。 */
 export function orderTranscriptItemsWithQueue(items: readonly NativeSessionItemBuffer[], queue: NativeQueueSnapshot | null): NativeSessionItemBuffer[] {
   /** 迟到的持久正文接管旧气泡时使用同一条输入的原时间。 */
   const recoveredByClientId = new Map(queue?.recoveredSubmissions?.map((submission) => [submission.clientUserMessageId, submission]));
@@ -33,15 +52,16 @@ export function orderTranscriptItemsWithQueue(items: readonly NativeSessionItemB
         });
   /** 提交与客户端消息身份共同覆盖本地气泡和冷开队列投影。 */
   const positions = new Map<string, number>();
-  /** 失败提交仍占据原发送位置；已结束历史则由条目的原生身份排除。 */
+  /** 仍处于待发/待核对的提交沿用权威队列顺序；历史失败单独按发生时间归位。 */
   const submissions = [...(queue?.submissions ?? [])].sort((left, right) => left.position - right.position || (left.createdAt ?? '').localeCompare(right.createdAt ?? '') || left.id.localeCompare(right.id));
   submissions.forEach((submission, index) => {
     positions.set(submission.id, index);
     if (submission.clientUserMessageId) positions.set(submission.clientUserMessageId, index);
   });
+  const isTailQueuedMessage = (item: NativeSessionItemBuffer): boolean => isUnacceptedTranscriptMessage(item) && !isHistoricalFailedTranscriptMessage(item);
   /** 排序与失败记录插入共用接纳判断，避免两种展示各自把旧输入推向队尾。 */
   const queuePosition = (item: NativeSessionItemBuffer): number | undefined => {
-    if (!isUnacceptedTranscriptMessage(item)) return undefined;
+    if (!isTailQueuedMessage(item)) return undefined;
     for (const id of [item.payload.submissionId, item.clientUserMessageId, item.durableClientUserMessageId]) {
       if (typeof id === 'string' && positions.has(id)) return positions.get(id);
     }
@@ -49,7 +69,7 @@ export function orderTranscriptItemsWithQueue(items: readonly NativeSessionItemB
     return submissions.length;
   };
   const ordered = history
-    .filter((item) => !item.payload.recoveredAfterQuit)
+    .filter((item) => !item.payload.recoveredAfterQuit && !isHistoricalFailedTranscriptMessage(item))
     .sort((left, right) => {
       /** 已有队列身份和等待本地回执的消息统一在历史末尾排序。 */
       const leftPosition = queuePosition(left);
@@ -66,17 +86,45 @@ export function orderTranscriptItemsWithQueue(items: readonly NativeSessionItemB
     });
   /** 退出记录用原时间插回正文，保留已持久化条目之间的显示顺序。 */
   const recovered = history.filter((item) => item.payload.recoveredAfterQuit).sort((left, right) => (left.timelineAt ?? '').localeCompare(right.timelineAt ?? '') || left.key.localeCompare(right.key));
-  if (recovered.length === 0) return ordered;
-  const merged: NativeSessionItemBuffer[] = [];
-  let index = 0;
-  for (const item of ordered) {
-    const timestamp = item.messageCreatedAt ?? item.timelineAt;
-    while (index < recovered.length && (isUnacceptedTranscriptMessage(item) || (timestamp && (recovered[index]!.timelineAt ?? '') <= timestamp))) {
-      merged.push(recovered[index++]!);
+  let merged = ordered;
+  if (recovered.length > 0) {
+    const withRecovered: NativeSessionItemBuffer[] = [];
+    let index = 0;
+    for (const item of ordered) {
+      const timestamp = itemOccurredAt(item);
+      while (index < recovered.length && (isTailQueuedMessage(item) || (timestamp && (recovered[index]!.timelineAt ?? '') <= timestamp))) {
+        withRecovered.push(recovered[index++]!);
+      }
+      withRecovered.push(item);
     }
-    merged.push(item);
+    merged = [...withRecovered, ...recovered.slice(index)];
   }
-  return [...merged, ...recovered.slice(index)];
+  const historicalFailed = history
+    .filter((item) => !item.payload.recoveredAfterQuit && isHistoricalFailedTranscriptMessage(item))
+    .sort((left, right) => itemOccurredAt(left).localeCompare(itemOccurredAt(right)) || left.key.localeCompare(right.key));
+  if (historicalFailed.length === 0) return merged;
+  /** 以每轮最早时间作为轮次边界，保证失败气泡只插在轮次之间而不拆开更早轮次。 */
+  const turnStartByTurnId = new Map<string, string>();
+  for (const item of merged) {
+    if (isTailQueuedMessage(item) || !item.turnId) continue;
+    const timestamp = itemOccurredAt(item);
+    if (!timestamp) continue;
+    const existing = turnStartByTurnId.get(item.turnId);
+    if (!existing || timestamp < existing) turnStartByTurnId.set(item.turnId, timestamp);
+  }
+  const withFailed: NativeSessionItemBuffer[] = [];
+  let failedIndex = 0;
+  for (const item of merged) {
+    const tail = isTailQueuedMessage(item);
+    const boundaryTimestamp = item.turnId ? (turnStartByTurnId.get(item.turnId) ?? itemOccurredAt(item)) : itemOccurredAt(item);
+    while (failedIndex < historicalFailed.length) {
+      const failedAt = itemOccurredAt(historicalFailed[failedIndex]!);
+      if (!tail && (!failedAt || !boundaryTimestamp || failedAt > boundaryTimestamp)) break;
+      withFailed.push(historicalFailed[failedIndex++]!);
+    }
+    withFailed.push(item);
+  }
+  return [...withFailed, ...historicalFailed.slice(failedIndex)];
 }
 
 /** 沿用提交的稳定队列顺序，保留模型接手前的消息及发送失败后的重试入口。 */
@@ -108,7 +156,7 @@ export function isSubmissionWaitingInQueue(state: NativeSessionState, submission
   const queue = state.queue;
   if (!queue || !submission || submission.providerTurnId) return false;
   // 失败与送达待核对属于原用户气泡，不能被暂停状态重新归入排队区。
-  if (submission.error || ['outcome_unknown', 'recovery_required', 'recovered_unsent', 'preflight_failed', 'runtime_rejected'].includes(submission.pausedReason ?? '')) return false;
+  if (submission.status === 'failed' || submission.error || ['outcome_unknown', 'recovery_required', 'recovered_unsent'].includes(submission.pausedReason ?? '') || isPreDispatchFailedPausedReason(submission.pausedReason)) return false;
   // 用户中断后的待发队首保留原有继续入口，准备和恢复暂停不把首条消息移出正文。
   if (submission.status === 'paused' && submission.pausedReason === 'interrupted') return true;
   if (submission.status !== 'queued' && submission.status !== 'paused') return false;
