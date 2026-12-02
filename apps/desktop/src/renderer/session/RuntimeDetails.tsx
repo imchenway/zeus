@@ -81,11 +81,9 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
   const title = zh ? '会话信息' : 'Conversation information';
   /** 价格合计沿用已有币种与历史完整性口径。 */
   const costs = props.runtime.usage.costs?.length ? props.runtime.usage.costs : props.runtime.usage.apiEquivalentUsd.state === 'available' ? [{ currency: 'USD', amount: props.runtime.usage.apiEquivalentUsd.value }] : [];
-  /** 单模型直接显示估算；遇到缺价或历史用量缺失时，标签说明金额范围。 */
+  /** 无金额时用计价覆盖率区分未计价和暂无费用数据。 */
   const coverage = numberFact(props.runtime.usage.priceCoverage);
   const unpriced = coverage !== null && coverage < 1;
-  const incompleteHistory = props.runtime.usage.historyComplete.state !== 'available' || !props.runtime.usage.historyComplete.value;
-  const costLabel = costs.length && unpriced ? (zh ? '已计价小计' : 'Priced subtotal') : costs.length && incompleteHistory ? (zh ? '已记录费用' : 'Recorded cost') : zh ? '估算费用' : 'Estimated cost';
   /** 模型明细与会话合计取自同一响应，避免刷新时混入新旧两套数字。 */
   const modelUsage = information?.modelUsage && information.modelUsage.models.length > 1 ? information.modelUsage : null;
   /** 明细区只显示当前会话可确认的使用记录。 */
@@ -93,7 +91,8 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
   /** 按当前线程取原生文件；模型切换期间保留各自的文件身份。 */
   const file = information?.nativeSessionFile;
   const filePath: NativeRuntimeFact<string> = file && thread.state === 'available' && file.sessionId === thread.value ? { state: 'available', value: file.path } : props.runtime.environment.nativeSessionPath;
-  const fileLabel = filePath.state === 'available' && /\.db$/iu.test(filePath.value) ? 'SQLite' : filePath.state === 'available' && /\.jsonl$/iu.test(filePath.value) ? 'JSONL' : zh ? '会话文件' : 'Session file';
+  /** 浮层和快照刷新不同步时，同一线程只展示一次。 */
+  const historicalFiles = information?.historicalSessionFiles?.filter((file) => thread.state !== 'available' || file.sessionId !== thread.value);
   /** 读取失败由现有详情提示说明，资源项保持未知。 */
   const resourceReadFailed = Boolean(error && !resources);
   /** 简短提示同时供鼠标和键盘读取。 */
@@ -138,7 +137,7 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
         ) : (
           <dl className="session-information-metrics">
             <RuntimeUsageRow label={props.scope === 'subagent' ? (zh ? '智能体累计 Token' : 'Agent tokens') : zh ? '累计 Token' : 'Session tokens'} value={tokenText(props.runtime.usage.totalTokens, props.language)} hint={tokenHint} />
-            <RuntimeUsageRow label={costLabel} value={costs.length ? formatRuntimeCosts(costs, props.language) : unpriced ? (zh ? '未计价' : 'Unpriced') : '—'} hint={costHint} />
+            <RuntimeUsageRow label={zh ? '估算费用' : 'Estimated cost'} value={costs.length ? formatRuntimeCosts(costs, props.language) : unpriced ? (zh ? '未计价' : 'Unpriced') : '—'} hint={costHint} />
             <RuntimeUsageRow
               label={zh ? '输出速率' : 'Output rate'}
               value={
@@ -158,10 +157,10 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
             label={zh ? '线程 ID' : 'Thread ID'}
             value={<RuntimeCode fact={props.runtime.environment.nativeSessionId} language={props.language} copyLabel={zh ? '复制线程 ID' : 'Copy thread ID'} copiedLabel={zh ? '线程 ID 已复制' : 'Thread ID copied'} />}
           />
-          <RuntimeUsageRow
-            label={fileLabel}
-            value={<RuntimeCode fact={filePath} language={props.language} copyLabel={zh ? '复制会话文件路径' : 'Copy session file path'} copiedLabel={zh ? '会话文件路径已复制' : 'Session file path copied'} />}
-          />
+          <RuntimeSessionFileRow fact={filePath} language={props.language} />
+          {historicalFiles?.map(({ sessionId, path }) => (
+            <RuntimeSessionFileRow key={`${sessionId}:${path}`} fact={{ state: 'available', value: path }} language={props.language} historical />
+          ))}
           {props.scope === 'subagent' ? (
             <>
               <RuntimeUsageRow
@@ -265,6 +264,18 @@ function unavailableValue(language: SessionUiLanguage): ReactNode {
     <span className="session-runtime-unavailable" aria-label={language === 'zh-CN' ? '暂无数据' : 'Data unavailable'}>
       —
     </span>
+  );
+}
+
+/** 当前与历史记录共用文件格式、路径缩略和复制行为。 */
+function RuntimeSessionFileRow({ fact, language, historical }: { fact: NativeRuntimeFact<string>; language: SessionUiLanguage; historical?: boolean }) {
+  const zh = language === 'zh-CN';
+  const label = fact.state === 'available' && /\.db$/iu.test(fact.value) ? 'SQLite' : fact.state === 'available' && /\.jsonl$/iu.test(fact.value) ? 'JSONL' : zh ? '会话文件' : 'Session file';
+  return (
+    <RuntimeUsageRow
+      label={historical ? `${zh ? '历史' : 'Prior'} ${label}` : label}
+      value={<RuntimeCode fact={fact} language={language} copyLabel={zh ? '复制会话文件路径' : 'Copy session file path'} copiedLabel={zh ? '会话文件路径已复制' : 'Session file path copied'} />}
+    />
   );
 }
 

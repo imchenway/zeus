@@ -344,7 +344,10 @@ export abstract class AcpRuntimeDriver {
         return `本轮显式 Skill ${JSON.stringify({ name: skill.name, path: skill.path })}：\n${await readFile(skill.path, 'utf8')}`;
       }),
     );
-    const text = [session.pluginInstructions, ...explicitSkills, input.untrustedContext?.content, input.content].filter(Boolean).join('\n\n');
+    /** 交接历史放在本轮请求之后，日志只保留开头时也能看到当前任务。 */
+    const history = input.untrustedContext?.content;
+    const currentRequest = history ? `本轮用户请求：\n${input.content}` : input.content;
+    const text = [session.pluginInstructions, ...explicitSkills, currentRequest, history].filter(Boolean).join('\n\n');
     const prompt = [{ type: 'text', text }, ...(input.images ?? []).map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType }))];
     // 图片通过 ACP 图片块传输；交接文本预算不计算 Base64 传输字节。
     if (input.untrustedContext && estimateAcpTextTokens(text, this.kind) > portableHistoryInputBudget(this.historyWindow(input.model?.modelId))) {

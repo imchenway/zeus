@@ -21,10 +21,18 @@ export interface ConversationUsageFigures {
   cacheHitRate: number | null;
 }
 
+/** 原生记录路径及其所属线程。 */
+interface ConversationNativeSessionFile {
+  sessionId: string;
+  path: string;
+}
+
 /** 会话浮层按需读取的信息，不参与消息首屏和实时事件的加载。 */
 export interface ConversationInformation {
   /** 原生运行时已核对归属的会话文件；切换线程后不能复用其路径。 */
-  nativeSessionFile?: { sessionId: string; path: string };
+  nativeSessionFile?: ConversationNativeSessionFile;
+  /** 同一会话中已结束运行段的原生记录文件。 */
+  historicalSessionFiles?: ConversationNativeSessionFile[];
   /** 输入包含缓存读写，按次计费单独保留。 */
   cost: { input: EstimatedMoney[]; output: EstimatedMoney[]; perRequest: EstimatedMoney[]; complete: boolean };
   /** 多模型会话的合计与模型行取自同一次读取；缺少模型身份的历史用量单列。 */

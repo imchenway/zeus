@@ -91,7 +91,7 @@ function readAntigravityHistory<T>(sessionId: string, read: (db: DatabaseSync, p
   }
 }
 
-/** 详情只展示当前线程可实际读取的 SQLite 路径。 */
+/** 核对线程归属后返回可读取的 SQLite 路径。 */
 export function antigravitySessionFile(sessionId: string): string | null {
   return readAntigravityHistory(sessionId, (_db, path) => path);
 }

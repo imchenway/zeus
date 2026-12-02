@@ -21,14 +21,6 @@ export function SessionModelUsageTable(props: { usage: NonNullable<ConversationI
     const priceCoverage = figures.priceCoverage;
     const unpriced = priceCoverage !== null && priceCoverage < 1;
     const amount = figures.costs.length ? formatRuntimeCosts(figures.costs, props.language) : null;
-    let costNote: string | null = null;
-    if (amount && unpriced) {
-      /** 正数和缺价比例在显示精度内也不能舍入成零或全额。 */
-      const coverage = priceCoverage > 0.999 ? '>99.9%' : priceCoverage > 0 && priceCoverage < 0.001 ? '<0.1%' : percent.format(priceCoverage);
-      costNote = total ? (zh ? '已计价小计' : 'Priced subtotal') : zh ? `${coverage} Token 已计价` : `${coverage} of tokens priced`;
-    } else if (amount && total && !figures.historyComplete) {
-      costNote = zh ? '已记录费用' : 'Recorded cost';
-    }
     return (
       <tr key={key}>
         <th scope="row">
@@ -44,7 +36,6 @@ export function SessionModelUsageTable(props: { usage: NonNullable<ConversationI
           <span className={amount ? undefined : 'session-model-usage-unknown'} tabIndex={total ? 0 : undefined} data-icon-tooltip={total ? props.costHint : undefined}>
             {amount ?? (unpriced ? (zh ? '未计价' : 'Unpriced') : '—')}
           </span>
-          {costNote ? <small>{costNote}</small> : null}
         </td>
         <td data-label={labels.rate}>
           {figures.outputTokensPerSecond === null ? (

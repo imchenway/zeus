@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { ConversationSnapshotV2Error, type ConversationSnapshotV2ExecutionContext, type ConversationSnapshotV2Repository, conversationSnapshotV2StructureGeneration } from '@zeus/storage';
+import { type ConversationExecutionRepository, ConversationSnapshotV2Error, type ConversationSnapshotV2ExecutionContext, type ConversationSnapshotV2Repository, conversationSnapshotV2StructureGeneration } from '@zeus/storage';
 import { conversationResourceRecoveryBatchLimit, userFacingErrorCause, type ConversationTranscriptPlacementRequest, type TurnChangeSet } from '@zeus/shared';
 
 interface ConversationOwnershipRecord {
@@ -15,6 +15,8 @@ interface ConversationSnapshotV2ApiOptions {
   repository: ConversationSnapshotV2Repository;
   projectExists: (projectId: string) => boolean;
   getConversation: (conversationId: string) => ConversationOwnershipRecord | undefined;
+  /** 读取已授权会话的运行段以定位历史文件。 */
+  listRuntimeSegments: ConversationExecutionRepository['listSegments'];
   /** 仅连接本机运行时的服务可读取 agy 的原生会话目录。 */
   readAntigravitySessionFile?: (sessionId: string) => string | null;
   /** 重新读取已授权的持久正文并通过原归档入口补登记。 */
@@ -172,9 +174,14 @@ export function registerConversationSnapshotV2Api(options: ConversationSnapshotV
     markV2Response(reply);
     try {
       const information = repository.readSessionInformation(conversation.id);
-      if (conversation.agentKind !== 'antigravity' || !conversation.nativeSessionId) return information;
-      const path = options.readAntigravitySessionFile?.(conversation.nativeSessionId);
-      return path ? { ...information, nativeSessionFile: { sessionId: conversation.nativeSessionId, path } } : information;
+      const historicalSessionFiles = options.listRuntimeSegments(conversation.id).flatMap((segment) => {
+        if (segment.state !== 'sealed' || !segment.nativeSessionId) return [];
+        const path = segment.nativeSessionPath ?? (segment.runtimeKind === 'antigravity' ? options.readAntigravitySessionFile?.(segment.nativeSessionId) : null);
+        return path ? [{ sessionId: segment.nativeSessionId, path }] : [];
+      });
+      const sessionId = conversation.agentKind === 'antigravity' ? conversation.nativeSessionId : null;
+      const path = sessionId ? options.readAntigravitySessionFile?.(sessionId) : null;
+      return { ...information, historicalSessionFiles, ...(sessionId && path ? { nativeSessionFile: { sessionId, path } } : {}) };
     } catch (error) {
       return sendSnapshotV2Error(reply, error);
     }
