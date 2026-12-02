@@ -145,7 +145,7 @@ export function conversationProcessPresentation(kind: string, detail: unknown, o
 /** 过程存储与实时消息共用 Provider 身份，历史调用块和执行结果归于同一项。 */
 export function conversationProcessProviderItemId(sourceEventId: string | null): string | null {
   if (!sourceEventId) return null;
-  for (const pattern of [/^codex:item:(.+)$/u, /^pi:block:(.+)$/u, /^pi:(?:tool_execution|tool_call|toolcall):(.+)$/u]) {
+  for (const pattern of [/^codex:item:(.+)$/u, /^(?:pi|antigravity|grok|copilot):block:(.+)$/u, /^(?:pi|antigravity|grok|copilot):(?:tool_execution|tool_call|toolcall):(.+)$/u]) {
     /** 只识别已有来源前缀，不从正文猜测调用编号。 */
     const match = sourceEventId.match(pattern);
     if (match?.[1]) return match[1];

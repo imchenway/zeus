@@ -555,6 +555,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     };
     const quietlyReconcileActiveProjectConversationStatus = (): void => {
       if (connectionState !== 'connected' || statusSnapshotRunning) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const projectId = activeProjectIdRef.current;
       if (!projectId) return;
       /** 断线或订阅替换后的迟到读取，不放行新的后台确认。 */
@@ -795,7 +796,12 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         setNativeConversationStatusSyncState(state);
       },
     );
+    const handleVisibilityChange = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') quietlyReconcileActiveProjectConversationStatus();
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (runtimeConversationFlushTimer) window.clearTimeout(runtimeConversationFlushTimer);
       clearStatusSyncRetry();
       clearStatusSnapshotTimer();
@@ -1740,7 +1746,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     else if (projectId) nativeProjectConversationChoiceLoadCoordinator.forget(projectId, conversationId);
     setNativeConversationChoicesByProject((current) =>
       Object.fromEntries(
-        Object.entries(current).map(([id, choices]) => [id, { ...choices, choices: choices.choices.filter((choice) => choice.id !== conversationId), items: choices.items.filter((choice) => choice.id !== conversationId) }]),
+        Object.entries(current).map(([id, choices]) => {
+          const remaining = choices.choices.filter((choice) => choice.id !== conversationId);
+          return [id, { ...choices, choices: remaining, items: remaining }];
+        }),
       ),
     );
     setNativeConversationChoicesByTask((current) =>

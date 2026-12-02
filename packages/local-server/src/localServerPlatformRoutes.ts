@@ -1616,13 +1616,8 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
   const conversationCapabilityQueries = new ConversationCapabilityQueryApplication({
     readContextCapacitySupport: (model) => {
       const state = codexAppServerManager.getState();
-      return resolveContextCapacityPolicy(
-        state.type === 'ready' ? state.capabilities : null,
-        modelConnections.listMetadata().find((connection: import('@zeus/ai-runtime').ModelConnectionRecord) => connection.id === model.sourceId),
-        model.model,
-        model.agentKind,
-        model.agentKind === 'copilot' ? model.contextWindow : null,
-      );
+      const connection = model.agentKind === 'pi' ? modelConnections.listMetadata().find((candidate: import('@zeus/ai-runtime').ModelConnectionRecord) => candidate.id === model.sourceId) : undefined;
+      return resolveContextCapacityPolicy(state.type === 'ready' ? state.capabilities : null, connection, model.model, model.agentKind, model.agentKind === 'copilot' ? model.contextWindow : null);
     },
     settings,
     projects,
@@ -2792,7 +2787,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
 
   server.get('/api/conversations/archived', async () => {
     const choices = conversationChoiceQueries.listArchivedChoices();
-    return { choices, items: choices };
+    return { choices };
   });
 
   server.get('/api/projects/:projectId/database/secret', async (request: FastifyRequest<{ Params: { projectId: string } }>, reply): Promise<ProjectDatabaseSecretSnapshot | unknown> => {

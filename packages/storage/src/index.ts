@@ -565,6 +565,19 @@ export class ZeusDatabase implements ZeusDatabasePort {
     }
   }
 
+  /** 当数据库启用 INCREMENTAL auto_vacuum 且处于非事务态时，有界回收空闲页还给操作系统。 */
+  incrementalVacuum(pages: number): void {
+    if (this.closed || this.accessMode === 'read_only_validation' || this.writeFailure || this.db.isTransaction || this.savepointDepth > 0) return;
+    const count = Math.max(1, Math.min(4_096, Math.trunc(pages)));
+    try {
+      const mode = Number((this.db.prepare('PRAGMA auto_vacuum').get() as { auto_vacuum?: unknown } | undefined)?.auto_vacuum ?? 0);
+      if (mode !== 2) return;
+      this.db.exec(`PRAGMA incremental_vacuum(${count})`);
+    } catch {
+      // 增量页回收属于非关键维护，失败不阻断正常业务与关闭流程。
+    }
+  }
+
   /** 正常关闭会先提交、截断 WAL，再释放数据库句柄。 */
   async close(): Promise<void> {
     if (this.closed) return;
@@ -596,6 +609,13 @@ export class ZeusDatabase implements ZeusDatabasePort {
       errors.push(error);
     }
     if (errors.length === 0) {
+      this.incrementalVacuum(2_048);
+      try {
+        // 关闭前刷新查询统计（sqlite_stat1），让 SQLite 优化器在大表上稳定命中索引。
+        this.db.exec('PRAGMA optimize');
+      } catch {
+        // 统计更新非关键路径，失败不阻断 WAL 检查点与安全关闭。
+      }
       try {
         const checkpoint = this.databasePerformance.measureOperation('checkpoint', () => this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()) as { busy?: unknown } | undefined;
         if (Number(checkpoint?.busy ?? 1) !== 0) throw new Error('Zeus SQLite WAL 截断检查点仍有占用者，拒绝把数据库关闭报告为成功。');
@@ -1249,12 +1269,18 @@ function openNativeSqlite(filePath: string, readOnly: boolean): DatabaseSync {
 }
 
 function configureNativeSqlite(db: DatabaseSync): void {
+  // 全新空库在首次建表前启用 INCREMENTAL 自动回收，使后续存量压缩可直接归还空闲页。
+  if (sqlitePageCount(db) === 0) db.exec('PRAGMA auto_vacuum = INCREMENTAL');
   const journalMode = db.prepare('PRAGMA journal_mode = WAL').get();
   if (String(journalMode?.journal_mode ?? '').toLowerCase() !== 'wal') throw new Error('Zeus SQLite 无法启用 WAL，已中止启动。');
-  db.exec(`PRAGMA synchronous = FULL`);
+  // WAL 模式下 NORMAL 保证进程与系统崩溃不坏库，同时避免 macOS APFS 每次提交触发 F_FULLFSYNC。
+  db.exec(`PRAGMA synchronous = NORMAL`);
   db.exec(`PRAGMA foreign_keys = ON`);
   db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
   db.exec(`PRAGMA wal_autocheckpoint = 1000`);
+  // 64 MiB 页缓存与内存临时表，避免大库频繁退化到系统调用 pread。
+  db.exec(`PRAGMA cache_size = -65536`);
+  db.exec(`PRAGMA temp_store = MEMORY`);
   db.enableDefensive(true);
 }
 

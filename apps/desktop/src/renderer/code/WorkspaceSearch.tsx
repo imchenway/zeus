@@ -170,7 +170,7 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
           jobs.push(
             (async () => {
               /** 完整目录查询不依赖侧栏已加载到哪个项目。 */
-              const [content, groups] = await Promise.allSettled([props.searchConversationContent?.(project.id, normalizedQuery, { signal: controller.signal }), props.loadConversationGroups?.(project.id)]);
+              const [content, groups] = await Promise.allSettled([props.searchConversationContent?.(project.id, normalizedQuery, { signal: controller.signal }), props.loadConversationGroups?.(project.id, { includeArchived: false })]);
               if (content.status === 'fulfilled' && content.value) {
                 next.conversationIds.push(...content.value.conversationIds);
                 next.incomplete ||= content.value.skipped;

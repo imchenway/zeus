@@ -70,7 +70,7 @@ export interface ConversationApiClient {
   sendConversationMessage: (projectId: string, conversationId: string, content: string) => Promise<SendConversationMessageResult>;
   loadArchivedConversations: () => Promise<ArchivedConversationChoicesSnapshot>;
   loadProjectConversationChoices: (projectId: string) => Promise<NativeProjectConversationChoicesSnapshot>;
-  loadProjectConversationChoiceGroups: (projectId: string) => Promise<NativeProjectConversationChoiceGroupsSnapshot>;
+  loadProjectConversationChoiceGroups: (projectId: string, options?: { includeArchived?: boolean }) => Promise<NativeProjectConversationChoiceGroupsSnapshot>;
   /** 搜索持久正文，只返回会话身份；较大历史明确告知回退。 */
   searchConversationContent: (projectId: string, query: string, options?: { signal?: AbortSignal }) => Promise<{ conversationIds: string[]; skipped: boolean }>;
   startProjectConversation: (projectId: string, input: StartProjectConversationRequest) => Promise<NativeConversationStartDispatchResult>;
@@ -191,7 +191,7 @@ export function createConversationApiClient(transport: LocalApiTransport): Conve
       transport.request<SendConversationMessageResult>(`/api/projects/${projectId}/conversations/${conversationId}/messages`, { method: 'POST', body: JSON.stringify({ content }) }),
     loadArchivedConversations: () => transport.request<ArchivedConversationChoicesSnapshot>('/api/conversations/archived'),
     loadProjectConversationChoices: (projectId) => transport.request(`/api/projects/${encodeURIComponent(projectId)}/conversation-choices`),
-    loadProjectConversationChoiceGroups: (projectId) => transport.request(`/api/projects/${encodeURIComponent(projectId)}/conversation-choice-groups`),
+    loadProjectConversationChoiceGroups: (projectId, options) => transport.request(`/api/projects/${encodeURIComponent(projectId)}/conversation-choice-groups${options?.includeArchived === false ? '?includeArchived=false' : ''}`),
     searchConversationContent: (projectId, query, options) => transport.request(`/api/projects/${encodeURIComponent(projectId)}/conversation-content-search?${new URLSearchParams({ query })}`, { signal: options?.signal }),
     startProjectConversation: async (projectId, input) => {
       const { idempotencyKey, ...body } = input;

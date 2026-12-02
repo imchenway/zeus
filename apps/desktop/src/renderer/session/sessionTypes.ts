@@ -1102,18 +1102,18 @@ export interface NativeConversationChoicesSnapshot {
   hasHistory: boolean;
   requiresChoice: boolean;
   choices: NativeConversationChoice[];
-  items: NativeConversationChoice[];
+  items?: NativeConversationChoice[];
 }
 
 export interface NativeProjectConversationChoicesSnapshot {
   projectId: string;
   choices: NativeConversationChoice[];
-  items: NativeConversationChoice[];
+  items?: NativeConversationChoice[];
 }
 
 export interface ArchivedConversationChoicesSnapshot {
   choices: NativeConversationChoice[];
-  items: NativeConversationChoice[];
+  items?: NativeConversationChoice[];
 }
 
 export interface CodexTaskPushModelCapability {

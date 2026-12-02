@@ -1049,10 +1049,16 @@ export function createCodexAppServerManager(options: CreateCodexAppServerManager
       const modelBudgets = await resolveModelBudgetSnapshotAfterBoundedRetry({ codexHome, generationId: capabilities.generationId, initializedAt: checkedAt, providerVersion: capabilities.providerVersion, models });
       if (preparingForShutdown || state.type !== 'ready' || state.generationId !== capabilities.generationId || modelAccountRevision !== accountRevision)
         throw managerError('ZEUS_CODEX_STALE_GENERATION', '模型刷新结果所属的连接或账号已改变。');
+      const previousFingerprint = JSON.stringify({ models: state.capabilities.models, modelBudgets: state.capabilities.modelBudgets });
+      const nextFingerprint = JSON.stringify({ models, modelBudgets });
+      const recoveredFromError = lastModelSyncError !== null;
       const updated = { ...state.capabilities, models, supportedModels: models.map((model) => model.model), modelBudgets };
       state = { type: 'ready', generationId: capabilities.generationId, capabilities: updated };
       lastModelSyncError = null;
-      emitEvent(capabilities.generationId, 'zeus/models/updated', { checkedAt, modelCount: models.length });
+      // 目录内容未变化且非故障恢复时不广播更新事件，避免渲染端每五分钟无效刷新能力快照。
+      if (previousFingerprint !== nextFingerprint || recoveredFromError) {
+        emitEvent(capabilities.generationId, 'zeus/models/updated', { checkedAt, modelCount: models.length });
+      }
       return updated;
     })();
     modelRefreshInFlight = request;

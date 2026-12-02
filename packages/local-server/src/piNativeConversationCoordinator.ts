@@ -4,6 +4,7 @@ import { estimateAntigravityTurn, estimateAntigravityUsage, repairAntigravityTur
 import { piSdkBinaryVersion } from '@zeus/ai-runtime';
 import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
 import { taskWorkAssignmentApproval } from './taskWorkAssignmentApproval.js';
+import { compactLargeToolPayload, LARGE_TOOL_PAYLOAD_COMPACT_BYTES } from './conversationStorageCompaction.js';
 import type { AsyncQuestionAnswer, ConversationResource } from '@zeus/shared';
 import { createHash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
@@ -2370,6 +2371,29 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     publish('conversation.turn.plan.updated', run.conversationId, { threadId: run.providerThreadId, turnId: run.providerTurnId, updatedAt, plan });
   }
 
+  /** 超阈值的工具终态事件先归档至 ArtifactStore 再投影入库，避免 ACP/Pi 大载荷直接膨胀 process_items。 */
+  async function compactOversizedToolEndEvent(identity: { conversationId: string; turnId: string; segment: { id: string; state: string } }, event: AgentRuntimeEvent): Promise<AgentRuntimeEvent> {
+    if (event.type !== 'tool_execution_end' || identity.segment.state === 'sealed') return event;
+    const payload = asRecord(event.payload);
+    if (typeof payload.toolCallId !== 'string') return event;
+    const rawJson = JSON.stringify(payload);
+    if (Buffer.byteLength(rawJson, 'utf8') <= LARGE_TOOL_PAYLOAD_COMPACT_BYTES) return event;
+    const toolName = typeof payload.toolName === 'string' ? payload.toolName : '';
+    const toolKind = /search|grep|find/i.test(toolName) ? 'search' : /bash|command|shell/i.test(toolName) ? 'command' : 'other';
+    const rawText = typeof payload.aggregatedOutput === 'string' && payload.aggregatedOutput.length > 0 ? payload.aggregatedOutput : rawJson;
+    const stored = await options.toolResults.store({
+      conversationId: identity.conversationId,
+      turnId: identity.turnId,
+      segmentId: identity.segment.id,
+      toolPairId: payload.toolCallId,
+      toolKind,
+      text: rawText,
+      createdAt: event.createdAt,
+    });
+    const compactedPayload = compactLargeToolPayload(payload, stored.record);
+    return compactedPayload === payload ? event : { ...event, payload: compactedPayload };
+  }
+
   /** 处理运行时事实或本地会话持久化失败后的恢复事件。 */
   async function handleRuntimeEvent(event: AgentRuntimeEvent, recoveringFromWriteFailure = false): Promise<void> {
     if (!event.nativeRunId) return;
@@ -2382,7 +2406,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         const segment = turn && options.execution.segmentByNativeSession(event.nativeSessionId, turn.conversationId);
         const existing = segment && options.execution.processItemBySourceEventId(segment.id, `${event.agentKind}:tool_execution:${payload.toolCallId}`);
         if (turn && segment && existing?.turnId === turn.id) {
-          const items = processProjector.projectPiEvent({ conversationId: turn.conversationId, turnId: turn.id, segment, protocolFamily: `${event.agentKind}_acp`, stageId: null }, event);
+          const compactedEvent = await compactOversizedToolEndEvent({ conversationId: turn.conversationId, turnId: turn.id, segment }, event);
+          const items = processProjector.projectPiEvent({ conversationId: turn.conversationId, turnId: turn.id, segment, protocolFamily: `${event.agentKind}_acp`, stageId: null }, compactedEvent);
           await options.db.save();
           publishPiProcessItems({ conversationId: turn.conversationId, providerTurnId: event.nativeRunId }, items);
         }
@@ -2487,9 +2512,10 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     if (acpReasoningId && event.type === 'reasoning_end') {
       run.liveAcpThoughts.delete(acpReasoningId);
     }
+    const projectedEvent = segment && protocolFamily && event.type === 'tool_execution_end' ? await compactOversizedToolEndEvent({ conversationId: run.conversationId, turnId: run.turnId, segment }, event) : event;
     const processItems =
       segment && protocolFamily && (event.type !== 'message_end' || terminalMessage?.role === 'assistant')
-        ? processProjector.projectPiEvent({ conversationId: run.conversationId, turnId: run.turnId, segment, protocolFamily, stageId }, event)
+        ? processProjector.projectPiEvent({ conversationId: run.conversationId, turnId: run.turnId, segment, protocolFamily, stageId }, projectedEvent)
         : [];
     // message_end 的过程与阶段摘要必须先一起落盘，再按语义顺序发布；其他过程事件仍即时交付。
     if (event.type !== 'message_end' && processItems.length > 0) {

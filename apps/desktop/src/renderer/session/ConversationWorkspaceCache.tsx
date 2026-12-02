@@ -1,5 +1,5 @@
 import { createContext, memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ordinarySessionHotCacheLimit } from './sessionHotCache.js';
+import { retainedConversationDomSlotLimit } from './sessionHotCache.js';
 import type { SessionController } from './useSessionController.js';
 
 /** 会话载出动画的兜底清理时间，略大于 120ms 退场动画，单位为毫秒。 */
@@ -116,7 +116,7 @@ export function ConversationWorkspaceCache(props: {
     if (!activeKey) return;
     views.current.set(activeKey, { content: activeContent, conversationId: activeConversationId });
     recency.current = [...recency.current.filter((key) => key !== activeKey), activeKey];
-    if (views.current.size > ordinarySessionHotCacheLimit) {
+    if (views.current.size > retainedConversationDomSlotLimit) {
       // 淘汰最久未访问且既非当前页也非正在载出的槽位。
       const evictIndex = recency.current.findIndex((key) => key !== activeKey && key !== exitingKey);
       if (evictIndex >= 0) {

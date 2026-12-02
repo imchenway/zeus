@@ -835,6 +835,44 @@ export class ConversationRepository {
     return latestIso(row.message_at, row.turn_at, row.submission_at, row.request_at, row.plan_at, row.created_at);
   }
 
+  /** 列表与归档目录批量聚合活动时间、发起时间及消息存在性，消除逐条会话 N+1 查询。 */
+  listActivityMetadataByIds(conversationIds: readonly string[]): Map<string, { activityAt: string; workStartedAt: string | null; hasMessages: boolean }> {
+    const uniqueIds = [...new Set(conversationIds)];
+    const result = new Map<string, { activityAt: string; workStartedAt: string | null; hasMessages: boolean }>();
+    if (uniqueIds.length === 0) return result;
+    const rows = this.db.select<{
+      id: string;
+      created_at: string;
+      message_at: string | null;
+      turn_at: string | null;
+      submission_at: string | null;
+      request_at: string | null;
+      plan_at: string | null;
+      work_started_at: string | null;
+    }>(
+      `SELECT c.id,
+              c.created_at,
+              (SELECT MAX(m.created_at) FROM conversation_messages m WHERE m.conversation_id = c.id) AS message_at,
+              (SELECT MAX(COALESCE(t.completed_at, t.started_at, t.created_at)) FROM conversation_turns t WHERE t.conversation_id = c.id) AS turn_at,
+              (SELECT MAX(CASE WHEN s.status IN ('cancelled', 'deleted') THEN s.created_at ELSE COALESCE(s.resolved_at, s.accepted_at, s.dispatched_at, s.created_at) END)
+                 FROM conversation_submissions s WHERE s.conversation_id = c.id) AS submission_at,
+              (SELECT MAX(COALESCE(r.resolved_at, r.created_at)) FROM conversation_server_requests r WHERE r.conversation_id = c.id) AS request_at,
+              (SELECT MAX(COALESCE(p.resolved_at, p.created_at)) FROM conversation_plan_actions p WHERE p.conversation_id = c.id) AS plan_at,
+              ${conversationWorkStartedAtSql} AS work_started_at
+         FROM conversations c
+        WHERE c.id IN (SELECT value FROM json_each(?))`,
+      [JSON.stringify(uniqueIds)],
+    );
+    for (const row of rows) {
+      result.set(row.id, {
+        activityAt: latestIso(row.message_at, row.turn_at, row.submission_at, row.request_at, row.plan_at, row.created_at),
+        workStartedAt: row.work_started_at,
+        hasMessages: row.message_at !== null,
+      });
+    }
+    return result;
+  }
+
   create(input: CreateConversationInput): ZeusConversationRecord {
     const transportKind = assertEnum(input.transportKind ?? 'legacy_cli', ['legacy_cli', 'codex_native'] as const, 'conversation transport kind');
     const providerState = assertEnum(input.providerState ?? 'unbound', ['unbound', 'binding', 'ready', 'active', 'waiting', 'paused', 'archived', 'closed', 'failed'] as const, 'conversation provider state');
@@ -2552,6 +2590,52 @@ export class ConversationSubmissionRepository {
   /** 只读取最早提交的创建操作身份，避免会话列表加载提示词和附件正文。 */
   getEarliestOperationIdentityByConversation(conversationId: string): string | null {
     return this.db.get<{ idempotency_key: string }>(`SELECT idempotency_key FROM conversation_submissions WHERE conversation_id = ? ORDER BY created_at, id LIMIT 1`, [conversationId])?.idempotency_key ?? null;
+  }
+
+  /** 按会话集合批量读取最早提交记录，同时覆盖执行上下文、临时标记和创建操作身份。 */
+  listEarliestCreatedByConversations(conversationIds: readonly string[]): Map<string, ZeusConversationSubmissionRecord> {
+    const uniqueIds = [...new Set(conversationIds)];
+    const result = new Map<string, ZeusConversationSubmissionRecord>();
+    if (uniqueIds.length === 0) return result;
+    const rows = this.db.select<DbConversationSubmissionRow>(
+      `SELECT id, conversation_id, client_message_id, idempotency_key, status, queue_position, input_json,
+              provider_turn_id, paused_reason, created_at, dispatched_at, accepted_at, resolved_at, replacement_of_submission_id
+         FROM (
+           SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.conversation_id ORDER BY s.created_at, s.id) AS rn
+             FROM conversation_submissions s
+            WHERE s.conversation_id IN (SELECT value FROM json_each(?))
+         )
+        WHERE rn = 1`,
+      [JSON.stringify(uniqueIds)],
+    );
+    for (const row of rows) result.set(row.conversation_id, mapConversationSubmissionRow(row));
+    return result;
+  }
+
+  /** 按会话集合批量读取经同项目、同任务核验的来源会话身份。 */
+  listSourceConversationIds(conversationIds: readonly string[]): Map<string, string> {
+    const uniqueIds = [...new Set(conversationIds)];
+    const result = new Map<string, string>();
+    if (uniqueIds.length === 0) return result;
+    const rows = this.db.select<{ owner_id: string; source_id: string }>(
+      `SELECT owner_id, source_id
+         FROM (
+           SELECT submission.conversation_id AS owner_id,
+                  source.id AS source_id,
+                  ROW_NUMBER() OVER (PARTITION BY submission.conversation_id ORDER BY submission.created_at, submission.id) AS rn
+             FROM conversation_submissions submission
+             JOIN conversations owner ON owner.id = submission.conversation_id
+             JOIN conversations source ON source.id = json_extract(submission.input_json, '$.conversationContext.sourceConversation.id')
+            WHERE submission.conversation_id IN (SELECT value FROM json_each(?))
+              AND source.id <> owner.id
+              AND source.project_id = owner.project_id
+              AND source.task_id IS owner.task_id
+         )
+        WHERE rn = 1`,
+      [JSON.stringify(uniqueIds)],
+    );
+    for (const row of rows) result.set(row.owner_id, row.source_id);
+    return result;
   }
 
   listQueueByConversation(conversationId: string): ZeusConversationSubmissionRecord[] {

@@ -478,12 +478,6 @@ export interface ConnectedSessionWorkspaceProps {
   contentVisible?: boolean;
 }
 
-/** 每个项目的模型目录与其他读取共用缓存失效和在途合并规则。 */
-interface ConversationCapabilitiesCacheEntry {
-  query: CachedQuery<CodexConversationCapabilities>;
-  generation: number;
-}
-
 interface ScopedSubagentSnapshot {
   conversationId: string;
   snapshot: NativeSubagentListSnapshot | null;
@@ -494,42 +488,52 @@ interface ScopedConversationCapabilities {
   value: CodexConversationCapabilities | null;
 }
 
-const conversationCapabilitiesCache = new WeakMap<SessionControllerClient, Map<string, ConversationCapabilitiesCacheEntry>>();
+/** 模型目录全局一致，整个客户端只保留一份共享查询，避免多项目槽位并发重复拉取。 */
+interface SharedConversationCapabilitiesCache {
+  query: CachedQuery<CodexConversationCapabilities>;
+  generation: number;
+  fetchProjectId: string;
+}
 
-function conversationCapabilitiesEntry(client: SessionControllerClient, projectId: string): ConversationCapabilitiesCacheEntry {
-  let projectCache = conversationCapabilitiesCache.get(client);
-  if (!projectCache) {
-    projectCache = new Map();
-    conversationCapabilitiesCache.set(client, projectCache);
-  }
-  const current = projectCache.get(projectId);
+const conversationCapabilitiesCache = new WeakMap<SessionControllerClient, SharedConversationCapabilitiesCache>();
+
+function scopeCapabilitiesToProject(snapshot: CodexConversationCapabilities, projectId: string): CodexConversationCapabilities {
+  return snapshot.projectId === projectId ? snapshot : { ...snapshot, projectId };
+}
+
+function conversationCapabilitiesEntry(client: SessionControllerClient, projectId: string): SharedConversationCapabilitiesCache {
   const generation = modelCatalogGeneration();
+  const current = conversationCapabilitiesCache.get(client);
   if (current) {
-    projectCache.delete(projectId);
-    projectCache.set(projectId, current);
+    current.fetchProjectId = projectId;
     if (current.generation !== generation) {
       current.query.invalidate();
       current.generation = generation;
     }
     return current;
   }
-  const created = { query: new CachedQuery(() => client.loadCodexConversationCapabilities!(projectId), 60_000), generation };
-  projectCache.set(projectId, created);
-  if (projectCache.size > 32) projectCache.delete(projectCache.keys().next().value!);
+  const created: SharedConversationCapabilitiesCache = {
+    fetchProjectId: projectId,
+    generation,
+    query: new CachedQuery(() => client.loadCodexConversationCapabilities!(created.fetchProjectId), 60_000),
+  };
+  conversationCapabilitiesCache.set(client, created);
   return created;
 }
 
-/** 项目级模型目录在一分钟内复用；刷新不能让底部选择器退回空白。 */
+/** 全局模型目录在一分钟内复用；刷新不能让底部选择器退回空白。 */
 export function preloadCodexConversationCapabilities(client: SessionControllerClient, projectId: string): Promise<CodexConversationCapabilities | null> {
   if (!client.loadCodexConversationCapabilities) return Promise.resolve(null);
-  return conversationCapabilitiesEntry(client, projectId).query.load();
+  return conversationCapabilitiesEntry(client, projectId)
+    .query.load()
+    .then((snapshot) => scopeCapabilitiesToProject(snapshot, projectId));
 }
 
-/** 显式配置变化撤销旧读取，普通刷新仍合并同一项目的请求。 */
+/** 显式配置变化由代次失效触发，并发刷新合并为单次请求。 */
 export function refreshCodexConversationCapabilities(client: SessionControllerClient, projectId: string, force = false): Promise<CodexConversationCapabilities> {
   if (!client.loadCodexConversationCapabilities) return Promise.reject(new Error('模型选项读取不可用。'));
   const entry = conversationCapabilitiesEntry(client, projectId);
-  return entry.query.load(force);
+  return entry.query.load(force).then((snapshot) => scopeCapabilitiesToProject(snapshot, projectId));
 }
 
 /** 原地刷新新会话和已有会话的模型能力，不重建输入区或清空用户选择。 */
@@ -547,7 +551,8 @@ function useCodexCapabilitiesRevision(): number {
 
 /** 同步读取已有项目能力，只用于首帧展示；提交仍由服务端重新复验。 */
 export function readCachedCodexConversationCapabilities(client: SessionControllerClient, projectId: string): CodexConversationCapabilities | null {
-  return conversationCapabilitiesEntry(client, projectId).query.getSnapshot().value;
+  const value = conversationCapabilitiesEntry(client, projectId).query.getSnapshot().value;
+  return value ? scopeCapabilitiesToProject(value, projectId) : null;
 }
 
 /** 任务完整查询同步更新共享模型目录，并阻止较早的预读回执覆盖新快照。 */
@@ -707,8 +712,11 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
     let active = true;
     const cached = props.initialCapabilities ?? readCachedCodexConversationCapabilities(props.client, projectId);
     if (cached) setCapabilitiesScope((current) => (current.projectId === projectId && current.value === cached ? current : { projectId, value: cached }));
+    // 后台保留槽位不主动发目录刷新，切回前台可见时再复用全局共享缓存。
+    if (!effectiveContentVisible) return;
     const refresh = (): void => {
-      void refreshCodexConversationCapabilities(props.client, projectId, capabilitiesRevision > 0)
+      // capabilitiesRevision 递增时 modelCatalogGeneration 已令共享缓存失效，直接走合并读取避免多处并发穿透。
+      void refreshCodexConversationCapabilities(props.client, projectId, false)
         .then((snapshot) => {
           if (active && snapshot) setCapabilitiesScope((current) => (current.projectId === projectId && current.value === snapshot ? current : { projectId, value: snapshot }));
         })
@@ -727,7 +735,7 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
     return () => {
       active = false;
     };
-  }, [props.client, props.conversation.projectId, props.initialCapabilities, capabilitiesRevision]);
+  }, [props.client, props.conversation.projectId, props.initialCapabilities, capabilitiesRevision, effectiveContentVisible]);
   /** 保持回调最新引用，避免外层匿名函数变更触发控制器反复重订与上报。 */
   const onStateChangeRef = useRef(props.onStateChange);
   onStateChangeRef.current = props.onStateChange;
@@ -4498,7 +4506,7 @@ export function NewConversationComposer(props: {
     setCapabilitiesLoading(true);
     let active = true;
     void props
-      .onLoadCapabilities?.(projectId, capabilitiesRevision > 0)
+      .onLoadCapabilities?.(projectId, false)
       .then((snapshot) => {
         if (active && snapshot) {
           setCapabilities(snapshot);

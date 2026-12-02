@@ -63,7 +63,7 @@ import {
   serializeError,
   tokenUsageBreakdown,
 } from './codexNativeConversationPolicy.js';
-import { codexMcpStartupNotification, compactNewCommandOutput } from './conversationStorageCompaction.js';
+import { codexMcpStartupNotification, compactLargeToolPayload, compactNewCommandOutput, LARGE_TOOL_PAYLOAD_COMPACT_BYTES } from './conversationStorageCompaction.js';
 
 export interface CodexProviderEventProjectionDependencies {
   options: CreateCodexNativeConversationCoordinatorOptions;
@@ -1094,24 +1094,30 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
     const completedProjection = userMessageProjection
       ? { ...completedItemProjection(existing, presentedItemPayload, itemType), textContent: userMessageProjection.content }
       : completedItemProjection(existing, presentedItemPayload, itemType);
-    /** 先持久化原件，再将可从该原件恢复的命令输出替换为句柄。 */
+    /** 先持久化工具原件，再将命令与超大工具输出替换为句柄，避免同一大载荷在多张表重复落盘。 */
     const executionSegment = options.execution.segmentByNativeSession(threadId, conversation.id);
-    const rawCommandResult = completedProjection.textContent || (itemType === 'commandExecution' ? JSON.stringify(completedProjection.payload) : '');
-    const archivedCommand =
-      itemType === 'commandExecution' && executionSegment && executionSegment.state !== 'sealed' && typeof completedProjection.payload.aggregatedOutput === 'string'
+    const rawToolResult = completedProjection.textContent || (isToolResultItem(itemType) ? JSON.stringify(completedProjection.payload) : '');
+    const archivedToolResult =
+      isToolResultItem(itemType) && executionSegment && executionSegment.state !== 'sealed'
         ? await options.toolResults.store({
             conversationId: conversation.id,
             turnId: turn.id,
             segmentId: executionSegment.id,
             toolPairId: providerItemId,
-            toolKind: 'command',
-            text: rawCommandResult,
+            toolKind: itemType === 'commandExecution' ? 'command' : /search/i.test(itemType) ? 'search' : 'other',
+            text: rawToolResult,
             createdAt: event.receivedAt,
           })
         : undefined;
-    const storedPayload = archivedCommand ? compactNewCommandOutput(completedProjection.payload, archivedCommand.record, rawCommandResult) : completedProjection.payload;
-    /** Provider 预览与归档正文相同也只保留一份。 */
-    const storedText = storedPayload !== completedProjection.payload && completedProjection.textContent === completedProjection.payload.aggregatedOutput ? '' : completedProjection.textContent;
+    const commandCompactedPayload = archivedToolResult && itemType === 'commandExecution' ? compactNewCommandOutput(completedProjection.payload, archivedToolResult.record, rawToolResult) : completedProjection.payload;
+    const storedPayload = archivedToolResult ? compactLargeToolPayload(commandCompactedPayload, archivedToolResult.record) : commandCompactedPayload;
+    /** Provider 预览与归档正文相同或仍超阈值时截断，避免在状态表重复存大段原文。 */
+    const storedText =
+      storedPayload !== completedProjection.payload && completedProjection.textContent === completedProjection.payload.aggregatedOutput
+        ? ''
+        : archivedToolResult && Buffer.byteLength(completedProjection.textContent, 'utf8') > LARGE_TOOL_PAYLOAD_COMPACT_BYTES
+          ? completedProjection.textContent.slice(0, 1_024)
+          : completedProjection.textContent;
     const item = options.providerItems.upsertCompleted({
       conversationId: conversation.id,
       turnId: turn.id,
@@ -1186,7 +1192,7 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
         const rawText = item.textContent || JSON.stringify(completedProjection.payload);
         const toolKind = item.itemType === 'commandExecution' ? 'command' : /search/i.test(item.itemType) ? 'search' : 'other';
         const stored =
-          archivedCommand ??
+          archivedToolResult ??
           (await options.toolResults.store({
             conversationId: conversation.id,
             turnId: turn.id,

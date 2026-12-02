@@ -34,6 +34,7 @@ import {
   submissionDeliveryConfirmedForTurn,
 } from './codexNativeConversationPolicy.js';
 import { appendProviderSyncAudit, type ProviderSyncAuditOutcome } from './providerSyncAudit.js';
+import { compactLargeToolPayload, LARGE_TOOL_PAYLOAD_COMPACT_BYTES } from './conversationStorageCompaction.js';
 import { sanitizeConversationItemPayload } from './conversationResources.js';
 import { shouldPreserveProviderStopTerminalTurn } from './codexProviderStopRecoveryApplication.js';
 import { inspectCodexRolloutRequestUserInputEvidence } from './codexRolloutRequestUserInput.js';
@@ -53,6 +54,28 @@ function isCompatibilitySnapshotItem(item: Pick<ZeusConversationItemRecord, 'pro
 
 function compatibilitySnapshotItemIdentity(item: Pick<ZeusConversationItemRecord, 'providerThreadId' | 'providerTurnId' | 'itemType' | 'status' | 'phase' | 'textContent'>): string {
   return JSON.stringify([item.providerThreadId, item.providerTurnId, item.itemType, item.status, item.phase]);
+}
+
+function preserveCompactedToolProjection(
+  existing: Pick<ZeusConversationItemRecord, 'payloadJson' | 'textContent'> | undefined,
+  projection: { payload: Record<string, unknown>; textContent: string },
+  itemTerminal: boolean,
+): { payload: Record<string, unknown>; textContent: string } {
+  if (!existing || !itemTerminal) return projection;
+  const existingPayload = parseJsonRecord(existing.payloadJson);
+  const ref = existingPayload.toolResult;
+  if (!isRecord(ref) || ref.projectionTruncated !== true || typeof ref.handle !== 'string' || typeof ref.sha256 !== 'string' || typeof ref.byteLength !== 'number') {
+    return projection;
+  }
+  const archivedCommand = existingPayload.archivedCommandOutputFormat === 'text' || existingPayload.archivedCommandOutputFormat === 'provider_item';
+  let payload = projection.payload;
+  if (archivedCommand && 'aggregatedOutput' in payload) {
+    payload = { ...payload };
+    delete payload.aggregatedOutput;
+  }
+  payload = compactLargeToolPayload(payload, { handle: ref.handle, sha256: ref.sha256, byteLength: ref.byteLength });
+  const textContent = archivedCommand && existing.textContent === '' ? '' : Buffer.byteLength(projection.textContent, 'utf8') > LARGE_TOOL_PAYLOAD_COMPACT_BYTES ? projection.textContent.slice(0, 1_024) : projection.textContent;
+  return { payload, textContent };
 }
 
 function isInteractionAuthorityMissingTurn(turn: ZeusConversationTurnRecord | undefined): boolean {
@@ -707,6 +730,10 @@ export function createCodexProviderHistoryProjection(dependencies: CodexProvider
     const itemFailed = itemPayload.status === 'failed' || (unfinishedCommand && (turnClassification === 'interrupted' || turnClassification === 'failed'));
     const itemTerminal = itemFailed || itemPayload.status === 'completed' || (!unfinishedCommand && turnClassification !== 'active');
     const projectedStatus = itemFailed ? 'failed' : itemTerminal ? 'completed' : 'in_progress';
+    // 历史补拉不得把已归档外置的大工具载荷重新覆盖成全量。
+    const persistedProjection = preserveCompactedToolProjection(existing, completedProjection, itemTerminal);
+    completedProjection.payload = persistedProjection.payload;
+    completedProjection.textContent = persistedProjection.textContent;
     if (compatibilitySnapshotItem) {
       const sourceItems = claimCompatibilitySnapshotSourceItems(
         {
@@ -818,7 +845,8 @@ export function createCodexProviderHistoryProjection(dependencies: CodexProvider
     const segment = options.execution.segmentByNativeSession(item.providerThreadId, conversation.id);
     if (!segment) return;
     /** 已完成条目的归档引用随历史补拉复用，避免把同一原生输出重新写回过程表。 */
-    const storedPayload = item.itemType === 'commandExecution' ? parseJsonRecord(item.payloadJson) : undefined;
+    const storedPayload = parseJsonRecord(item.payloadJson);
+    const useStoredCompacted = Boolean(storedPayload.archivedCommandOutputFormat || (isRecord(storedPayload.toolResult) && storedPayload.toolResult.projectionTruncated === true));
     processProjector.projectNativeItem({
       conversationId: conversation.id,
       turnId: turn.id,
@@ -826,8 +854,8 @@ export function createCodexProviderHistoryProjection(dependencies: CodexProvider
       providerItemId: item.providerItemId,
       itemType: item.itemType,
       status: item.status,
-      payload: storedPayload?.archivedCommandOutputFormat ? storedPayload : projection.payload,
-      text: projection.textContent,
+      payload: useStoredCompacted ? storedPayload : projection.payload,
+      text: useStoredCompacted ? item.textContent : projection.textContent,
       occurredAt: item.completedAt ?? item.startedAt ?? timestamp,
     });
     if (item.status === 'in_progress' || (item.itemType !== 'agentMessage' && item.itemType !== 'plan')) return;

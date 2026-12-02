@@ -133,13 +133,27 @@ export function createModelConnectionService(options: {
   const now = options.now ?? (() => new Date().toISOString());
   const fetcher = options.fetch ?? fetch;
 
+  /** 缓存已规范化的连接元数据，避免高频能力查询反复解析数百 KB JSON；写路径负责失效。 */
+  let storedCache: {
+    codexCatalog: ReadonlyMap<string, CodexReasoningCatalogEntry> | undefined;
+    records: readonly ModelConnectionRecord[];
+  } | null = null;
+
   function readStored(): ModelConnectionRecord[] {
-    return normalizeStoredModelConnections(options.settings.getJson<unknown>(modelConnectionsSettingKey), options.readCodexReasoningCatalog?.());
+    const codexCatalog = options.readCodexReasoningCatalog?.();
+    if (storedCache && storedCache.codexCatalog === codexCatalog) return [...storedCache.records];
+    const records = normalizeStoredModelConnections(options.settings.getJson<unknown>(modelConnectionsSettingKey), codexCatalog);
+    storedCache = { codexCatalog, records };
+    return [...records];
   }
 
-  /** 在读取 Keychain 前按稳定模型身份过滤，避免无关连接增加延迟。 */
-  function connectionsForModel(selectedModelRef?: string): ModelConnectionRecord[] {
-    return readStored().filter((connection) => !selectedModelRef || (connection.enabled && connection.models.some((model) => model.enabled && modelRef(connection.id, model.id) === selectedModelRef)));
+  /** 在读取 Keychain 前按稳定模型身份过滤，避免无关连接增加延迟；显式点名时保留停用项以返回精确原因。 */
+  function connectionsForModel(selectedModelRef?: string, includeDisabledSelected = false): ModelConnectionRecord[] {
+    return readStored().filter((connection) =>
+      selectedModelRef
+        ? connection.models.some((model) => modelRef(connection.id, model.id) === selectedModelRef && (includeDisabledSelected || (connection.enabled && model.enabled)))
+        : connection.enabled && connection.models.some((model) => model.enabled),
+    );
   }
 
   /** 账户查询只复用已保存的连接密钥，不通过前端的密钥查看接口。 */
@@ -186,6 +200,7 @@ export function createModelConnectionService(options: {
       modelConnectionsSettingKey,
       records.map((record) => ({ ...record, apiKeyConfigured: false })),
     );
+    storedCache = null;
     await options.save();
   }
 
@@ -481,7 +496,15 @@ export function createModelConnectionService(options: {
       }
     },
     async listSelectableModels(selectedModelRef, purpose) {
-      return listSelectableConnectionModels(await hydrate(connectionsForModel(selectedModelRef)), purpose);
+      // 可选目录不需要价目表；未显式点名时跳过停用连接与模型，显式点名时只保留目标模型以提供精确不可用原因。
+      const activeConnections = await Promise.all(
+        connectionsForModel(selectedModelRef, true).map(async (record) => ({
+          ...record,
+          models: record.models.filter((model) => (selectedModelRef ? modelRef(record.id, model.id) === selectedModelRef : model.enabled)),
+          apiKeyConfigured: await hasApiKey(record),
+        })),
+      );
+      return listSelectableConnectionModels(activeConnections, purpose);
     },
     async loadRuntimeConnections(selectedModelRef) {
       /** 只为选中模型读取实际密钥，不访问其他连接的凭据。 */

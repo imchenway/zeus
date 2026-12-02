@@ -144,6 +144,21 @@ export async function cleanupStaleReleaseBackups(currentAppPath: string): Promis
   return removed;
 }
 
+/** 清理过期的历史更新安装包目录，防止多次升级后持续占用数 GB 磁盘；Windows 保留当前运行版本供恢复校验。 */
+async function pruneStaleUpdateDownloads(userDataPath: string, keepVersions: readonly (string | null | undefined)[]): Promise<void> {
+  const dataLayout = existsSync(join(userDataPath, 'data')) ? createZeusDataLayout(userDataPath) : createLegacyFlatZeusDataLayout(userDataPath);
+  const downloadsRoot = join(dataLayout.releaseUpdates, 'downloads');
+  const retained = new Set(keepVersions.filter((version): version is string => Boolean(version && version.trim())));
+  try {
+    for (const entry of await readdir(downloadsRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || retained.has(entry.name)) continue;
+      await rm(join(downloadsRoot, entry.name), { recursive: true, force: true }).catch(() => undefined);
+    }
+  } catch {
+    // 下载目录不存在或清理受阻时不影响正常更新检查与下载流程。
+  }
+}
+
 /** Main 负责下载与安装准备；真正替换 App 的动作交给脱离界面生命周期的辅助进程。 */
 export function createReleaseUpdateService(options: CreateReleaseUpdateServiceOptions): ReleaseUpdateService {
   let prepared: PreparedUpdate | null = null;
@@ -162,7 +177,18 @@ export function createReleaseUpdateService(options: CreateReleaseUpdateServiceOp
   }
 
   return {
-    check: () => readDesktopReleaseUpdateStatus(options),
+    check: async () => {
+      const update = await readDesktopReleaseUpdateStatus(options);
+      if (!operationChain && !recoveryRunning) {
+        void pruneStaleUpdateDownloads(options.userDataPath, [
+          process.platform === 'win32' ? options.currentAppVersion : null,
+          prepared?.update.latestVersion,
+          preparedInstallerHandoff?.updateVersion,
+          update.status === 'available' ? update.latestVersion : null,
+        ]);
+      }
+      return update;
+    },
     openRecoveryInstaller: async () => {
       if (operationChain || recoveryRunning) throw new Error('下载或安装操作正在进行，不能同时开始恢复。');
       recoveryRunning = true;
@@ -199,6 +225,7 @@ export function createReleaseUpdateService(options: CreateReleaseUpdateServiceOp
         if (process.platform === 'win32' && !(options.testMode && options.allowUntrustedTestUpdate))
           await verifyWindowsReleaseSignature(artifactPath, options.currentExecutablePath, { allowUnsignedInstaller: !update.automaticInstallEnabled });
         prepared = { update, artifactPath };
+        await pruneStaleUpdateDownloads(options.userDataPath, [process.platform === 'win32' ? options.currentAppVersion : null, update.latestVersion, preparedInstallerHandoff?.updateVersion]);
         return {
           accepted: true,
           update,

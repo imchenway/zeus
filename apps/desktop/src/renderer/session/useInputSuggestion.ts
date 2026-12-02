@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import type { InputSuggestionRequest, InputSuggestionResult, InputSuggestionSettings } from '@zeus/shared';
 import type { NativeSessionState } from './sessionTypes.js';
+import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 import { getAutomaticInputSuggestionSession, getInputSuggestionSession, inputSuggestionIdentity, synchronizeInputSuggestionSettings } from './inputSuggestionStore.js';
 import { useDraftCompletion } from './useDraftCompletion.js';
 import type { ComposerInputHandle } from './MarkdownComposerEditor.js';
@@ -44,8 +45,10 @@ export function useInputSuggestion(options: {
   );
   /** 手动结果只服务于发起时的草稿。 */
   const manualResult = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  /** 关闭自动建议后停止本窗口的补读，Core 按保存的设置暂停生成。 */
-  const subscribeAutomatic = useCallback((listener: () => void) => (enabled ? automaticSession.subscribe(listener) : () => {}), [automaticSession, enabled]);
+  /** 隐藏在后台缓存槽位中的会话暂停自动建议轮询，切回可见时再立即补读。 */
+  const retainedVisible = useContext(ConversationVisibilityContext);
+  /** 关闭自动建议或槽位退入后台后停止本窗口补读，Core 按保存的设置管理后台生成。 */
+  const subscribeAutomatic = useCallback((listener: () => void) => (enabled && retainedVisible ? automaticSession.subscribe(listener) : () => {}), [automaticSession, enabled, retainedVisible]);
   /** 后台完成不会写入其他会话的输入框。 */
   const cachedAutomaticResult = useSyncExternalStore(subscribeAutomatic, automaticSession.getSnapshot, automaticSession.getSnapshot);
   /** 停用后的旧投影不参与手动结果的展示选择。 */

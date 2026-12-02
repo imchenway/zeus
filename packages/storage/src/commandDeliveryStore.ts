@@ -299,6 +299,7 @@ export function migrateCommandDeliverySchema(db: ZeusDatabasePort): void {
       'updated_at',
     ]);
     db.execute(`CREATE INDEX IF NOT EXISTS idx_command_outbox_dispatch ON command_outbox(state, prepared_at, command_id)`);
+    db.execute(`CREATE INDEX IF NOT EXISTS idx_command_outbox_resource_destination ON command_outbox(resource_id, destination_kind)`);
     // v3 的唯一索引错误地阻断同一 Command 在确证写出前失败后的安全 attempt 2；v4 改为只阻断跨 Command 冒用。
     db.execute(`DROP INDEX IF EXISTS ux_command_outbox_external_operation`);
     db.execute(`
@@ -685,7 +686,6 @@ export class CommandDeliveryRepository {
 
   /** 区分没有账本、明确未写出及已写出或未收口的 Provider 命令。 */
   providerWriteStatus(resourceId: string, scope: 'session_and_turn' | 'turn' = 'session_and_turn'): 'absent' | 'unwritten' | 'written_or_unknown' {
-    // ponytail: 低频归档按资源扫描账本；数据量影响归档延迟时再增加资源索引。
     /** 派发准备时间不是发送证据；只有所有尝试都明确未执行时才能认定安全。 */
     const evidence = this.db.get<{ attempts: number; uncertain: number | null }>(
       `SELECT COUNT(*) AS attempts,

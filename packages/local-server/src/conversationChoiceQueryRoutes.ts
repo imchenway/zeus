@@ -19,10 +19,11 @@ export function registerConversationChoiceQueryRoutes(options: { server: Fastify
     return { projectId: project.id, choices, items: choices };
   });
 
-  options.server.get('/api/projects/:projectId/conversation-choice-groups', async (request: FastifyRequest<{ Params: { projectId: string } }>, reply) => {
+  options.server.get('/api/projects/:projectId/conversation-choice-groups', async (request: FastifyRequest<{ Params: { projectId: string }; Querystring: { includeArchived?: string } }>, reply) => {
     const project = options.application.project(request.params.projectId);
     if (!project) return reply.code(404).send({ error: 'ZEUS_PROJECT_NOT_FOUND', message: 'Project not found' });
-    const snapshot = options.application.buildProjectGroups(project.id);
+    const includeArchived = request.query.includeArchived !== 'false';
+    const snapshot = options.application.buildProjectGroups(project.id, { includeArchived });
     return snapshot;
   });
 

@@ -159,7 +159,7 @@ import { ConversationDispatchCommandApplication } from './conversationDispatchCo
 import { createConversationExecutionContextOperations } from './conversationExecutionContextOperations.js';
 import { ConversationExecutionCoordinator, type ConversationExecutionRoute } from './conversationExecutionCoordinator.js';
 import { ManagedConversationToolResultStore } from './conversationPortableContext.js';
-import { clearMcpStartupHistory, compactStoredCommandOutputs } from './conversationStorageCompaction.js';
+import { clearMcpStartupHistory, compactStoredCommandOutputs, compactStoredLargeToolPayloads } from './conversationStorageCompaction.js';
 import { ConversationSourceContextReader } from './conversationSourceContext.js';
 import { ConversationQueueCoreMutationApplication, interruptedSubmissionDelivery, selectAutomaticQueueDispatchCandidate } from './conversationQueueCoreMutationApplication.js';
 import { ConversationQueueDispatchScheduler, mustWaitForInProcessRuntimeTurn, shouldRequestConversationQueueDispatch } from './conversationQueueDispatchScheduler.js';
@@ -4686,6 +4686,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         scheduleConversationSyncRetention(60_000);
         storageCompaction = clearMcpStartupHistory(db, () => startupRecoveryStopping)
           .then(() => compactStoredCommandOutputs(db, artifactStore, () => startupRecoveryStopping))
+          .then(() => compactStoredLargeToolPayloads(db, conversationToolResults, () => startupRecoveryStopping))
           .then(async () => {
             await retireLegacyConversationItems(db, () => startupRecoveryStopping);
           })
