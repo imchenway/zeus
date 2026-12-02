@@ -241,6 +241,7 @@ export type NativeConversationAppClient = import('../../git/GitDeliveryRunContro
     | 'git'
     | 'settings'
     | 'remoteControl'
+    | 'mobile'
     | 'checkRuntimeAdapter'
     | 'checkCodexUpdate'
     | 'installCodex'

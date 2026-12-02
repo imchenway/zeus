@@ -2,6 +2,7 @@ import { isAcpAgentKind } from '@zeus/ai-runtime';
 import { isManagedAgentKind, type ManagedAgentKind } from '@zeus/ai-runtime';
 import { normalizeWorkManagementTaskAttachments } from './workManagementTaskInput.js';
 import { normalizeAutomationModelSettings } from '@zeus/shared';
+import { isDeepStrictEqual } from 'node:util';
 import type { BrowserAutomationPort, BrowserAutomationToolCall, BrowserAutomationToolResult } from './browserAutomation.js';
 import { automationAgentContextFromRelation, type AutomationAgentContext } from './automationAgentDynamicTools.js';
 import { resolveGitDeliveryConflictWorkspace } from './gitDeliveryExecution.js';
@@ -1647,6 +1648,8 @@ export function createConversationApplicationOperations(dependencies: Conversati
   async function executeConversationDispatchMessage(input: {
     params: { projectId: string; conversationId: string };
     body: Record<string, unknown>;
+    /** 手机普通续聊使用 Mac 接纳时的设置，原轮次内的回答沿用该轮权限。 */
+    inheritNextTurnSettings?: boolean;
     operationIdentity: string;
     providerWriteLifecycle: { markPrepared(resourceId: string): Promise<void>; markRpcStarted(resourceId: string): void };
   }) {
@@ -1718,12 +1721,38 @@ export function createConversationApplicationOperations(dependencies: Conversati
       return { statusCode: 202, body: restored };
     }
     const content = typeof input.body.content === 'string' ? input.body.content.trim() : '';
-    const hasNativeResourceInput =
+    const hasNativeInput =
       conversation.transportKind === 'codex_native' &&
-      ((Array.isArray(input.body.attachments) && input.body.attachments.length > 0) || (Array.isArray(input.body.browserComments) && input.body.browserComments.length > 0) || isNativeApiRecord(input.body.conversationContext));
-    if (!content && !hasNativeResourceInput) throw Object.assign(nativeApiError('ZEUS_INVALID_CONVERSATION_MESSAGE', 'Conversation message content, attachments, or browser comments are required'), { statusCode: 400 });
+      ((Array.isArray(input.body.attachments) && input.body.attachments.length > 0) ||
+        (Array.isArray(input.body.browserComments) && input.body.browserComments.length > 0) ||
+        isNativeApiRecord(input.body.conversationContext) ||
+        (isNativeApiRecord(input.body.questionAnswer) && !hasExpertMentions(input.body)));
+    if (!content && !hasNativeInput) throw Object.assign(nativeApiError('ZEUS_INVALID_CONVERSATION_MESSAGE', 'Conversation message content, attachments, or browser comments are required'), { statusCode: 400 });
     if (conversation.transportKind === 'codex_native') {
-      const body = input.body as CreateConversationMessageBody;
+      const body: CreateConversationMessageBody = { ...input.body };
+      let validateBeforeAccept: (() => void) | undefined;
+      if (input.inheritNextTurnSettings) {
+        // 旧版手机会随正文回传设置；原命令摘要保持稳定，执行只读取当前主机的选择。
+        for (const key of ['model', 'effort', 'serviceTier', 'contextCapacityTokens', 'permissionMode', 'collaborationMode'] as const) delete body[key];
+        if (body.delivery !== 'steer_now') {
+          const saved = conversations.getNextTurnSettings(conversation.id);
+          Object.assign(body, saved, { permissionMode: conversation.permissionMode });
+          // 解析模型路由期间可能在另一端收紧权限，入队之前再核对一次。
+          validateBeforeAccept = () => {
+            const current = conversations.getRecordById(conversation.id);
+            if (
+              !current ||
+              current.archived ||
+              current.permissionMode !== conversation.permissionMode ||
+              current.collaborationMode !== conversation.collaborationMode ||
+              current.contextCapacityTokens !== conversation.contextCapacityTokens ||
+              !isDeepStrictEqual(saved, conversations.getNextTurnSettings(conversation.id))
+            ) {
+              throw Object.assign(nativeApiError('ZEUS_CONVERSATION_SETTINGS_CHANGED', 'Mac 上的会话设置已变化。请确认当前设置后重新发送。'), { statusCode: 409 });
+            }
+          };
+        }
+      }
       if (hasExpertMentions(body)) {
         const accepted = await acceptExpertRound({
           project,
@@ -1735,7 +1764,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
         });
         return { statusCode: 202, body: accepted };
       }
-      const accepted = await acceptNativeConversationMessage(conversation, content, body, idempotencyKey, input.operationIdentity, input.providerWriteLifecycle);
+      const accepted = await acceptNativeConversationMessage(conversation, content, body, idempotencyKey, input.operationIdentity, { ...input.providerWriteLifecycle, validateBeforeAccept });
       return { statusCode: 202, body: accepted };
     }
 
@@ -2025,7 +2054,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     body: CreateConversationMessageBody,
     idempotencyKey: string,
     stableOperationId: string,
-    providerWriteLifecycle: { markPrepared(resourceId: string): Promise<void>; markRpcStarted(resourceId: string): void },
+    providerWriteLifecycle: { markPrepared(resourceId: string): Promise<void>; markRpcStarted(resourceId: string): void; validateBeforeAccept?(): void },
     reservedSubmissionId?: string,
     /** 仅服务端已校验的恢复或操作结果可以设置内部来源。 */
     internalOperation: boolean | 'automation_completion' = false,
@@ -2215,8 +2244,9 @@ export function createConversationApplicationOperations(dependencies: Conversati
         delivery = 'queue';
       }
     }
-    // 系统恢复只使用原容量，不回写用户下一轮的容量选择。
-    if (!internalOperation && body.contextCapacityTokens !== undefined && delivery === 'queue') {
+    providerWriteLifecycle.validateBeforeAccept?.();
+    // 系统恢复只使用原容量；普通入队只写入发生变化的选择。
+    if (!internalOperation && delivery === 'queue' && body.contextCapacityTokens !== undefined && body.contextCapacityTokens !== conversation.contextCapacityTokens) {
       conversations.updateContextCapacity(conversation.id, body.contextCapacityTokens);
       conversation = { ...conversation, contextCapacityTokens: body.contextCapacityTokens };
     }

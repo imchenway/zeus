@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { mobileCommandIdPrefix } from '@zeus/shared';
 import type { NativeConversationAttachmentInput } from './codexNativeConversationContracts.js';
 import { ConversationDispatchCommandApplication, conversationDispatchCommandHttpError, conversationDispatchCommandTypes, type ConversationDispatchMutationRequest } from './conversationDispatchCommandApplication.js';
 
@@ -54,6 +55,7 @@ export interface ConversationDispatchCommandRouteOperations {
   message(input: {
     params: ConversationParams;
     body: Record<string, unknown>;
+    inheritNextTurnSettings?: boolean;
     operationIdentity: string;
     providerWriteLifecycle: { markPrepared(resourceId: string): Promise<void>; markRpcStarted(resourceId: string): void };
   }): Promise<RouteResponse>;
@@ -136,6 +138,7 @@ export function registerConversationDispatchCommandRoutes(options: {
           operations.message({
             params: request.params,
             body: parsed.input,
+            inheritNextTurnSettings: parsed.command.actor.kind === 'remote_control' && parsed.command.commandId.startsWith(mobileCommandIdPrefix),
             operationIdentity: parsed.operationIdentity,
             providerWriteLifecycle: {
               markPrepared: async () => undefined,

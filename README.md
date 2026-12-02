@@ -87,6 +87,8 @@ Grok Build 使用本机安装的 Grok CLI。在「设置 → 模型供应商 →
 
 ## 本地开发
 
+[Zeus iPhone 客户端](apps/ios/README.md)使用 SwiftUI，支持 iOS 17 及以上。在 Mac 的「设置 → 运行时 → 移动设备」启用 Tailscale 连接与设备配对。
+
 开发环境使用 **Node.js 24.x** 和 **pnpm 10.31.0**。
 
 ```bash

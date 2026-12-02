@@ -6,5 +6,8 @@ dist/
 .DS_Store
 .env
 .env.*
+# Xcode 的个人签名选择、窗口状态和编译缓存保留在本机。
+xcuserdata/
+DerivedData/
 # 未跟踪的任务记录保留在本地；保留目录遍历，使已跟踪文档可按路径暂存。发布正文统一放在 releases/。
 /docs/*

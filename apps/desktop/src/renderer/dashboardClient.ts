@@ -11,6 +11,7 @@ import { createIntegrationApiClient, type IntegrationApiClient } from './feature
 import { createMemoryApiClient, type MemoryApiClient } from './features/memory/memoryApiClient.js';
 import { createProjectApiClient, type ProjectApiClient } from './features/projects/projectApiClient.js';
 import { createRemoteControlApiClient, type RemoteControlApiClient } from './features/remote/remoteControlApiClient.js';
+import { createMobileApiClient, type MobileApiClient } from './features/remote/mobileApiClient.js';
 import { createRuntimeApiClient, type RuntimeApiClient } from './features/runtime/runtimeApiClient.js';
 import { createSettingsApiClient, type SettingsApiClient } from './features/settings/settingsApiClient.js';
 import { createTaskApiClient, type TaskApiClient } from './features/tasks/taskApiClient.js';
@@ -44,6 +45,8 @@ export interface DashboardClient
   git: GitApiClient;
   settings: SettingsApiClient;
   remoteControl: RemoteControlApiClient;
+  /** 原生 iPhone 的本机设备管理接口。 */
+  mobile: MobileApiClient;
   subscribeEvents: (onEvent: (event: ZeusRealtimeEvent) => void, onConnectionState: (state: ZeusRealtimeConnectionState) => void, options?: { path: string }) => () => void;
 }
 
@@ -105,6 +108,7 @@ export function createDashboardClient(options: DashboardClientOptions): Dashboar
     git,
     settings,
     remoteControl,
+    mobile: createMobileApiClient(transport),
     ...digitalEmployees,
     ...digitalTeams,
     subscribeEvents: createLocalApiEventSubscription({

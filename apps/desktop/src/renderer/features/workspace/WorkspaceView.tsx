@@ -125,6 +125,8 @@ const DigitalEmployeeTemplatesSettings = lazy(() => import('../digital-employees
 const CodexConfigImportSettings = lazy(() => import('../../settings/CodexConfigImportSettings.js').then((module) => ({ default: module.CodexConfigImportSettings })));
 /** CodexRemoteControlSettings 仅在对应页面打开时加载。 */
 const CodexRemoteControlSettings = lazy(() => import('../../settings/CodexRemoteControlSettings.js').then((module) => ({ default: module.CodexRemoteControlSettings })));
+/** 移动设备设置仅在运行时设置页面打开时加载。 */
+const MobileDeviceSettings = lazy(() => import('../../settings/MobileDeviceSettings.js').then((module) => ({ default: module.MobileDeviceSettings })));
 /** TaskManagementStatusEditor 仅在对应页面打开时加载。 */
 const TaskManagementStatusEditor = lazy(() => import('../../settings/TaskManagementStatusEditor.js').then((module) => ({ default: module.TaskManagementStatusEditor })));
 
@@ -2218,10 +2220,11 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                         <header className="settings-page-heading">
                           <span>
                             <h2 className="settings-page-title">{settingsWorkspaceCopy.categories.runtime}</h2>
-                            <p>{appShellSettings.appLanguage === 'zh-CN' ? '管理远程接管与 Codex 配置导入。' : 'Manage remote control and Codex configuration import.'}</p>
+                            <p>{appShellSettings.appLanguage === 'zh-CN' ? '管理移动设备、远程接管与 Codex 配置导入。' : 'Manage mobile devices, remote control, and Codex configuration import.'}</p>
                           </span>
                         </header>
                         <CodexRemoteControlSettings language={appShellSettings.appLanguage} client={props.nativeConversationClient?.remoteControl ?? null} />
+                        {isMacOSPlatform() ? <MobileDeviceSettings language={appShellSettings.appLanguage} client={props.nativeConversationClient?.mobile ?? null} /> : null}
                         <CodexConfigImportSettings
                           language={appShellSettings.appLanguage}
                           preview={codexConfigImportPreview}

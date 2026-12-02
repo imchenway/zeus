@@ -20,6 +20,7 @@ export * from './codexUsage.js';
 export * from './codexServiceTier.js';
 export * from './modelPricing.js';
 export * from './modelRef.js';
+export * from './modelOptionOrder.js';
 export * from './meteredPricing.js';
 export * from './modelPricingProfile.js';
 export * from './commandEnvelope.js';
@@ -933,3 +934,4 @@ export { gitConflictPreservationInstructions } from './gitConflictGuidance.js';
 export type { GitEnvironmentScope, GitEnvironmentWorkspace, GitEnvironmentSummary, GitEnvironmentStatus } from './gitEnvironmentSummary.js';
 
 export * from './workflowPrimitives.js';
+export * from './mobile.js';

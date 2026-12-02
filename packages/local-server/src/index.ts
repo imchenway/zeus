@@ -51,6 +51,7 @@ import {
   defaultTaskManagementStatusLabels,
   findAwaitingReleaseTaskStatus,
   taskManagementStatusDefinitionsEquivalent,
+  formatTaskManagementStatusLabel,
   type ReadOnlyValidationDescriptor,
   taskBoardEmptyGroupId,
   type TaskBoardGroupProperty,
@@ -144,6 +145,7 @@ import { type CodexLegacyImportService, createCodexLegacyImportService } from '.
 import { createCodexNativeConversationCoordinator } from './codexNativeConversationCoordinator.js';
 import { CodexPublicCommandApplicationService } from './codexPublicCommandApplication.js';
 import { type CodexRemoteControlSnapshot } from './codexPublicCommandRoutes.js';
+import { MobileGateway, type MobileGatewayOptions } from './mobileGateway.js';
 import { createCodexUsageService } from './codexUsageService.js';
 import { createContextDispatchAuditPort } from './contextDispatchAudit.js';
 import { ContextDispatchApplicationService, type ContextDispatchEnvelope, type ProviderDispatchContextCompilerInput } from './contextDispatchService.js';
@@ -331,6 +333,8 @@ export interface CreateLocalServerOptions {
   conversationAttachmentGrantSecret?: string;
   /** Electron Main 提供的内置浏览器自动化端口。 */
   browserAutomation?: BrowserAutomationPort;
+  /** 组合根的系统接入端口；专项运行探针可替换 Tailscale 与时钟，不替换业务服务。 */
+  mobileGatewayRuntime?: Pick<MobileGatewayOptions, 'tailscale' | 'now'>;
   /** 仅由已核验 manifest 的 Main/Detached Core 传入；所有写入和外部能力必须失败关闭。 */
   readOnlyValidation?: ReadOnlyValidationDescriptor;
 }
@@ -4449,11 +4453,54 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     // 目录事件仅传递刷新状态，不转发账号或供应商的任意回包。
     publishRealtimeEvent('codex.models.changed', { generationId: event.generationId, succeeded: event.method === 'zeus/models/updated' });
   });
+  taskWorkTools = platformRoutes.workTools;
+  resumeFailedAgentWork = platformRoutes.resumeFailedAgentWork;
+  projectGitQueries = platformRoutes.projectGitQueries;
+  conversationCapabilityQueries = platformRoutes.conversationCapabilityQueries;
+  const { commandCenter } = platformRoutes;
+  const mobileGateway = new MobileGateway({
+    ...options.mobileGatewayRuntime,
+    planText: (conversationId, turnId, itemId) => {
+      const item = conversationProviderItems.getById(itemId);
+      return item?.conversationId === conversationId && item.turnId === turnId && item.itemType === 'plan' && item.status === 'completed' ? item.textContent : null;
+    },
+    providerTurnId: (conversationId, turnId) => {
+      const turn = conversationTurns.getById(turnId);
+      return turn?.conversationId === conversationId ? turn.providerTurnId : null;
+    },
+    localTurnId: (conversationId, threadId, providerTurnId) => {
+      const turn = conversationTurns.getByProvider(threadId, providerTurnId) ?? conversationTurns.getById(providerTurnId);
+      return turn?.conversationId === conversationId ? turn.id : null;
+    },
+    hasConversationStream: (projectId, conversationId) => {
+      const conversation = conversations.getRecordById(conversationId);
+      return conversation?.projectId === projectId && conversation.transportKind === 'codex_native';
+    },
+    taskStatus: (projectId, status) => {
+      const configuration = resolveTaskManagementStatusConfigForProject(projectId);
+      const definition = configuration.statuses.find((entry) => entry.id === status);
+      return {
+        label: formatTaskManagementStatusLabel(definition ?? { id: status, label: null }, 'zh-CN'),
+        terminal: taskManagementStatusIsTerminal({ projectId, managementStatus: status }),
+      };
+    },
+    core: server,
+    apiToken: options.apiToken,
+    settings,
+    db,
+    deliveries: commandDeliveries,
+    readOnly: Boolean(readOnlyValidation) || !executionHostDispatchMayResume,
+    admissionOpen: () => executionHostMutationFence.state() === 'open',
+    audit: (action, deviceId) => appendAuditLog({ actorType: 'local_api', action, resourceType: 'mobile_device', resourceId: deviceId ?? undefined, payload: {} }),
+  });
+  const publishMobileEvent = (event: ZeusRealtimeEvent) => mobileGateway.publish(event);
+  realtimeObservers.add(publishMobileEvent);
   closeLocalServerResources = async () => {
     unsubscribeCodexRpcRetries();
     unsubscribeCodexModels();
+    realtimeObservers.delete(publishMobileEvent);
     try {
-      await stopStartupProviders();
+      await Promise.all([mobileGateway.close(), stopStartupProviders()]);
     } finally {
       try {
         await Promise.all([platformRoutes.close(), zeusConversationPluginRuntime?.close()]);
@@ -4462,11 +4509,10 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       }
     }
   };
-  taskWorkTools = platformRoutes.workTools;
-  resumeFailedAgentWork = platformRoutes.resumeFailedAgentWork;
-  projectGitQueries = platformRoutes.projectGitQueries;
-  conversationCapabilityQueries = platformRoutes.conversationCapabilityQueries;
-  const { commandCenter } = platformRoutes;
+  mobileGateway.registerDesktopRoutes();
+  server.addHook('onListen', async () => {
+    await mobileGateway.restore();
+  });
 
   // Pi 运行内核随 Zeus 进程结束，重启时必须把已接纳但未终结的轮次显式收敛为中断。
   if (executionHostDispatchMayResume) {

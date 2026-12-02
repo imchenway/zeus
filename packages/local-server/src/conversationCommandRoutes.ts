@@ -1,6 +1,7 @@
 import { parseConversationSystemMessage, type ConversationSystemMessageInput, type ConversationSystemMessage } from '@zeus/shared';
 import { assertContextCapacity } from '@zeus/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { isDeepStrictEqual } from 'node:util';
 import type {
   ConversationCollaborationMode,
   ConversationGoalRepository,
@@ -191,7 +192,10 @@ export function registerConversationCommandRoutes(options: {
           if (previousPermissionMode !== settings.permissionMode) options.conversations.setSessionFileEditGrant(conversation.id, conversation.projectId, false);
           if (conversation.permissionMode !== settings.permissionMode) options.conversations.updatePermissionMode(conversation.id, settings.permissionMode);
           options.conversations.updateNextTurnSettings(conversation.id, settings);
-          if (previous?.model !== settings.model) options.publishNativeEvent('conversation.next_turn_settings.changed', { conversationId: conversation.id, projectId: conversation.projectId });
+          const effective = { ...settings, contextCapacityTokens: settings.contextCapacityTokens === undefined ? conversation.contextCapacityTokens : settings.contextCapacityTokens };
+          if (conversation.permissionMode !== settings.permissionMode || !isDeepStrictEqual(previous, effective)) {
+            options.publishNativeEvent('conversation.next_turn_settings.changed', { conversationId: conversation.id, projectId: conversation.projectId });
+          }
           return settings;
         },
       });
@@ -217,6 +221,10 @@ export function registerConversationCommandRoutes(options: {
           if (!options.isConversationIdle(conversation)) throw routeError('ZEUS_NATIVE_PERMISSION_MODE_IN_PROGRESS', 'Conversation permission mode can change only while the conversation is idle.', 409);
           if (conversation.permissionMode !== permissionMode) options.conversations.setSessionFileEditGrant(conversation.id, conversation.projectId, false);
           options.conversations.updatePermissionMode(conversation.id, permissionMode);
+          const saved = options.conversations.getNextTurnSettings(conversation.id);
+          if (saved && saved.permissionMode !== permissionMode) options.conversations.updateNextTurnSettings(conversation.id, { ...saved, permissionMode });
+          if (conversation.permissionMode !== permissionMode || (saved && saved.permissionMode !== permissionMode))
+            options.publishNativeEvent('conversation.next_turn_settings.changed', { conversationId: conversation.id, projectId: conversation.projectId });
           return { acknowledged: true as const, permissionMode };
         },
       });
@@ -239,7 +247,9 @@ export function registerConversationCommandRoutes(options: {
         mutateBusinessState: () => {
           const conversation = requireNativeConversation(request.params, false);
           options.conversations.updateCollaborationMode(conversation.id, collaborationMode);
-          options.publishNativeEvent('conversation.collaboration_mode.changed', { conversationId: conversation.id, collaborationMode });
+          const saved = options.conversations.getNextTurnSettings(conversation.id);
+          if (saved && saved.collaborationMode !== collaborationMode) options.conversations.updateNextTurnSettings(conversation.id, { ...saved, collaborationMode });
+          options.publishNativeEvent('conversation.collaboration_mode.changed', { conversationId: conversation.id, projectId: conversation.projectId, collaborationMode });
           return { acknowledged: true as const, collaborationMode };
         },
       });
