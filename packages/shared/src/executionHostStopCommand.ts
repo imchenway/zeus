@@ -5,7 +5,7 @@ export const executionHostStopActiveCommandType = 'execution_host.stop_active';
 export const executionHostStopActiveScopeId = 'local-core';
 
 export interface ExecutionHostStopActiveInput extends Record<string, unknown> {
-  reason: 'user_stop_active_and_quit' | 'embedded_owner_retirement';
+  reason: 'user_stop_active_and_quit' | 'upgrade_restart' | 'embedded_owner_retirement';
 }
 
 export interface ExecutionHostStopActiveCommandPayload extends Record<string, unknown> {

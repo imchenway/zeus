@@ -32,9 +32,23 @@ const weekdayOptions = [
   { value: '0', zh: '周日', en: 'Sun' },
 ];
 
+const acpRuntimeLabels = { antigravity: 'Google Antigravity', grok: 'Grok Build' } as const;
+
 /** 每周排程需要有效执行日，表单提交与旧规则恢复使用同一口径。 */
 function weeklyScheduleNeedsDays(rule: Pick<Draft, 'triggerKind' | 'triggerConfig'>): boolean {
   return rule.triggerKind === 'weekly' && !hasValidAutomationWeekdays(rule.triggerConfig?.weekdays);
+}
+
+/** ACP 运行时在非完全访问下执行命令会暂停等待审批，列表与编辑表单共用同一判定。 */
+function acpApprovalRuntime(
+  permissionMode: AutomationPermissionMode | undefined,
+  employeeId: string | null | undefined,
+  employees: readonly DigitalEmployeeTemplateRecord[],
+  modelSourceId?: string | null,
+): string | null {
+  if ((permissionMode ?? 'read-only') === 'full-access') return null;
+  const agentKind = employeeId ? employees.find((employee) => employee.id === employeeId)?.agentKind : modelSourceId;
+  return isAcpAgentKind(agentKind) ? acpRuntimeLabels[agentKind] : null;
 }
 
 /** 自动化仅管理规则；通知中心负责查看运行结果。 */
@@ -129,9 +143,7 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
       active = false;
     };
   }, [draft.action?.kind, editingId, props.client, taskProjectId, taskSelection, zh]);
-  const selectedAgentKind = employees.find((employee) => employee.id === draft.action?.employeeId)?.agentKind;
-  // EmployeeConfiguration 当前仅声明已接入员工后端，按字典读取展示名以兼顾所有 ACP 运行时并通过窄化检查。
-  const acpReadOnlyRuntime = (draft.permissionMode ?? 'read-only') === 'read-only' && isAcpAgentKind(selectedAgentKind) ? ({ antigravity: 'Google Antigravity', grok: 'Grok Build' } as const)[selectedAgentKind] : null;
+  const acpApprovalRuntimeName = acpApprovalRuntime(draft.permissionMode, draft.action?.employeeId, employees, draft.modelSourceId);
   const allProjectsSelected = userProjects.length > 0 && userProjects.every((project) => draft.projectIds.includes(project.id));
   const projectOptions = [
     { value: noProjectValue, label: zh ? '不使用任何项目' : 'Work without a project', group: zh ? '工作范围' : 'Work scope' },
@@ -297,56 +309,64 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
               {zh ? '正在读取自动化…' : 'Loading automations…'}
             </div>
           ) : tasks.length ? (
-            tasks.map((task) => (
-              <article className="automation-row" key={task.id} data-status={task.status}>
-                <Button unstyled type="button" className="automation-row-main" disabled={Boolean(busyId)} onClick={() => startEdit(task)}>
-                  <span className="automation-status-dot" aria-hidden="true" />
-                  <span>
-                    <strong>{task.name}</strong>
-                    <small>
-                      {projectNames(task.projectIds, props.projects, zh)} · {zh ? '统一执行默认' : 'Shared execution defaults'}
-                    </small>
-                    {task.migrationIssue ? <small className="automation-warning">{task.migrationIssue}</small> : null}
-                    {weeklyScheduleNeedsDays(task) ? <small className="automation-warning">{zh ? '请补选执行日后继续。' : 'Select run days before resuming.'}</small> : null}
-                  </span>
-                  <span className="automation-row-schedule">{scheduleLabel(task, zh)}</span>
-                </Button>
-                <div className="automation-row-actions">
-                  {task.status === 'active' && !automationEventTaskMissing(task.action) ? (
+            tasks.map((task) => {
+              const rowAcpRuntime = acpApprovalRuntime(task.permissionMode, task.action.employeeId, employees, task.modelSourceId);
+              return (
+                <article className="automation-row" key={task.id} data-status={task.status}>
+                  <Button unstyled type="button" className="automation-row-main" disabled={Boolean(busyId)} onClick={() => startEdit(task)}>
+                    <span className="automation-status-dot" aria-hidden="true" />
+                    <span>
+                      <strong>{task.name}</strong>
+                      <small>
+                        {projectNames(task.projectIds, props.projects, zh)} · {zh ? '统一执行默认' : 'Shared execution defaults'}
+                      </small>
+                      {task.migrationIssue ? <small className="automation-warning">{task.migrationIssue}</small> : null}
+                      {weeklyScheduleNeedsDays(task) ? <small className="automation-warning">{zh ? '请补选执行日后继续。' : 'Select run days before resuming.'}</small> : null}
+                      {rowAcpRuntime ? (
+                        <small className="automation-warning">
+                          {zh ? `${rowAcpRuntime}：非完全访问下执行命令会暂停审批。` : `${rowAcpRuntime}: commands pause for approval outside Full access.`}
+                        </small>
+                      ) : null}
+                    </span>
+                    <span className="automation-row-schedule">{scheduleLabel(task, zh)}</span>
+                  </Button>
+                  <div className="automation-row-actions">
+                    {task.status === 'active' && !automationEventTaskMissing(task.action) ? (
+                      <Button
+                        className="automation-icon-action"
+                        data-icon-tooltip={zh ? '立即运行' : 'Run now'}
+                        aria-label={`${zh ? '立即运行' : 'Run'} ${task.name}`}
+                        busy={busyId === `run:${task.id}`}
+                        disabled={Boolean(busyId)}
+                        onClick={() => mutate(`run:${task.id}`, () => props.client!.runAutomation(task.id))}
+                      >
+                        <Play aria-hidden="true" />
+                      </Button>
+                    ) : null}
                     <Button
                       className="automation-icon-action"
-                      data-icon-tooltip={zh ? '立即运行' : 'Run now'}
-                      aria-label={`${zh ? '立即运行' : 'Run'} ${task.name}`}
-                      busy={busyId === `run:${task.id}`}
-                      disabled={Boolean(busyId)}
-                      onClick={() => mutate(`run:${task.id}`, () => props.client!.runAutomation(task.id))}
+                      data-icon-tooltip={task.status === 'active' ? (zh ? '暂停' : 'Pause') : zh ? '继续' : 'Resume'}
+                      aria-label={`${task.status === 'active' ? (zh ? '暂停' : 'Pause') : zh ? '继续' : 'Resume'} ${task.name}`}
+                      busy={busyId === `status:${task.id}`}
+                      disabled={Boolean(busyId) || (task.status === 'paused' && weeklyScheduleNeedsDays(task))}
+                      onClick={() => mutate(`status:${task.id}`, () => props.client!.setAutomationStatus(task.id, task.status === 'active' ? 'paused' : 'active'))}
                     >
-                      <Play aria-hidden="true" />
+                      {task.status === 'active' ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
                     </Button>
-                  ) : null}
-                  <Button
-                    className="automation-icon-action"
-                    data-icon-tooltip={task.status === 'active' ? (zh ? '暂停' : 'Pause') : zh ? '继续' : 'Resume'}
-                    aria-label={`${task.status === 'active' ? (zh ? '暂停' : 'Pause') : zh ? '继续' : 'Resume'} ${task.name}`}
-                    busy={busyId === `status:${task.id}`}
-                    disabled={Boolean(busyId) || (task.status === 'paused' && weeklyScheduleNeedsDays(task))}
-                    onClick={() => mutate(`status:${task.id}`, () => props.client!.setAutomationStatus(task.id, task.status === 'active' ? 'paused' : 'active'))}
-                  >
-                    {task.status === 'active' ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
-                  </Button>
-                  <Button
-                    className="automation-icon-action"
-                    variant="danger"
-                    data-icon-tooltip={zh ? '删除' : 'Delete'}
-                    aria-label={`${zh ? '删除' : 'Delete'} ${task.name}`}
-                    disabled={Boolean(busyId)}
-                    onClick={() => setPendingDelete(task)}
-                  >
-                    <Trash aria-hidden="true" />
-                  </Button>
-                </div>
-              </article>
-            ))
+                    <Button
+                      className="automation-icon-action"
+                      variant="danger"
+                      data-icon-tooltip={zh ? '删除' : 'Delete'}
+                      aria-label={`${zh ? '删除' : 'Delete'} ${task.name}`}
+                      disabled={Boolean(busyId)}
+                      onClick={() => setPendingDelete(task)}
+                    >
+                      <Trash aria-hidden="true" />
+                    </Button>
+                  </div>
+                </article>
+              );
+            })
           ) : (
             <EmptyState title={zh ? '还没有自动化' : 'No automations yet'} body={zh ? '创建自动化，让重复工作按时执行。' : 'Create an automation to run recurring work on a schedule.'} />
           )}
@@ -560,11 +580,11 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
                       }}
                     />
                   </div>
-                  {acpReadOnlyRuntime ? (
+                  {acpApprovalRuntimeName ? (
                     <small role="status">
                       {zh
-                        ? `所选员工使用 ${acpReadOnlyRuntime}：只读模式下执行命令或访问工作区外文件会暂停等待审批；如需无人值守自动执行，请改用完全访问或切换为 Codex。`
-                        : `Selected employee uses ${acpReadOnlyRuntime}: in read-only mode, commands and access outside the workspace pause for approval. Use Full access or Codex for unattended runs.`}
+                        ? `当前运行后端为 ${acpApprovalRuntimeName}：非完全访问模式下执行命令或访问工作区外文件会暂停等待审批；如需无人值守自动执行，请改用完全访问或切换为 Codex。`
+                        : `This automation uses ${acpApprovalRuntimeName}: commands and access outside the workspace pause for approval outside Full access. Use Full access or Codex for unattended runs.`}
                     </small>
                   ) : null}
                   {draft.permissionMode === 'full-access' ? (

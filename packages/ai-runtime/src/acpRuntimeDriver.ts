@@ -163,7 +163,7 @@ export abstract class AcpRuntimeDriver {
   protected abstract setModels(models: AcpModel[]): void;
   protected abstract requireAccount(): Promise<unknown>;
   protected abstract openConnection(options?: AcpSessionConnectionOptions): Promise<AcpConnection>;
-  protected abstract configureMode(session: AcpSessionConfiguration, input: AcpRunConfiguration): Promise<void>;
+  protected abstract configureMode(session: AcpSessionConfiguration, input: AcpRunConfiguration, timeoutMs?: number | null): Promise<void>;
   protected abstract readTurnUsage(result: Record<string, unknown>, modelId: string | null): AgentTurnUsage | undefined;
   protected abstract markAuthRequired(error: Error): void;
 
@@ -633,6 +633,13 @@ export abstract class AcpRuntimeDriver {
   /** ACP 目录由官方会话响应更新。 */
   invalidateModelRuntime(): void {}
 
+  /** 运行中切换权限时实时同步 ACP 模式；无硬超时以避免慢响应或串行队列误断活跃轮次。 */
+  async updatePermissionMode(session: AgentSessionIdentity, input: Pick<AcpRunConfiguration, 'workMode' | 'permissionMode'>): Promise<void> {
+    const binding = this.sessions.get(session.nativeSessionId);
+    if (!binding || binding.identity.runtimeInstanceId !== session.runtimeInstanceId || binding.connection.isClosed) return;
+    await this.configureMode(binding, input, null);
+  }
+
   /** 取消原生轮次并释放挂起的工具审批。 */
   async interruptRun(input: InterruptAgentRunInput): Promise<void> {
     const session = this.requireSession(input.session);
@@ -666,8 +673,8 @@ export abstract class AcpRuntimeDriver {
   }
 
   /** 保存 ACP 确认过的可选值和当前值。 */
-  protected async setConfig(connection: AcpConnection, session: Pick<SessionBinding, 'identity' | 'config'>, configId: string, value: string): Promise<void> {
-    const response = record(await connection.request('session/set_config_option', { sessionId: session.identity.nativeSessionId, configId, value }));
+  protected async setConfig(connection: AcpConnection, session: Pick<SessionBinding, 'identity' | 'config'>, configId: string, value: string, timeoutMs?: number | null): Promise<void> {
+    const response = record(await connection.request('session/set_config_option', { sessionId: session.identity.nativeSessionId, configId, value }, timeoutMs));
     if (this.sessions.get(session.identity.nativeSessionId)?.connection === connection) this.updateSessionConfig(session, response.configOptions);
     else if (Array.isArray(response.configOptions)) session.config.configOptions = response.configOptions;
   }

@@ -7,7 +7,7 @@ import type { ZeusDatabasePort } from './databasePort.js';
 export const digitalEmployeeSchemaMigrationId = '20260825_0001_digital_employees_v1';
 
 /** 数字员工允许绑定已实现原生会话驱动的 Agent。 */
-export const digitalEmployeeAgentKinds = ['codex', 'pi', 'copilot', 'antigravity'] as const;
+export const digitalEmployeeAgentKinds = ['codex', 'pi', 'copilot', 'antigravity', 'grok'] as const;
 export const digitalEmployeePermissionModes = ['read-only', 'auto', 'auto-review', 'full-access'] as const;
 export const digitalEmployeeWorkModes = ['default', 'plan'] as const;
 export const digitalEmployeeAutomationTriggerKinds = ['immediate', 'once', 'daily', 'weekly', 'interval', 'task_created', 'task_updated', 'task_status_changed', 'code_changed'] as const;
@@ -1481,7 +1481,7 @@ function mapTemplateRow(row: DigitalEmployeeTemplateRow): DigitalEmployeeTemplat
     skillIds: normalizeEmployeeSkillIds(execution.skillIds ?? []),
     contextCapacityTokens: (execution.contextCapacityTokens as number | null) ?? null,
     prompt: row.prompt,
-    agentKind: oneOf(row.agent_kind, digitalEmployeeAgentKinds, 'template.agentKind'),
+    agentKind: resolveEmployeeAgentKind(nullableText(row.model, 512), oneOf(row.agent_kind, digitalEmployeeAgentKinds, 'template.agentKind')),
     model: nullableText(row.model, 512),
     reasoningEffort: nullableText(row.reasoning_effort, 120),
     serviceTier: nullableText(execution.serviceTier, 120),
@@ -1510,7 +1510,7 @@ function mapEmployeeRow(row: DigitalEmployeeRow): DigitalEmployeeRecord {
     avatarId: row.avatar_id,
     skillIds: [],
     prompt: row.prompt,
-    agentKind: oneOf(row.agent_kind, digitalEmployeeAgentKinds, 'employee.agentKind'),
+    agentKind: resolveEmployeeAgentKind(nullableText(row.model, 512), oneOf(row.agent_kind, digitalEmployeeAgentKinds, 'employee.agentKind')),
     model: nullableText(row.model, 512),
     reasoningEffort: nullableText(row.reasoning_effort, 120),
     serviceTier: null,
@@ -1596,12 +1596,18 @@ function mapExecutionRow(row: DigitalEmployeeExecutionRow): DigitalEmployeeExecu
   };
 }
 
+/** 按显式模型引用推导运行时；无前缀裸模型归属 Codex，未指定模型沿用原值。 */
+function resolveEmployeeAgentKind(model: string | null, fallback: DigitalEmployeeAgentKind): DigitalEmployeeAgentKind {
+  if (!model) return fallback;
+  const source = parseModelRef(model)?.sourceId;
+  if (!source) return 'codex';
+  return source === 'codex' || source === 'copilot' || source === 'antigravity' || source === 'grok' ? source : 'pi';
+}
+
 /** 校验身份、提示词与默认执行参数；实际模型能力由派发预检核对。 */
 function normalizeTemplateInput(input: CreateDigitalEmployeeTemplateInput): Omit<DigitalEmployeeTemplateRecord, 'id' | 'identityKind' | 'builtIn' | 'revision' | 'createdAt' | 'updatedAt'> {
   assertContextCapacity(input.contextCapacityTokens ?? null);
-  /** 复合模型引用明确绑定供应商，历史裸模型沿用原 Agent 类型。 */
   const model = nullableText(input.model, 512);
-  const source = model ? parseModelRef(model)?.sourceId : undefined;
   const fallbackKind = oneOf(input.agentKind ?? 'codex', digitalEmployeeAgentKinds, 'template.agentKind');
   return {
     memoryEnabled: input.memoryEnabled !== false,
@@ -1613,7 +1619,7 @@ function normalizeTemplateInput(input: CreateDigitalEmployeeTemplateInput): Omit
     skillIds: normalizeEmployeeSkillIds(input.skillIds ?? []),
     contextCapacityTokens: input.contextCapacityTokens ?? null,
     prompt: boundedText(input.prompt, 'template.prompt', 1, 20_000),
-    agentKind: source ? (source === 'codex' || source === 'copilot' || source === 'antigravity' ? source : 'pi') : fallbackKind,
+    agentKind: resolveEmployeeAgentKind(model, fallbackKind),
     model,
     reasoningEffort: nullableText(input.reasoningEffort, 120),
     serviceTier: nullableText(input.serviceTier, 120),

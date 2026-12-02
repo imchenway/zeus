@@ -16,7 +16,7 @@ import {
   verifyReadOnlyValidationDescriptor,
   type ZeusDataLayout,
 } from '@zeus/local-server';
-import { type ReadOnlyValidationDescriptor, readOnlyValidationIdentity, type ReadOnlyValidationIdentity, redactUserFacingErrorDetails, sameReadOnlyValidationIdentity } from '@zeus/shared';
+import { type ExecutionHostStopActiveInput, type ReadOnlyValidationDescriptor, readOnlyValidationIdentity, type ReadOnlyValidationIdentity, redactUserFacingErrorDetails, sameReadOnlyValidationIdentity } from '@zeus/shared';
 import { startDesktopBrowserAutomationBridge } from './browserAutomationBridge.js';
 import { createExecutionHostStopActiveCommandRequest } from './executionHostStopCommand.js';
 import { createReadOnlyValidationCodexManager } from './readOnlyValidationCodexManager.js';
@@ -88,8 +88,8 @@ export interface DesktopLocalServerRuntime {
   };
   getStatus: () => Promise<ExecutionHostWorkStatus>;
   refreshConfig: () => Promise<RendererLocalServerConfig>;
-  stopActiveWork: () => Promise<void>;
-  close: (mode?: DesktopLocalServerCloseMode) => Promise<void>;
+  stopActiveWork: (reason?: ExecutionHostStopActiveInput['reason']) => Promise<void>;
+  close: (mode?: DesktopLocalServerCloseMode, closeOptions?: { skipStopActive?: boolean }) => Promise<void>;
 }
 
 export interface StartDesktopLocalServerOptions {
@@ -549,9 +549,9 @@ export async function startDesktopLocalServer(options: StartDesktopLocalServerOp
         }
       },
       refreshConfig,
-      stopActiveWork: async () => {
+      stopActiveWork: async (reason) => {
         // 一次用户动作只生成一次命令；recover 后必须复用同一对象，不能重新发 interrupt 身份。
-        const commandRequest = createExecutionHostStopActiveCommandRequest();
+        const commandRequest = createExecutionHostStopActiveCommandRequest(reason ? { reason } : undefined);
         try {
           await client.stopActiveWork(commandRequest);
         } catch {
@@ -559,7 +559,7 @@ export async function startDesktopLocalServer(options: StartDesktopLocalServerOp
           await client.stopActiveWork(commandRequest);
         }
       },
-      close: (mode = 'final_quit') => {
+      close: (mode = 'final_quit', closeOptions) => {
         closing = true;
         closingController.abort();
         if (heartbeatTimer) clearInterval(heartbeatTimer);
@@ -581,7 +581,8 @@ export async function startDesktopLocalServer(options: StartDesktopLocalServerOp
           }
           try {
             if (mode === 'final_quit' || mode === 'upgrade_shutdown') {
-              await shutdownExecutionHost(options, connection, client, createExecutionHostStopActiveCommandRequest());
+              const stopRequest = closeOptions?.skipStopActive ? null : createExecutionHostStopActiveCommandRequest({ reason: mode === 'upgrade_shutdown' ? 'upgrade_restart' : 'user_stop_active_and_quit' });
+              await shutdownExecutionHost(options, connection, client, stopRequest);
             } else await client.detach(leaseId);
           } catch (error) {
             errors.push(error);
@@ -770,8 +771,8 @@ export async function startOwnedDesktopLocalServer(options: StartDesktopLocalSer
       return (await response.json()) as ExecutionHostWorkStatus;
     },
     refreshConfig: async () => cloneRendererLocalServerConfig(config),
-    stopActiveWork: async () => {
-      const commandRequest = createExecutionHostStopActiveCommandRequest();
+    stopActiveWork: async (reason) => {
+      const commandRequest = createExecutionHostStopActiveCommandRequest(reason ? { reason } : undefined);
       const serializedBody = JSON.stringify(commandRequest);
       const response = await fetch(`${config.baseUrl}/api/execution-host/stop-active`, {
         method: 'POST',
@@ -1504,12 +1505,14 @@ async function shutdownExecutionHost(
   options: Pick<StartDesktopLocalServerOptions, 'userDataPath' | 'dataRootIdentity'>,
   connection: ExecutionHostRendezvous,
   client: ReturnType<typeof createExecutionHostControlClient>,
-  commandRequest: ReturnType<typeof createExecutionHostStopActiveCommandRequest>,
+  commandRequest: ReturnType<typeof createExecutionHostStopActiveCommandRequest> | null,
 ): Promise<void> {
   try {
-    await withCloseTimeout(client.stopActiveWork(commandRequest), executionHostStopBeforeShutdownTimeoutMs, 'Zeus 停止后台工作超过十秒。').catch((error: unknown) => {
-      console.error('Zeus 停止后台工作未完成，继续关闭 Core。', error);
-    });
+    if (commandRequest) {
+      await withCloseTimeout(client.stopActiveWork(commandRequest), executionHostStopBeforeShutdownTimeoutMs, 'Zeus 停止后台工作超过十秒。').catch((error: unknown) => {
+        console.error('Zeus 停止后台工作未完成，继续关闭 Core。', error);
+      });
+    }
     await client.shutdown();
     await waitForProcessExit(connection.pid, Date.now() + executionHostShutdownTimeoutMs);
   } catch (error) {

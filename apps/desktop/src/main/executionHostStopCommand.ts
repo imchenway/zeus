@@ -22,7 +22,7 @@ export function createExecutionHostStopActiveCommandRequest(
       schemaGeneration: commandEnvelopeSchemaGeneration,
       commandId: `command_execution_host_stop_active_${createId()}`,
       commandType: executionHostStopActiveCommandType,
-      actor: reason === 'user_stop_active_and_quit' ? { kind: 'user', id: 'local-desktop-user' } : { kind: 'system', id: null },
+      actor: reason === 'user_stop_active_and_quit' || reason === 'upgrade_restart' ? { kind: 'user', id: 'local-desktop-user' } : { kind: 'system', id: null },
       scope: { kind: 'execution_host', id: executionHostStopActiveScopeId },
       expectedRevision: null,
       idempotencyKey: operationIdentity,

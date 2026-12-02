@@ -253,12 +253,16 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
   let providerInterruptFailureCount = 0;
   const failedTurns: ExecutionHostStopActiveFailure[] = [];
   const providerStopPendingTurns = new Set<string>();
+  const managedInterruptedTurns = new Set<string>();
   interruptResults.forEach((result, index) => {
     const interrupt = plan.providerInterrupts[index]!;
     if (interrupt.agentKind === 'codex' && (result.status === 'rejected' || result.value.terminalConfirmed !== true)) {
       providerStopPendingTurns.add(`${interrupt.providerThreadId}\0${interrupt.providerTurnId}`);
     }
-    if (result.status === 'fulfilled') return;
+    if (result.status === 'fulfilled') {
+      if (isManagedAgentKind(interrupt.agentKind)) managedInterruptedTurns.add(`${interrupt.conversationId}\0${interrupt.providerTurnId}`);
+      return;
+    }
     providerInterruptFailureCount += 1;
     if (failedTurns.length < executionHostStopCommandPolicy.failedTurnMaximumEntries) {
       failedTurns.push({
@@ -274,9 +278,10 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
     });
   });
 
+  const isUpgradeRestart = plan.parsed.input.reason === 'upgrade_restart';
   const forcedExitError = {
-    code: 'ZEUS_FORCED_QUIT_INTERRUPTED',
-    message: '用户停止活动工作并退出 Zeus。',
+    code: isUpgradeRestart ? 'ZEUS_UPGRADE_RESTART_INTERRUPTED' : 'ZEUS_FORCED_QUIT_INTERRUPTED',
+    message: isUpgradeRestart ? '因安装更新重启 Zeus，已停止当前活动工作。' : '用户停止活动工作并退出 Zeus。',
     providerOutcomeUnconfirmed: false,
     stopCommandId: plan.parsed.command.commandId,
   };
@@ -284,6 +289,11 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
   const providerStopPendingConversationIds = new Set<string>();
   for (const turn of plan.inProgressTurns) {
     const stopPending = Boolean(turn.providerTurnId && providerStopPendingTurns.has(`${turn.providerThreadId}\0${turn.providerTurnId}`));
+    const pendingForTurn = plan.pendingRequests.filter((request) => request.turnId === turn.id);
+    const waitingDetails =
+      pendingForTurn.length > 0
+        ? `中断前该轮次正等待人工${pendingForTurn.some((request) => request.requestKind === 'request_user_input') ? '回答' : '审批'}（${pendingForTurn.length} 项待处理）。`
+        : undefined;
     const error =
       stopPending && turn.providerTurnId
         ? providerStopPendingError({
@@ -292,7 +302,9 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
             stopCommandId: plan.parsed.command.commandId,
             requestedAt,
           })
-        : forcedExitError;
+        : waitingDetails
+          ? { ...forcedExitError, details: waitingDetails }
+          : forcedExitError;
     options.turns.upsert({ ...turn, status: 'interrupted', error, completedAt: requestedAt, updatedAt: requestedAt });
     options.execution.settleInProgressProcessItems(turn.conversationId, turn.id, requestedAt);
     if (stopPending) providerStopPendingConversationIds.add(turn.conversationId);
@@ -320,9 +332,10 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
   }
   let closedSubmissionCount = 0;
   for (const planned of plan.recoverableSubmissions) {
-    /** 等待停止回执期间可能已自然完成，退出不能覆盖新的终态。 */
+    /** 等待停止回执期间可能已自然完成，退出不能覆盖新的终态；但本轮受管运行时被 stop-active 显式中断后提前落为 completed 的提交须同步标记 cancelled。 */
     const submission = options.submissions.getById(planned.id);
-    if (!submission || !['queued', 'dispatching', 'active', 'paused'].includes(submission.status)) continue;
+    const settledByManagedStop = Boolean(submission?.status === 'completed' && submission.providerTurnId && managedInterruptedTurns.has(`${submission.conversationId}\0${submission.providerTurnId}`));
+    if (!submission || (!settledByManagedStop && !['queued', 'dispatching', 'active', 'paused'].includes(submission.status))) continue;
     const delivery = interruptedSubmissionDelivery(options.commandDeliveries, submission);
     options.submissions.updateStatus(submission.id, 'cancelled', {
       error: { ...forcedExitError, providerOutcomeUnconfirmed: delivery === 'outcome_unknown' },
@@ -337,7 +350,7 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
     options.conversations.updateAgentRuntime(conversationId, { providerState: providerStopPendingConversationIds.has(conversationId) ? 'paused' : 'ready', status: 'open' });
   }
 
-  const stoppedCommandRunCount = options.commandCenter.stopActiveRuns('用户停止活动工作并退出 Zeus');
+  const stoppedCommandRunCount = options.commandCenter.stopActiveRuns(isUpgradeRestart ? '因安装更新重启 Zeus 停止活动工作' : '用户停止活动工作并退出 Zeus');
   for (const session of plan.activeRuntimeSessions) {
     options.runtimeManager.stopSession(session.id);
     options.runtimeManager.killSession(session.id, 'SIGKILL');

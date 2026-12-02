@@ -4213,7 +4213,9 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     /** 将会话权限变更实时同步到当前运行中的工具与 ACP 上下文。 */
     applyPermissionMode(conversationId: string, permissionMode: 'read-only' | 'auto' | 'auto-review' | 'full-access'): void {
       for (const context of contexts.values()) {
-        if (context.conversationId === conversationId) context.permissionMode = permissionMode;
+        if (context.conversationId !== conversationId) continue;
+        context.permissionMode = permissionMode;
+        if (acpDriver) void acpDriver.updatePermissionMode(context.session, { workMode: context.workMode, permissionMode }).catch(() => undefined);
       }
     },
     respondToRequest: async function respondToRequest(input: { requestId: string; response: unknown }, drainSiblings = true): Promise<void> {

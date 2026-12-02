@@ -41,10 +41,17 @@ export function createAutomationConversationDispatch(options: {
     const idempotencyKey = `automation:${run.id}`;
     /** 模型收到一份包含全部项目顺序的单轮指令。 */
     const content = automationTurnPrompt(snapshot.prompt, projects);
-    const connection = snapshot.modelSourceId === 'codex' ? undefined : modelConnections.listMetadata().find((candidate: { id: string }) => candidate.id === snapshot.modelSourceId);
+    const connection =
+      snapshot.modelSourceId === 'codex' || snapshot.modelSourceId === 'copilot' || snapshot.modelSourceId === 'antigravity' || snapshot.modelSourceId === 'grok'
+        ? undefined
+        : modelConnections.listMetadata().find((candidate: { id: string }) => candidate.id === snapshot.modelSourceId);
     const configuredModel = connection?.models.find((candidate: { id: string }) => candidate.id === snapshot.modelId);
-    // 命中的是模型连接就走 Zeus 内核；只有 Codex 订阅来源才交给 app-server。
-    const runtimeKind = configuredModel ? 'pi' : 'codex';
+    // 命中的是模型连接走 Pi；官方订阅或原生 ACP 按 sourceId 路由，其余回落 Codex。
+    const runtimeKind = configuredModel
+      ? 'pi'
+      : snapshot.modelSourceId === 'copilot' || snapshot.modelSourceId === 'antigravity' || snapshot.modelSourceId === 'grok'
+        ? snapshot.modelSourceId
+        : 'codex';
     const result = await executeProjectConversationIdempotent(
       project,
       {

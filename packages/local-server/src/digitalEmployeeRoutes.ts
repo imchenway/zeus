@@ -531,11 +531,15 @@ function ensureDigitalEmployeeWorkflow(options: DigitalEmployeeRouteOptions, tas
 
 function stageEmployeeInput(stage: ZeusTaskStageRecord, employee: DigitalEmployeeRecord, modelRef = employee.model ?? stage.modelRef) {
   const constrained = stage.kind === 'plan' || stage.kind === 'code_review';
+  if (employee.model && employee.agentKind === 'grok') {
+    throw new DigitalEmployeeStoreError('ZEUS_TASK_STAGE_RUNTIME_UNAVAILABLE', 'Grok Build 暂不可用于任务阶段。', { statusCode: 400 });
+  }
+  const agentKind = employee.model && employee.agentKind !== 'grok' ? employee.agentKind : stage.agentKind;
   return {
     expectedRevision: stage.revision,
     employeeMode: 'explicit' as const,
     employeeId: employee.id,
-    agentKind: employee.model ? employee.agentKind : stage.agentKind,
+    agentKind,
     modelRef,
     effort: employee.reasoningEffort,
     serviceTier: employee.serviceTier,

@@ -494,7 +494,7 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
   }
 
   /** 保留 Antigravity 的原生模式和权限配置反馈。 */
-  protected async configureMode(session: AcpSessionConfiguration, input: AcpRunConfiguration): Promise<void> {
+  protected async configureMode(session: AcpSessionConfiguration, input: AcpRunConfiguration, timeoutMs?: number | null): Promise<void> {
     const connection = session.connection;
     const sessionId = session.identity.nativeSessionId;
     const mode = selectConfig(session.config, 'mode');
@@ -504,11 +504,11 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
     const currentMode = mode?.current ?? legacyModes.currentModeId;
     if (currentMode !== modeId) {
       if (mode?.options.some((item) => item.id === modeId)) {
-        await this.setConfig(connection, session, mode.id, modeId);
+        await this.setConfig(connection, session, mode.id, modeId, timeoutMs);
         const confirmed = selectConfig(session.config, 'mode')?.current;
         if (confirmed !== modeId && !(modeId === 'auto' && confirmed === 'default')) throw agyError('ZEUS_AGY_MODE_UNCONFIRMED', 'Antigravity 未确认本轮权限模式，消息尚未发送。');
       } else if (availableModes.includes(modeId)) {
-        await connection.request('session/set_mode', { sessionId, modeId });
+        await connection.request('session/set_mode', { sessionId, modeId }, timeoutMs);
         legacyModes.currentModeId = modeId;
       } else if (modeId !== 'default' || currentMode) throw agyError('ZEUS_AGY_MODE_UNAVAILABLE', '当前 Antigravity 会话无法切换到所需的权限模式。');
     }

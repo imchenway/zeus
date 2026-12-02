@@ -2674,7 +2674,7 @@ export class ConversationSubmissionRepository {
             ORDER BY message.created_at, message.id LIMIT 1) AS confirmed_provider_turn_id
           FROM conversation_submissions AS stopped
           WHERE stopped.conversation_id = ? AND stopped.status = 'cancelled'
-            AND json_extract(stopped.error_json, '$.code') = 'ZEUS_FORCED_QUIT_INTERRUPTED'
+            AND json_extract(stopped.error_json, '$.code') IN ('ZEUS_FORCED_QUIT_INTERRUPTED', 'ZEUS_UPGRADE_RESTART_INTERRUPTED')
             AND (stopped.provider_turn_id IS NULL OR json_extract(stopped.error_json, '$.deliveryReconciledAfterQuit') = 1)
             AND NOT EXISTS (SELECT 1 FROM conversation_submissions AS replacement WHERE replacement.replacement_of_submission_id = stopped.id)
           ORDER BY stopped.created_at, stopped.id`,

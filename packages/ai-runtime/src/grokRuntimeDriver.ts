@@ -343,7 +343,7 @@ export class GrokRuntimeDriver extends AcpRuntimeDriver implements PiSdkRuntimeD
   }
 
   /** 权限卡仍由 Zeus 处理，原生计划模式在提示词发出前确认。 */
-  protected async configureMode(session: AcpSessionConfiguration, input: AcpRunConfiguration): Promise<void> {
+  protected async configureMode(session: AcpSessionConfiguration, input: AcpRunConfiguration, timeoutMs?: number | null): Promise<void> {
     if (session.readOnly) return;
     const modes = record(session.config.modes);
     const mode = input.permissionMode === 'read-only' || input.workMode === 'plan' ? 'plan' : 'default';
@@ -351,7 +351,7 @@ export class GrokRuntimeDriver extends AcpRuntimeDriver implements PiSdkRuntimeD
     if (Array.isArray(modes.availableModes) && !modes.availableModes.some((option) => record(option).id === mode)) {
       throw this.error('MODE_UNAVAILABLE', 'Grok Build 未开放本轮所需的模式，消息尚未发送。');
     }
-    await session.connection.request('session/set_mode', { sessionId: session.identity.nativeSessionId, modeId: mode });
+    await session.connection.request('session/set_mode', { sessionId: session.identity.nativeSessionId, modeId: mode }, timeoutMs);
     session.config.modes = { ...modes, currentModeId: mode };
   }
 

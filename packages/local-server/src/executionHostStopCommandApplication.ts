@@ -91,7 +91,7 @@ export class ExecutionHostStopCommandApplication {
     const declaredInputSha256 = validSha256(command.payload.inputSha256, 'command.payload.inputSha256');
     const rawInput = requireRecord(request.input, 'Body.input');
     assertExactKeys(rawInput, ['reason'], executionHostStopActiveCommandType);
-    if (rawInput.reason !== 'user_stop_active_and_quit' && rawInput.reason !== 'embedded_owner_retirement') throw invalidCommand('Execution Host stop reason is invalid.');
+    if (rawInput.reason !== 'user_stop_active_and_quit' && rawInput.reason !== 'upgrade_restart' && rawInput.reason !== 'embedded_owner_retirement') throw invalidCommand('Execution Host stop reason is invalid.');
     const input: ExecutionHostStopActiveInput = { reason: rawInput.reason };
     const inputSha256 = executionHostStopActiveInputSha256(input);
     if (inputSha256 !== declaredInputSha256) throw invalidCommand('Command inputSha256 does not match Body.input.');

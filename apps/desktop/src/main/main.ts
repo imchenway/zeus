@@ -366,6 +366,8 @@ const projectSourceWatchers = new Map<number, { projectId: string; watcher: FSWa
 let taskTableLayoutQuitPending = false;
 let taskTableLayoutQuitApproved = false;
 let upgradeHandoffRequested = false;
+/** 记录本次升级确认阶段是否已成功停止活动工作，避免关闭 Core 时重复发 stop-active。 */
+let upgradeStopActiveCompleted = false;
 let fullRestartRequested = false;
 let fullRestartRelaunchScheduled = false;
 /** 升级接力必须保留取消通道，直到安装器确认取消或全部资源完成退出。 */
@@ -4935,6 +4937,7 @@ function nativeText(zh: string, en: string): string {
 async function resolveDesktopQuitMode(): Promise<DesktopLocalServerCloseMode | 'cancel'> {
   // 取消结果未知时不能借后续普通退出让待命安装器继续安装。
   if (pendingUpgradeHandoff?.cancellationRequested) return cancelRequestedRestart();
+  upgradeStopActiveCompleted = false;
   taskTableLayoutQuitPending = false;
   taskTableLayoutQuitApproved = false;
   taskTableLayoutCloseApprovedWindowIds.clear();
@@ -4963,7 +4966,8 @@ async function resolveDesktopQuitMode(): Promise<DesktopLocalServerCloseMode | '
     /** 完整重启的关闭阶段负责停止活动工作，必要时强制关闭已核验的 Core。 */
     if (!upgradeHandoffRequested) return 'final_quit';
     try {
-      await runtime.stopActiveWork();
+      await runtime.stopActiveWork('upgrade_restart');
+      upgradeStopActiveCompleted = true;
     } catch (error) {
       console.error('Zeus 停止活动工作未取得回执，将在退出阶段继续关闭旧宿主。', error);
     }
@@ -4984,7 +4988,8 @@ async function resolveDesktopQuitMode(): Promise<DesktopLocalServerCloseMode | '
     if (!confirmed) return cancelRequestedRestart();
     if (!upgradeHandoffRequested) return 'final_quit';
     try {
-      await runtime.stopActiveWork();
+      await runtime.stopActiveWork('upgrade_restart');
+      upgradeStopActiveCompleted = true;
     } catch (error) {
       console.error('Zeus 停止活动工作未取得回执，将在退出阶段继续关闭旧宿主。', error);
     }
@@ -5039,6 +5044,7 @@ async function cancelRequestedRestart(): Promise<'cancel'> {
   pendingUpgradeHandoff = null;
   fullRestartRequested = false;
   upgradeHandoffRequested = false;
+  upgradeStopActiveCompleted = false;
   taskTableLayoutQuitApproved = false;
   return 'cancel';
 }
@@ -5179,7 +5185,7 @@ app.on(
             const runtime = localServerRuntime;
             if (mode === 'upgrade_shutdown') {
               /** 安装器接手前，优雅退出超时使用同一宿主身份执行强制关闭。 */
-              await withCloseTimeout(runtime.close(mode), desktopExecutionHostCloseTimeoutMs, 'Zeus Core 正常退出超时。').catch((error: unknown) => {
+              await withCloseTimeout(runtime.close(mode, { skipStopActive: upgradeStopActiveCompleted }), desktopExecutionHostCloseTimeoutMs, 'Zeus Core 正常退出超时。').catch((error: unknown) => {
                 console.error('Zeus Core 正常退出未完成，尝试强制关闭。', error);
                 return withCloseTimeout(runtime.close('force_quit'), 10_000, 'Zeus Core 强制退出超过十秒。');
               });

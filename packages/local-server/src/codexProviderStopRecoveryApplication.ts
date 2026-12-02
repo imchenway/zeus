@@ -129,7 +129,7 @@ export function createCodexProviderStopRecoveryApplication(options: CodexProvide
     if (!pendingSubmission) return null;
     const historicalStopSubmission = [...submissions].reverse().find((submission) => {
       const error = parseError(submission.errorJson);
-      return submission.status === 'cancelled' && error.code === 'ZEUS_FORCED_QUIT_INTERRUPTED' && (submission.resolvedAt ?? submission.updatedAt) <= pendingSubmission.createdAt;
+      return submission.status === 'cancelled' && isForcedStopErrorCode(error.code) && (submission.resolvedAt ?? submission.updatedAt) <= pendingSubmission.createdAt;
     });
     if (!historicalStopSubmission) return null;
     const compatibleTurn = [...turns].reverse().find((turn) => Boolean(turn.providerTurnId) && turn.providerThreadId === conversation.providerThreadId && isTerminalTurn(turn) && turn.createdAt <= pendingSubmission.createdAt);
@@ -501,11 +501,15 @@ export function createCodexProviderStopRecoveryApplication(options: CodexProvide
   };
 }
 
+function isForcedStopErrorCode(code: unknown): boolean {
+  return code === 'ZEUS_FORCED_QUIT_INTERRUPTED' || code === 'ZEUS_UPGRADE_RESTART_INTERRUPTED';
+}
+
 function isOrphanedUserInputRequest(request: ZeusConversationServerRequestRecord): boolean {
   if (request.requestKind !== 'request_user_input' || request.status !== 'failed' || !request.turnId) return false;
   const failure = parseError(request.responseJson);
   const code = typeof failure.code === 'string' ? failure.code : typeof failure.error === 'string' ? failure.error : '';
-  return code === 'ZEUS_FORCED_QUIT_INTERRUPTED' || code === 'ZEUS_CODEX_FINAL_QUIT_OUTCOME_UNCONFIRMED';
+  return isForcedStopErrorCode(code) || code === 'ZEUS_CODEX_FINAL_QUIT_OUTCOME_UNCONFIRMED';
 }
 
 export function providerStopPendingError(input: { providerThreadId: string; providerTurnId: string; stopCommandId: string; requestedAt: string; cause?: unknown }) {
@@ -537,7 +541,7 @@ export function shouldPreserveProviderStopTerminalTurn(input: { turn: ZeusConver
   if (!pendingSubmission) return false;
   return input.submissions.some((submission) => {
     const error = parseError(submission.errorJson);
-    return submission.status === 'cancelled' && error.code === 'ZEUS_FORCED_QUIT_INTERRUPTED' && (submission.resolvedAt ?? submission.updatedAt) <= pendingSubmission.createdAt;
+    return submission.status === 'cancelled' && isForcedStopErrorCode(error.code) && (submission.resolvedAt ?? submission.updatedAt) <= pendingSubmission.createdAt;
   });
 }
 

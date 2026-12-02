@@ -58,7 +58,7 @@ function isDisconnectedInteractionFailure(request: ZeusConversationServerRequest
   try {
     /** 退出与旧连接事件使用相同的错误编号，但保存字段可能不同。 */
     const failure = parseJsonRecord(request.responseJson);
-    return ['ZEUS_CODEX_REQUEST_GENERATION_STALE', 'ZEUS_FORCED_QUIT_INTERRUPTED', 'ZEUS_CODEX_FINAL_QUIT_OUTCOME_UNCONFIRMED'].includes(String(failure.code ?? failure.error));
+    return ['ZEUS_CODEX_REQUEST_GENERATION_STALE', 'ZEUS_FORCED_QUIT_INTERRUPTED', 'ZEUS_UPGRADE_RESTART_INTERRUPTED', 'ZEUS_CODEX_FINAL_QUIT_OUTCOME_UNCONFIRMED'].includes(String(failure.code ?? failure.error));
   } catch {
     return false;
   }
