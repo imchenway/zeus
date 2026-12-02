@@ -10,6 +10,7 @@ const brands = new Map<string, { name: string; url: string; monochrome?: boolean
   ['codex', { name: 'Codex', url: new URL('./assets/model-providers/openai-compact.svg', import.meta.url).href, monochrome: true }],
   ['copilot', { name: 'GitHub Copilot', url: new URL('./assets/model-providers/copilot.svg', import.meta.url).href, monochrome: true }],
   ['antigravity', { name: 'Google Antigravity', url: new URL('./assets/model-providers/antigravity.svg', import.meta.url).href }],
+  ['grok', { name: 'Grok Build', url: new URL('./assets/model-providers/grok.svg', import.meta.url).href, monochrome: true }],
   ['deepseek', { name: 'DeepSeek', url: new URL('./assets/model-providers/deepseek-color.svg', import.meta.url).href }],
   ['bailian', { name: '阿里云百炼', url: new URL('./assets/model-providers/bailian-color.svg', import.meta.url).href }],
   ['kilo', { name: 'Kilo', url: new URL('./assets/model-providers/kilocode.svg', import.meta.url).href, monochrome: true }],

@@ -2429,10 +2429,8 @@
   background: url('../assets/model-providers/antigravity.svg') center / contain no-repeat;
 }
 .model-provider-symbol[data-provider='grok']::before {
-  display: grid;
-  place-items: center;
-  font-weight: 650;
-  content: 'G';
+  mask: url('../assets/model-providers/grok.svg') center / contain no-repeat;
+  background: currentColor;
 }
 .model-provider-symbol[data-provider='custom']::before {
   display: none;
