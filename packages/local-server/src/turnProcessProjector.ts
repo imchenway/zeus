@@ -95,15 +95,24 @@ export class TurnProcessProjector {
         const failureText = failed && type === 'text';
         if (!failureText && type !== 'thinking' && type !== 'reasoning' && type !== 'toolCall' && type !== 'tool_use') continue;
         const kind: ConversationProcessKind = failureText ? 'warning' : type === 'thinking' || type === 'reasoning' ? 'reasoning' : 'tool';
-        const sourceId = typeof block.id === 'string' ? block.id : `${identity.stageId ?? event.nativeRunId}:${index}`;
+        const stageSourceId = `${identity.stageId ?? event.nativeRunId}:${index}`;
+        const sourceId = typeof block.id === 'string' ? block.id : stageSourceId;
         /** 工具声明和执行进度使用同一个身份，声明本身不代表执行完成。 */
-        const sourceEventId = kind === 'tool' ? `${event.agentKind}:tool_execution:${sourceId}` : `${event.agentKind}:block:${sourceId}`;
+        const baseSourceEventId = kind === 'tool' ? `${event.agentKind}:tool_execution:${sourceId}` : `${event.agentKind}:block:${sourceId}`;
         /** 重放旧的声明时不能回退已完成调用的结果。 */
-        const existing = kind === 'tool' ? this.execution.processItemBySourceEventId(identity.segment.id, sourceEventId) : undefined;
-        if (existing) {
-          records.push(existing);
+        const existingTool = kind === 'tool' ? this.execution.processItemBySourceEventId(identity.segment.id, baseSourceEventId) : undefined;
+        if (existingTool) {
+          records.push(existingTool);
           continue;
         }
+        // 流式 thinking_delta 可能早于 block.id 到达，终态按同段同序号回退匹配既有过程项以原位收敛。
+        const fallbackReasoningSourceId = kind === 'reasoning' ? `${event.agentKind}:block:${stageSourceId}` : null;
+        const existingReasoning =
+          kind === 'reasoning'
+            ? (this.execution.processItemBySourceEventId(identity.segment.id, baseSourceEventId) ??
+              (fallbackReasoningSourceId && fallbackReasoningSourceId !== baseSourceEventId ? this.execution.processItemBySourceEventId(identity.segment.id, fallbackReasoningSourceId) : undefined))
+            : undefined;
+        const sourceEventId = existingReasoning?.sourceEventId ?? baseSourceEventId;
         records.push(
           this.execution.appendProcessItem({
             conversationId: identity.conversationId,
@@ -121,7 +130,7 @@ export class TurnProcessProjector {
               block,
             },
             sourceEventId,
-            startedAt: event.createdAt,
+            startedAt: existingReasoning?.startedAt ?? event.createdAt,
             completedAt: kind === 'tool' ? null : event.createdAt,
           }),
         );
@@ -147,6 +156,7 @@ export class TurnProcessProjector {
     if (previous && previous.status !== 'in_progress' && !lateResult) return [previous];
     const ending = /(_end|_settled|_complete|_completed)$/.test(event.type);
     const failed = event.type === 'runtime_error' || payload.error !== undefined || payload.isError === true;
+    const thoughtPayload = thoughtId ? omitSummaryField(payload) : payload;
     return [
       this.execution.appendProcessItem({
         conversationId: identity.conversationId,
@@ -162,10 +172,10 @@ export class TurnProcessProjector {
           stageId: previousDetail.stageId ?? identity.stageId,
           eventType: event.type,
           ...(thoughtId ? { reasoningPresentation: 'process_text', text: Array.isArray(payload.summary) ? payload.summary.join('') : '' } : {}),
-          payload: { ...asRecord(previousDetail.payload), ...(lateResult ? { summary: undefined } : {}), ...payload },
+          payload: { ...asRecord(previousDetail.payload), ...(lateResult || thoughtId ? { summary: undefined } : {}), ...thoughtPayload },
         },
         sourceEventId,
-        startedAt: event.createdAt,
+        startedAt: previous?.startedAt ?? event.createdAt,
         completedAt: failed || ending ? event.createdAt : null,
       }),
     ];
@@ -205,4 +215,12 @@ function processTitle(kind: ConversationProcessKind, source: string): string {
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+/** ACP 思考正文已由 detail.text 单份承载，剔除 payload.summary 避免双倍存储。 */
+function omitSummaryField(payload: Record<string, unknown>): Record<string, unknown> {
+  if (!('summary' in payload)) return payload;
+  const copy = { ...payload };
+  delete copy.summary;
+  return copy;
 }

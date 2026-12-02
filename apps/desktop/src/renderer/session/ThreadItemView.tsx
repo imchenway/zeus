@@ -708,7 +708,7 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
         <McpAppFrame value={props.item.payload.app} context={props.item.payload} language={props.language} onCallTool={props.onCallMcpAppTool} />
       ) : command ? (
         <CommandExecutionItem item={props.item} language={props.language} />
-      ) : normalizeType(props.item.type) === 'reasoning' && isAntigravityReasoningText(props.item.payload) ? (
+      ) : normalizeType(props.item.type) === 'reasoning' ? (
         <SessionReasoningText className="session-commentary-flow session-reasoning-original" text={itemText} streaming={Boolean(props.activeReasoning && streamActive)} />
       ) : commentary && (visibleText || (streamActive && itemText)) ? (
         <div className="session-commentary-flow" data-streaming={streamActive || undefined}>

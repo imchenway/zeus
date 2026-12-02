@@ -9,14 +9,59 @@ export function isAntigravityReasoningText(payload: Record<string, unknown>): bo
 
 /** 同一条思考保留全部可读摘要，按提供方的分段顺序显示。 */
 export function reasoningSummaryText(item: Pick<NativeSessionItemBuffer, 'text' | 'payload'>): string {
-  // AGY 的思考块本身就是要显示的原文。旧推送也将完整内容放在 textContent 中。
-  if (isAntigravityReasoningText(item.payload)) return item.text;
+  // AGY / Grok / Pi / Copilot 的思考原文直接按提供方正文呈现；超预算实时尾窗优先用于最新显示。
+  if (isRawReasoningText(item.payload)) return item.text;
   // 完成回执可能补全最后一段；旧载荷可从实时展示字段恢复分段。
   const summary = stringSegments(item.payload.summary);
   const summarySegments = summary.length ? summary : stringSegments(recordValue(item.payload.presentation).summarySegments);
   const text = summarySegments.length ? summarySegments.join('\n\n') : item.text;
   // 接连返回的加粗动作标题各占一段；流式输入标题及段间星号保持前缀单调，避免闪烁与重播。
   return normalizeReasoningSummary(text);
+}
+
+/** 拆出底部光丝所需的当前动作标题与正文内容；纯原文模型不伪造标题。 */
+export function parseReasoningPresentation(item: Pick<NativeSessionItemBuffer, 'text' | 'payload'>): { heading: string | null; body: string } {
+  const liveTail = typeof item.payload.liveTail === 'string' && item.payload.liveTail ? item.payload.liveTail : null;
+  if (isRawReasoningText(item.payload)) {
+    return { heading: null, body: liveTail ?? item.text };
+  }
+  const summary = stringSegments(item.payload.summary);
+  const summarySegments = summary.length ? summary : stringSegments(recordValue(item.payload.presentation).summarySegments);
+  const raw = (summarySegments.length ? summarySegments.join('\n\n') : item.text)
+    .replace(/\r\n?/gu, '\n')
+    .trimStart()
+    .replace(/(\*\*[^*\n]+\*\*)[ \t]*(?=\*\*)/gu, '$1\n\n');
+  if (!raw) return { heading: null, body: '' };
+
+  let heading: string | null = null;
+  const bodyLines: string[] = [];
+  const rawLines = raw.split('\n');
+  for (const line of rawLines) {
+    // 刚收到段首的一两颗星号时先暂隐，等待后续标题正文到达。
+    if (/^\*{1,2}$/u.test(line)) continue;
+    if (line.startsWith('**')) {
+      const closed = /^\*\*([^*\n]+)\*\*(.*)$/u.exec(line);
+      if (closed) {
+        const title = closed[1]!.trim();
+        const rest = closed[2]!.replace(/^[ \t]*\*{1,2}$/u, '').trim();
+        if (title) heading = title;
+        if (rest) bodyLines.push(rest);
+        continue;
+      }
+      // 仍在流式输入的加粗标题：去掉前导 ** 与尾部孤立 *，单调更新底脚标题防闪烁。
+      const partial = line.slice(2).replace(/\*$/u, '').trim();
+      if (partial) heading = partial;
+      continue;
+    }
+    bodyLines.push(line);
+  }
+  const body = bodyLines.join('\n').trim();
+  return { heading, body };
+}
+
+/** 判断思考条目是否为提供方直出原文（AGY / Grok / Pi / Copilot）。 */
+function isRawReasoningText(payload: Record<string, unknown>): boolean {
+  return isAntigravityReasoningText(payload) || payload.reasoningPresentation === 'process_text' || recordValue(payload.detail).reasoningPresentation === 'process_text';
 }
 
 /** 剥离行首动作标题加粗星号并保持流式前缀递增，防止未闭合星号引起抖动。 */

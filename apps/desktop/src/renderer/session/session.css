@@ -3183,39 +3183,44 @@
   will-change: auto !important;
 }
 
-/* 原文固定参与排版；扫光只移动一层遮罩，不再依赖正反图层同步复位。 */
 .session-codex-parity-v1 .session-sweep-text {
-  /* 持续移动的文字遮罩只在自身范围内绘制，不与会话的大面积表面共用绘制边界。 */
   contain: paint;
-  isolation: isolate;
-  /* 单行与多行文字均以每秒 120 像素扫过，换行不改变活动提示样式。 */
-  --session-text-sweep-width: 120px;
   display: inline-block;
   max-inline-size: 100%;
-  position: relative;
+  min-inline-size: 0;
 }
 
-/* 遮罩平铺后每轮匀速移动一个纹理宽度，首尾完全重合，不在任何文字位置停留。 */
-.session-codex-parity-v1 .session-sweep-text-light {
-  animation: session-text-sweep 1s linear infinite;
-  color: color-mix(in oklab, var(--session-text-muted) 35%, var(--session-canvas));
-  inset: 0;
-  mask-image: linear-gradient(90deg, transparent, #000, transparent);
-  mask-repeat: repeat;
-  mask-size: var(--session-text-sweep-width) 100%;
-  pointer-events: none;
-  position: absolute;
-  user-select: none;
-}
-
-/* 副本固定覆盖原文，只有遮罩推进；不再依赖两层动画相互抵消位移。 */
-.session-codex-parity-v1 .session-sweep-text-light::before {
-  content: attr(data-text);
+/* 笔画级文字流光：只照亮文字笔画本身，深浅主题通透克制，不叠加背景方块。 */
+.session-codex-parity-v1 .session-stroke-glint {
+  animation: session-stroke-glint 2.5s cubic-bezier(0.35, 0, 0.25, 1) infinite;
+  background-clip: text;
+  -webkit-background-clip: text;
+  background-image: linear-gradient(
+    104deg,
+    var(--session-stroke-glint-base) 0%,
+    var(--session-stroke-glint-base) 38%,
+    var(--session-stroke-glint-peak) 50%,
+    var(--session-stroke-glint-base) 62%,
+    var(--session-stroke-glint-base) 100%
+  );
+  background-position: 118% 0;
+  background-size: 260% 100%;
+  color: transparent;
+  contain: layout style paint;
+  display: inline-block;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
-  .session-codex-parity-v1 .session-sweep-text-light {
-    display: none;
+  .session-codex-parity-v1 .session-stroke-glint {
+    animation: none;
+    background-clip: border-box;
+    -webkit-background-clip: border-box;
+    background-image: none;
+    color: var(--session-text-muted);
   }
 }
 
@@ -4131,6 +4136,17 @@
   --session-markdown-max: 40rem;
   --session-composer-max: var(--session-thread-max);
   --session-ease-out: cubic-bezier(0.19, 1, 0.22, 1);
+  --session-ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  /* 思考水平光丝（中性银墨）与落笔墨迹色阶，自动随明暗主题派生。 */
+  --session-reasoning-ink-fresh: var(--session-text);
+  --session-reasoning-ink-settled: var(--session-text-muted);
+  --session-filament-rail: color-mix(in srgb, var(--session-text) 10%, transparent);
+  --session-filament-beam-a: transparent;
+  --session-filament-beam-b: color-mix(in srgb, var(--session-text) 32%, transparent);
+  --session-filament-beam-c: color-mix(in srgb, var(--session-text) 72%, transparent);
+  --session-filament-glow: color-mix(in srgb, var(--session-text) 4.5%, transparent);
+  --session-stroke-glint-base: var(--session-text-muted);
+  --session-stroke-glint-peak: var(--session-text);
   /* 会话页的全局 source rail 与 native thread 共用同一套明暗 token，避免 dark shell 仍消费旧浅色产品变量。 */
   --zeus-product-canvas: var(--session-canvas);
   --zeus-product-panel: var(--session-sidebar);
@@ -5675,9 +5691,16 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .session-transcript-thinking {
-  align-items: center;
+  align-items: flex-start;
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  gap: 0;
+}
+
+.session-codex-parity-v1 .session-horizon-block {
+  inline-size: min(var(--session-markdown-max), 100%);
+  max-inline-size: 100%;
+  min-inline-size: 0;
 }
 
 /* 思考、图片生成、连接、重试与执行状态共用字体和字号。 */
@@ -5685,7 +5708,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 .session-codex-parity-v1 .session-transcript-thinking,
 .session-codex-parity-v1 .session-creation-status:is(.is-creating, .is-retrying) {
   color: var(--session-text-muted);
-  font-size: 14px;
+  font-size: 13.5px;
 }
 
 /* 执行位置也承载多行摘要；长单词在窄窗口内换行，保留模型原有换行。 */
@@ -5863,16 +5886,210 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   min-block-size: 28px;
 }
 
-/* 新字与已读原文在同一行内排版，窄窗口按实际宽度换行。 */
+/* 新字与已读原文在同一行内排版，窄窗口与超宽模式均按实际宽度自然换行。 */
 .session-codex-parity-v1 .session-reasoning-text {
   min-inline-size: 0;
   overflow-wrap: anywhere;
   white-space: break-spaces;
 }
 
-.session-codex-parity-v1 .session-reasoning-stream {
-  display: contents;
-  white-space: inherit;
+.session-codex-parity-v1 .session-reasoning-track {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-inline-size: 0;
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+}
+
+.session-codex-parity-v1 .session-reasoning-para {
+  color: var(--session-reasoning-ink-settled);
+  font-size: 13.5px;
+  letter-spacing: 0.005em;
+  line-height: 22px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  padding: 0;
+  white-space: pre-wrap;
+}
+
+.session-codex-parity-v1 .session-reasoning-unit {
+  display: inline;
+}
+
+/* 底部水平光丝上方的 0 缩进浮升视窗（35vh 柔和上限；展开态原地解除限高可滚动）。 */
+.session-codex-parity-v1 .session-horizon-rise-wrap {
+  inline-size: min(var(--session-markdown-max), 100%);
+  margin-block-end: 8px;
+  min-inline-size: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.session-codex-parity-v1 .session-horizon-viewport {
+  contain: layout style paint;
+  overflow: hidden;
+  position: relative;
+}
+
+.session-codex-parity-v1 .session-horizon-viewport[data-expanded='true'] {
+  max-block-size: 360px;
+  overflow-y: auto;
+}
+
+/* 底部 1.5px 中性银墨水平光丝基线（超宽上限 760px 右端渐隐，不拉出僵硬通栏横线）。 */
+.session-codex-parity-v1 .session-filament-seam {
+  block-size: 1.5px;
+  inline-size: min(100%, 760px);
+  margin: 0 0 7px;
+  opacity: 1;
+  position: relative;
+  transform: scaleX(1);
+  transform-origin: left center;
+  transition: transform 280ms var(--session-ease-expo), opacity 220ms ease, margin 260ms var(--session-ease-expo), block-size 260ms var(--session-ease-expo);
+}
+
+.session-codex-parity-v1 .session-filament-seam[data-closed='true'] {
+  block-size: 0;
+  margin-block-end: 0;
+  opacity: 0;
+  transform: scaleX(0);
+}
+
+.session-codex-parity-v1 .session-filament-uplight {
+  background: linear-gradient(180deg, transparent 0%, var(--session-filament-glow) 100%);
+  block-size: 14px;
+  bottom: 1.5px;
+  inset-inline: 0 18%;
+  mask-image: linear-gradient(90deg, #000 0%, #000 66%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 66%, transparent 100%);
+  opacity: 1;
+  pointer-events: none;
+  position: absolute;
+  transition: opacity 240ms ease;
+}
+
+.session-codex-parity-v1 .session-filament-seam[data-paused='true'] .session-filament-uplight {
+  opacity: 0.2;
+}
+
+.session-codex-parity-v1 .session-filament-rail {
+  background: linear-gradient(90deg, var(--session-filament-rail) 0%, var(--session-filament-rail) 68%, transparent 100%);
+  block-size: 1.5px;
+  border-radius: 999px;
+  inline-size: 100%;
+  mask-image: linear-gradient(90deg, #000 0%, #000 72%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 72%, transparent 100%);
+  overflow: hidden;
+  position: relative;
+}
+
+.session-codex-parity-v1 .session-filament-glider {
+  background: linear-gradient(90deg, var(--session-filament-beam-a) 0%, var(--session-filament-beam-b) 34%, var(--session-filament-beam-c) 68%, var(--session-filament-beam-a) 100%);
+  border-radius: 999px;
+  inline-size: 90px;
+  inset-block: 0;
+  left: 0;
+  position: absolute;
+  transition: opacity 220ms ease;
+  will-change: transform, width;
+}
+
+.session-codex-parity-v1 .session-filament-seam[data-paused='true'] .session-filament-glider {
+  opacity: 0.16;
+}
+
+.session-codex-parity-v1 .session-filament-progress {
+  background: var(--session-filament-beam-c);
+  border-radius: 999px;
+  inset-block: 0;
+  left: 0;
+  position: absolute;
+  transition: width 340ms var(--session-ease-expo);
+}
+
+/* 光丝正下方左聚单行底脚：双层交叉上滑标题 + 紧凑耗时与步数。 */
+.session-codex-parity-v1 .session-horizon-status-line {
+  align-items: center;
+  display: inline-flex;
+  gap: 7px;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.session-codex-parity-v1 .session-horizon-title-stage {
+  align-items: center;
+  block-size: 20px;
+  display: inline-grid;
+  flex: 0 1 auto;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.session-codex-parity-v1 .session-horizon-title-stage[data-tone='warning'] {
+  --session-stroke-glint-base: color-mix(in srgb, var(--session-warning) 78%, var(--session-text-muted));
+  --session-stroke-glint-peak: var(--session-warning);
+  color: var(--session-warning);
+}
+
+.session-codex-parity-v1 .session-horizon-title-stage[data-tone='danger'] {
+  --session-stroke-glint-base: color-mix(in srgb, var(--session-danger) 78%, var(--session-text-muted));
+  --session-stroke-glint-peak: var(--session-danger);
+  color: var(--session-danger);
+}
+
+.session-codex-parity-v1 .session-horizon-title-sizer {
+  font-size: 13px;
+  font-weight: 520;
+  grid-area: 1 / 1;
+  line-height: 20px;
+  min-inline-size: 0;
+  overflow: hidden;
+  padding-inline-end: 2px;
+  text-overflow: ellipsis;
+  visibility: hidden;
+  white-space: nowrap;
+}
+
+.session-codex-parity-v1 .session-horizon-title-layer {
+  align-items: center;
+  display: flex;
+  font-size: 13px;
+  font-weight: 520;
+  grid-area: 1 / 1;
+  line-height: 20px;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  will-change: transform, opacity;
+}
+
+.session-codex-parity-v1 .session-horizon-title-layer.is-current[data-swapped='true'] {
+  animation: session-horizon-title-in 260ms var(--session-ease-expo) both;
+}
+
+.session-codex-parity-v1 .session-horizon-title-layer.is-leaving {
+  animation: session-horizon-title-out 240ms var(--session-ease-expo) both;
+  pointer-events: none;
+}
+
+.session-codex-parity-v1 .session-horizon-foot-meta {
+  align-items: center;
+  color: var(--session-text-muted);
+  display: inline-flex;
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.session-codex-parity-v1 .session-horizon-foot-sep {
+  color: var(--session-line);
+  font-size: 11px;
 }
 
 .session-codex-parity-v1 .session-streamdown-root {
@@ -5884,7 +6101,13 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
-  .session-codex-parity-v1 .session-reasoning-stream [data-sd-animate],
+  .session-codex-parity-v1 .session-filament-glider,
+  .session-codex-parity-v1 .session-filament-uplight {
+    display: none;
+  }
+
+  .session-codex-parity-v1 .session-horizon-title-layer.is-current,
+  .session-codex-parity-v1 .session-horizon-title-layer.is-leaving,
   .session-codex-parity-v1 .session-streamdown-markdown [data-sd-animate],
   .session-codex-parity-v1 .session-streamdown-markdown [data-sd-animate-marker]::marker {
     animation: none;
@@ -11279,7 +11502,9 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   display: flex;
   font-size: 13px;
   justify-content: flex-start;
+  max-inline-size: 100%;
   min-block-size: 24px;
+  min-inline-size: 0;
   padding-block-end: 0;
 }
 
@@ -11302,10 +11527,12 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   color: var(--session-text-muted);
   cursor: pointer;
   display: inline-flex;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   font: inherit;
   gap: 6px;
+  max-inline-size: 100%;
   min-block-size: 24px;
+  min-inline-size: 0;
   padding: 0;
 }
 
@@ -11340,15 +11567,32 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   color: var(--session-accent);
 }
 
+.session-codex-parity-v1 .session-turn-process-foot {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-inline-size: 0;
+}
+
+.session-codex-parity-v1 .session-turn-process[data-tone='warning'] .session-turn-process-control > button {
+  color: var(--session-warning);
+}
+
+.session-codex-parity-v1 .session-turn-process[data-tone='danger'] .session-turn-process-control > button {
+  color: var(--session-danger);
+}
+
 .session-codex-parity-v1 .session-turn-process-caret {
   block-size: 13px;
   flex: 0 0 auto;
   inline-size: 13px;
-  transform: rotate(-90deg);
-  transition: transform 140ms var(--session-ease-out);
+  /* 过程与思考均在触发行上方展开：收起指向展开上方，展开后指向下方收拢。 */
+  transform: rotate(180deg);
+  transition: transform 220ms var(--session-ease-expo);
 }
 
-.session-codex-parity-v1 .session-turn-process[data-open='true'] > .session-turn-process-control > button > .session-turn-process-caret {
+.session-codex-parity-v1 .session-turn-process[data-open='true'] .session-turn-process-control > button > .session-turn-process-caret {
   transform: rotate(0deg);
 }
 
@@ -11357,7 +11601,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   /* 阶段之间只保留一处间隔，摘要与对应操作仍沿用阶段内部的六像素间距。 */
   gap: 8px;
   min-inline-size: 0;
-  padding-block: 6px 2px;
+  padding-block: 2px 8px;
 }
 
 .session-codex-parity-v1 .session-turn-process-body[hidden] {
@@ -13424,13 +13668,36 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   }
 }
 
-/* 单层遮罩按完整纹理周期循环，文字与副本始终固定。 */
-@keyframes session-text-sweep {
+/* 笔画级文字流光匀速扫过，与水平光丝滑块保持同一节奏感。 */
+@keyframes session-stroke-glint {
+  0% {
+    background-position: 118% 0;
+  }
+  72%,
+  100% {
+    background-position: -38% 0;
+  }
+}
+
+@keyframes session-horizon-title-in {
   from {
-    mask-position: 0 0;
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
   }
   to {
-    mask-position: var(--session-text-sweep-width) 0;
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes session-horizon-title-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
   }
 }
 
@@ -13449,8 +13716,13 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
 
   .session-codex-parity-v1 .session-markdown [data-streaming-tail-anchor='true']::after,
   .session-codex-parity-v1 .session-markdown > .session-streaming-cursor,
+  .session-codex-parity-v1 .session-filament-progress,
   .session-workspace-root .session-subagent-status-dot[data-status='running'] {
     background: Highlight;
+  }
+
+  .session-codex-parity-v1 .session-filament-rail {
+    background: CanvasText;
   }
 }
 

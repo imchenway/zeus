@@ -617,7 +617,18 @@ export function isActiveSessionTurn(turn: NativeTurnSnapshot): boolean {
 }
 
 /** 耗时沿用轮次计时与等待扣除规则，可直接嵌入处理过程按钮。 */
-export function SessionTurnDuration(props: { turn: NativeTurnSnapshot; requests: NativePendingRequest[]; language: SessionUiLanguage; fallback?: string; /** 正文可见后显示用时，真实轮次结束前继续沿用现有计时。 */ replyVisible?: boolean }) {
+export function SessionTurnDuration(props: {
+  turn: NativeTurnSnapshot;
+  requests: NativePendingRequest[];
+  language: SessionUiLanguage;
+  fallback?: string;
+  /** 正文可见后显示用时，真实轮次结束前继续沿用现有计时。 */
+  replyVisible?: boolean;
+  /** 底部水平光丝底脚仅显示纯时长数字，不重复拼接「处理中」前缀。 */
+  compact?: boolean;
+  /** 时长实际可展示时附带的前置分隔符，避免 duration 缺失时残留孤立分隔点。 */
+  prefix?: ReactNode;
+}) {
   /** 隐藏保留页暂停每秒计时器，切回可见时再立即校准。 */
   const retainedVisible = useContext(ConversationVisibilityContext);
   /** 只有活动轮次需要刷新当前时间。 */
@@ -653,8 +664,9 @@ export function SessionTurnDuration(props: { turn: NativeTurnSnapshot; requests:
   /** 已有失败详情由统一错误反馈承载，耗时不再重复报错；缺少详情和用户中断仍保留状态。 */
   const terminalStatus = props.turn.status === 'interrupted' || (props.turn.status === 'failed' && !props.turn.error) ? props.turn.status : 'completed';
   /** 状态文案随界面语言变化。 */
-  const label =
-    props.language === 'zh-CN'
+  const label = props.compact
+    ? value
+    : props.language === 'zh-CN'
       ? processing
         ? `处理中 ${value}`
         : terminalStatus === 'interrupted'
@@ -670,9 +682,12 @@ export function SessionTurnDuration(props: { turn: NativeTurnSnapshot; requests:
             ? `Failed after ${value}`
             : `Time taken: ${value}`;
   return (
-    <time className="session-turn-duration" dateTime={`PT${totalSeconds}S`} data-active={active || undefined} data-status={active ? 'active' : terminalStatus}>
-      {label}
-    </time>
+    <>
+      {props.prefix}
+      <time className="session-turn-duration" dateTime={`PT${totalSeconds}S`} data-active={active || undefined} data-status={active ? 'active' : terminalStatus}>
+        {label}
+      </time>
+    </>
   );
 }
 
@@ -704,6 +719,16 @@ export function SessionTurnProcessDisclosure(props: {
   open?: boolean;
   /** 触发元素用于上层在内容增高时保持精确的阅读锚点。 */
   onOpenChange?: (open: boolean, trigger: HTMLButtonElement) => void;
+  /** 运行中在底部水平光丝上方承载的实时思考浮升区。 */
+  liveSlot?: ReactNode;
+  /** 底部 1.5px 水平光丝基线；完成态收卷关闭。 */
+  filament?: ReactNode;
+  /** 运行中由光丝底脚显示的动态标题（如 Codex 分段标题或实时状态词）。 */
+  headingSlot?: ReactNode;
+  /** 状态色阶（等待交互/中断告警）。 */
+  tone?: 'default' | 'warning' | 'danger';
+  /** 处于活动流式态时为容器标记状态，供虚拟化与可见性样式联动。 */
+  liveActive?: boolean;
 }) {
   /** 未受外层控制的阶段列表保留独立开合选择。 */
   const [internalOpen, setInternalOpen] = useState(false);
@@ -742,29 +767,32 @@ export function SessionTurnProcessDisclosure(props: {
   /** 悬停提示和无障碍名称仍说明查看或收起动作，并保留真实操作数量。 */
   const detailLabel = props.summaryLabel ?? countLabel;
   const accessibleLabel = detailLabel ? `${label}${props.language === 'zh-CN' ? '，' : ', '}${detailLabel}` : label;
+  const horizonSeparator = (
+    <span className="session-horizon-foot-sep" aria-hidden="true">
+      ·
+    </span>
+  );
+  const durationNode = props.turn ? (
+    <SessionTurnDuration
+      turn={props.turn}
+      requests={props.requests ?? []}
+      language={props.language}
+      fallback={props.headingSlot ? undefined : label}
+      replyVisible={props.replyVisible}
+      compact={Boolean(props.headingSlot)}
+      prefix={props.headingSlot ? horizonSeparator : undefined}
+    />
+  ) : null;
   return (
-    <section className="session-turn-process" data-label-kind={props.labelKind ?? 'process'} data-open={open || undefined} aria-busy={props.loading || undefined}>
-      <div className="session-turn-process-control">
-        <Button
-          unstyled
-          type="button"
-          aria-label={accessibleLabel}
-          data-icon-tooltip={accessibleLabel}
-          aria-expanded={open}
-          aria-controls={bodyId}
-          onClick={(event) => {
-            const nextOpen = !open;
-            if (props.open === undefined) setInternalOpen(nextOpen);
-            return props.onOpenChange?.(nextOpen, event.currentTarget);
-          }}
-        >
-          <span>
-            {props.summaryLabel ?? visibleCountLabel ?? (props.turn ? <SessionTurnDuration turn={props.turn} requests={props.requests ?? []} language={props.language} fallback={label} replyVisible={props.replyVisible} /> : label)}
-          </span>
-          <CaretDown className="session-turn-process-caret" aria-hidden="true" weight="bold" />
-        </Button>
-      </div>
-      {props.afterSummary}
+    <section
+      className="session-turn-process"
+      data-label-kind={props.labelKind ?? 'process'}
+      data-open={open || undefined}
+      data-active={props.liveActive || undefined}
+      data-tone={props.tone && props.tone !== 'default' ? props.tone : undefined}
+      aria-busy={props.loading || undefined}
+    >
+      {/* 过程内容与实时思考均位于水平光丝及触发行上方，点击展开同侧原位舒展，绝不上下倒转。 */}
       <Collapsible id={bodyId} open={open} animateHeight>
         <div className="session-turn-process-body">
           {props.loading || (props.contentPending && !props.error) ? (
@@ -780,6 +808,46 @@ export function SessionTurnProcessDisclosure(props: {
           ) : null}
         </div>
       </Collapsible>
+      {props.liveSlot}
+      {props.filament}
+      <div className="session-turn-process-foot">
+        <div className="session-turn-process-control">
+          <Button
+            unstyled
+            type="button"
+            aria-label={accessibleLabel}
+            data-icon-tooltip={accessibleLabel}
+            aria-expanded={open}
+            aria-controls={bodyId}
+            onClick={(event) => {
+              const nextOpen = !open;
+              if (props.open === undefined) setInternalOpen(nextOpen);
+              return props.onOpenChange?.(nextOpen, event.currentTarget);
+            }}
+          >
+            {props.headingSlot ? (
+              <>
+                {props.headingSlot}
+                {durationNode || visibleCountLabel ? (
+                  <span className="session-horizon-foot-meta">
+                    {durationNode}
+                    {visibleCountLabel ? (
+                      <>
+                        {horizonSeparator}
+                        <span>{visibleCountLabel}</span>
+                      </>
+                    ) : null}
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <span>{props.summaryLabel ?? visibleCountLabel ?? durationNode ?? label}</span>
+            )}
+            <CaretDown className="session-turn-process-caret" aria-hidden="true" weight="bold" />
+          </Button>
+        </div>
+        {props.afterSummary}
+      </div>
     </section>
   );
 }

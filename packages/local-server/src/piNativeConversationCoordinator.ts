@@ -71,6 +71,7 @@ import type {
   CodexUsageLedgerRepository,
   CommandDeliveryRepository,
   ConversationExecutionRepository,
+  ConversationProcessItemRecord,
   ConversationProviderItemRepository,
   ConversationPlanActionRepository,
   ConversationRepository,
@@ -170,7 +171,11 @@ interface PiRunContext {
     hasNonTextOutput: boolean;
     /** 当前 Assistant 响应已经收到的可见文字，增量与完成事件共用同一正文身份。 */
     textContent: string;
+    /** 当前请求进行中的流式思考块（按 contentIndex 归并，终态 message_end 原位收敛）。 */
+    thinkingBlocks?: Map<number, { sourceEventId: string; processItem: ConversationProcessItemRecord; text: string; startedAt: string; protocolFamily: string; stageId: string }>;
   } | null;
+  /** 进行中的 ACP 思考流缓冲：首片建档，中间分片走 delta 合并，终态单次落盘。 */
+  liveAcpThoughts: Map<string, { processItem: ConversationProcessItemRecord; text: string; protocolFamily: string; stageId: string | null; lastCheckpointAt: number; lastCheckpointLength: number }>;
   /** 当前 Assistant 响应的稳定展示阶段。 */
   currentStageId: string | null;
   /** 工具调用身份到所属展示阶段的映射。 */
@@ -657,6 +662,49 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     if (processItems.some((item) => item.status !== 'in_progress' && (item.kind === 'tool' || item.kind === 'command' || item.kind === 'retry'))) {
       recordConversationUsage(run.conversationId, () => publish('conversation.sessionMetrics.changed', run.conversationId, {}));
     }
+  }
+
+  /** 发布流式思考事件：首片 started 建立权威顺序，后续增量走可合并的 conversation.item.delta 零刷盘推送。 */
+  function publishLiveReasoningEvent(
+    run: Pick<PiRunContext, 'conversationId' | 'providerTurnId'>,
+    processItem: ConversationProcessItemRecord,
+    eventType: 'conversation.item.started' | 'conversation.item.delta',
+    protocolFamily: string,
+    stageId: string | null,
+    text: string,
+  ): void {
+    const thought = acp && processItem.sourceEventId?.startsWith(`${runtimeKind}:reasoning:`) ? liveAntigravityReasoningText(run.conversationId, processItem.turnId, processItem.id, text) : null;
+    const thoughtTruncated = Boolean(thought && thought.source.readCharacters < thought.source.totalCharacters);
+    const live = thought
+      ? { text: thought.text, liveTail: thoughtTruncated ? options.redactSensitiveText(reasoningLiveTail(text)).text : undefined, source: thought.source }
+      : boundLiveReasoningText(text, (value) => options.redactSensitiveText(value).text);
+    publish(eventType, run.conversationId, {
+      turnId: run.providerTurnId,
+      itemId: conversationProcessProviderItemId(processItem.sourceEventId) ?? processItem.id,
+      itemType: 'reasoning',
+      transcript: options.transcripts.envelopeForSource({
+        conversationId: run.conversationId,
+        sourceDomain: 'process',
+        sourceScope: processItem.segmentId,
+        sourceId: processItem.id,
+        facet: 'reasoning_block',
+      }),
+      itemPayload: {
+        processKind: 'reasoning',
+        title: processItem.title,
+        provider: runtimeKind,
+        protocolFamily,
+        stageId,
+        reasoningPresentation: 'process_text',
+        ...(live.source ? { reasoningTextSource: live.source } : {}),
+        ...(live.liveTail ? { liveTail: live.liveTail } : {}),
+      },
+      protocolFamily,
+      stageId,
+      status: 'in_progress',
+      phase: 'prework',
+      textContent: live.text,
+    });
   }
 
   function settleInterruptedRun(run: PiRunContext, timestamp: string): void {
@@ -1274,6 +1322,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       modelRequestCount: 0,
       priceRequests: [],
       pendingModelRequest: null,
+      liveAcpThoughts: new Map(),
       currentStageId: null,
       stageIdByToolCallId: new Map(),
     });
@@ -1666,6 +1715,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       modelRequestCount: 0,
       priceRequests: [],
       pendingModelRequest: null,
+      liveAcpThoughts: new Map(),
       currentStageId: null,
       stageIdByToolCallId: new Map(),
     });
@@ -2368,8 +2418,12 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     const protocolFamily = segment ? projectionProtocolFamily(run, segment) : null;
     const terminalMessage = event.type === 'message_end' ? asRecord(payload.message) : null;
     if (event.type === 'message_start' && asRecord(payload.message).role === 'assistant') {
-      run.currentStageId = piAssistantStageId(asRecord(payload.message), event);
-      if (segment) options.transcripts.startStage({ conversationId: run.conversationId, turnId: run.turnId, segmentId: segment.id, stageId: run.currentStageId, occurredAt: event.createdAt });
+      // Copilot 等提供方的思考增量可能早于 message_start 到达，此时沿用已建立的思考阶段，避免终态重复建块。
+      const preStartedReasoning = Boolean(run.pendingModelRequest && !run.pendingModelRequest.boundaryStarted && run.pendingModelRequest.thinkingBlocks?.size && run.currentStageId);
+      if (!preStartedReasoning) {
+        run.currentStageId = piAssistantStageId(asRecord(payload.message), event);
+        if (segment) options.transcripts.startStage({ conversationId: run.conversationId, turnId: run.turnId, segmentId: segment.id, stageId: run.currentStageId, occurredAt: event.createdAt });
+      }
     }
     if (terminalMessage?.role === 'assistant') {
       const stageId = (run.pendingModelRequest?.boundaryStarted ? run.currentStageId : null) ?? piAssistantStageId(terminalMessage, event);
@@ -2378,6 +2432,43 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     }
     const eventToolCallId = piEventToolCallId(payload);
     const stageId = (eventToolCallId ? run.stageIdByToolCallId.get(eventToolCallId) : null) ?? run.currentStageId;
+    // ACP 思考流：首片建档落盘发 started，后续分片仅内存更新 + 周期检查点，广播可合并的 conversation.item.delta。
+    const acpReasoningId = acp && typeof payload.reasoningId === 'string' ? payload.reasoningId : null;
+    if (acpReasoningId && event.type === 'reasoning_update' && segment && protocolFamily) {
+      const thoughtText = Array.isArray(payload.summary) ? payload.summary.join('') : '';
+      const existingLive = run.liveAcpThoughts.get(acpReasoningId);
+      if (!existingLive) {
+        const created = processProjector.projectPiEvent({ conversationId: run.conversationId, turnId: run.turnId, segment, protocolFamily, stageId }, event);
+        const first = created[0];
+        if (first) {
+          await options.db.save();
+          run.liveAcpThoughts.set(acpReasoningId, {
+            processItem: first,
+            text: thoughtText,
+            protocolFamily,
+            stageId,
+            lastCheckpointAt: Date.now(),
+            lastCheckpointLength: thoughtText.length,
+          });
+          publishLiveReasoningEvent(run, first, 'conversation.item.started', protocolFamily, stageId, thoughtText);
+        }
+      } else {
+        existingLive.text = thoughtText;
+        const nowMs = Date.now();
+        // 轻量内存检查点（不触发同步刷盘），兼顾中途刷新快照进度与低写盘开销。
+        if (nowMs - existingLive.lastCheckpointAt >= 2_000 || thoughtText.length - existingLive.lastCheckpointLength >= 8_192) {
+          const updated = processProjector.projectPiEvent({ conversationId: run.conversationId, turnId: run.turnId, segment, protocolFamily, stageId }, event)[0];
+          if (updated) existingLive.processItem = updated;
+          existingLive.lastCheckpointAt = nowMs;
+          existingLive.lastCheckpointLength = thoughtText.length;
+        }
+        publishLiveReasoningEvent(run, existingLive.processItem, 'conversation.item.delta', protocolFamily, existingLive.stageId, thoughtText);
+      }
+      return;
+    }
+    if (acpReasoningId && event.type === 'reasoning_end') {
+      run.liveAcpThoughts.delete(acpReasoningId);
+    }
     const processItems =
       segment && protocolFamily && (event.type !== 'message_end' || terminalMessage?.role === 'assistant')
         ? processProjector.projectPiEvent({ conversationId: run.conversationId, turnId: run.turnId, segment, protocolFamily, stageId }, event)
@@ -2390,15 +2481,17 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     if (event.type === 'message_start') {
       const message = asRecord(payload.message);
       if (message.role === 'assistant') {
+        const carriedThinking = run.pendingModelRequest && !run.pendingModelRequest.boundaryStarted ? run.pendingModelRequest.thinkingBlocks : undefined;
         run.pendingModelRequest = {
           ...captureRequestPrice(run),
-          startedAt: event.createdAt,
+          startedAt: carriedThinking?.size ? (run.pendingModelRequest?.startedAt ?? event.createdAt) : event.createdAt,
           boundaryStarted: true,
           providerRequestId: typeof message.responseId === 'string' ? message.responseId : typeof message.id === 'string' ? message.id : null,
-          firstVisibleOutputAt: null,
+          firstVisibleOutputAt: carriedThinking?.size ? (run.pendingModelRequest?.firstVisibleOutputAt ?? null) : null,
           firstTextOutputAt: null,
           hasNonTextOutput: false,
           textContent: '',
+          ...(carriedThinking?.size ? { thinkingBlocks: carriedThinking } : {}),
         };
       }
     }
@@ -2416,8 +2509,53 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           hasNonTextOutput: false,
           textContent: '',
         };
-        if (messageEvent.type === 'thinking_delta' && typeof messageEvent.delta === 'string' && messageEvent.delta.trim()) {
-          pending.firstVisibleOutputAt ??= event.createdAt;
+        if (messageEvent.type === 'thinking_delta' && typeof messageEvent.delta === 'string' && messageEvent.delta.length > 0) {
+          if (messageEvent.delta.trim()) pending.firstVisibleOutputAt ??= event.createdAt;
+          if (segment && protocolFamily) {
+            if (!run.currentStageId) {
+              run.currentStageId = piAssistantStageId(message, event);
+              options.transcripts.startStage({ conversationId: run.conversationId, turnId: run.turnId, segmentId: segment.id, stageId: run.currentStageId, occurredAt: event.createdAt });
+            }
+            const contentIndex = typeof messageEvent.contentIndex === 'number' && Number.isSafeInteger(messageEvent.contentIndex) && messageEvent.contentIndex >= 0 ? messageEvent.contentIndex : 0;
+            const partialContent = Array.isArray(message.content) ? asRecord(message.content[contentIndex]) : {};
+            const blockId = typeof partialContent.id === 'string' ? partialContent.id : null;
+            pending.thinkingBlocks ??= new Map();
+            const existingThinking = pending.thinkingBlocks.get(contentIndex);
+            if (!existingThinking) {
+              const sourceId = blockId ?? `${run.currentStageId}:${contentIndex}`;
+              const sourceEventId = `${runtimeKind}:block:${sourceId}`;
+              const processItem = options.execution.appendProcessItem({
+                conversationId: run.conversationId,
+                turnId: run.turnId,
+                segmentId: segment.id,
+                kind: 'reasoning',
+                status: 'in_progress',
+                title: '思考摘要',
+                detail: {
+                  provider: runtimeKind,
+                  protocolFamily,
+                  stageId: run.currentStageId,
+                  reasoningPresentation: 'process_text',
+                  block: { type: 'thinking', ...(blockId ? { id: blockId } : {}), thinking: messageEvent.delta },
+                },
+                sourceEventId,
+                startedAt: event.createdAt,
+                completedAt: null,
+              });
+              pending.thinkingBlocks.set(contentIndex, {
+                sourceEventId,
+                processItem,
+                text: messageEvent.delta,
+                startedAt: event.createdAt,
+                protocolFamily,
+                stageId: run.currentStageId,
+              });
+              publishLiveReasoningEvent(run, processItem, 'conversation.item.started', protocolFamily, run.currentStageId, messageEvent.delta);
+            } else {
+              existingThinking.text += messageEvent.delta;
+              publishLiveReasoningEvent(run, existingThinking.processItem, 'conversation.item.delta', existingThinking.protocolFamily, existingThinking.stageId, existingThinking.text);
+            }
+          }
         } else if (messageEvent.type === 'text_delta' && typeof messageEvent.delta === 'string' && messageEvent.delta.length > 0) {
           pending.textContent += messageEvent.delta;
           if (messageEvent.delta.trim()) {
@@ -2714,8 +2852,60 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       /** 失败和中断仍以本轮终态提醒。 */
       const operationHandoff = status === 'completed' && options.isOperationHandoff?.(run.conversationId, run.turnId) === true;
       const existingTurn = options.turns.getById(run.turnId);
+      const flushedThoughts: ConversationProcessItemRecord[] = [];
       /** 轮次、队列和计划确认共同落盘，会话完成不依赖用量统计。 */
       const createdPlan = options.db.transaction(() => {
+        // 中断或异常提前结束时，将内存中未收口的实时思考刷新入库，保证现场不丢。
+        const terminalItemStatus = failed ? 'failed' : 'completed';
+        if (segment) {
+          for (const live of run.liveAcpThoughts.values()) {
+            flushedThoughts.push(
+              options.execution.appendProcessItem({
+                conversationId: run.conversationId,
+                turnId: run.turnId,
+                segmentId: segment.id,
+                kind: 'reasoning',
+                status: terminalItemStatus,
+                title: live.processItem.title,
+                detail: {
+                  provider: runtimeKind,
+                  protocolFamily: live.protocolFamily,
+                  stageId: live.stageId,
+                  eventType: 'reasoning_end',
+                  reasoningPresentation: 'process_text',
+                  text: live.text,
+                },
+                sourceEventId: live.processItem.sourceEventId,
+                startedAt: live.processItem.startedAt,
+                completedAt: event.createdAt,
+              }),
+            );
+          }
+          for (const live of run.pendingModelRequest?.thinkingBlocks?.values() ?? []) {
+            flushedThoughts.push(
+              options.execution.appendProcessItem({
+                conversationId: run.conversationId,
+                turnId: run.turnId,
+                segmentId: segment.id,
+                kind: 'reasoning',
+                status: terminalItemStatus,
+                title: live.processItem.title,
+                detail: {
+                  provider: runtimeKind,
+                  protocolFamily: live.protocolFamily,
+                  stageId: live.stageId,
+                  reasoningPresentation: 'process_text',
+                  block: { type: 'thinking', thinking: live.text },
+                },
+                sourceEventId: live.sourceEventId,
+                startedAt: live.startedAt,
+                completedAt: event.createdAt,
+              }),
+            );
+          }
+        }
+        run.liveAcpThoughts.clear();
+        run.pendingModelRequest?.thinkingBlocks?.clear();
         options.turns.upsert({
           id: run.turnId,
           conversationId: run.conversationId,
@@ -2762,6 +2952,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         }
       });
       await options.db.save();
+      if (flushedThoughts.length > 0) publishPiProcessItems(run, flushedThoughts);
       interruptedRuns.delete(event.nativeRunId);
       runs.delete(event.nativeRunId);
       if (status === 'completed' && event.resourceCaptureComplete === true) {
@@ -4529,6 +4720,17 @@ function liveAntigravityReasoningText(conversationId: string, turnId: string, pr
     totalCharacters += 1;
   }
   return projectAntigravityReasoningText(conversationId, turnId, processId, text.slice(0, prefixEnd), totalCharacters);
+}
+
+/** 超长实时思考截断时提取末尾安全窗口，保证底部实时视窗持续跟随最新思考进度。 */
+function reasoningLiveTail(text: string, maxChars = 4_096): string {
+  return text.length <= maxChars ? text : text.slice(-maxChars);
+}
+
+/** Pi / Copilot 实时思考按协议字节上限裁剪，常规长度原样送达，极端超长附带脱敏后的末尾窗口。 */
+function boundLiveReasoningText(text: string, redact: (value: string) => string): { text: string; liveTail?: string; source?: undefined } {
+  if (text.length <= maximumLivePayloadBytes && Buffer.byteLength(JSON.stringify(text)) <= maximumLivePayloadBytes) return { text };
+  return { text: text.slice(0, maximumLivePayloadStringLength), liveTail: redact(reasoningLiveTail(text)) };
 }
 
 /** 读取过程项已有的正文，缺少正文时显示过程标题。 */

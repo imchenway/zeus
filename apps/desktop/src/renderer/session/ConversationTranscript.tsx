@@ -31,6 +31,7 @@ import type {
   NativeSessionState,
   NativeSubagentSummary,
   NativeTurnFailureSnapshot,
+  NativeTurnSnapshot,
   TurnChangeSet,
   TurnChangeSetOperationResult,
 } from './sessionTypes.js';
@@ -46,10 +47,9 @@ import {
 } from '@zeus/shared';
 import { useThreadScrollController } from './useThreadScrollController.js';
 import { TurnChangeCard } from './TurnChanges.js';
-import { reasoningSummaryText } from './reasoningSummary.js';
-import { SessionReasoningText } from './SessionReasoningText.js';
+import { parseReasoningPresentation } from './reasoningSummary.js';
+import { SessionHorizonFilament, SessionHorizonTitle, SessionReasoningText } from './SessionReasoningText.js';
 import { reasoningSummaryStatus, SessionReasoningSummary } from './SessionReasoningSummary.js';
-import { SessionSweepText } from './SessionSweepText.js';
 import { AnsweredRequestHistory, isAnsweredUserInputRequest, type AnsweredRequestHistoryProps } from './AnsweredRequestHistory.js';
 import { newItemMotionDurationMs, useNewItemMotionIds } from '../ui/useNewItemMotion.js';
 import { captureTranscriptViewportAnchor, restoreTranscriptViewportAnchor, type TranscriptViewportAnchor, transcriptViewportReadingRowKey, useTranscriptViewportVirtualizer } from './transcriptViewportVirtualizer.js';
@@ -875,6 +875,18 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   );
   /** 整轮耗时和当前阶段只由最后一段过程呈现，避免插话分段后重复提示。 */
   const projectedTurnWorkKeyByTurn = useMemo(() => new Map(turnRows.filter((row): row is TranscriptTurnWorkRow => row.kind === 'turn_work').map((row) => [row.turnId, row.key])), [turnRows]);
+  /** 共享给水平光丝的实时吐字速率引用，零 React 重绘驱动滑块伸缩。 */
+  const horizonVelocityRef = useRef(0);
+  /** 连续重连超过 10 秒才切出连接提示，短暂抖动保留当前思考画面防闪烁。 */
+  const [tailReconnectVisible, setTailReconnectVisible] = useState(false);
+  useEffect(() => {
+    if (activeStatusKind !== 'reconnecting') {
+      setTailReconnectVisible(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setTailReconnectVisible(true), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [activeStatusKind]);
   const completionAnchorKeyByTurn = useMemo(() => turnArtifactAnchorKeyByTurn(transcriptRows), [transcriptRows]);
   /** 耗时入口优先锚定最终正文；资源交付仍沿用原有的轮次收尾位置。 */
   const turnSummaryAnchorKeyByTurn = useMemo(() => {
@@ -887,6 +899,19 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   }, [completionAnchorKeyByTurn, transcriptRows]);
   /** 轮次尚未加载时先复用正文状态，摘要出现后由摘要承载进行中。 */
   const operationSummaryVisible = waitingForOperation && [...projectedTurnWorkKeyByTurn.keys(), ...Object.keys(turnSummaryAnchorKeyByTurn)].some(isPendingOperationTurn);
+  /** 活动轮次末尾正好是未回复的 turn_work 时，直接由该过程入口原位承载底部水平光丝与实时思考，杜绝双份入口与上下倒转。 */
+  const lastTurnRow = turnRows.at(-1);
+  const activeTailTurnWorkKey =
+    showBottomActiveStatus &&
+    activeStatusKind &&
+    activeTurnId &&
+    !(operationSummaryVisible && isPendingOperationTurn(activeTurnId)) &&
+    lastTurnRow?.kind === 'turn_work' &&
+    lastTurnRow.turnId === activeTurnId &&
+    !lastTurnRow.replyVisible &&
+    Boolean(props.state.turnsByProviderId[lastTurnRow.turnId])
+      ? lastTurnRow.key
+      : null;
   const motionFocus = props.historyOnly ? null : resolveSessionMotionFocus(props.state, transcriptItems, showActiveStatus);
   const interactionAuthorityMissing = props.state.queue?.state.type === 'paused' && props.state.queue.state.reason === 'interaction_authority_missing' && Boolean(props.state.activeTurnId);
   const awaitingReplyMessageIdsKey = items
@@ -1689,6 +1714,45 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       const v2PagingKey = turn.providerTurnId ?? turn.id;
       const hasProcessDetails = Boolean(row.processGroup) || row.segments.length > 0 || (row.loadMore && turnProcessAvailable(props.state.snapshot, v2PagingKey));
       const process = renderProcessSegments(processLive);
+      const isActiveHorizonTail = activeTailTurnWorkKey === row.key && Boolean(activeStatusKind);
+      const rowExpanded = expandedRowKeys.has(expansionKey);
+      const tailHorizon =
+        isActiveHorizonTail && activeStatusKind
+          ? buildHorizonStatusDescriptor({
+              language: props.language,
+              kind: activeStatusKind,
+              compaction: props.state.queue?.contextCompaction,
+              reasoningItem: currentReasoningItem,
+              backgroundOperationCount,
+              liveReasoning,
+              reconnectAttempt: props.state.providerReconnectAttempt || props.state.reconnectAttempt,
+              reconnectAttempts: props.state.providerReconnectAttempt > 0 ? props.state.providerReconnectAttempts : 5,
+              reconnectStatusVisible: tailReconnectVisible,
+            })
+          : null;
+      // AGY / Grok / Pi / Copilot 的思考原文展开后已在过程区内渲染，此时隐藏折叠预览避免双份同屏；Codex 摘要不在过程区内，展开时原地解除 35vh 限高。
+      const hideLiveReasoningWhenExpanded = Boolean(rowExpanded && currentReasoningItem && isReasoningProcessText(currentReasoningItem));
+      const liveHorizonSlot =
+        tailHorizon && tailHorizon.showBody && !hideLiveReasoningWhenExpanded && currentReasoningItem ? (
+          <TranscriptV2ContentBoundary item={currentReasoningItem} onLoadContent={renderProps.onLoadV2Content}>
+            <div className="session-horizon-rise-wrap">
+              <SessionReasoningText
+                key={currentReasoningItem.key}
+                className="session-current-status-text"
+                mode="horizon"
+                maxHeightPx={rowExpanded ? null : undefined}
+                paused={tailHorizon.paused}
+                velocityRef={horizonVelocityRef}
+                text={tailHorizon.body}
+                streaming={tailHorizon.streaming}
+              />
+            </div>
+          </TranscriptV2ContentBoundary>
+        ) : null;
+      const liveHorizonFilament = tailHorizon ? (
+        <SessionHorizonFilament active={!tailHorizon.filamentClosed} paused={tailHorizon.paused} closed={tailHorizon.filamentClosed} progressRatio={tailHorizon.compactingRatio} velocityRef={horizonVelocityRef} />
+      ) : null;
+      const liveHorizonHeading = tailHorizon ? <SessionHorizonTitle text={tailHorizon.titleText} shimmer={tailHorizon.shimmer} tone={tailHorizon.tone} /> : undefined;
       return (
         <>
           {hasProcessDetails ? (
@@ -1696,14 +1760,19 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
               language={props.language}
               afterSummary={agentProgress}
               summaryLabel={summaryLabel}
-              turn={handoff || (turnActive && !row.replyVisible) || !isTurnSummary ? undefined : turn}
+              turn={handoff || (!isActiveHorizonTail && ((turnActive && !row.replyVisible) || !isTurnSummary)) ? undefined : turn}
               replyVisible={row.replyVisible}
               requests={props.state.pendingRequests}
               itemCount={row.replyVisible || (handoff && isTurnSummary) ? undefined : processActivityCount}
               loading={Boolean(row.loadMore && processPaging?.loading)}
               error={row.loadMore ? processPaging?.error : null}
               contentPending={processContentPending}
-              open={expandedRowKeys.has(expansionKey)}
+              open={rowExpanded}
+              liveActive={isActiveHorizonTail}
+              liveSlot={liveHorizonSlot}
+              filament={liveHorizonFilament}
+              headingSlot={liveHorizonHeading}
+              tone={tailHorizon?.tone}
               onOpenChange={(open, trigger) => setTranscriptRowExpanded(expansionKey, open, trigger)}
               loadKey={row.processGroup?.id}
               onOpen={async () => {
@@ -1916,7 +1985,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             </p>
           ) : null}
           {showCreationStatus && props.creationStatus ? <SessionCreationNotice key={props.state.conversationId} status={props.creationStatus} language={props.language} /> : null}
-          {showBottomActiveStatus && activeStatusKind && !(operationSummaryVisible && activeTurnId && isPendingOperationTurn(activeTurnId)) ? (
+          {showBottomActiveStatus && !activeTailTurnWorkKey && activeStatusKind && !(operationSummaryVisible && activeTurnId && isPendingOperationTurn(activeTurnId)) ? (
             <TranscriptV2ContentBoundary item={currentReasoningItem} onLoadContent={renderProps.onLoadV2Content}>
               <TranscriptActiveStatus
                 key={props.state.providerReconnectTurnId ?? activeTurnId ?? props.state.conversationId}
@@ -1926,6 +1995,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
                 reasoningItem={currentReasoningItem}
                 backgroundOperationCount={backgroundOperationCount}
                 liveReasoning={liveReasoning}
+                turn={activeTurnId ? turnByAnyIdentity(props.state.turnsByProviderId, activeTurnId) : undefined}
+                requests={props.state.pendingRequests}
                 reconnectAttempt={props.state.providerReconnectAttempt || props.state.reconnectAttempt}
                 reconnectAttempts={props.state.providerReconnectAttempt > 0 ? props.state.providerReconnectAttempts : 5}
               />
@@ -2916,37 +2987,23 @@ function resolveActiveStatusPresentation(
   return { reasoningItem, hideStatus, backgroundOperationCount };
 }
 
-/** 任务耗时仍单独显示；此处不把时间增长当作模型继续推进的证据。 */
-function TranscriptActiveStatus(props: {
+/** 统一推导底部水平光丝与底脚标题状态，供独立运行态与活动过程入口共用。 */
+function buildHorizonStatusDescriptor(input: {
   language: SessionUiLanguage;
   kind: NonNullable<ReturnType<typeof transcriptRunStatus>>;
   compaction?: PortableContextCompactionProgress | null;
+  reasoningItem?: NativeSessionItemBuffer | null;
+  /** 早于最新正文启动且仍在运行的同轮操作数。 */
+  backgroundOperationCount?: number;
+  liveReasoning?: boolean;
   reconnectAttempt: number;
   reconnectAttempts: number;
-  reasoningItem?: NativeSessionItemBuffer | null;
-  /** 早于最新正文启动且仍在运行的同轮操作数，用于在正文下方解释轮次尚未结束的原因。 */
-  backgroundOperationCount?: number;
-  /** 首屏就绪且事件流已连接，后续追加的字才需要动效。 */
-  liveReasoning?: boolean;
-}): ReactNode {
-  /** 只有连续恢复超过 10 秒才显示连接提示，短暂抖动不占用正文。 */
-  const [reconnectStatusVisible, setReconnectStatusVisible] = useState(false);
-  useEffect(() => {
-    if (props.kind !== 'reconnecting') {
-      setReconnectStatusVisible(false);
-      return;
-    }
-    /** 重试次数变化不重新计时；恢复或离开当前状态时取消提示。 */
-    const timer = window.setTimeout(() => setReconnectStatusVisible(true), 10_000);
-    return () => window.clearTimeout(timer);
-  }, [props.kind]);
-  /** 短暂恢复时保留最近有效摘要，持续断开后由连接提示接管同一行。 */
-  const reconnectPending = props.kind === 'reconnecting' && !reconnectStatusVisible;
-  const item = props.reasoningItem;
-  const summaryText = item ? reasoningSummaryText(item) : '';
-  const showSummary = Boolean(summaryText) && (props.kind === 'executing' || props.kind === 'cached_summary' || reconnectPending);
-  if (reconnectPending && !showSummary) return null;
-  // 整理状态与活动记录沿用同一套用户表述，由当前状态位置统一承载进度。
+  reconnectStatusVisible: boolean;
+}) {
+  const reconnectPending = input.kind === 'reconnecting' && !input.reconnectStatusVisible;
+  const parsed = input.reasoningItem ? parseReasoningPresentation(input.reasoningItem) : { heading: null, body: '' };
+  const hasReasoning = Boolean(parsed.body || parsed.heading);
+  const showReasoning = hasReasoning && (input.kind === 'executing' || input.kind === 'cached_summary' || reconnectPending);
   const labels = {
     starting: ['正在准备', 'Preparing'],
     checking_plugin: ['正在检查插件', 'Checking plugins'],
@@ -2957,37 +3014,111 @@ function TranscriptActiveStatus(props: {
     waiting_approval: ['等待审批，请处理审批事项', 'Waiting for your approval'],
     reconnecting: ['正在连接...', 'Connecting...'],
   };
-  /** Provider 与会话事件流都显示真实计数，初次连接没有重试次数时保留原文案。 */
   const retryLabel =
-    props.kind === 'reconnecting' && props.reconnectAttempt > 0 && props.reconnectAttempts > 0
-      ? props.language === 'zh-CN'
-        ? `正在连接... (${props.reconnectAttempt}/${props.reconnectAttempts})`
-        : `Connecting... (${props.reconnectAttempt}/${props.reconnectAttempts})`
-      : labels[props.kind][props.language === 'zh-CN' ? 0 : 1];
-  const compaction = props.kind === 'compacting' ? props.compaction : null;
-  const backgroundOperationCount = props.backgroundOperationCount ?? 0;
+    input.kind === 'reconnecting' && input.reconnectAttempt > 0 && input.reconnectAttempts > 0
+      ? input.language === 'zh-CN'
+        ? `正在连接... (${input.reconnectAttempt}/${input.reconnectAttempts})`
+        : `Connecting... (${input.reconnectAttempt}/${input.reconnectAttempts})`
+      : labels[input.kind][input.language === 'zh-CN' ? 0 : 1];
+  const compaction = input.kind === 'compacting' ? input.compaction : null;
+  const backgroundOperationCount = input.backgroundOperationCount ?? 0;
   let statusLabel = retryLabel;
   if (compaction?.stopping) {
-    statusLabel = props.language === 'zh-CN' ? '正在停止整理历史' : 'Stopping history compaction';
+    statusLabel = input.language === 'zh-CN' ? '正在停止整理历史' : 'Stopping history compaction';
   } else if (compaction?.totalBatches) {
-    statusLabel = props.language === 'zh-CN' ? `正在整理历史（第 ${compaction.batch}/${compaction.totalBatches} 批）` : `Organizing history (${compaction.batch}/${compaction.totalBatches})`;
-  } else if ((props.kind === 'executing' || props.kind === 'cached_summary') && backgroundOperationCount > 0) {
+    statusLabel = input.language === 'zh-CN' ? `正在整理历史（第 ${compaction.batch}/${compaction.totalBatches} 批）` : `Organizing history (${compaction.batch}/${compaction.totalBatches})`;
+  } else if ((input.kind === 'executing' || input.kind === 'cached_summary') && backgroundOperationCount > 0) {
     statusLabel =
-      props.language === 'zh-CN' ? `仍有 ${backgroundOperationCount} 项后台操作运行中` : backgroundOperationCount === 1 ? '1 background operation still running' : `${backgroundOperationCount} background operations still running`;
+      input.language === 'zh-CN' ? `仍有 ${backgroundOperationCount} 项后台操作运行中` : backgroundOperationCount === 1 ? '1 background operation still running' : `${backgroundOperationCount} background operations still running`;
   }
+  const waiting = input.kind === 'waiting_input' || input.kind === 'waiting_approval';
+  const paused = waiting || reconnectPending;
+  const filamentClosed = input.kind === 'reconnecting' && !reconnectPending;
+  const compactingRatio = input.kind === 'compacting' && compaction?.totalBatches && compaction.totalBatches > 0 ? Math.max(0.08, Math.min(1, compaction.batch / compaction.totalBatches)) : null;
+  const titleText = showReasoning ? (parsed.heading ?? (input.language === 'zh-CN' ? '思考中' : 'Thinking')) : statusLabel;
+  const shimmer = !paused && !filamentClosed && (input.kind === 'executing' || input.kind === 'starting' || input.kind === 'checking_plugin' || input.kind === 'compacting' || input.kind === 'cached_summary');
+  const streaming = input.liveReasoning === true && input.kind === 'executing' && input.reasoningItem?.payload.v2SnapshotContentComplete !== true;
+  return {
+    reconnectPending,
+    showReasoning,
+    showBody: showReasoning && Boolean(parsed.body),
+    body: parsed.body,
+    titleText,
+    shimmer,
+    paused,
+    filamentClosed,
+    compactingRatio,
+    streaming,
+    tone: (waiting ? 'warning' : 'default') as 'default' | 'warning',
+  };
+}
+
+/** 底部独立水平光丝运行态（尚无 turn_work 过程行、阶段说明后的新思考或投递重试时显示）。 */
+function TranscriptActiveStatus(props: {
+  language: SessionUiLanguage;
+  kind: NonNullable<ReturnType<typeof transcriptRunStatus>>;
+  compaction?: PortableContextCompactionProgress | null;
+  reconnectAttempt: number;
+  reconnectAttempts: number;
+  reasoningItem?: NativeSessionItemBuffer | null;
+  /** 早于最新正文启动且仍在运行的同轮操作数。 */
+  backgroundOperationCount?: number;
+  /** 首屏就绪且事件流已连接，后续追加的字才需要动效。 */
+  liveReasoning?: boolean;
+  turn?: NativeTurnSnapshot;
+  requests?: NativePendingRequest[];
+}): ReactNode {
+  /** 只有连续恢复超过 10 秒才显示连接提示，短暂抖动不占用正文。 */
+  const [reconnectStatusVisible, setReconnectStatusVisible] = useState(false);
+  const velocityRef = useRef(0);
+  useEffect(() => {
+    if (props.kind !== 'reconnecting') {
+      setReconnectStatusVisible(false);
+      return;
+    }
+    /** 重试次数变化不重新计时；恢复或离开当前状态时取消提示。 */
+    const timer = window.setTimeout(() => setReconnectStatusVisible(true), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [props.kind]);
+  const horizon = buildHorizonStatusDescriptor({
+    language: props.language,
+    kind: props.kind,
+    compaction: props.compaction,
+    reasoningItem: props.reasoningItem,
+    backgroundOperationCount: props.backgroundOperationCount,
+    liveReasoning: props.liveReasoning,
+    reconnectAttempt: props.reconnectAttempt,
+    reconnectAttempts: props.reconnectAttempts,
+    reconnectStatusVisible,
+  });
+  if (horizon.reconnectPending && !horizon.showReasoning) return null;
   return (
-    <div className="session-transcript-thinking" role="status" aria-live="polite">
-      {props.kind === 'reconnecting' && !reconnectPending ? sessionConnectionSymbol : null}
-      {summaryText && item ? (
-        <SessionReasoningText
-          key={item.key}
-          className="session-current-status-text"
-          text={summaryText}
-          hidden={!showSummary}
-          streaming={props.liveReasoning === true && props.kind === 'executing' && item.payload.v2SnapshotContentComplete !== true}
-        />
+    <div className="session-transcript-thinking session-horizon-block" role="status" aria-live="polite" data-paused={horizon.paused || undefined} data-tone={horizon.tone !== 'default' ? horizon.tone : undefined}>
+      {horizon.showBody && props.reasoningItem ? (
+        <div className="session-horizon-rise-wrap">
+          <SessionReasoningText key={props.reasoningItem.key} className="session-current-status-text" mode="horizon" paused={horizon.paused} velocityRef={velocityRef} text={horizon.body} streaming={horizon.streaming} />
+        </div>
       ) : null}
-      {!showSummary && <SessionSweepText className="session-current-status-text" text={statusLabel} active={props.kind !== 'executing' && props.kind !== 'cached_summary' && !reconnectPending} />}
+      <SessionHorizonFilament active={!horizon.filamentClosed} paused={horizon.paused} closed={horizon.filamentClosed} progressRatio={horizon.compactingRatio} velocityRef={velocityRef} />
+      <div className="session-horizon-status-line">
+        {horizon.filamentClosed ? sessionConnectionSymbol : null}
+        <SessionHorizonTitle text={horizon.titleText} shimmer={horizon.shimmer} tone={horizon.tone} />
+        {props.turn ? (
+          <span className="session-horizon-foot-meta">
+            <SessionTurnDuration
+              turn={props.turn}
+              requests={props.requests ?? []}
+              language={props.language}
+              compact
+              prefix={
+                <span className="session-horizon-foot-sep" aria-hidden="true">
+                  ·
+                </span>
+              }
+            />
+          </span>
+        ) : null}
+      </div>
     </div>
   );
 }

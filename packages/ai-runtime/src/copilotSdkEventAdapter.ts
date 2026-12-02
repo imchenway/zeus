@@ -23,6 +23,17 @@ export class CopilotSdkEventAdapter {
         return [this.wrap(event, 'message_start', { message: { id: event.data.messageId, role: 'assistant' } })];
       case 'assistant.message_delta':
         return [this.wrap(event, 'message_update', { message: { id: event.data.messageId, role: 'assistant' }, assistantMessageEvent: { type: 'text_delta', delta: event.data.deltaContent } })];
+      case 'assistant.reasoning_delta':
+        // Copilot 思考增量归一为 thinking_delta，与 Pi 共用零刷盘增量通道；完整思考仍由 message_end 终态落盘。
+        if (!event.data.deltaContent) return [];
+        return [
+          this.wrap(event, 'message_update', {
+            message: { id: event.data.reasoningId || `${this.runId}:reasoning`, role: 'assistant' },
+            assistantMessageEvent: { type: 'thinking_delta', delta: event.data.deltaContent, contentIndex: 0 },
+          }),
+        ];
+      case 'assistant.reasoning':
+        return [];
       case 'assistant.message': {
         this.pendingMessages.set(event.data.messageId, event);
         const usage = event.data.apiCallId ? this.usageByCall.get(event.data.apiCallId) : undefined;
@@ -45,7 +56,7 @@ export class CopilotSdkEventAdapter {
       case 'session.error':
         return [this.wrap(event, 'runtime_error', { code: 'ZEUS_COPILOT_RUNTIME_ERROR', message: event.data.message })];
       default:
-        return event.type.startsWith('session.compaction_') || event.type.startsWith('assistant.reasoning_') ? [this.wrap(event, event.type.replaceAll('.', '_'), event.data)] : [];
+        return event.type.startsWith('session.compaction_') ? [this.wrap(event, event.type.replaceAll('.', '_'), event.data)] : [];
     }
   }
 
