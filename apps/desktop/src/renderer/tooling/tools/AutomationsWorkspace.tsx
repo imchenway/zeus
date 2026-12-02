@@ -40,12 +40,7 @@ function weeklyScheduleNeedsDays(rule: Pick<Draft, 'triggerKind' | 'triggerConfi
 }
 
 /** ACP 运行时在非完全访问下执行命令会暂停等待审批，列表与编辑表单共用同一判定。 */
-function acpApprovalRuntime(
-  permissionMode: AutomationPermissionMode | undefined,
-  employeeId: string | null | undefined,
-  employees: readonly DigitalEmployeeTemplateRecord[],
-  modelSourceId?: string | null,
-): string | null {
+function acpApprovalRuntime(permissionMode: AutomationPermissionMode | undefined, employeeId: string | null | undefined, employees: readonly DigitalEmployeeTemplateRecord[], modelSourceId?: string | null): string | null {
   if ((permissionMode ?? 'read-only') === 'full-access') return null;
   const agentKind = employeeId ? employees.find((employee) => employee.id === employeeId)?.agentKind : modelSourceId;
   return isAcpAgentKind(agentKind) ? acpRuntimeLabels[agentKind] : null;
@@ -322,11 +317,7 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
                       </small>
                       {task.migrationIssue ? <small className="automation-warning">{task.migrationIssue}</small> : null}
                       {weeklyScheduleNeedsDays(task) ? <small className="automation-warning">{zh ? '请补选执行日后继续。' : 'Select run days before resuming.'}</small> : null}
-                      {rowAcpRuntime ? (
-                        <small className="automation-warning">
-                          {zh ? `${rowAcpRuntime}：非完全访问下执行命令会暂停审批。` : `${rowAcpRuntime}: commands pause for approval outside Full access.`}
-                        </small>
-                      ) : null}
+                      {rowAcpRuntime ? <small className="automation-warning">{zh ? `${rowAcpRuntime}：非完全访问下执行命令会暂停审批。` : `${rowAcpRuntime}: commands pause for approval outside Full access.`}</small> : null}
                     </span>
                     <span className="automation-row-schedule">{scheduleLabel(task, zh)}</span>
                   </Button>

@@ -47,11 +47,7 @@ export function createAutomationConversationDispatch(options: {
         : modelConnections.listMetadata().find((candidate: { id: string }) => candidate.id === snapshot.modelSourceId);
     const configuredModel = connection?.models.find((candidate: { id: string }) => candidate.id === snapshot.modelId);
     // 命中的是模型连接走 Pi；官方订阅或原生 ACP 按 sourceId 路由，其余回落 Codex。
-    const runtimeKind = configuredModel
-      ? 'pi'
-      : snapshot.modelSourceId === 'copilot' || snapshot.modelSourceId === 'antigravity' || snapshot.modelSourceId === 'grok'
-        ? snapshot.modelSourceId
-        : 'codex';
+    const runtimeKind = configuredModel ? 'pi' : snapshot.modelSourceId === 'copilot' || snapshot.modelSourceId === 'antigravity' || snapshot.modelSourceId === 'grok' ? snapshot.modelSourceId : 'codex';
     const result = await executeProjectConversationIdempotent(
       project,
       {

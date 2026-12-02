@@ -290,10 +290,7 @@ async function stopActiveWork(options: ExecutionHostControlApiOptions, plan: Sto
   for (const turn of plan.inProgressTurns) {
     const stopPending = Boolean(turn.providerTurnId && providerStopPendingTurns.has(`${turn.providerThreadId}\0${turn.providerTurnId}`));
     const pendingForTurn = plan.pendingRequests.filter((request) => request.turnId === turn.id);
-    const waitingDetails =
-      pendingForTurn.length > 0
-        ? `中断前该轮次正等待人工${pendingForTurn.some((request) => request.requestKind === 'request_user_input') ? '回答' : '审批'}（${pendingForTurn.length} 项待处理）。`
-        : undefined;
+    const waitingDetails = pendingForTurn.length > 0 ? `中断前该轮次正等待人工${pendingForTurn.some((request) => request.requestKind === 'request_user_input') ? '回答' : '审批'}（${pendingForTurn.length} 项待处理）。` : undefined;
     const error =
       stopPending && turn.providerTurnId
         ? providerStopPendingError({
