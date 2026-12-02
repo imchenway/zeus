@@ -101,8 +101,16 @@ const maximumInlineReceiptBytes = 64 * 1024;
 const maximumArtifactReceiptBytes = 64 * 1024 * 1024;
 const maximumLedgerJsonBytes = 2 * 1024 * 1024;
 
-/** 附件取消、纯文字读取或明确失败可无副本写入；写入与读取回执共用同一命令策略。 */
-const readOnlyCompletionCommandTypes = new Set(['desktop.conversation_resources.choose', 'desktop.conversation_resources.store_paths', 'desktop.conversation_resources.materialize', 'desktop.conversation_resources.read_clipboard']);
+/** 附件未写出、密码填充取消或密码库无变更时，执行与回读均允许无写入回执。 */
+const readOnlyCompletionCommandTypes = new Set([
+  'desktop.conversation_resources.choose',
+  'desktop.conversation_resources.store_paths',
+  'desktop.conversation_resources.materialize',
+  'desktop.conversation_resources.read_clipboard',
+  'desktop.browser.autofill',
+  'desktop.browser.import_passwords',
+  'desktop.browser.delete_password',
+]);
 
 export class MainCommandLedgerError extends Error {
   readonly name = 'MainCommandLedgerError';

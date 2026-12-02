@@ -960,8 +960,17 @@ export function createCodexProviderHistoryProjection(dependencies: CodexProvider
       }
       const activeProviderTurn = (Array.isArray(snapshot.turns) ? snapshot.turns.filter(isRecord) : []).find((candidate) => classifySnapshotTurn(candidate) === 'active');
       const activeProviderTurnId = activeProviderTurn && typeof activeProviderTurn.id === 'string' ? activeProviderTurn.id : null;
-      const projectedRemoteTurn = activeProviderTurnId ? currentTurns.find((turn) => turn.providerTurnId === activeProviderTurnId && !turn.clientSubmissionId) : undefined;
-      if (activeProviderTurnId && projectedRemoteTurn) {
+      const projectedRemoteTurn = activeProviderTurnId ? currentTurns.find((turn) => turn.providerTurnId === activeProviderTurnId) : undefined;
+      const unresolvedSteering = pendingSteering.some((submission) => {
+        const current = options.submissions.getById(submission.id);
+        return current?.status === 'paused' && current.pausedReason === 'recovery_required';
+      });
+      // 远端发起的轮次可以关联本地引导；引导已送达时，以原线程和目标轮次的活动状态为准。
+      const linkedSubmission = projectedRemoteTurn?.clientSubmissionId ? options.submissions.getById(projectedRemoteTurn.clientSubmissionId) : undefined;
+      const resolvedSteering = snapshot.status?.type === 'active' && linkedSubmission?.status === 'resolved' && linkedSubmission.targetProviderTurnId === activeProviderTurnId;
+      if (activeProviderTurnId && projectedRemoteTurn && (!projectedRemoteTurn.clientSubmissionId || (resolvedSteering && !unresolvedSteering))) {
+        const state = runStates.get(conversation.id);
+        if (projectedRemoteTurn.status === 'waiting' && state?.type === 'waiting' && state.turnId === activeProviderTurnId) return;
         options.turns.upsert({ ...projectedRemoteTurn, status: 'running', completedAt: null, updatedAt: now() });
         options.conversations.bindProvider(conversation.id, {
           providerId: 'codex',
@@ -972,10 +981,6 @@ export function createCodexProviderHistoryProjection(dependencies: CodexProvider
         runStates.set(conversation.id, { type: 'active', turnId: activeProviderTurnId, phase: 'prework' });
         return;
       }
-      const unresolvedSteering = pendingSteering.some((submission) => {
-        const current = options.submissions.getById(submission.id);
-        return current?.status === 'paused' && current.pausedReason === 'recovery_required';
-      });
       if (unresolvedSteering) {
         if (conversation.providerThreadId && conversation.providerState !== 'archived' && conversation.providerState !== 'closed' && conversation.providerState !== 'failed') {
           options.conversations.bindProvider(conversation.id, {

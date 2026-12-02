@@ -222,6 +222,7 @@ export function createConversationApiClient(transport: LocalApiTransport): Conve
       });
       const acceptance = await transport.request<NativeOperationAcceptance>(`/api/tasks/${encodeURIComponent(taskId)}/conversations`, {
         ...jsonRequest('POST', commandBody),
+        waitForLateReceipt: true,
       });
       return { acceptance, operationIdentity: commandBody.command.payload.operationIdentity };
     },

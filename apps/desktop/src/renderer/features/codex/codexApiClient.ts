@@ -346,6 +346,8 @@ export function createCodexApiClient(transport: LocalApiTransport): CodexApiClie
       const acceptance = await transport.request<NativeOperationAcceptance>(`/api/tasks/${encodeURIComponent(taskId)}/conversations`, {
         method: 'POST',
         body: JSON.stringify(commandBody),
+        // 创建任务工作区可能晚于普通写入期限，继续等待原命令的接纳回执。
+        waitForLateReceipt: true,
       });
       return { acceptance, operationIdentity: commandBody.command.payload.operationIdentity };
     },
