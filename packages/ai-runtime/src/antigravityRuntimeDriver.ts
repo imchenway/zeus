@@ -435,6 +435,7 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
     const connection = await openAntigravityConnection({
       probeDirectory: this.probeDirectory,
       agentRulesDirectory: this.options.agentRulesDirectory,
+      portableHistoryDirectory: this.options.portableHistoryDirectory,
       ...options,
       onMessage: options.onMessage ?? ((source, message) => this.onMessage(source, message)),
       onClose: (source, error) => this.onClose(source, error),

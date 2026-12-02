@@ -4,12 +4,11 @@ import { userFacingErrorCause, type CodexBootstrapAdditionalContext, type Portab
 import type { CommandDeliveryRepository, ConversationExecutionRepository, ConversationRuntimeKind, ConversationSubmissionRepository, ZeusConversationSubmissionRecord, ZeusDatabase } from '@zeus/storage';
 import {
   applyPortableContextCompaction,
-  boundEarlierPortableToolResults,
-  planPortableContextCompaction,
+  buildBoundedPortableContext,
+  portableInlineHistoryBudgetBytes,
   type PortableContextCompactionPlan,
   type PortableContextTargetCapabilities,
   PortableConversationContextBuilder,
-  reusePortableContextCheckpoint,
 } from './conversationPortableContext.js';
 import type { ManagedPortableContextStore } from './managedPortableContextStore.js';
 
@@ -39,8 +38,8 @@ export interface ConversationSegmentLifecycle {
   readonly portableContext: PortableConversationContext | null;
   readonly codexBootstrapAdditionalContext: CodexBootstrapAdditionalContext | null;
   readonly contextCompactionPlan: PortableContextCompactionPlan | null;
-  /** 按已解析的 Skill、插件指令与本轮正文复核交接预算。 */
-  planPreparedHistory(currentInputTokens: number): void;
+  /** 按已解析的 Skill、插件指令与本轮正文复核有界交接预算，超限时按需物化只读 JSONL 原件。 */
+  planPreparedHistory(currentInput: number | { utf8Bytes: number; estimatedTokens?: number }): void;
   prepare(submission: ZeusConversationSubmissionRecord): Promise<void>;
   beginDispatch(): Promise<void>;
   nativeSessionReady(input: {
@@ -136,15 +135,23 @@ export class ConversationExecutionCoordinator {
     // 同一 Provider 会话的上下文生命周期由 Provider 自己管理；Zeus 只在首次创建或真实换路由时建立新分段。
     const requiresNewSegment = !current || routeChanged;
     const newSegmentReason = !current ? 'initial' : routeChanged ? 'route_changed' : null;
-    const portableContext = requiresNewSegment ? this.portableContext.build(input.conversationId, input.targetCapabilities) : null;
-    if (portableContext?.entries.length) {
-      /** 旧 Pi 与 Copilot 的摘要未记录准确前缀，只有新写入的确认范围可复用。 */
-      const checkpoint = this.options.portableContexts.latestCheckpoint(portableContext, desiredFingerprint, input.route.runtimeKind === 'codex' || input.route.runtimeKind === 'antigravity');
-      if (checkpoint) reusePortableContextCheckpoint(portableContext, checkpoint);
-      boundEarlierPortableToolResults(portableContext);
-    }
-    /** ACP 在本轮插件指令与 Skill 解析完成后，按实际输入大小规划一次。 */
-    let contextCompactionPlan = portableContext && !isAcpAgentKind(input.route.runtimeKind) ? planPortableContextCompaction(portableContext, input.targetCapabilities, input.route.runtimeKind) : null;
+    const rawPortableContext = requiresNewSegment ? this.portableContext.build(input.conversationId, input.targetCapabilities) : null;
+    let portableContext = rawPortableContext;
+    let historyBounded = !rawPortableContext?.entries.length;
+    const applyBoundedHistory = (preparedFixedInput?: { utf8Bytes: number; estimatedTokens?: number }): void => {
+      if (!rawPortableContext?.entries.length) return;
+      const maxInlineBytes = portableInlineHistoryBudgetBytes(input.route.runtimeKind, input.targetCapabilities, preparedFixedInput);
+      portableContext = buildBoundedPortableContext(rawPortableContext, {
+        runtime: input.route.runtimeKind,
+        maxInlineBytes,
+        materializeHistoryFile: (full) => this.options.portableContexts.materializeHistoryJsonl(full),
+      });
+      historyBounded = true;
+    };
+    /** ACP 需等本轮插件指令与 Skill 解析后再按实际固定输入计算内联上限；其余运行时立即物化有界交接。 */
+    if (!isAcpAgentKind(input.route.runtimeKind)) applyBoundedHistory();
+    /** 跨路由交接采用「完整只读 JSONL + 有界内联上下文」，不再自动触发多批次摘要压缩。 */
+    const contextCompactionPlan = null as PortableContextCompactionPlan | null;
     let executionSnapshotId: string | null = null;
     let switchOperationId: string | null = null;
     let segmentId: string | null = current?.id ?? null;
@@ -165,6 +172,7 @@ export class ConversationExecutionCoordinator {
     };
 
     const codexAdditionalContext = (): CodexBootstrapAdditionalContext | null => {
+      if (!historyBounded) applyBoundedHistory();
       if (!portableContext) return null;
       return this.portableContext.toCodexAdditionalContext(portableContext, input.route.workspaceIdentity);
     };
@@ -181,8 +189,9 @@ export class ConversationExecutionCoordinator {
       get contextCompactionPlan() {
         return compactionCompleted ? null : contextCompactionPlan;
       },
-      planPreparedHistory(currentInputTokens) {
-        if (portableContext) contextCompactionPlan = planPortableContextCompaction(portableContext, input.targetCapabilities, input.route.runtimeKind, currentInputTokens);
+      planPreparedHistory(currentInput) {
+        const prepared = typeof currentInput === 'number' ? { utf8Bytes: currentInput, estimatedTokens: currentInput } : currentInput;
+        applyBoundedHistory(prepared);
       },
       prepare: async (submission) => {
         if (!this.options.execution.isDispatchEnabled()) throw executionError('ZEUS_CONVERSATION_DISPATCH_DISABLED', '统一会话存储仍在启动检查中，暂不允许派发。');
@@ -245,7 +254,8 @@ export class ConversationExecutionCoordinator {
       },
       beginDispatch: async () => {
         if (!submissionId || !executionSnapshotId) throw executionError('ZEUS_CONVERSATION_SEGMENT_NOT_PREPARED', '提交尚未冻结执行快照。');
-        if (portableContext?.entries.length && input.route.runtimeKind === 'codex' && !input.targetCapabilities.contextWindow) {
+        if (!historyBounded) applyBoundedHistory();
+        if (rawPortableContext?.entries.length && input.route.runtimeKind === 'codex' && !input.targetCapabilities.contextWindow) {
           throw executionError('ZEUS_CONTEXT_MODEL_WINDOW_UNAVAILABLE', '无法确认目标 Codex 模型窗口，历史尚未发送。');
         }
         const activeLease = this.leases.get(input.conversationId);

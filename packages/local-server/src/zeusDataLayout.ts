@@ -24,6 +24,7 @@ export type ZeusDataPathKey =
   | 'taskAttachments'
   | 'conversationAttachments'
   | 'conversationToolResults'
+  | 'portableHistory'
   | 'browserComments'
   | 'browserDownloads'
   | 'computerArtifacts'
@@ -70,6 +71,7 @@ export interface ZeusDataLayout {
   taskAttachments: string;
   conversationAttachments: string;
   conversationToolResults: string;
+  portableHistory: string;
   conversationAttachmentGrantSecret: string;
   browserComments: string;
   browserDownloads: string;
@@ -134,6 +136,7 @@ export function createZeusDataLayout(rootPath: string): ZeusDataLayout {
     taskAttachments: join(artifactsDirectory, 'task-attachments'),
     conversationAttachments: join(artifactsDirectory, 'conversation-attachments'),
     conversationToolResults: join(artifactsDirectory, 'conversation-tool-results'),
+    portableHistory: join(artifactsDirectory, 'portable-history'),
     conversationAttachmentGrantSecret: join(dataDirectory, 'conversation-attachment-grant.secret'),
     browserComments: join(artifactsDirectory, 'browser-comments'),
     browserDownloads: join(artifactsDirectory, 'browser-downloads'),
@@ -191,6 +194,7 @@ export function createLegacyFlatZeusDataLayout(rootPath: string): ZeusDataLayout
     taskAttachments: join(root, 'task-attachments'),
     conversationAttachments: join(root, 'conversation-attachments'),
     conversationToolResults: join(root, 'conversation-tool-results'),
+    portableHistory: join(root, 'portable-history'),
     conversationAttachmentGrantSecret: join(root, 'conversation-attachment-grant.secret'),
     browserComments: join(root, 'browser-comments'),
     browserDownloads: join(root, 'browser-downloads'),
@@ -255,6 +259,7 @@ function finalizeLayout(layout: Omit<ZeusDataLayout, 'entries'>): ZeusDataLayout
       entry('taskAttachments', 'zeus', 'managed', false, false, null),
       entry('conversationAttachments', 'zeus', 'managed', false, false, null),
       entry('conversationToolResults', 'zeus', 'managed', false, false, null),
+      entry('portableHistory', 'zeus', 'managed', true, true, '清除按需导出的跨模型交接 JSONL，后续切换模型时可从数据库重新生成。'),
       entry('browserComments', 'browser', 'managed', false, false, null),
       entry('browserDownloads', 'browser', 'managed', false, false, null),
       entry('computerArtifacts', 'zeus', 'managed', false, true, '清除 Computer Use 的临时窗口截图，不改变系统辅助功能授权。'),

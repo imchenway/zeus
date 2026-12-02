@@ -10,6 +10,15 @@ export interface PortableHistoryEntry {
   convertedReasoning?: boolean;
 }
 
+/** 超出内联预算时按需导出的只读完整交接历史 JSONL 元信息。 */
+export interface PortableHistoryFileReference {
+  path: string;
+  totalEntries: number;
+  totalBytes: number;
+  throughModelHistorySequence: number;
+  omittedEntries: number;
+}
+
 export interface PortableConversationContext {
   conversationId: string;
   throughModelHistorySequence: number;
@@ -19,6 +28,7 @@ export interface PortableConversationContext {
     kind: 'hidden_reasoning_omitted' | 'reasoning_signature_omitted' | 'media_omitted' | 'dangling_tool_closed';
     detail: string;
   }>;
+  fullHistoryFile?: PortableHistoryFileReference;
 }
 
 /** app-server v2 additionalContext 的单个命名条目。 */

@@ -197,6 +197,8 @@ export interface CreatePiNativeConversationCoordinatorOptions {
   copilotRuntimeManager?: CopilotRuntimeManager;
   /** ACP 原生规则引用和账号模型目录通知均由 Core 管理。 */
   acpOptions?: AcpRuntimeOptions;
+  /** 跨模型交接按需导出的只读历史 JSONL 目录，仅授权只读访问。 */
+  portableHistoryDirectory?: string;
   /** 各模型共用工作目录恢复与产品归档边界。 */
   ensureExecutionContext: CreateCodexNativeConversationCoordinatorOptions['ensureExecutionContext'];
   /** 原生会话操作前校验实际模型预算。 */
@@ -321,6 +323,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   const protocolVersion = acp ? 'acp' : runtimeKind === 'copilot' ? 'copilot-sdk' : piRuntimeWorkerProtocolVersion;
   /** 托管模型在响应与会话列表中显示的供应商。 */
   const providerName = runtimeKind === 'grok' ? 'Grok Build' : runtimeKind === 'antigravity' ? 'Google Antigravity' : runtimeKind === 'copilot' ? 'GitHub Copilot' : 'Pi';
+  /** 跨模型交接导出的历史 JSONL 目录始终作为本会话的只读来源，不纳入可写边界。 */
+  const portableHistoryRoots = options.portableHistoryDirectory ? [resolve(options.portableHistoryDirectory)] : [];
   /** Provider ID 不借用 Pi 的模型连接身份。 */
   const managedProviderId = (sourceId: string | null): string => (runtimeKind === 'pi' ? `pi:${sourceId ?? 'custom'}` : runtimeKind);
   /** Pi 的实时增量与完成消息共用同一来源说明，避免显示阶段切换时身份漂移。 */
@@ -749,8 +753,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     const skillRoots = selectedSkills.map(resolveSkillResourceRoot);
     /** 新会话优先使用服务端冻结目录，普通会话仍只允许 cwd。 */
     const writableRoots = uniquePaths(input.writableRoots ?? [input.cwd]);
-    /** 可读范围合并项目、附件与 Skill，写范围仍单独受策略约束。 */
-    const allowedResourceRoots = uniquePaths([...(input.allowedAttachmentRoots ?? []), ...writableRoots, ...skillRoots]);
+    /** 可读范围合并项目、附件、Skill 与跨模型交接历史目录，写范围仍单独受策略约束。 */
+    const allowedResourceRoots = uniquePaths([...(input.allowedAttachmentRoots ?? []), ...writableRoots, ...skillRoots, ...portableHistoryRoots]);
     // 持久化提交只保留原始用户输入；附件路径与资源上下文在真正发给模型前再拼装，避免污染气泡和二次拼接。
     let providerPrompt = input.prompt;
     if (input.holdDispatch || input.deferInitialDispatch) {
@@ -958,8 +962,19 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         if (input.segmentLifecycle?.portableContext) {
           /** Skill 正文在驱动写前读取，此处取文件字节数上界并预留标签开销。 */
           const estimateTokens = (text: string) => estimateAcpTextTokens(text, runtimeKind);
-          const skillTokens = selectedSkills.reduce((sum, skill) => sum + statSync(skill.path).size + estimateTokens(JSON.stringify({ name: skill.name, path: skill.path })) + 64, 0);
-          input.segmentLifecycle.planPreparedHistory(estimateTokens(providerPrompt) + estimateTokens(pluginPreparation?.developerInstructions ?? '') + skillTokens + 128);
+          let skillBytes = 0;
+          let skillTokens = 0;
+          for (const skill of selectedSkills) {
+            const fileBytes = statSync(skill.path).size;
+            const metaJson = JSON.stringify({ name: skill.name, path: skill.path });
+            skillBytes += fileBytes + Buffer.byteLength(metaJson, 'utf8') + 64;
+            skillTokens += fileBytes + estimateTokens(metaJson) + 64;
+          }
+          const instructions = pluginPreparation?.developerInstructions ?? '';
+          input.segmentLifecycle.planPreparedHistory({
+            utf8Bytes: Buffer.byteLength(providerPrompt, 'utf8') + Buffer.byteLength(instructions, 'utf8') + skillBytes + 256,
+            estimatedTokens: estimateTokens(providerPrompt) + estimateTokens(instructions) + skillTokens + 128,
+          });
         }
       }
       providerMetadata = { ...piPluginMetadata(pluginPreparation, acp || input.segmentLifecycle?.contextCompactionPlan ? null : input.segmentLifecycle?.portableContext), zeusSkills: skillCatalog };
@@ -1083,6 +1098,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       if (settlementErrors.length > 0) throw new AggregateError([error, ...settlementErrors], 'Pi session 本地投影失败且保守恢复状态未能完整收口。');
       throw error;
     }
+    const materializedHistoryRoot = input.segmentLifecycle?.portableContext?.fullHistoryFile?.path ? dirname(input.segmentLifecycle.portableContext.fullHistoryFile.path) : null;
+    const sessionReadableAttachmentRoots = materializedHistoryRoot ? uniquePaths([...attachmentInput.allowedRoots, materializedHistoryRoot]) : attachmentInput.allowedRoots;
     contexts.set(session.nativeSessionId, {
       conversationId: input.conversationId,
       projectId: input.projectId,
@@ -1090,7 +1107,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       cwd: input.cwd,
       permissionMode: input.permissionMode,
       model: piModelIdentity(input.model),
-      attachmentRoots: attachmentInput.allowedRoots,
+      attachmentRoots: sessionReadableAttachmentRoots,
       writableRoots,
       pluginSkillRoots: uniquePaths([...skillCatalog, ...(pluginPreparation?.skills ?? [])].map((skill) => dirname(skill.path))),
       workMode: input.workMode ?? 'default',
@@ -1182,7 +1199,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           id: submission.id,
           skillCatalog,
           skills: selectedSkills,
-          readableRoots: [...attachmentInput.allowedRoots, ...skillCatalog.map((skill) => dirname(skill.path)), ...(pluginPreparation?.skills ?? []).map((skill) => dirname(skill.path))],
+          readableRoots: [...sessionReadableAttachmentRoots, ...skillCatalog.map((skill) => dirname(skill.path)), ...(pluginPreparation?.skills ?? []).map((skill) => dirname(skill.path))],
         },
         ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
         ...(attachmentInput.images.length > 0 ? { images: attachmentInput.images } : {}),
@@ -1379,8 +1396,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     const skillRoots = selectedSkills.map(resolveSkillResourceRoot);
     /** 续发和重启只采用重新核验的目录，旧输入或内存不能覆盖当前授权。 */
     const writableRoots = uniquePaths(executionContext.writableRoots ?? [cwd]);
-    /** 读取附件与 Skill 不会扩大可写项目范围。 */
-    const allowedResourceRoots = uniquePaths([...(input.allowedAttachmentRoots ?? context?.attachmentRoots ?? [cwd]), ...writableRoots, ...skillRoots]);
+    /** 读取附件、Skill 与跨模型交接历史目录不会扩大可写项目范围。 */
+    const allowedResourceRoots = uniquePaths([...(input.allowedAttachmentRoots ?? context?.attachmentRoots ?? [cwd]), ...writableRoots, ...skillRoots, ...portableHistoryRoots]);
     let attachmentInput: PiAttachmentResolution = { attachments: input.attachments ?? [], images: [], pathReferences: [], allowedRoots: allowedResourceRoots };
     let providerContent = input.content;
     /** 已接纳的队列输入沿用原请求摘要，恢复问题的回答不能被重新计算为另一请求。 */

@@ -1,5 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import type { PortableConversationContext } from '@zeus/shared';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import type { PortableConversationContext, PortableHistoryFileReference } from '@zeus/shared';
 import type { ArtifactRef, ArtifactStore, ConversationExecutionRepository } from '@zeus/storage';
 
 export const portableContextArtifactGeneration = '2026-08-21-portable-context-artifact-v1';
@@ -16,12 +18,60 @@ export interface ManagedPortableContextRecordInput {
 }
 
 export class ManagedPortableContextStore {
+  private readonly portableHistoryDirectory: string | null;
+
   constructor(
     private readonly execution: ConversationExecutionRepository,
     private readonly artifacts: ArtifactStore,
     private readonly inlineByteLimit = 64 * 1024,
+    portableHistoryDirectory?: string,
   ) {
     if (!Number.isSafeInteger(inlineByteLimit) || inlineByteLimit < 1_024 || inlineByteLimit > 1024 * 1024) throw new Error('Portable context inlineByteLimit 无效。');
+    this.portableHistoryDirectory = portableHistoryDirectory ? resolve(portableHistoryDirectory) : null;
+  }
+
+  /** 将未裁剪的完整确认历史幂等导出为只读 JSONL（0o400），供超限切换时按行回溯。 */
+  materializeHistoryJsonl(context: PortableConversationContext): Omit<PortableHistoryFileReference, 'omittedEntries'> | null {
+    if (!this.portableHistoryDirectory || context.entries.length === 0) return null;
+    const body = `${context.entries
+      .map((entry, index) =>
+        JSON.stringify({
+          line: index + 1,
+          seq: entry.sequence,
+          role: entry.role,
+          runtime: entry.sourceRuntime,
+          ...(entry.toolPairId ? { toolPairId: entry.toolPairId } : {}),
+          ...(entry.convertedReasoning ? { convertedReasoning: true } : {}),
+          content: entry.content,
+        }),
+      )
+      .join('\n')}\n`;
+    const totalBytes = Buffer.byteLength(body, 'utf8');
+    const contentDigest = createHash('sha256').update(body, 'utf8').digest('hex').slice(0, 12);
+    const conversationDigest = createHash('sha256').update(context.conversationId, 'utf8').digest('hex').slice(0, 8);
+    const safeConversationId = context.conversationId.replace(/[^a-zA-Z0-9._-]/gu, '_').slice(0, 64);
+    const filePath = join(this.portableHistoryDirectory, `${safeConversationId}-${conversationDigest}-seq-${context.throughModelHistorySequence}-${contentDigest}.jsonl`);
+    if (existsSync(filePath)) {
+      const existing = statSync(filePath);
+      if (existing.isFile() && existing.size === totalBytes) {
+        return { path: filePath, totalEntries: context.entries.length, totalBytes, throughModelHistorySequence: context.throughModelHistorySequence };
+      }
+    }
+    mkdirSync(this.portableHistoryDirectory, { recursive: true, mode: 0o700 });
+    const tempPath = join(this.portableHistoryDirectory, `.${safeConversationId}-${randomUUID()}.tmp`);
+    try {
+      writeFileSync(tempPath, body, { encoding: 'utf8', mode: 0o600 });
+      chmodSync(tempPath, 0o400);
+      renameSync(tempPath, filePath);
+    } catch (error) {
+      try {
+        unlinkSync(tempPath);
+      } catch {
+        // 清理临时文件失败不影响后续判断。
+      }
+      if (!existsSync(filePath)) throw error;
+    }
+    return { path: filePath, totalEntries: context.entries.length, totalBytes, throughModelHistorySequence: context.throughModelHistorySequence };
   }
 
   record(input: ManagedPortableContextRecordInput): string {

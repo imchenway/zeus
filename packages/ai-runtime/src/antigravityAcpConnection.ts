@@ -106,6 +106,7 @@ export async function openAntigravityConnection(
   options: {
     probeDirectory: string;
     agentRulesDirectory: string;
+    portableHistoryDirectory?: string;
     skillManifest?: string;
     summary?: boolean;
     signal?: AbortSignal;
@@ -125,6 +126,10 @@ export async function openAntigravityConnection(
   try {
     rulesDirectory = await mkdtemp(join(options.summary ? tmpdir() : options.agentRulesDirectory, '.antigravity-'));
     const args = ['acp', '--sandbox', '--add-dir', rulesDirectory, '--log-file', diagnosticPath];
+    if (!options.summary && options.portableHistoryDirectory) {
+      await mkdir(options.portableHistoryDirectory, { recursive: true, mode: 0o700 });
+      args.push('--add-dir', options.portableHistoryDirectory);
+    }
     if (options.summary) {
       const agents = join(rulesDirectory, '.agents', 'agents');
       await mkdir(agents, { recursive: true });

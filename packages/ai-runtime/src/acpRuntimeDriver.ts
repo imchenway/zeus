@@ -21,15 +21,17 @@ import type {
 } from './agentRuntimeContracts.js';
 import { acpError, type AcpConnection } from './acpConnection.js';
 import { acpPermissionOptions, acpQuestionContent, acpQuestions, acpRecord as record, acpToolProgress, acpTurnPlan, isAcpPlanTool, mergeAcpTool, readAcpTool, type AcpInteraction } from './acpInteractions.js';
-import { acpHistoryWindow, acpHistoryBatches, estimateAcpTextTokens } from './acpPortableHistory.js';
+import { acpHistoryWindow, acpHistoryBatches, acpMaxPromptUtf8Bytes, estimateAcpTextTokens } from './acpPortableHistory.js';
 import type { CodexWireId as RpcId, CodexWireMessage as RpcMessage } from './codexAppServerProtocol.js';
 import type { PiPortableHistoryImportInput, PiPortableHistoryImportResult, PiZeusToolRequest } from './piSdkRuntimeDriver.js';
 
 export type { AcpInteraction } from './acpInteractions.js';
 
-/** 创建 ACP 运行时需要规则真源和目录变化通知。 */
+/** 创建 ACP 运行时需要规则真源、跨模型历史只读目录和目录变化通知。 */
 export interface AcpRuntimeOptions {
   agentRulesDirectory: string;
+  /** 跨模型交接按需导出的只读历史 JSONL 目录，供受沙箱约束的 ACP 进程按需读取。 */
+  portableHistoryDirectory?: string;
   onAccountCatalogChanged(catalog: { status: string }): void;
 }
 
@@ -349,8 +351,14 @@ export abstract class AcpRuntimeDriver {
     const currentRequest = history ? `本轮用户请求：\n${input.content}` : input.content;
     const text = [session.pluginInstructions, ...explicitSkills, currentRequest, history].filter(Boolean).join('\n\n');
     const prompt = [{ type: 'text', text }, ...(input.images ?? []).map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType }))];
-    // 图片通过 ACP 图片块传输；交接文本预算不计算 Base64 传输字节。
-    if (input.untrustedContext && estimateAcpTextTokens(text, this.kind) > portableHistoryInputBudget(this.historyWindow(input.model?.modelId))) {
+    const historyBytes = history ? Buffer.byteLength(history, 'utf8') : 0;
+    const textBytes = Buffer.byteLength(text, 'utf8');
+    // 图片通过 ACP 图片块传输；交接文本预算同时受 ACP 单条字节上限与目标模型窗口约束。
+    // 若历史已降级为仅含 JSONL 路径头（<= 2 KiB），不因用户本轮自带长文误拒发送。
+    if (
+      input.untrustedContext &&
+      ((historyBytes > 2_048 && textBytes > acpMaxPromptUtf8Bytes) || estimateAcpTextTokens(text, this.kind) > portableHistoryInputBudget(this.historyWindow(input.model?.modelId)))
+    ) {
       throw this.error('HISTORY_TOO_LARGE', `历史、Skill 和本轮输入合计超过 ${this.name} 交接预算，消息尚未发送。`);
     }
     const blocked = this.runBlocked();

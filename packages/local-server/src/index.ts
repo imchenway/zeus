@@ -859,7 +859,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   const runtimeEphemeralCapabilities = new RuntimeEphemeralCapabilityService({ nowMs: () => Date.now() });
   const idempotencyRequests = new IdempotencyRequestRepository(db);
   const gitSnapshots = new GitSnapshotRepository(db);
-  const portableContexts = new ManagedPortableContextStore(conversationExecution, artifactStore);
+  const portableContexts = new ManagedPortableContextStore(conversationExecution, artifactStore, undefined, dataLayout.portableHistory);
   const conversationExecutionCoordinator = new ConversationExecutionCoordinator({
     db,
     execution: conversationExecution,
@@ -1629,9 +1629,11 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       modelConnections,
       usageLedger: codexUsageLedger,
       agentDirectory: isAcpAgentKind(runtimeKind) ? dataLayout.root : runtimeKind === 'copilot' ? join(dataLayout.root, 'copilot') : piAgentDirectory,
+      portableHistoryDirectory: dataLayout.portableHistory,
       acpOptions: isAcpAgentKind(runtimeKind)
         ? {
             agentRulesDirectory: dataLayout.agentRules,
+            portableHistoryDirectory: dataLayout.portableHistory,
             onAccountCatalogChanged: (catalog) => publishRealtimeEvent(`${runtimeKind}.models.changed`, { ready: catalog.status === 'ready' }),
           }
         : undefined,
@@ -1900,7 +1902,8 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       : undefined;
   const browserAttachmentRoot = readOnlyValidation ? undefined : prepareTaskAttachmentRoot(options.browserAttachmentRoot ?? dataLayout.browserComments);
   const conversationAttachmentRoot = readOnlyValidation ? undefined : prepareTaskAttachmentRoot(options.conversationAttachmentRoot ?? dataLayout.conversationAttachments);
-  const trustedConversationAttachmentRoots = [taskAttachmentRoot, browserAttachmentRoot, conversationAttachmentRoot].filter((root): root is string => Boolean(root));
+  const portableHistoryRoot = readOnlyValidation ? undefined : prepareTaskAttachmentRoot(dataLayout.portableHistory);
+  const trustedConversationAttachmentRoots = [taskAttachmentRoot, browserAttachmentRoot, conversationAttachmentRoot, portableHistoryRoot].filter((root): root is string => Boolean(root));
   const generatedImageRoot = codexHome ? join(codexHome, 'generated_images') : undefined;
   const conversationExecutionContextOperations = createConversationExecutionContextOperations({
     /** 所有恢复入口共用预算门禁，禁止先恢复 Provider 再发现能力已失效。 */
