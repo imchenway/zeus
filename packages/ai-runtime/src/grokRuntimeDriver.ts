@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { isAbsolute, delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { tokenUsageFields, validateCanonicalRequestUserInputAnswers, type CanonicalRequestUserInputQuestion, type CodexOfficialUsageSnapshot } from '@zeus/shared';
@@ -64,7 +65,7 @@ export class GrokRuntimeDriver extends AcpRuntimeDriver implements PiSdkRuntimeD
     now: () => string,
     private readonly options: AcpRuntimeOptions,
   ) {
-    super(probeDirectory, interact, respond, now, 'grok', grokName, 'GROK', 'reasoning_effort');
+    super(probeDirectory, interact, respond, now, 'grok', grokName, 'GROK', 'reasoning_effort', undefined, { toolBroker: options.toolBroker, nativeTools: options.nativeTools });
     this.accountHome = join(probeDirectory, 'grok');
   }
 
@@ -133,6 +134,7 @@ export class GrokRuntimeDriver extends AcpRuntimeDriver implements PiSdkRuntimeD
     this.revision++;
     this.accountAbort?.abort();
     for (const connection of this.processes) connection.close();
+    await this.closeMcpBridge();
     this.official = undefined;
     this.catalog = { status: 'idle', models: [] };
   }
@@ -244,34 +246,77 @@ export class GrokRuntimeDriver extends AcpRuntimeDriver implements PiSdkRuntimeD
   protected async openConnection(options: AcpSessionConnectionOptions = {}): Promise<AcpConnection> {
     const revision = this.revision;
     const launch = await this.prepareLaunch();
-    const connection = await launchAcpConnection({
-      ...launch,
-      signal: options.signal,
-      clientCapabilities: options.summary ? {} : undefined,
-      args: ['agent', '--no-leader', 'stdio'],
-      env: { ...launch.env, GROK_SANDBOX: options.summary ? 'read-only' : 'workspace' },
-      faults: {
-        protocol: () => this.error('PROTOCOL', '当前 Grok Build CLI 的 ACP 协议不可用。'),
-        timeout: () => this.error('TIMEOUT', 'Grok Build CLI 未及时响应。'),
-        exit: () => this.error('EXIT', 'Grok Build CLI 已断开。'),
-        rpc: (error) => {
-          const data = record(error.data);
-          if (error.code === -32000 || /authentication required|unauthenticated/iu.test(error.message)) return authRequired();
-          const quota = /quota|rate.limit|resource.exhausted|\b429\b/iu.test([error.message, data.message, data.error_kind].filter((value) => typeof value === 'string').join(' '));
-          const failure = quota ? this.error('QUOTA', 'Grok 额度已用尽或已达到限流，请稍后重试。') : this.error('RPC', 'Grok Build CLI 拒绝了请求。');
-          return Object.assign(failure, { promptUsage: data.promptUsage });
+    let pluginDirectory: string | undefined;
+    const cleanupPlugin = () => {
+      if (!pluginDirectory) return;
+      const directory = pluginDirectory;
+      pluginDirectory = undefined;
+      void rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    };
+    const args = ['agent'];
+    if (!options.summary && options.mcpServer) {
+      // Grok 的 session/load 会忽略参数里的 mcpServers，通过进程级 --plugin-dir 同时覆盖创建与恢复会话。
+      pluginDirectory = await mkdtemp(join(tmpdir(), 'zeus-grok-mcp-'));
+      try {
+        await mkdir(join(pluginDirectory, '.claude-plugin'), { recursive: true, mode: 0o700 });
+        await writeFile(join(pluginDirectory, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'zeus-native', version: '0.1.0', description: 'Zeus native tools' }), { mode: 0o600 });
+        await writeFile(
+          join(pluginDirectory, '.mcp.json'),
+          JSON.stringify({
+            mcpServers: {
+              [options.mcpServer.name]: {
+                type: 'http',
+                url: options.mcpServer.url,
+                headers: Object.fromEntries(options.mcpServer.headers.map((header) => [header.name, header.value])),
+              },
+            },
+          }),
+          { mode: 0o600 },
+        );
+        args.push('--plugin-dir', pluginDirectory);
+      } catch (error) {
+        cleanupPlugin();
+        throw error;
+      }
+    }
+    args.push('--no-leader', 'stdio');
+    let connection: AcpConnection;
+    try {
+      connection = await launchAcpConnection({
+        ...launch,
+        signal: options.signal,
+        clientCapabilities: options.summary ? {} : undefined,
+        args,
+        cleanup: cleanupPlugin,
+        env: { ...launch.env, GROK_SANDBOX: options.summary ? 'read-only' : 'workspace' },
+        faults: {
+          protocol: () => this.error('PROTOCOL', '当前 Grok Build CLI 的 ACP 协议不可用。'),
+          timeout: () => this.error('TIMEOUT', 'Grok Build CLI 未及时响应。'),
+          exit: () => this.error('EXIT', 'Grok Build CLI 已断开。'),
+          rpc: (error) => {
+            const data = record(error.data);
+            if (error.code === -32000 || /authentication required|unauthenticated/iu.test(error.message)) return authRequired();
+            const quota = /quota|rate.limit|resource.exhausted|\b429\b/iu.test([error.message, data.message, data.error_kind].filter((value) => typeof value === 'string').join(' '));
+            const failure = quota ? this.error('QUOTA', 'Grok 额度已用尽或已达到限流，请稍后重试。') : this.error('RPC', 'Grok Build CLI 拒绝了请求。');
+            return Object.assign(failure, { promptUsage: data.promptUsage });
+          },
         },
-      },
-      onMessage: options.onMessage ?? ((source, message) => this.onMessage(source, message)),
-      onClose: (source) => this.releaseConnection(source),
-    });
+        onMessage: options.onMessage ?? ((source, message) => this.onMessage(source, message)),
+        onClose: (source) => this.releaseConnection(source),
+      });
+    } catch (error) {
+      cleanupPlugin();
+      throw error;
+    }
     if (this.disposed || connection.isClosed || revision !== this.revision) {
       connection.close();
+      cleanupPlugin();
       throw this.error('EXIT', 'Grok Build 连接已关闭。');
     }
     const authMethods = connection.authMethods.map((method) => record(method).id);
     if (authMethods.some((id) => id !== 'grok.com' && id !== 'cached_token') || !authMethods.includes('cached_token')) {
       connection.close();
+      cleanupPlugin();
       throw authRequired();
     }
     this.processes.add(connection);
@@ -287,7 +332,7 @@ export class GrokRuntimeDriver extends AcpRuntimeDriver implements PiSdkRuntimeD
     return this.catalog.status === 'ready' ? null : authRequired();
   }
 
-  /** Grok 的规则字段是原生系统上下文，历史和用户输入仍由共享提示词发送。 */
+  /** Grok 的规则字段是原生系统上下文；MCP 已由进程级 --plugin-dir 注入，此处保持空数组避免 session/new 重复连接。 */
   protected override async sessionParameters(cwd: string, nativeSessionId?: string): Promise<Record<string, unknown>> {
     const params = await super.sessionParameters(cwd, nativeSessionId);
     const rules = await readFile(join(this.options.agentRulesDirectory, 'AGENTS.md'), 'utf8').catch((error: NodeJS.ErrnoException) => {

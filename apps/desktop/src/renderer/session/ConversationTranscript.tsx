@@ -12,7 +12,20 @@ import type { UserFacingErrorCause } from '@zeus/shared';
 import { describeUserFacingError, userFacingErrorCause } from '@zeus/shared';
 import { type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
-import { activityCategory, isActiveSessionTurn, isLiveActivityItem, isOperationalActivityItem, type SessionActivityCategory, SessionActivityGroup, SessionTurnDuration, SessionTurnProcessDisclosure } from './SessionActivity.js';
+import {
+  activityItemTitle,
+  liveProcessItemLimit,
+  SessionLiveProcessFeed,
+  SessionProcessStatusHeader,
+  activityCategory,
+  isActiveSessionTurn,
+  isLiveActivityItem,
+  isOperationalActivityItem,
+  type SessionActivityCategory,
+  SessionActivityGroup,
+  SessionTurnDuration,
+  SessionTurnProcessDisclosure,
+} from './SessionActivity.js';
 import { itemRole, type SessionUiLanguage, ThreadItemView, transcriptItemText, visibleThreadItemError } from './ThreadItemView.js';
 import { PlanSummary } from './PlanSummary.js';
 import { ArrowDownIcon } from '@phosphor-icons/react/dist/csr/ArrowDown';
@@ -48,7 +61,7 @@ import {
 import { useThreadScrollController } from './useThreadScrollController.js';
 import { TurnChangeCard } from './TurnChanges.js';
 import { parseReasoningPresentation } from './reasoningSummary.js';
-import { SessionHorizonFilament, SessionHorizonTitle, SessionReasoningText } from './SessionReasoningText.js';
+import { SessionReasoningText } from './SessionReasoningText.js';
 import { reasoningSummaryStatus, SessionReasoningSummary } from './SessionReasoningSummary.js';
 import { AnsweredRequestHistory, isAnsweredUserInputRequest, type AnsweredRequestHistoryProps } from './AnsweredRequestHistory.js';
 import { newItemMotionDurationMs, useNewItemMotionIds } from '../ui/useNewItemMotion.js';
@@ -78,8 +91,6 @@ export interface ConversationTranscriptProps {
   language: SessionUiLanguage;
   /** 创建期与持久会话交接共用导航身份，只有真正切换会话才重建正文。 */
   navigationId?: string;
-  /** 同一正文列切换宽度时，按新排版更新缓存行高。 */
-  ultraWide?: boolean;
   assistantLabel?: string;
   historyOnly?: boolean;
   /** 输入框排队区实际挂载时才允许它接管正文中的同一用户消息。 */
@@ -363,6 +374,12 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   const navigationRequestRef = useRef(0);
   const containerRef = useRef<HTMLElement | null>(null);
   const latestContentMarkerRef = useRef<HTMLSpanElement | null>(null);
+  /** 第 2/N 轮发送时的动态尾部舞台占位，随内容生长逐帧等量收缩。 */
+  const tailSpacerRef = useRef<HTMLDivElement | null>(null);
+  /** 当前顶部锚定舞台锁定的用户消息行键，切换会话或冷加载时清空。 */
+  const stagedUserRowKeyRef = useRef<string | null>(null);
+  /** 临界阻尼弹簧平滑滚动状态，用户手滚时 0ms 立即取消。 */
+  const scrollSpringRef = useRef<{ val: number; vel: number; target: number; omega: number; lastTs: number; raf: number } | null>(null);
   const latestPositionFrameRef = useRef<number | null>(null);
   const latestPositionFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestPositionConvergenceRequestedRef = useRef(false);
@@ -401,6 +418,12 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   const awaitingReplyMessageIdsRef = useRef<Set<string>>(new Set());
   const awaitingReplyConversationIdRef = useRef<string | null>(null);
   const trackedLocalSubmissionRef = useRef<{ conversationId: string | null; revision: number }>({ conversationId: null, revision: 0 });
+  /** 实时过程跨 key 切换为 completed 入口时，保留上一帧活体流快照与高度以完成 240ms 平滑收口和信标交接。 */
+  const liveHandoffByTurnRef = useRef<Map<string, { node: ReactNode; height: number }>>(new Map());
+  const liveHeaderSeenTurnsRef = useRef<Set<string>>(new Set());
+  const completedHandoffConsumedRef = useRef<Set<string>>(new Set());
+  /** 本地点击发送时若新用户行尚未入列，记录旧末行键并在新行挂载当帧再触发顶锚，避免先回弹到上一轮。 */
+  const pendingStageBaselineKeyRef = useRef<string | null>(null);
   const userScrollIntentRef = useRef(false);
   const userScrollPointerActiveRef = useRef(false);
   const userScrollIntentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -438,8 +461,14 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       }
     }, userScrollIntentIdleMs);
   }, [scrollController, setUserScrollIntent]);
+  const cancelScrollSpring = useCallback(() => {
+    if (!scrollSpringRef.current) return;
+    cancelAnimationFrame(scrollSpringRef.current.raf);
+    scrollSpringRef.current = null;
+  }, []);
   const beginUserScrollIntent = useCallback(
     (pointerActive = false) => {
+      cancelScrollSpring();
       setUserScrollIntent(true);
       if (pointerActive) {
         userScrollPointerActiveRef.current = true;
@@ -449,7 +478,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       }
       scheduleUserScrollIntentEnd();
     },
-    [scheduleUserScrollIntentEnd, setUserScrollIntent],
+    [cancelScrollSpring, scheduleUserScrollIntentEnd, setUserScrollIntent],
   );
   const finishUserScrollPointerIntent = useCallback(() => {
     if (!userScrollPointerActiveRef.current) return;
@@ -820,73 +849,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       savedReading.current = { anchor, latestItem: readingCaptureRef.current.latestReadingSignature, turnId: row ? transcriptTurnRowTurnId(row) : null };
     };
   }, [savedReading, scrollController]);
-  const activeTurnRowKeys = useMemo(() => new Set(turnRows.filter((row) => activeTurnId && transcriptTurnRowTurnId(row) === activeTurnId).map((row) => row.key)), [activeTurnId, turnRows]);
-  const pinnedRowKeys = useMemo(() => {
-    const pinned = new Set([...activeTurnRowKeys, ...expandedRowKeys]);
-    if (focusedRowKey) pinned.add(focusedRowKey);
-    if (historyAnchorRowKey) pinned.add(historyAnchorRowKey);
-    if (readingRowKey) pinned.add(readingRowKey);
-    if (navigationTargetKey) pinned.add(navigationEntries.find((entry) => entry.rowKey === navigationTargetKey)?.parentRowKey ?? navigationTargetKey);
-    return pinned;
-  }, [activeTurnRowKeys, expandedRowKeys, focusedRowKey, historyAnchorRowKey, readingRowKey, navigationTargetKey, navigationEntries]);
-  const isFollowingLatest = useCallback(() => scrollController.getState().mode !== 'static', [scrollController]);
-  const requestLatestPositionAfterGeometryChange = useCallback(() => maintainLatestPositionRef.current(), []);
-  /** 仅在测量缓存命中时检查短布局元数据，正文不参与序列化。 */
-  const rowLayoutSignature = useCallback(
-    (key: string): string => {
-      const row = turnRowsByKey.get(key);
-      if (!row) return 'absent';
-      /** 正文切换模式时视口宽度可能相同，行宽和折行仍会变化。 */
-      const widthMode = props.ultraWide ? 'wide' : 'standard';
-      if (row.kind === 'system_message') return `${widthMode}:${row.message.id}:${row.message.recoveredAt ?? ''}`;
-      const rows = row.kind === 'turn_work' ? row.segments.flatMap((segment) => [...(segment.summary ? [segment.summary] : []), ...segment.rows]) : [row];
-      let revision = 0;
-      let length = 0;
-      for (const child of rows) {
-        const contents = child.kind === 'item' ? [child.item] : child.kind === 'activity' ? child.items : [];
-        for (const item of contents) {
-          length += item.text.length;
-          for (const source of item.transcript?.sources ?? []) revision = Math.max(revision, source.contentRevision);
-        }
-      }
-      return `${widthMode}:${revision}:${length}:${rows.length}:${expandedRowKeys.has(turnProcessExpansionKey(row.kind === 'turn_work' ? row.key : row.kind === 'item' ? row.item.turnId : key))}`;
-    },
-    [turnRowsByKey, expandedRowKeys, props.ultraWide],
-  );
-  const viewportVirtualizer = useTranscriptViewportVirtualizer({
-    scopeKey: props.navigationId ?? props.state.conversationId,
-    visible: retainedVisible,
-    rowKeys: turnRowKeys,
-    rowLayoutSignature,
-    pinnedRowKeys,
-    containerRef,
-    isFollowingLatest,
-    onFollowingLatestGeometryChange: requestLatestPositionAfterGeometryChange,
-  });
-  const synchronizeTranscriptViewport = viewportVirtualizer.synchronizeViewport;
-  const positionLatest = useCallback(
-    (container: HTMLElement): void => {
-      scrollToLatest(container);
-      // scrollTop 可能已被浏览器随高度变化钳制到同一数值，此时不会再产生 scroll 事件。
-      // 程序化贴底必须同时刷新虚拟窗口，不能等用户滚轮来补这次投影。
-      synchronizeTranscriptViewport(container);
-    },
-    [synchronizeTranscriptViewport],
-  );
   /** 整轮耗时和当前阶段只由最后一段过程呈现，避免插话分段后重复提示。 */
   const projectedTurnWorkKeyByTurn = useMemo(() => new Map(turnRows.filter((row): row is TranscriptTurnWorkRow => row.kind === 'turn_work').map((row) => [row.turnId, row.key])), [turnRows]);
-  /** 共享给水平光丝的实时吐字速率引用，零 React 重绘驱动滑块伸缩。 */
-  const horizonVelocityRef = useRef(0);
-  /** 连续重连超过 10 秒才切出连接提示，短暂抖动保留当前思考画面防闪烁。 */
-  const [tailReconnectVisible, setTailReconnectVisible] = useState(false);
-  useEffect(() => {
-    if (activeStatusKind !== 'reconnecting') {
-      setTailReconnectVisible(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setTailReconnectVisible(true), 10_000);
-    return () => window.clearTimeout(timer);
-  }, [activeStatusKind]);
   const completionAnchorKeyByTurn = useMemo(() => turnArtifactAnchorKeyByTurn(transcriptRows), [transcriptRows]);
   /** 耗时入口优先锚定最终正文；资源交付仍沿用原有的轮次收尾位置。 */
   const turnSummaryAnchorKeyByTurn = useMemo(() => {
@@ -899,19 +863,186 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   }, [completionAnchorKeyByTurn, transcriptRows]);
   /** 轮次尚未加载时先复用正文状态，摘要出现后由摘要承载进行中。 */
   const operationSummaryVisible = waitingForOperation && [...projectedTurnWorkKeyByTurn.keys(), ...Object.keys(turnSummaryAnchorKeyByTurn)].some(isPendingOperationTurn);
-  /** 活动轮次末尾正好是未回复的 turn_work 时，直接由该过程入口原位承载底部水平光丝与实时思考，杜绝双份入口与上下倒转。 */
-  const lastTurnRow = turnRows.at(-1);
-  const activeTailTurnWorkKey =
-    showBottomActiveStatus &&
-    activeStatusKind &&
-    activeTurnId &&
-    !(operationSummaryVisible && isPendingOperationTurn(activeTurnId)) &&
-    lastTurnRow?.kind === 'turn_work' &&
-    lastTurnRow.turnId === activeTurnId &&
-    !lastTurnRow.replyVisible &&
-    Boolean(props.state.turnsByProviderId[lastTurnRow.turnId])
-      ? lastTurnRow.key
+  /** 只有末尾相邻阶段接管实时状态；前序阶段与回复沿用各自的阅读入口。 */
+  const waitingForUser = activeStatusKind === 'waiting_input' || activeStatusKind === 'waiting_approval';
+  const lastProcessKey = activeTurnId && projectedTurnWorkKeyByTurn.get(activeTurnId);
+  const connectedStatus = useRef<{ turnId: string | null; rowKey?: string; value: ReturnType<typeof buildLiveProcessDescriptor> } | null>(null);
+  const reconnectingTurn = useRef<string | null>(null);
+  const reconnectVisible = useDelayedReconnectStatus(activeStatusKind === 'reconnecting', props.state.providerReconnectTurnId ?? activeTurnId);
+  const frozenStatus = activeStatusKind === 'reconnecting' && !reconnectVisible && connectedStatus.current?.turnId === activeTurnId ? connectedStatus.current : null;
+  const tailCandidate = frozenStatus ? (frozenStatus.rowKey ? turnRowsByKey.get(frozenStatus.rowKey) : undefined) : waitingForUser && lastProcessKey ? turnRowsByKey.get(lastProcessKey) : turnRows.at(-1);
+  const activeTail =
+    showBottomActiveStatus && activeTurnId && !(operationSummaryVisible && isPendingOperationTurn(activeTurnId)) && tailCandidate?.kind === 'turn_work' && tailCandidate.live && tailCandidate.turnId === activeTurnId ? tailCandidate : null;
+  const tailSegments = activeTail?.segments;
+  const liveItems = useMemo(() => collectLiveTurnWorkItems(tailSegments), [tailSegments]);
+  // 恢复连接的首帧直接显示已收到的思考，再从下一次增量开始落笔。
+  const liveReasoning = historyPositioned && activeStatusKind === 'executing' && !(activeTurnId && reconnectingTurn.current === activeTurnId);
+  const nextStatus =
+    showBottomActiveStatus && activeStatusKind
+      ? buildLiveProcessDescriptor({
+          kind: activeStatusKind,
+          language: props.language,
+          compaction: props.state.queue?.contextCompaction,
+          reasoningItem: currentReasoningItem,
+          liveItems,
+          itemOrder: props.state.itemOrder,
+          backgroundOperationCount,
+          liveReasoning,
+          reconnectAttempt: props.state.providerReconnectAttempt || props.state.reconnectAttempt,
+          reconnectAttempts: props.state.providerReconnectAttempt > 0 ? props.state.providerReconnectAttempts : 5,
+          reconnectVisible,
+        })
       : null;
+  // 重连防抖期冻结上次已显示的阶段，批次进度和工具标题也不会闪回「正在执行」。
+  useLayoutEffect(() => {
+    reconnectingTurn.current = activeStatusKind === 'reconnecting' ? activeTurnId : null;
+    if (activeStatusKind !== 'reconnecting') connectedStatus.current = nextStatus ? { turnId: activeTurnId, rowKey: activeTail?.key, value: nextStatus } : null;
+  }, [activeStatusKind, activeTurnId, activeTail?.key, nextStatus]);
+  const status = nextStatus && frozenStatus ? { ...frozenStatus.value, paused: true } : nextStatus;
+  const activeHeaderOnly = status?.showFeed === false;
+  const liveLayout = status?.showFeed ? `${Math.min(liveProcessItemLimit, status.items.length)}:${status.items.length > liveProcessItemLimit}:${Boolean(status.liveThought)}:${status.earlierHeadings.length}` : '';
+  const latestUserRowIndex = useMemo(() => {
+    for (let index = turnRows.length - 1; index >= 0; index -= 1) {
+      const candidate = turnRows[index]!;
+      if (candidate.kind === 'item' && itemRole(candidate.item) === 'user' && !candidate.item.payload.subagentInput) return index;
+    }
+    return -1;
+  }, [turnRows]);
+  const latestUserRowKey = latestUserRowIndex >= 0 ? turnRows[latestUserRowIndex]!.key : null;
+  const activeTurnRowKeys = useMemo(() => new Set(turnRows.filter((row) => activeTurnId && transcriptTurnRowTurnId(row) === activeTurnId).map((row) => row.key)), [activeTurnId, turnRows]);
+  const pinnedRowKeys = useMemo(() => {
+    const pinned = new Set([...activeTurnRowKeys, ...expandedRowKeys]);
+    if (latestUserRowKey) pinned.add(latestUserRowKey);
+    if (focusedRowKey) pinned.add(focusedRowKey);
+    if (historyAnchorRowKey) pinned.add(historyAnchorRowKey);
+    if (readingRowKey) pinned.add(readingRowKey);
+    if (navigationTargetKey) pinned.add(navigationEntries.find((entry) => entry.rowKey === navigationTargetKey)?.parentRowKey ?? navigationTargetKey);
+    return pinned;
+  }, [activeTurnRowKeys, expandedRowKeys, latestUserRowKey, focusedRowKey, historyAnchorRowKey, readingRowKey, navigationTargetKey, navigationEntries]);
+  const isFollowingLatest = useCallback(() => scrollController.getState().mode !== 'static', [scrollController]);
+  const requestLatestPositionAfterGeometryChange = useCallback(() => maintainLatestPositionRef.current(), []);
+  /** 仅在测量缓存命中时检查短布局元数据，正文不参与序列化。 */
+  const rowLayoutSignature = useCallback(
+    (key: string): string => {
+      const row = turnRowsByKey.get(key);
+      if (!row) return 'absent';
+      if (key === activeTail?.key && (activeHeaderOnly || !expandedRowKeys.has(turnProcessExpansionKey(key)))) return `live:${liveLayout}`;
+      if (row.kind === 'system_message') return `${row.message.id}:${row.message.recoveredAt ?? ''}`;
+      const rows = row.kind === 'turn_work' ? row.segments.flatMap((segment) => [...(segment.summary ? [segment.summary] : []), ...segment.rows]) : [row];
+      let revision = 0;
+      let length = 0;
+      for (const child of rows) {
+        const contents = child.kind === 'item' ? [child.item] : child.kind === 'activity' ? child.items : [];
+        for (const item of contents) {
+          length += item.text.length;
+          for (const source of item.transcript?.sources ?? []) revision = Math.max(revision, source.contentRevision);
+        }
+      }
+      return `${revision}:${length}:${rows.length}:${expandedRowKeys.has(turnProcessExpansionKey(row.kind === 'turn_work' ? row.key : row.kind === 'item' ? row.item.turnId : key))}`;
+    },
+    [turnRowsByKey, expandedRowKeys, activeTail?.key, activeHeaderOnly, liveLayout],
+  );
+  const viewportVirtualizer = useTranscriptViewportVirtualizer({
+    scopeKey: props.navigationId ?? props.state.conversationId,
+    visible: retainedVisible,
+    rowKeys: turnRowKeys,
+    rowLayoutSignature,
+    pinnedRowKeys,
+    containerRef,
+    isFollowingLatest,
+    onFollowingLatestGeometryChange: requestLatestPositionAfterGeometryChange,
+  });
+  const synchronizeTranscriptViewport = viewportVirtualizer.synchronizeViewport;
+  const springScrollTo = useCallback(
+    (container: HTMLElement, targetTop: number, omega = 13): void => {
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      const clamped = Math.max(0, Math.min(maxScroll, targetTop));
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || Math.abs(container.scrollTop - clamped) < 1) {
+        cancelScrollSpring();
+        container.scrollTop = clamped;
+        synchronizeTranscriptViewport(container);
+        return;
+      }
+      if (scrollSpringRef.current) {
+        scrollSpringRef.current.target = clamped;
+        scrollSpringRef.current.omega = omega;
+        return;
+      }
+      const spring = { val: container.scrollTop, vel: 0, target: clamped, omega, lastTs: performance.now(), raf: 0 };
+      scrollSpringRef.current = spring;
+      const step = (now: number) => {
+        if (scrollSpringRef.current !== spring || userScrollIntentRef.current) {
+          if (scrollSpringRef.current === spring) scrollSpringRef.current = null;
+          return;
+        }
+        const dt = Math.min(0.04, Math.max(0.001, (now - spring.lastTs) / 1000));
+        spring.lastTs = now;
+        const limit = Math.max(0, container.scrollHeight - container.clientHeight);
+        const goal = Math.max(0, Math.min(limit, spring.target));
+        const displacement = spring.val - goal;
+        const decay = Math.exp(-spring.omega * dt);
+        const slope = spring.vel + spring.omega * displacement;
+        spring.val = goal + (displacement + slope * dt) * decay;
+        spring.vel = (spring.vel - spring.omega * slope * dt) * decay;
+        container.scrollTop = spring.val;
+        synchronizeTranscriptViewport(container);
+        if (Math.abs(spring.val - goal) < 0.5 && Math.abs(spring.vel) < 2) {
+          container.scrollTop = goal;
+          synchronizeTranscriptViewport(container);
+          scrollSpringRef.current = null;
+          return;
+        }
+        spring.raf = requestAnimationFrame(step);
+      };
+      spring.raf = requestAnimationFrame(step);
+    },
+    [cancelScrollSpring, synchronizeTranscriptViewport],
+  );
+  /** 仅在多轮发送后的顶部锚定态按真实轮次高度动态收缩尾台，撑满视口后无缝切回贴底跟随。 */
+  const syncTailStage = useCallback(
+    (container: HTMLElement, animate = false): boolean => {
+      const spacer = tailSpacerRef.current;
+      const anchorKey = stagedUserRowKeyRef.current;
+      if (!spacer || !anchorKey) return false;
+      const anchorEl = viewportVirtualizer.rowElement(anchorKey);
+      const marker = latestContentMarkerRef.current;
+      if (!anchorEl || !marker) return false;
+      const anchorRect = anchorEl.getBoundingClientRect();
+      const markerRect = marker.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
+      const turnHeight = Math.max(0, markerRect.top - anchorRect.top);
+      // 顶部 24px 安全阅读线 + 底部 72px 滚动呼吸区
+      const needed = Math.max(0, Math.round(container.clientHeight - turnHeight - 24 - 72));
+      spacer.style.blockSize = `${needed}px`;
+      if (needed > 0) {
+        const targetTop = Math.max(0, container.scrollTop + (anchorRect.top - containerRect.top - 24));
+        if (animate) {
+          springScrollTo(container, targetTop, 13);
+        } else if (!scrollSpringRef.current && Math.abs(container.scrollTop - targetTop) > 1) {
+          container.scrollTop = targetTop;
+          synchronizeTranscriptViewport(container);
+        }
+        return true;
+      }
+      stagedUserRowKeyRef.current = null;
+      scrollController.onStageFilled();
+      return false;
+    },
+    [scrollController, springScrollTo, synchronizeTranscriptViewport, viewportVirtualizer],
+  );
+  const positionLatest = useCallback(
+    (container: HTMLElement): void => {
+      if (scrollController.getState().mode !== 'turn_stage_top' && tailSpacerRef.current && tailSpacerRef.current.style.blockSize !== '0px') {
+        stagedUserRowKeyRef.current = null;
+        tailSpacerRef.current.style.blockSize = '0px';
+      }
+      scrollToLatest(container);
+      // scrollTop 可能已被浏览器随高度变化钳制到同一数值，此时不会再产生 scroll 事件。
+      // 程序化贴底必须同时刷新虚拟窗口，不能等用户滚轮来补这次投影。
+      synchronizeTranscriptViewport(container);
+    },
+    [scrollController, synchronizeTranscriptViewport],
+  );
   const motionFocus = props.historyOnly ? null : resolveSessionMotionFocus(props.state, transcriptItems, showActiveStatus);
   const interactionAuthorityMissing = props.state.queue?.state.type === 'paused' && props.state.queue.state.reason === 'interaction_authority_missing' && Boolean(props.state.activeTurnId);
   const awaitingReplyMessageIdsKey = items
@@ -951,6 +1082,22 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     onReconnectCodex: useStableOptionalCallback(props.onReconnectCodex),
     onRetryQueuedSubmission: useStableOptionalCallback(props.onRetryQueuedSubmission),
   };
+  // 冷恢复时目录可能只有数量。只为未填满的活动预览读取一页尾部，完整历史由展开动作加载。
+  const previewGroup =
+    retainedVisible &&
+    liveReasoning &&
+    status?.showFeed &&
+    activeTail?.processGroup &&
+    !activeTail.systemMessageBoundary &&
+    !expandedRowKeys.has(turnProcessExpansionKey(activeTail.key)) &&
+    status.items.length < Math.min(liveProcessItemLimit, activeTail.processGroup.itemCount)
+      ? activeTail.processGroup
+      : null;
+  const previewPage = previewGroup && props.state.snapshot?.v2Paging?.processByTurn[previewGroup.id];
+  const loadPreviewPage = renderProps.onLoadTurnProcess;
+  useEffect(() => {
+    if (previewGroup && !previewPage && loadPreviewPage) void Promise.resolve(loadPreviewPage(previewGroup.providerTurnId ?? previewGroup.turnId, false, previewGroup)).catch(() => undefined);
+  }, [loadPreviewPage, previewGroup, previewPage]);
   const itemsNeedingInlineResources = useMemo(() => items.filter(itemNeedsInlineResources), [items]);
   /** 当前显示的完成正文按持久身份补登记，单次只提交有界条目。 */
   const resourceRecoveryEntryIds = useMemo(
@@ -1151,6 +1298,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       // 目录可先于首屏正文返回；显式跳转接管首次定位，后到的正文不得拉回最新。
       positionedConversationIdRef.current = props.state.conversationId;
       clearUserScrollIntent();
+      cancelScrollSpring();
 
       setNavigationTargetKey(entry.rowKey);
       /** 历史卡片仍留在处理过程里；明确导航时才展开所属过程。 */
@@ -1171,7 +1319,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             if (request === navigationRequestRef.current) recordSystemMessage(systemScope, error, 'navigation_body', '会话正文读取失败。', { entryId: entry.placement?.entryId ?? null, turnId: entry.turnId });
           });
     },
-    [scrollController, clearUserScrollIntent, props.onLoadNavigationTurn, props.state.conversationId, systemScope, systemMessages],
+    [cancelScrollSpring, scrollController, clearUserScrollIntent, props.onLoadNavigationTurn, props.state.conversationId, systemScope, systemMessages],
   );
 
   useLayoutEffect(() => {
@@ -1204,15 +1352,29 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   useEffect(() => {
     navigationRequestRef.current += 1;
     setNavigationTargetKey(null);
+    cancelScrollSpring();
+    pendingStageBaselineKeyRef.current = null;
+    stagedUserRowKeyRef.current = null;
+    liveHandoffByTurnRef.current.clear();
+    liveHeaderSeenTurnsRef.current.clear();
+    completedHandoffConsumedRef.current.clear();
+    if (tailSpacerRef.current) tailSpacerRef.current.style.blockSize = '0px';
     return () => {
       navigationRequestRef.current += 1;
     };
-  }, [props.state.conversationId]);
+  }, [cancelScrollSpring, props.state.conversationId]);
 
   const maintainLatestPosition = useCallback(() => {
     /** 高度变化和贴底在绘制前同时生效，不能先显示新布局、下一帧再把整段正文拉回底部。 */
     const container = containerRef.current;
-    if (container && !userScrollIntentRef.current && scrollController.onDelta().type === 'scroll_to_bottom') positionLatest(container);
+    if (container && !userScrollIntentRef.current) {
+      const immediate = scrollController.onDelta();
+      if (immediate.type === 'stage_latest_turn') {
+        if (!syncTailStage(container, false)) positionLatest(container);
+      } else if (immediate.type === 'scroll_to_bottom') {
+        positionLatest(container);
+      }
+    }
     latestPositionConvergenceRequestedRef.current = true;
     if (latestPositionFrameRef.current !== null || latestPositionFallbackTimerRef.current !== null) return;
     let pass = 0;
@@ -1252,7 +1414,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
         return;
       }
       const effect = scrollController.onDelta();
-      if (effect.type !== 'scroll_to_bottom') {
+      if (effect.type === 'none') {
         latestPositionFrameRef.current = null;
         latestPositionConvergenceRequestedRef.current = false;
         if (canRevealHistoryRef.current) setHistoryPositioned(true);
@@ -1261,13 +1423,14 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       }
       const externallyRequested = latestPositionConvergenceRequestedRef.current;
       latestPositionConvergenceRequestedRef.current = false;
-      positionLatest(container);
+      const staged = effect.type === 'stage_latest_turn' && syncTailStage(container, false);
+      if (!staged) positionLatest(container);
       setReturnToLatestVisible(false);
       scheduleLatestContentVisibility();
       const current = metrics(container);
       const geometry = `${Math.round(current.scrollHeight)}:${Math.round(current.clientHeight)}:${Math.round(current.scrollTop)}`;
-      const atBottom = current.scrollHeight - current.clientHeight - current.scrollTop <= 1;
-      stableFrames = atBottom && geometry === previousGeometry && !externallyRequested ? stableFrames + 1 : 0;
+      const settledPosition = staged ? !scrollSpringRef.current : current.scrollHeight - current.clientHeight - current.scrollTop <= 1;
+      stableFrames = settledPosition && geometry === previousGeometry && !externallyRequested ? stableFrames + 1 : 0;
       previousGeometry = geometry;
       pass += 1;
       if (pass < 12 && (stableFrames < 2 || latestPositionConvergenceRequestedRef.current)) {
@@ -1280,7 +1443,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       if (canRevealHistoryRef.current) setHistoryPositioned(true);
     };
     schedulePass();
-  }, [positionLatest, scheduleLatestContentVisibility, scrollController]);
+  }, [positionLatest, scheduleLatestContentVisibility, scrollController, syncTailStage]);
   maintainLatestPositionRef.current = maintainLatestPosition;
 
   useEffect(() => {
@@ -1322,6 +1485,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
 
   useEffect(
     () => () => {
+      cancelScrollSpring();
       if (latestPositionFrameRef.current !== null && latestPositionFrameRef.current >= 0) cancelAnimationFrame(latestPositionFrameRef.current);
       if (latestPositionFallbackTimerRef.current) clearTimeout(latestPositionFallbackTimerRef.current);
       if (latestVisibilityFrameRef.current !== null) cancelAnimationFrame(latestVisibilityFrameRef.current);
@@ -1331,7 +1495,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       lastReportedLatestVisibilityRef.current = false;
       latestVisibilityCallbackRef.current?.(false);
     },
-    [],
+    [cancelScrollSpring],
   );
 
   useLayoutEffect(() => {
@@ -1382,6 +1546,33 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     turnRowsByKey,
   ]);
 
+  /** 首条消息直接贴顶自然生长，第 2/N 条进入动态尾台并弹簧滚动至视口顶部安全线。 */
+  const submitFollowLatest = useCallback(
+    (container: HTMLElement) => {
+      pendingStageBaselineKeyRef.current = null;
+      clearUserScrollIntent();
+      const hasPriorHistory = latestUserRowIndex > 0 && Boolean(latestUserRowKey);
+      const effect = scrollController.onMessageSubmitted(hasPriorHistory);
+      if (effect.type === 'stage_latest_turn' && latestUserRowKey) {
+        if (stagedUserRowKeyRef.current !== latestUserRowKey) cancelScrollSpring();
+        stagedUserRowKeyRef.current = latestUserRowKey;
+        setReturnToLatestVisible(false);
+        if (!syncTailStage(container, true)) positionLatest(container);
+        maintainLatestPosition();
+        return;
+      }
+      cancelScrollSpring();
+      stagedUserRowKeyRef.current = null;
+      if (tailSpacerRef.current) tailSpacerRef.current.style.blockSize = '0px';
+      if (effect.type === 'scroll_to_bottom') {
+        positionLatest(container);
+        setReturnToLatestVisible(false);
+        maintainLatestPosition();
+      }
+    },
+    [cancelScrollSpring, clearUserScrollIntent, latestUserRowIndex, latestUserRowKey, maintainLatestPosition, positionLatest, scrollController, syncTailStage],
+  );
+
   useLayoutEffect(() => {
     const container = containerRef.current;
     const conversationId = props.state.conversationId;
@@ -1393,14 +1584,19 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     }
     if (!container || revision <= tracked.revision) return;
     tracked.revision = revision;
-    clearUserScrollIntent();
-    const effect = scrollController.onMessageSubmitted();
-    if (effect.type === 'scroll_to_bottom') {
-      positionLatest(container);
-      setReturnToLatestVisible(false);
-      maintainLatestPosition();
+    if (latestUserRowKey && latestUserRowKey !== trackedUserMessageRef.current.key) {
+      submitFollowLatest(container);
+      return;
     }
-  }, [clearUserScrollIntent, maintainLatestPosition, positionLatest, props.localSubmissionRevision, props.state.conversationId, scrollController]);
+    pendingStageBaselineKeyRef.current = latestUserRowKey ?? '__empty__';
+  }, [latestUserRowKey, props.localSubmissionRevision, props.state.conversationId, submitFollowLatest]);
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    const baseline = pendingStageBaselineKeyRef.current;
+    if (!container || baseline === null || !latestUserRowKey || latestUserRowKey === baseline) return;
+    submitFollowLatest(container);
+  }, [latestUserRowKey, submitFollowLatest]);
 
   useLayoutEffect(() => {
     const container = containerRef.current;
@@ -1416,14 +1612,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     if (!container || !newestSubmittedMessageId) return;
     // 首次水合带回的旧排队消息只按普通历史定位；只有当前工作面明确提交的新消息才建立新轮次锚点。
     if (historyHydrated && !activeTurnTrackingInitializedRef.current) return;
-    clearUserScrollIntent();
-    const effect = scrollController.onMessageSubmitted();
-    if (effect.type === 'scroll_to_bottom') {
-      positionLatest(container);
-      setReturnToLatestVisible(false);
-      maintainLatestPosition();
-    }
-  }, [awaitingReplyMessageIds, clearUserScrollIntent, historyHydrated, maintainLatestPosition, positionLatest, props.state.conversationId, scrollController]);
+    submitFollowLatest(container);
+  }, [awaitingReplyMessageIds, historyHydrated, props.state.conversationId, submitFollowLatest]);
 
   useLayoutEffect(() => {
     const container = containerRef.current;
@@ -1439,14 +1629,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     if (!lastUserKey || lastUserKey === previousKey || lastInputFromAgent) return;
 
     // 以可见用户消息身份作为发送锚点，覆盖“发送后很快被 accepted/完成，来不及进入 awaitingReply 列表”的快速路径。
-    clearUserScrollIntent();
-    const effect = scrollController.onMessageSubmitted();
-    if (effect.type === 'scroll_to_bottom') {
-      positionLatest(container);
-      setReturnToLatestVisible(false);
-      maintainLatestPosition();
-    }
-  }, [clearUserScrollIntent, historyHydrated, lastInputFromAgent, lastUserKey, maintainLatestPosition, positionLatest, props.state.conversationId, scrollController]);
+    submitFollowLatest(container);
+  }, [historyHydrated, lastInputFromAgent, lastUserKey, props.state.conversationId, submitFollowLatest]);
 
   useEffect(() => {
     const resolution = resolveCompletedItemAnnouncement(completedAnnouncementTrackerRef.current, items, props.language);
@@ -1465,18 +1649,23 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     }
     if (activeTurnId && previousTurnIdRef.current !== activeTurnId) {
       const effect = scrollController.onTurnStarted();
-      if (effect.type === 'scroll_to_bottom') {
+      if (effect.type === 'stage_latest_turn') {
+        if (!syncTailStage(container, false)) positionLatest(container);
+        setReturnToLatestVisible(false);
+        maintainLatestPosition();
+      } else if (effect.type === 'scroll_to_bottom') {
         positionLatest(container);
         setReturnToLatestVisible(false);
         maintainLatestPosition();
       }
     }
     previousTurnIdRef.current = activeTurnId;
-  }, [activeTurnId, historyHydrated, latestSubmittedMessageId, maintainLatestPosition, positionLatest, scrollController]);
+  }, [activeTurnId, historyHydrated, latestSubmittedMessageId, maintainLatestPosition, positionLatest, scrollController, syncTailStage]);
 
   useLayoutEffect(() => {
+    // 原位文字变化由实际行高和 DOM 观察器接管，只有条目增删或重排需要主动贴底。
     if (retainedVisible) maintainLatestPosition();
-  }, [historyHydrated, maintainLatestPosition, props.creationStatus?.error, props.creationStatus?.state, props.historyLoading, props.state.transcriptRevision, retainedVisible]);
+  }, [historyHydrated, maintainLatestPosition, props.creationStatus?.error, props.creationStatus?.state, props.historyLoading, props.state.itemOrder, retainedVisible]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -1485,17 +1674,21 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     // 微任务中补入正文。此时 transcriptRevision、行 key 和初次尺寸都可能不变，
     // 仅靠 React effect / ResizeObserver 会漏掉这次内容水合。DOM 正文变化只负责
     // 唤醒统一的按帧调度器；是否贴底仍由 scroll controller 的两态决定。
-    const observer = new MutationObserver(() => maintainLatestPosition());
+    const observer = new MutationObserver((records) => {
+      // 思考引擎合并文字节点不会改变外层位置，实际行高变化由尺寸观察器负责。
+      if (records.some(({ target }) => container.contains(target) && !(target instanceof Element ? target : target.parentElement)?.closest('[data-reasoning-stream="true"]'))) maintainLatestPosition();
+    });
     observer.observe(container, { childList: true, characterData: true, subtree: true });
     return () => observer.disconnect();
   }, [historyHydrated, maintainLatestPosition, props.state.conversationId, retainedVisible]);
 
   /** 用户主动展开过程时进入静态阅读，避免内容增高后的自动贴底移动入口。 */
   const beginProcessReading = useCallback(() => {
+    cancelScrollSpring();
     clearUserScrollIntent();
     scrollController.onExplicitHistoryRequest();
     setReturnToLatestVisible(true);
-  }, [clearUserScrollIntent, scrollController]);
+  }, [cancelScrollSpring, clearUserScrollIntent, scrollController]);
 
   /** 整轮开合时记录按钮位置，以便本次操作完成后保留入口。 */
   const setTranscriptRowExpanded = useCallback(
@@ -1548,9 +1741,6 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
         );
       });
   }
-
-  /** 首屏定位且实时通道就绪后，过程与底部状态栏才对新到达的思考字播放渐显。 */
-  const liveReasoning = historyPositioned && props.state.transportState === 'ready';
 
   const renderTranscriptTurnRow = (row: TranscriptViewportRow): ReactNode => {
     if (row.kind === 'system_message')
@@ -1661,8 +1851,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
                     !row.replyVisible && showActiveStatus && activeTurnId === row.turnId,
                     motionFocus,
                     lastUserKey,
-                    /** 整轮回看按段折叠操作；逐段进展已经由各段外层数量入口控制。 */
-                    row.replyVisible ? 'detail' : 'inline',
+                    /** 整轮展开在统一细轨内直接平铺全部阶段与操作，避免点开用时后再嵌套二次折叠。 */
+                    'inline',
                     enteringItemIds,
                     maintainLatestPosition,
                     responseAnnotationsByItemId,
@@ -1682,80 +1872,15 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             </section>
           );
         });
-      if (!turn) {
-        const hasProcessDetails = Boolean(row.processGroup) || row.segments.length > 0 || (row.loadMore && turnProcessAvailable(props.state.snapshot, row.turnId));
-        return (
-          <>
-            {hasProcessDetails ? (
-              <SessionTurnProcessDisclosure
-                language={props.language}
-                afterSummary={agentProgress}
-                summaryLabel={summaryLabel}
-                itemCount={row.replyVisible || (handoff && isTurnSummary) ? undefined : processActivityCount}
-                loading={Boolean(row.loadMore && processPaging?.loading)}
-                error={row.loadMore ? processPaging?.error : null}
-                contentPending={processContentPending}
-                open={expandedRowKeys.has(expansionKey)}
-                onOpenChange={(open, trigger) => setTranscriptRowExpanded(expansionKey, open, trigger)}
-                loadKey={row.processGroup?.id}
-                onOpen={async () => {
-                  if (!row.loadMore) return;
-                  if (turnProcessNeedsLoad(processPaging, turnCompleted) && (row.replyVisible || row.processGroup || !props.onLoadNavigation)) await renderProps.onLoadTurnProcess?.(row.turnId, turnCompleted, row.processGroup);
-                  await renderProps.onLoadTurnArtifacts?.(row.turnId);
-                }}
-              >
-                {earlierProcess ? pageSentinel : null}
-                {renderProcessSegments(processLive)}
-                {earlierProcess ? null : pageSentinel}
-              </SessionTurnProcessDisclosure>
-            ) : (
-              progressWithoutDisclosure
-            )}
-          </>
-        );
-      }
-      const v2PagingKey = turn.providerTurnId ?? turn.id;
-      const hasProcessDetails = Boolean(row.processGroup) || row.segments.length > 0 || (row.loadMore && turnProcessAvailable(props.state.snapshot, v2PagingKey));
-      const process = renderProcessSegments(processLive);
-      const isActiveHorizonTail = activeTailTurnWorkKey === row.key && Boolean(activeStatusKind);
-      const rowExpanded = expandedRowKeys.has(expansionKey);
-      const tailHorizon =
-        isActiveHorizonTail && activeStatusKind
-          ? buildHorizonStatusDescriptor({
-              language: props.language,
-              kind: activeStatusKind,
-              compaction: props.state.queue?.contextCompaction,
-              reasoningItem: currentReasoningItem,
-              backgroundOperationCount,
-              liveReasoning,
-              reconnectAttempt: props.state.providerReconnectAttempt || props.state.reconnectAttempt,
-              reconnectAttempts: props.state.providerReconnectAttempt > 0 ? props.state.providerReconnectAttempts : 5,
-              reconnectStatusVisible: tailReconnectVisible,
-            })
-          : null;
-      // AGY / Grok / Pi / Copilot 的思考原文展开后已在过程区内渲染，此时隐藏折叠预览避免双份同屏；Codex 摘要不在过程区内，展开时原地解除 35vh 限高。
-      const hideLiveReasoningWhenExpanded = Boolean(rowExpanded && currentReasoningItem && isReasoningProcessText(currentReasoningItem));
-      const liveHorizonSlot =
-        tailHorizon && tailHorizon.showBody && !hideLiveReasoningWhenExpanded && currentReasoningItem ? (
-          <TranscriptV2ContentBoundary item={currentReasoningItem} onLoadContent={renderProps.onLoadV2Content}>
-            <div className="session-horizon-rise-wrap">
-              <SessionReasoningText
-                key={currentReasoningItem.key}
-                className="session-current-status-text"
-                mode="horizon"
-                maxHeightPx={rowExpanded ? null : undefined}
-                paused={tailHorizon.paused}
-                velocityRef={horizonVelocityRef}
-                text={tailHorizon.body}
-                streaming={tailHorizon.streaming}
-              />
-            </div>
-          </TranscriptV2ContentBoundary>
-        ) : null;
-      const liveHorizonFilament = tailHorizon ? (
-        <SessionHorizonFilament active={!tailHorizon.filamentClosed} paused={tailHorizon.paused} closed={tailHorizon.filamentClosed} progressRatio={tailHorizon.compactingRatio} velocityRef={horizonVelocityRef} />
-      ) : null;
-      const liveHorizonHeading = tailHorizon ? <SessionHorizonTitle text={tailHorizon.titleText} shimmer={tailHorizon.shimmer} tone={tailHorizon.tone} /> : undefined;
+      const hasProcessDetails = Boolean(row.processGroup) || row.segments.length > 0 || (row.loadMore && turnProcessAvailable(props.state.snapshot, turn?.providerTurnId ?? turn?.id ?? row.turnId));
+      const tailStatus = activeTail?.key === row.key ? status : null;
+      const headerOnly = tailStatus?.showFeed === false;
+      const rowExpanded = !headerOnly && expandedRowKeys.has(expansionKey);
+      const loadFullProcess = turnCompleted || Boolean(tailStatus);
+      const count = row.replyVisible || ((handoff || !turnActive) && isTurnSummary) ? undefined : processActivityCount;
+      if (tailStatus) liveHeaderSeenTurnsRef.current.add(row.turnId);
+      const completedFromLive = !tailStatus && Boolean(row.replyVisible) && liveHeaderSeenTurnsRef.current.has(row.turnId);
+      const closingLiveSnapshot = completedFromLive && !completedHandoffConsumedRef.current.has(row.turnId) ? liveHandoffByTurnRef.current.get(row.turnId) : undefined;
       return (
         <>
           {hasProcessDetails ? (
@@ -1763,29 +1888,71 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
               language={props.language}
               afterSummary={agentProgress}
               summaryLabel={summaryLabel}
-              turn={handoff || (!isActiveHorizonTail && ((turnActive && !row.replyVisible) || !isTurnSummary)) ? undefined : turn}
+              turn={handoff || (turnActive && !row.replyVisible) || !isTurnSummary ? undefined : turn}
               replyVisible={row.replyVisible}
               requests={props.state.pendingRequests}
-              itemCount={row.replyVisible || (isTurnSummary && (handoff || !turnActive)) ? undefined : processActivityCount}
+              itemCount={count}
               loading={Boolean(row.loadMore && processPaging?.loading)}
               error={row.loadMore ? processPaging?.error : null}
               contentPending={processContentPending}
               open={rowExpanded}
-              liveActive={isActiveHorizonTail}
-              liveSlot={liveHorizonSlot}
-              filament={liveHorizonFilament}
-              headingSlot={liveHorizonHeading}
-              tone={tailHorizon?.tone}
+              headerOnly={headerOnly}
+              completedFromLive={completedFromLive}
+              closingLiveStream={closingLiveSnapshot}
+              onClosingLiveStreamDone={() => {
+                completedHandoffConsumedRef.current.add(row.turnId);
+                liveHandoffByTurnRef.current.delete(row.turnId);
+              }}
+              statusHeader={tailStatus && <SessionProcessStatusHeader {...tailStatus} turn={turn} requests={props.state.pendingRequests} itemCount={count} />}
+              renderLiveStream={
+                tailStatus?.showFeed
+                  ? (expandAll) => {
+                      const feed = (
+                        <TranscriptV2ContentBoundary item={tailStatus.liveThought?.item} onLoadContent={renderProps.onLoadV2Content}>
+                          <SessionLiveProcessFeed
+                            {...tailStatus}
+                            totalCount={count}
+                            enteringItemKeys={enteringItemIds}
+                            onExpandAll={expandAll}
+                            onOpenResource={renderProps.onOpenResource}
+                            onLoadResourcePreview={renderProps.onLoadResourcePreview}
+                            onLoadToolResult={renderProps.onLoadV2ToolResult}
+                            onLoadContent={renderProps.onLoadV2Content}
+                            renderThoughtDetail={(item) => (
+                              <TranscriptV2ContentBoundary item={item} onLoadContent={renderProps.onLoadV2Content}>
+                                <SessionReasoningText className="session-reasoning-original" text={item.text} streaming={false} />
+                              </TranscriptV2ContentBoundary>
+                            )}
+                          />
+                        </TranscriptV2ContentBoundary>
+                      );
+                      const measuredHeight = containerRef.current?.querySelector<HTMLElement>('.session-live-stream-shell')?.getBoundingClientRect().height ?? 96;
+                      liveHandoffByTurnRef.current.set(row.turnId, { node: feed, height: Math.max(36, Math.round(measuredHeight)) });
+                      return feed;
+                    }
+                  : undefined
+              }
               onOpenChange={(open, trigger) => setTranscriptRowExpanded(expansionKey, open, trigger)}
-              loadKey={row.processGroup?.id}
+              loadKey={tailStatus && processPaging?.loaded && processPaging.hasMore ? `${row.key}:partial` : row.processGroup?.id}
               onOpen={async () => {
                 if (!row.loadMore) return;
-                if (turnProcessNeedsLoad(processPaging, turnCompleted) && (row.replyVisible || row.processGroup || !props.onLoadNavigation)) await renderProps.onLoadTurnProcess?.(row.turnId, turnCompleted, row.processGroup);
+                if (turnProcessNeedsLoad(processPaging, loadFullProcess) && (row.replyVisible || row.processGroup || !props.onLoadNavigation)) await renderProps.onLoadTurnProcess?.(row.turnId, loadFullProcess, row.processGroup);
                 await renderProps.onLoadTurnArtifacts?.(row.turnId);
               }}
             >
               {earlierProcess ? pageSentinel : null}
-              {process}
+              {rowExpanded || !tailStatus ? renderProcessSegments(processLive) : null}
+              {rowExpanded && tailStatus?.liveThought && !tailStatus.thoughtInProcess ? (
+                <TranscriptV2ContentBoundary item={tailStatus.liveThought.item} onLoadContent={renderProps.onLoadV2Content}>
+                  <SessionReasoningText
+                    key={tailStatus.liveThought.key}
+                    className="session-current-status-text"
+                    text={isReasoningProcessText(tailStatus.liveThought.item) ? tailStatus.liveThought.item.text : tailStatus.liveThought.text}
+                    streaming={tailStatus.liveThought.streaming}
+                    paused={tailStatus.paused}
+                  />
+                </TranscriptV2ContentBoundary>
+              ) : null}
               {earlierProcess ? null : pageSentinel}
             </SessionTurnProcessDisclosure>
           ) : (
@@ -1807,7 +1974,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     const summaryLabel = isTurnSummary && isPendingOperationTurn(lastRowItem.turnId) ? operationProcessingLabel : undefined;
     const handoff = handoffTurnIds.has(lastRowItem.turnId);
     /** 未加载过程或没有操作的轮次，也在非空正文出现时显示耗时。 */
-    const replyVisible = isFinalAnswerItem(lastRowItem) && Boolean(transcriptItemText(lastRowItem).trim());
+    const replyVisible = (isFinalAnswerItem(lastRowItem) || (lastRowItem.turnId === activeTurnId && isStreamingSdkReply(lastRowItem))) && Boolean(transcriptItemText(lastRowItem).trim());
     const v2PagingKey = turn?.providerTurnId ?? turn?.id ?? lastRowItem.turnId;
     const expansionKey = turnProcessExpansionKey(v2PagingKey);
     const v2ProcessPaging = turnDetailPaging(props.state.snapshot, v2PagingKey);
@@ -1902,7 +2069,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
           aria-label={props.language === 'zh-CN' ? '对话记录' : 'Conversation transcript'}
           onClickCapture={(event) => {
             /** 嵌套操作入口也进入历史阅读，键盘与鼠标沿用同一行为。 */
-            const trigger = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('.session-activity-group .session-turn-process-control > button') : null;
+            const trigger =
+              event.target instanceof Element ? event.target.closest<HTMLButtonElement>('.session-activity-group .session-turn-process-control > button, .session-activity-item-detail > summary, .session-activity-images > summary') : null;
             if (trigger) beginProcessReading();
           }}
           onWheel={(event) => {
@@ -1926,14 +2094,23 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             beginUserScrollIntent();
           }}
           onScroll={(event) => {
+            const container = event.currentTarget;
             const userDriven = userScrollIntentRef.current;
-            const mode = userDriven ? scrollController.onUserScroll(metrics(event.currentTarget)) : scrollController.getState();
+            const mode = userDriven ? scrollController.onUserScroll(metrics(container)) : scrollController.getState();
+            if (mode.mode === 'static' && tailSpacerRef.current && tailSpacerRef.current.offsetHeight > 0) {
+              // 尾台已完全落在视口下方时无感归零，防止回滑底部时出现残留空白区。
+              const realMaxScroll = container.scrollHeight - tailSpacerRef.current.offsetHeight - container.clientHeight;
+              if (container.scrollTop <= realMaxScroll - 24) {
+                stagedUserRowKeyRef.current = null;
+                tailSpacerRef.current.style.blockSize = '0px';
+              }
+            }
             setReturnToLatestVisible(mode.mode === 'static');
             if (userDriven && mode.mode === 'static') armHistoryPaging();
             if (userDriven && mode.mode !== 'static') maintainLatestPosition();
             if (userDriven && !userScrollPointerActiveRef.current) scheduleUserScrollIntentEnd();
-            viewportVirtualizer.synchronizeViewport(event.currentTarget);
-            updateVisibleReadingRow(event.currentTarget);
+            viewportVirtualizer.synchronizeViewport(container);
+            updateVisibleReadingRow(container);
             scheduleLatestContentVisibility();
           }}
         >
@@ -1988,24 +2165,18 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             </p>
           ) : null}
           {showCreationStatus && props.creationStatus ? <SessionCreationNotice key={props.state.conversationId} status={props.creationStatus} language={props.language} /> : null}
-          {showBottomActiveStatus && !activeTailTurnWorkKey && activeStatusKind && !(operationSummaryVisible && activeTurnId && isPendingOperationTurn(activeTurnId)) ? (
-            <TranscriptV2ContentBoundary item={currentReasoningItem} onLoadContent={renderProps.onLoadV2Content}>
+          {status && !activeTail && !(operationSummaryVisible && activeTurnId && isPendingOperationTurn(activeTurnId)) ? (
+            <TranscriptV2ContentBoundary item={status.liveThought?.item} onLoadContent={renderProps.onLoadV2Content}>
               <TranscriptActiveStatus
                 key={props.state.providerReconnectTurnId ?? activeTurnId ?? props.state.conversationId}
-                language={props.language}
-                kind={activeStatusKind}
-                compaction={props.state.queue?.contextCompaction}
-                reasoningItem={currentReasoningItem}
-                backgroundOperationCount={backgroundOperationCount}
-                liveReasoning={liveReasoning}
+                status={status}
                 turn={activeTurnId ? turnByAnyIdentity(props.state.turnsByProviderId, activeTurnId) : undefined}
                 requests={props.state.pendingRequests}
-                reconnectAttempt={props.state.providerReconnectAttempt || props.state.reconnectAttempt}
-                reconnectAttempts={props.state.providerReconnectAttempt > 0 ? props.state.providerReconnectAttempts : 5}
+                onResize={requestLatestPositionAfterGeometryChange}
               />
             </TranscriptV2ContentBoundary>
           ) : null}
-          {!showActiveStatus && waitingForOperation && !operationSummaryVisible ? <TranscriptActiveStatus language={props.language} kind="executing" reconnectAttempt={0} reconnectAttempts={0} /> : null}
+          {!showActiveStatus && waitingForOperation && !operationSummaryVisible ? <TranscriptActiveStatus status={buildLiveProcessDescriptor({ language: props.language, kind: 'executing' })} /> : null}
           {!props.historyOnly && props.state.transportState === 'failed' && props.state.error?.code === 'ZEUS_SESSION_CONNECTION_RETRIES_EXHAUSTED' ? (
             <ConversationNotice label={props.language === 'zh-CN' ? '连接失败' : 'Connection failed'}>
               <span>{props.language === 'zh-CN' ? '连接已断开。' : 'Connection lost.'}</span>
@@ -2018,6 +2189,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
           ) : null}
           {interactionAuthorityMissing && props.state.activeTurnId ? <InteractionAuthorityMissingNotice language={props.language} turnId={props.state.activeTurnId} onInterrupt={props.onInterrupt} /> : null}
           <span ref={latestContentMarkerRef} className="session-latest-content-marker" aria-hidden="true" />
+          <div ref={tailSpacerRef} className="session-tail-stage-spacer" aria-hidden="true" />
         </section>
         {showNavigation ? <ConversationNavigation key={props.state.conversationId} entries={navigationEntries} activeRowKey={activeNavigationKey} language={props.language} shellRef={shellRef} onNavigate={navigateToEntry} /> : null}
         <V2HistoryPageStatus state={props.state} language={props.language} enabled={historyPagingArmed && historyPagingRequested} intersecting={historySentinelIntersecting} />
@@ -2035,10 +2207,11 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             if (!container) return;
             const effect = scrollController.onExplicitLatestRequest();
             if (effect.type !== 'scroll_to_bottom') return;
+            stagedUserRowKeyRef.current = null;
+            if (tailSpacerRef.current) tailSpacerRef.current.style.blockSize = '0px';
             clearUserScrollIntent();
-            positionLatest(container);
             setReturnToLatestVisible(false);
-            maintainLatestPosition();
+            springScrollTo(container, container.scrollHeight - container.clientHeight, 14);
           }}
         >
           <ArrowDownIcon size={16} weight="bold" aria-hidden="true" />
@@ -2147,8 +2320,9 @@ function TurnProcessPageSentinel(props: {
   return <span ref={sentinelRef} className="session-turn-process-page-sentinel" data-process-page aria-hidden="true" />;
 }
 
-/** 创建与重试共用执行状态的文字排版和扫光，失败继续保留原位恢复入口。 */
+/** 创建与重试共用执行状态顶栏，失败继续保留原位恢复入口。 */
 function SessionCreationNotice(props: { status: SessionCreationStatus; language: SessionUiLanguage }) {
+  const reconnectVisible = useDelayedReconnectStatus(props.status.state === 'retrying');
   if (props.status.state !== 'creating' && props.status.state !== 'retrying') {
     return (
       <section className={`session-creation-status is-${props.status.state}`} role="alert" aria-live="assertive">
@@ -2163,7 +2337,17 @@ function SessionCreationNotice(props: { status: SessionCreationStatus; language:
       </section>
     );
   }
-  return <TranscriptActiveStatus language={props.language} kind={props.status.state === 'retrying' ? 'reconnecting' : 'executing'} reconnectAttempt={props.status.retryAttempt ?? 1} reconnectAttempts={props.status.maxRetries ?? 5} />;
+  return (
+    <TranscriptActiveStatus
+      status={buildLiveProcessDescriptor({
+        language: props.language,
+        kind: props.status.state === 'retrying' ? 'reconnecting' : 'executing',
+        reconnectAttempt: props.status.retryAttempt ?? 1,
+        reconnectAttempts: props.status.maxRetries ?? 5,
+        reconnectVisible,
+      })}
+    />
+  );
 }
 
 /** 普通状态沿用底部进度样式，只有真正的错误使用警告图标和边框。 */
@@ -2777,7 +2961,7 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
           item={row.item}
           language={options.props.language}
           motionActive={row.item.key === options.motionFocus?.itemKey}
-          panelOpen={isSamePlanItem(options.props.openPlanItem, row.item)}
+          panelOpen={isSameTranscriptItem(options.props.openPlanItem, row.item)}
           onSelectPlan={options.props.onSelectPlan}
         />
       </TranscriptV2ContentBoundary>
@@ -2882,9 +3066,9 @@ function TranscriptV2ContentBoundary(props: { item?: NativeSessionItemBuffer | n
   return props.children;
 }
 
-function isSamePlanItem(openItem: NativeSessionItemBuffer | null | undefined, item: NativeSessionItemBuffer): boolean {
+function isSameTranscriptItem(openItem: NativeSessionItemBuffer | null | undefined, item: NativeSessionItemBuffer): boolean {
   if (!openItem) return false;
-  if (openItem.key === item.key) return true;
+  if (openItem.key === item.key || (openItem.transcript && openItem.transcript.placement.entryId === item.transcript?.placement.entryId)) return true;
   if (openItem.providerItemId && item.providerItemId && openItem.providerItemId === item.providerItemId) return true;
   if (openItem.localItemId && item.localItemId && openItem.localItemId === item.localItemId) return true;
   return openItem.itemId === item.itemId && openItem.turnId === item.turnId;
@@ -2981,6 +3165,9 @@ function resolveActiveStatusPresentation(
   if (latestReplyIndex < 0) return { reasoningItem: rawReasoningItem, hideStatus: false, backgroundOperationCount: 0 };
 
   const latestReply = activeItems[latestReplyIndex]!;
+  if ((isFinalAnswerItem(latestReply) || (latestReplyIndex === activeItems.length - 1 && isStreamingSdkReply(latestReply))) && (activeStatusKind === 'executing' || activeStatusKind === 'cached_summary')) {
+    return { reasoningItem: null, hideStatus: true, backgroundOperationCount: 0 };
+  }
   const reasoningItem = rawReasoningItem && isItemStrictlyAfter(rawReasoningItem, latestReply, itemOrder) ? rawReasoningItem : null;
   const hasLaterWork = Boolean(reasoningItem) || activeItems.slice(latestReplyIndex + 1).some((item) => !isHiddenTranscriptProcessItem(item) && isItemStrictlyAfter(item, latestReply, itemOrder));
   /** 早于正文启动且仍未结束的操作（如超时转入后台的命令）会阻塞轮次结束，需在正文下方明示。 */
@@ -2992,138 +3179,140 @@ function resolveActiveStatusPresentation(
   return { reasoningItem, hideStatus, backgroundOperationCount };
 }
 
-/** 统一推导底部水平光丝与底脚标题状态，供独立运行态与活动过程入口共用。 */
-function buildHorizonStatusDescriptor(input: {
+/** 阶段中工具与原文思考保持原有顺序，不跨越同轮的阶段说明。 */
+function collectLiveTurnWorkItems(segments?: readonly TranscriptTurnProcessSegment[]) {
+  const items: NativeSessionItemBuffer[] = [];
+  for (const segment of segments ?? []) {
+    for (const row of segment.rows) {
+      if (row.kind === 'activity') items.push(...row.items);
+      else if (row.kind === 'item' && isReasoningProcessText(row.item) && row.item.text.trim()) items.push(row.item);
+    }
+  }
+  return items;
+}
+
+/** 短暂重连沿用当前过程；同一次重连的重试次数变化不重置十秒计时。 */
+function useDelayedReconnectStatus(reconnecting: boolean, turnId?: string | null) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    setVisible(false);
+    if (!reconnecting) return;
+    const timer = window.setTimeout(() => setVisible(true), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [reconnecting, turnId]);
+  return reconnecting && visible;
+}
+
+/** 顶栏与实时窗口取自同一次投影，按持久顺序交接正在思考和正在运行的工具。 */
+function buildLiveProcessDescriptor(input: {
   language: SessionUiLanguage;
   kind: NonNullable<ReturnType<typeof transcriptRunStatus>>;
   compaction?: PortableContextCompactionProgress | null;
   reasoningItem?: NativeSessionItemBuffer | null;
-  /** 早于最新正文启动且仍在运行的同轮操作数。 */
+  itemOrder?: readonly string[];
+  liveItems?: NativeSessionItemBuffer[];
   backgroundOperationCount?: number;
   liveReasoning?: boolean;
-  reconnectAttempt: number;
-  reconnectAttempts: number;
-  reconnectStatusVisible: boolean;
+  reconnectAttempt?: number;
+  reconnectAttempts?: number;
+  reconnectVisible?: boolean;
 }) {
-  const reconnectPending = input.kind === 'reconnecting' && !input.reconnectStatusVisible;
-  const parsed = input.reasoningItem ? parseReasoningPresentation(input.reasoningItem) : { heading: null, body: '' };
-  const hasReasoning = Boolean(parsed.body || parsed.heading);
-  const showReasoning = hasReasoning && (input.kind === 'executing' || input.kind === 'cached_summary' || reconnectPending);
-  const labels = {
-    starting: ['正在准备', 'Preparing'],
-    checking_plugin: ['正在检查插件', 'Checking plugins'],
-    executing: ['正在执行', 'Executing'],
-    cached_summary: ['正在执行', 'Executing'],
-    compacting: ['正在整理较早对话以继续工作', 'Organizing earlier conversation to continue'],
-    waiting_input: ['等待回答，请处理问题表单', 'Waiting for your answer'],
-    waiting_approval: ['等待审批，请处理审批事项', 'Waiting for your approval'],
-    reconnecting: ['正在连接...', 'Connecting...'],
-  };
-  const retryLabel =
-    input.kind === 'reconnecting' && input.reconnectAttempt > 0 && input.reconnectAttempts > 0
-      ? input.language === 'zh-CN'
-        ? `正在连接... (${input.reconnectAttempt}/${input.reconnectAttempts})`
-        : `Connecting... (${input.reconnectAttempt}/${input.reconnectAttempts})`
-      : labels[input.kind][input.language === 'zh-CN' ? 0 : 1];
-  const compaction = input.kind === 'compacting' ? input.compaction : null;
-  const backgroundOperationCount = input.backgroundOperationCount ?? 0;
-  let statusLabel = retryLabel;
-  if (compaction?.stopping) {
-    statusLabel = input.language === 'zh-CN' ? '正在停止整理历史' : 'Stopping history compaction';
-  } else if (compaction?.totalBatches) {
-    statusLabel = input.language === 'zh-CN' ? `正在整理历史（第 ${compaction.batch}/${compaction.totalBatches} 批）` : `Organizing history (${compaction.batch}/${compaction.totalBatches})`;
-  } else if ((input.kind === 'executing' || input.kind === 'cached_summary') && backgroundOperationCount > 0) {
-    statusLabel =
-      input.language === 'zh-CN' ? `仍有 ${backgroundOperationCount} 项后台操作运行中` : backgroundOperationCount === 1 ? '1 background operation still running' : `${backgroundOperationCount} background operations still running`;
+  const { kind, language } = input;
+  const zh = language === 'zh-CN';
+  const compacting = kind === 'compacting';
+  const waiting = kind === 'waiting_input' || kind === 'waiting_approval';
+  const reconnecting = kind === 'reconnecting' && input.reconnectVisible;
+  const reconnectPending = kind === 'reconnecting' && !reconnecting;
+  const showFeed = waiting || reconnectPending || kind === 'executing' || kind === 'cached_summary';
+  const liveItems = input.liveItems ?? [];
+  const tail = liveItems.at(-1);
+  const reasoningItem = input.reasoningItem ?? (tail && isReasoningProcessText(tail) && tail.status === 'in_progress' ? tail : null);
+  const lastOp = liveItems.findLast(isOperationalActivityItem);
+  const running = liveItems.findLast((item) => isOperationalActivityItem(item) && isLiveActivityItem(item));
+  const afterThought = (item: NativeSessionItemBuffer) => !reasoningItem || isItemStrictlyAfter(item, reasoningItem, input.itemOrder ?? []);
+  const readingThought = showFeed && reasoningItem && !(isReasoningProcessText(reasoningItem) && lastOp && afterThought(lastOp));
+  const parsed = readingThought ? parseReasoningPresentation(reasoningItem) : null;
+  const liveThought =
+    parsed?.body && reasoningItem
+      ? {
+          key: reasoningItem.key,
+          item: reasoningItem,
+          text: parsed.body,
+          rollingTail: Boolean(reasoningItem.payload.liveTail),
+          streaming: input.liveReasoning === true && kind === 'executing' && reasoningItem.status === 'in_progress' && reasoningItem.payload.v2SnapshotContentComplete !== true,
+        }
+      : null;
+  const thoughtInProcess = liveThought ? liveItems.find((item) => isReasoningProcessText(item) && isSameTranscriptItem(liveThought.item, item)) : undefined;
+  const items = thoughtInProcess ? liveItems.filter((item) => item !== thoughtInProcess) : liveItems;
+  const progress = compacting ? input.compaction : null;
+  let titleText = zh ? '正在执行' : 'Executing';
+  if (compacting) {
+    if (progress?.stopping) titleText = zh ? '正在停止整理历史' : 'Stopping history compaction';
+    else if (progress?.totalBatches) titleText = zh ? `正在整理历史（第 ${progress.batch}/${progress.totalBatches} 批）` : `Organizing history (${progress.batch}/${progress.totalBatches})`;
+    else titleText = zh ? '正在整理较早对话以继续工作' : 'Organizing earlier conversation to continue';
+  } else if (kind === 'waiting_input') titleText = zh ? '等待回答，请处理问题表单' : 'Waiting for your answer';
+  else if (kind === 'waiting_approval') titleText = zh ? '等待审批，请处理审批事项' : 'Waiting for your approval';
+  else if (reconnecting) {
+    titleText = zh ? '正在连接...' : 'Connecting...';
+    if (input.reconnectAttempt && input.reconnectAttempts) titleText += ` (${input.reconnectAttempt}/${input.reconnectAttempts})`;
+  } else if (kind === 'starting') titleText = zh ? '正在准备' : 'Preparing';
+  else if (kind === 'checking_plugin') titleText = zh ? '正在检查插件' : 'Checking plugins';
+  else if (running && (!parsed || afterThought(running))) {
+    /** 正在运行的操作已在下方活体轨展示时，顶栏改为阶段短语避免与末行复读。 */
+    titleText = items.slice(-liveProcessItemLimit).includes(running) ? (parsed?.heading ?? liveRunningPhaseLabel(running, language)) : activityItemTitle(running, language);
+  } else if (parsed?.heading) titleText = parsed.heading;
+  else if (liveThought) titleText = zh ? '思考中' : 'Thinking';
+  else if (input.backgroundOperationCount) {
+    const count = input.backgroundOperationCount;
+    titleText = zh ? `仍有 ${count} 项后台操作运行中` : `${count} background ${count === 1 ? 'operation' : 'operations'} still running`;
   }
-  const waiting = input.kind === 'waiting_input' || input.kind === 'waiting_approval';
-  const paused = waiting || reconnectPending;
-  const filamentClosed = input.kind === 'reconnecting' && !reconnectPending;
-  const compactingRatio = input.kind === 'compacting' && compaction?.totalBatches && compaction.totalBatches > 0 ? Math.max(0.08, Math.min(1, compaction.batch / compaction.totalBatches)) : null;
-  const titleText = showReasoning ? (parsed.heading ?? (input.language === 'zh-CN' ? '思考中' : 'Thinking')) : statusLabel;
-  const shimmer = !paused && !filamentClosed && (input.kind === 'executing' || input.kind === 'starting' || input.kind === 'checking_plugin' || input.kind === 'compacting' || input.kind === 'cached_summary');
-  const streaming = input.liveReasoning === true && input.kind === 'executing' && input.reasoningItem?.payload.v2SnapshotContentComplete !== true;
   return {
-    reconnectPending,
-    showReasoning,
-    showBody: showReasoning && Boolean(parsed.body),
-    body: parsed.body,
+    language,
     titleText,
-    shimmer,
-    paused,
-    filamentClosed,
-    compactingRatio,
-    streaming,
-    tone: (waiting ? 'warning' : 'default') as 'default' | 'warning',
+    waiting,
+    compacting,
+    compactingRatio: progress?.totalBatches ? Math.min(1, progress.batch / progress.totalBatches) : null,
+    leadingIcon: reconnecting ? sessionConnectionSymbol : undefined,
+    paused: waiting || kind === 'reconnecting',
+    showFeed,
+    liveThought,
+    thoughtInProcess: Boolean(thoughtInProcess),
+    earlierHeadings: !items.length && parsed ? parsed.earlierHeadings : [],
+    items,
   };
 }
 
-/** 底部独立水平光丝运行态（尚无 turn_work 过程行、阶段说明后的新思考或投递重试时显示）。 */
-function TranscriptActiveStatus(props: {
-  language: SessionUiLanguage;
-  kind: NonNullable<ReturnType<typeof transcriptRunStatus>>;
-  compaction?: PortableContextCompactionProgress | null;
-  reconnectAttempt: number;
-  reconnectAttempts: number;
-  reasoningItem?: NativeSessionItemBuffer | null;
-  /** 早于最新正文启动且仍在运行的同轮操作数。 */
-  backgroundOperationCount?: number;
-  /** 首屏就绪且事件流已连接，后续追加的字才需要动效。 */
-  liveReasoning?: boolean;
-  turn?: NativeTurnSnapshot;
-  requests?: NativePendingRequest[];
-}): ReactNode {
-  /** 只有连续恢复超过 10 秒才显示连接提示，短暂抖动不占用正文。 */
-  const [reconnectStatusVisible, setReconnectStatusVisible] = useState(false);
-  const velocityRef = useRef(0);
+/** 活体轨已直接列出当前操作时，顶栏显示简洁阶段词以保持视觉层次。 */
+function liveRunningPhaseLabel(item: NativeSessionItemBuffer, language: SessionUiLanguage): string {
+  const zh = language === 'zh-CN';
+  const type = normalizeItemType(item.type);
+  if (type === 'filechange' || type === 'file') return zh ? '正在编辑文件' : 'Editing files';
+  if (type === 'websearch') return zh ? '正在搜索网页' : 'Searching the web';
+  if (type === 'commandexecution' || type === 'command') {
+    const firstAction = Array.isArray(item.payload.commandActions) ? (item.payload.commandActions[0] as Record<string, unknown> | undefined) : undefined;
+    const actionType = typeof firstAction?.type === 'string' ? firstAction.type : '';
+    if (actionType === 'read' || actionType === 'listFiles') return zh ? '正在读取上下文' : 'Reading context';
+    if (actionType === 'search') return zh ? '正在检索代码' : 'Searching code';
+    return zh ? '正在执行命令' : 'Running command';
+  }
+  return zh ? '正在调用工具' : 'Running tool';
+}
+
+/** 尚无活动过程行时也显示同一顶栏；只在实际尺寸变化时通知时间线贴底。 */
+function TranscriptActiveStatus(props: { status: ReturnType<typeof buildLiveProcessDescriptor>; turn?: NativeTurnSnapshot; requests?: NativePendingRequest[]; onResize?: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (props.kind !== 'reconnecting') {
-      setReconnectStatusVisible(false);
-      return;
-    }
-    /** 重试次数变化不重新计时；恢复或离开当前状态时取消提示。 */
-    const timer = window.setTimeout(() => setReconnectStatusVisible(true), 10_000);
-    return () => window.clearTimeout(timer);
-  }, [props.kind]);
-  const horizon = buildHorizonStatusDescriptor({
-    language: props.language,
-    kind: props.kind,
-    compaction: props.compaction,
-    reasoningItem: props.reasoningItem,
-    backgroundOperationCount: props.backgroundOperationCount,
-    liveReasoning: props.liveReasoning,
-    reconnectAttempt: props.reconnectAttempt,
-    reconnectAttempts: props.reconnectAttempts,
-    reconnectStatusVisible,
-  });
-  if (horizon.reconnectPending && !horizon.showReasoning) return null;
+    if (!props.onResize || !ref.current) return;
+    const observer = new ResizeObserver(props.onResize);
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, [props.onResize]);
   return (
-    <div className="session-transcript-thinking session-horizon-block" role="status" aria-live="polite" data-paused={horizon.paused || undefined} data-tone={horizon.tone !== 'default' ? horizon.tone : undefined}>
-      {horizon.showBody && props.reasoningItem ? (
-        <div className="session-horizon-rise-wrap">
-          <SessionReasoningText key={props.reasoningItem.key} className="session-current-status-text" mode="horizon" paused={horizon.paused} velocityRef={velocityRef} text={horizon.body} streaming={horizon.streaming} />
-        </div>
-      ) : null}
-      <SessionHorizonFilament active={!horizon.filamentClosed} paused={horizon.paused} closed={horizon.filamentClosed} progressRatio={horizon.compactingRatio} velocityRef={velocityRef} />
-      <div className="session-horizon-status-line">
-        {horizon.filamentClosed ? sessionConnectionSymbol : null}
-        <SessionHorizonTitle text={horizon.titleText} shimmer={horizon.shimmer} tone={horizon.tone} />
-        {props.turn ? (
-          <span className="session-horizon-foot-meta">
-            <SessionTurnDuration
-              turn={props.turn}
-              requests={props.requests ?? []}
-              language={props.language}
-              compact
-              prefix={
-                <span className="session-horizon-foot-sep" aria-hidden="true">
-                  ·
-                </span>
-              }
-            />
-          </span>
-        ) : null}
+    <div className="session-transcript-thinking" ref={ref}>
+      <div role="status" className="session-standalone-status">
+        <SessionProcessStatusHeader {...props.status} turn={props.turn} requests={props.requests} />
       </div>
+      {props.status.showFeed ? <SessionLiveProcessFeed {...props.status} /> : null}
     </div>
   );
 }
@@ -3174,8 +3363,14 @@ export function MessageDeliveryOutcomeFeedback(props: {
   const [actionError, setActionError] = useState<unknown>(null);
   /** 次数由发送控制器的真实只读核对循环提供，结束后恢复既有错误操作。 */
   const deliveryReconnectAttempt = Number(props.item.payload.deliveryReconnectAttempt) || 0;
-  if (props.item.status === 'unconfirmed' && deliveryReconnectAttempt > 0) {
-    return <TranscriptActiveStatus language={props.language} kind="reconnecting" reconnectAttempt={deliveryReconnectAttempt} reconnectAttempts={Number(props.item.payload.deliveryReconnectAttempts) || 5} />;
+  const reconnecting = props.item.status === 'unconfirmed' && deliveryReconnectAttempt > 0;
+  const reconnectVisible = useDelayedReconnectStatus(reconnecting, props.item.key);
+  if (reconnecting) {
+    return (
+      <TranscriptActiveStatus
+        status={buildLiveProcessDescriptor({ language: props.language, kind: 'reconnecting', reconnectAttempt: deliveryReconnectAttempt, reconnectAttempts: Number(props.item.payload.deliveryReconnectAttempts) || 5, reconnectVisible })}
+      />
+    );
   }
   const pausedReason = props.item.payload.pausedReason;
   const recoveredAfterQuit = props.item.payload.recoveredAfterQuit === true;
@@ -3513,8 +3708,13 @@ export function projectTranscriptTurnRows(
 
   /** 最终正文可见即收拢过程；计划仍需轮次完成，空正文不提前切换。 */
   const completedReplyKeys = new Map<string, string>();
+  const tail = projected.at(-1);
+  // SDK 只在消息结束时确认用途。当前文字先接管视图，后续工具若到达再恢复分段；持久消息类型不变。
+  const streamingReply = tail?.kind === 'item' && tail.item.turnId === activeTurnId && isStreamingSdkReply(tail.item) ? tail : null;
   for (const row of projected) {
-    if (row.kind !== 'item' || !isTurnCompletionOutputItem(row.item) || !transcriptItemText(row.item).trim() || (terminalTurnIds[row.item.turnId] !== 'completed' && !isFinalAnswerItem(row.item))) continue;
+    if (row.kind !== 'item') continue;
+    if (row !== streamingReply && !(isFinalAnswerItem(row.item) || (terminalTurnIds[row.item.turnId] === 'completed' && isTurnCompletionOutputItem(row.item)))) continue;
+    if (!transcriptItemText(row.item).trim()) continue;
     if (!completedReplyKeys.has(row.item.turnId)) completedReplyKeys.set(row.item.turnId, row.key);
   }
   /** 使用现有过程子行，保留操作和中途说明的先后顺序，不再按阶段重新排列。 */
@@ -3524,7 +3724,7 @@ export function projectTranscriptTurnRows(
   for (const row of projected) {
     /** 操作组已经归一到开场用户消息所属轮次。 */
     const turnId = transcriptTurnRowTurnId(row);
-    if (!turnId || !completedReplyKeys.has(turnId) || (row.kind !== 'turn_work' && !isTurnProcessRow(row, true))) continue;
+    if (!turnId || !completedReplyKeys.has(turnId) || completedReplyKeys.get(turnId) === row.key || (row.kind !== 'turn_work' && !isTurnProcessRow(row, true))) continue;
     /** 空的历史过程入口也保留，展开后仍能按需补齐。 */
     const processRows = completedProcessRows.get(turnId) ?? [];
     if (row.kind === 'turn_work') {
@@ -3711,6 +3911,11 @@ function transcriptRowContainsItemKey(row: TranscriptRow, itemKey: string | unde
 
 export function isFinalAnswerItem(item: NativeSessionItemBuffer): boolean {
   return itemRole(item) === 'assistant' && classifyAssistantMessage(item.payload, item.phase) === 'final';
+}
+
+/** SDK 不带最终用途的流式正文先接管显示，明确的工具交接、提问和阶段说明仍走原入口。 */
+function isStreamingSdkReply(item: NativeSessionItemBuffer): boolean {
+  return item.status === 'in_progress' && item.payload.pendingReplyPhase === true && isVisibleAssistantReplyItem(item);
 }
 
 function isTurnCompletionOutputItem(item: NativeSessionItemBuffer): boolean {

@@ -21,17 +21,22 @@ import type {
 } from './agentRuntimeContracts.js';
 import { acpError, type AcpConnection } from './acpConnection.js';
 import { acpPermissionOptions, acpQuestionContent, acpQuestions, acpRecord as record, acpToolProgress, acpTurnPlan, isAcpPlanTool, mergeAcpTool, readAcpTool, type AcpInteraction } from './acpInteractions.js';
+import { AcpNativeMcpBridge, toAcpMcpTools, type AcpMcpHttpServerSpec, type AcpMcpSessionLease } from './acpNativeMcpBridge.js';
 import { acpHistoryWindow, acpHistoryBatches, acpMaxPromptUtf8Bytes, estimateAcpTextTokens } from './acpPortableHistory.js';
 import type { CodexWireId as RpcId, CodexWireMessage as RpcMessage } from './codexAppServerProtocol.js';
-import type { PiPortableHistoryImportInput, PiPortableHistoryImportResult, PiZeusToolRequest } from './piSdkRuntimeDriver.js';
+import type { PiDynamicToolSpec, PiPortableHistoryImportInput, PiPortableHistoryImportResult, PiZeusToolBroker, PiZeusToolDefinitionSpec, PiZeusToolRequest } from './piSdkRuntimeDriver.js';
 
 export type { AcpInteraction } from './acpInteractions.js';
 
-/** 创建 ACP 运行时需要规则真源、跨模型历史只读目录和目录变化通知。 */
+/** 创建 ACP 运行时需要规则真源、跨模型历史只读目录、原生工具代理和目录变化通知。 */
 export interface AcpRuntimeOptions {
   agentRulesDirectory: string;
   /** 跨模型交接按需导出的只读历史 JSONL 目录，供受沙箱约束的 ACP 进程按需读取。 */
   portableHistoryDirectory?: string;
+  /** 与 Pi/Copilot 共用的工具代理，供回环 MCP 桥接执行 Zeus 原生及插件工具。 */
+  toolBroker?: PiZeusToolBroker;
+  /** 注入 ACP 会话的 Zeus 原生工具及结果回读工具清单。 */
+  nativeTools?: readonly PiZeusToolDefinitionSpec[];
   onAccountCatalogChanged(catalog: { status: string }): void;
 }
 
@@ -41,6 +46,8 @@ export type AcpSessionConfiguration = Pick<SessionBinding, 'connection' | 'confi
 /** 业务轮和摘要轮共用 ACP 连接，启动环境由运行时提供。 */
 export interface AcpSessionConnectionOptions {
   skillManifest?: string;
+  /** 仅业务连接携带 Zeus 原生回环 MCP 配置；摘要与账号探测不注入。 */
+  mcpServer?: AcpMcpHttpServerSpec;
   summary?: boolean;
   signal?: AbortSignal;
   onMessage?: (connection: AcpConnection, message: RpcMessage) => void;
@@ -76,6 +83,8 @@ export interface AcpModel {
 interface SessionBinding {
   /** 独占日志、原生会话与该项目当前有效的 Skill 清单。 */
   connection: AcpConnection;
+  /** 绑定到本连接的回环 MCP 租约，断连时立即失效。 */
+  mcpLease?: AcpMcpSessionLease;
   skillManifest: string;
   cwd: string;
   readOnly: boolean;
@@ -124,6 +133,8 @@ export abstract class AcpRuntimeDriver {
   protected readonly sessions = new Map<string, SessionBinding>();
   protected readonly processes = new Set<AcpConnection>();
   private readonly listeners = new Set<(event: AgentRuntimeEvent) => void>();
+  private readonly mcpBridge: AcpNativeMcpBridge | null;
+  private readonly nativeTools: readonly PiZeusToolDefinitionSpec[];
   private sequence = 0;
 
   constructor(
@@ -136,7 +147,16 @@ export abstract class AcpRuntimeDriver {
     private readonly errorPrefix: string,
     protected readonly reasoningConfigId: string,
     private readonly diagnostics?: AcpPromptDiagnostics,
-  ) {}
+    mcpTools?: { toolBroker?: PiZeusToolBroker; nativeTools?: readonly PiZeusToolDefinitionSpec[] },
+  ) {
+    this.mcpBridge = mcpTools?.toolBroker ? new AcpNativeMcpBridge(mcpTools.toolBroker) : null;
+    this.nativeTools = mcpTools?.nativeTools ?? [];
+  }
+
+  /** 驱动关闭时释放回环 MCP 桥接端口并撤销全部会话租约。 */
+  protected async closeMcpBridge(): Promise<void> {
+    await this.mcpBridge?.close();
+  }
 
   abstract readAccount(): { status: string; models: AcpModel[] };
   abstract refreshAccount(): Promise<unknown>;
@@ -244,9 +264,9 @@ export abstract class AcpRuntimeDriver {
 
   protected questionExtension?(method: string, params: Record<string, unknown>): AcpQuestionExtension | undefined;
 
-  /** 默认通过当前项目目录创建或恢复原生会话。 */
-  protected async sessionParameters(cwd: string, nativeSessionId?: string): Promise<Record<string, unknown>> {
-    return { cwd, mcpServers: [], ...(nativeSessionId ? { sessionId: nativeSessionId } : {}) };
+  /** 默认通过当前项目目录创建或恢复原生会话，业务会话按需附带 Zeus 回环 MCP 桥接。 */
+  protected async sessionParameters(cwd: string, nativeSessionId?: string, mcpServer?: AcpMcpHttpServerSpec): Promise<Record<string, unknown>> {
+    return { cwd, mcpServers: mcpServer ? [mcpServer] : [], ...(nativeSessionId ? { sessionId: nativeSessionId } : {}) };
   }
 
   /** 接入专有的 Skill 清单时由驱动按本轮目录生成。 */
@@ -303,27 +323,42 @@ export abstract class AcpRuntimeDriver {
     await this.requireAccount();
     const skillManifest = this.skillManifest?.(skills) ?? '';
     const pluginInstructions = typeof metadata?.zeusPluginDeveloperInstructions === 'string' ? metadata.zeusPluginDeveloperInstructions : '';
+    const sessionTools = this.mcpBridge ? toAcpMcpTools(this.nativeTools, readPluginDynamicTools(metadata)) : [];
     const present = nativeSessionId ? this.sessions.get(nativeSessionId) : undefined;
     if (present?.run) throw this.error('BUSY', `${this.name} 会话已有运行中的轮次。`);
     const catalog = new Map(skills.map((skill) => [skill.id, skill]));
-    if (present && present.skillManifest === skillManifest && present.cwd === cwd) {
+    if (present && present.skillManifest === skillManifest && present.cwd === cwd && (Boolean(present.mcpLease) || sessionTools.length === 0)) {
       present.skills = catalog;
       present.pluginInstructions = pluginInstructions;
+      present.mcpLease?.setTools(sessionTools);
       present.settled = false;
       return present.identity;
     }
     for (const old of this.sessions.values()) {
       if (old === present || (old.settled && !old.unfinished.size)) old.connection.close();
     }
-    const connection = await this.openConnection({ skillManifest });
+    const mcpLease = this.mcpBridge && sessionTools.length > 0 ? await this.mcpBridge.allocateLease(sessionTools) : undefined;
+    let connection: AcpConnection;
     try {
-      const config = record(await connection.request(nativeSessionId ? 'session/load' : 'session/new', await this.sessionParameters(cwd, nativeSessionId)));
+      connection = await this.openConnection({ skillManifest, ...(mcpLease ? { mcpServer: mcpLease.server } : {}) });
+    } catch (error) {
+      mcpLease?.revoke();
+      throw error;
+    }
+    try {
+      const config = record(await connection.request(nativeSessionId ? 'session/load' : 'session/new', await this.sessionParameters(cwd, nativeSessionId, mcpLease?.server)));
       const sessionId = nativeSessionId ?? config.sessionId;
       if (typeof sessionId !== 'string' || !sessionId) throw this.error('PROTOCOL', `${this.name} CLI 未返回会话 ID。`);
       const identity = { agentKind: this.kind, runtimeInstanceId: connection.generationId, nativeSessionId: sessionId, nativeSessionPath: null };
-      this.sessions.set(sessionId, { identity, connection, config, skillManifest, cwd, readOnly: false, skills: catalog, pluginInstructions, modelId, settled: false, unfinished: new Map() });
+      mcpLease?.bindSession(() => {
+        const current = this.sessions.get(sessionId);
+        if (!current || current.connection !== connection || !current.run || current.run.abort.signal.aborted) return null;
+        return { session: current.identity, nativeRunId: current.run.id, signal: current.run.abort.signal };
+      });
+      this.sessions.set(sessionId, { identity, connection, ...(mcpLease ? { mcpLease } : {}), config, skillManifest, cwd, readOnly: false, skills: catalog, pluginInstructions, modelId, settled: false, unfinished: new Map() });
       return identity;
     } catch (error) {
+      mcpLease?.revoke();
       connection.close();
       throw error;
     }
@@ -896,6 +931,7 @@ export abstract class AcpRuntimeDriver {
     this.processes.delete(connection);
     for (const session of this.sessions.values()) {
       if (session.connection !== connection) continue;
+      session.mcpLease?.revoke();
       this.finish(session, false, acpError('ZEUS_PROVIDER_WORKER_RESULT_UNKNOWN', `${this.name} CLI 已断开，此轮结果待核对。`));
       this.sessions.delete(session.identity.nativeSessionId);
     }
@@ -972,4 +1008,21 @@ export function selectConfig(result: Record<string, unknown>, category: string):
 /** agy 也可通过 ACP 的 models 扩展返回可选模型。 */
 export function legacyModels(models: Record<string, unknown>): AcpModel[] {
   return Array.isArray(models.availableModels) ? models.availableModels.map(record).flatMap((model) => (typeof model.modelId === 'string' && typeof model.name === 'string' ? [{ id: model.modelId, name: model.name }] : [])) : [];
+}
+
+/** 从会话元数据读取插件入口工具，确保 ACP 会话与 Pi/Copilot 共用按需发现入口。 */
+function readPluginDynamicTools(metadata: Record<string, unknown> | undefined): PiDynamicToolSpec[] {
+  if (!Array.isArray(metadata?.zeusPluginTools)) return [];
+  const tools: PiDynamicToolSpec[] = [];
+  for (const item of metadata.zeusPluginTools) {
+    const entry = record(item);
+    if (typeof entry.name !== 'string' || !entry.name.trim() || typeof entry.description !== 'string') continue;
+    tools.push({
+      name: entry.name.trim(),
+      label: typeof entry.label === 'string' ? entry.label : entry.name.trim(),
+      description: entry.description,
+      inputSchema: record(entry.inputSchema),
+    });
+  }
+  return tools;
 }

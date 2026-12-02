@@ -101,16 +101,27 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
     now: () => string,
     private readonly options: AcpRuntimeOptions,
   ) {
-    super(probeDirectory, interact, respond, now, 'antigravity', antigravityIdentity.displayName, 'AGY', 'thought_level', {
-      offset: antigravityDiagnosticOffset,
-      couldBeNotice: couldBeAcpNotice,
-      failure: async (connection, text, since) => {
-        const failure = await antigravityPromptFailure(connection, text, since);
-        if (!failure) return null;
-        const verification = failure.verification;
-        return { error: failure.error, ...(verification ? { apply: () => this.requireVerification(this.catalog.models, verification.url) } : {}) };
+    super(
+      probeDirectory,
+      interact,
+      respond,
+      now,
+      'antigravity',
+      antigravityIdentity.displayName,
+      'AGY',
+      'thought_level',
+      {
+        offset: antigravityDiagnosticOffset,
+        couldBeNotice: couldBeAcpNotice,
+        failure: async (connection, text, since) => {
+          const failure = await antigravityPromptFailure(connection, text, since);
+          if (!failure) return null;
+          const verification = failure.verification;
+          return { error: failure.error, ...(verification ? { apply: () => this.requireVerification(this.catalog.models, verification.url) } : {}) };
+        },
       },
-    });
+      { toolBroker: options.toolBroker, nativeTools: options.nativeTools },
+    );
   }
 
   /** 读取缓存的状态，无副作用。 */
@@ -278,6 +289,7 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
     this.accountRevision++;
     this.installationAbort?.abort();
     for (const connection of this.processes) connection.close();
+    await this.closeMcpBridge();
     this.catalog = { status: 'idle', models: [] };
   }
 
@@ -432,11 +444,12 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
   /** 启动账号、业务或临时摘要的独立进程，关闭时释放同一代次的请求。 */
   protected async openConnection(options: AcpSessionConnectionOptions = {}): Promise<AcpConnection> {
     const revision = this.accountRevision;
+    const { mcpServer: _mcpServer, ...connectionOptions } = options;
     const connection = await openAntigravityConnection({
       probeDirectory: this.probeDirectory,
       agentRulesDirectory: this.options.agentRulesDirectory,
       portableHistoryDirectory: this.options.portableHistoryDirectory,
-      ...options,
+      ...connectionOptions,
       onMessage: options.onMessage ?? ((source, message) => this.onMessage(source, message)),
       onClose: (source, error) => this.onClose(source, error),
     });

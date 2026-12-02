@@ -86,6 +86,8 @@ export interface ConversationComposerProps {
   permissionMode: NativePermissionMode;
   collaborationMode: NativeCollaborationMode;
   goalAvailable?: boolean;
+  computerAvailable?: boolean;
+  computerUnavailableReason?: string;
   goal?: NativeGoalSnapshot | null;
   goalBusy?: boolean;
   onSetGoal?: (objective: string) => boolean | Promise<boolean>;
@@ -508,6 +510,8 @@ export function ConversationComposer(props: ConversationComposerProps) {
               loadCatalog={props.onLoadExtensions}
               loadEmployees={props.onLoadEmployees}
               goalAvailable={props.goalAvailable}
+              computerAvailable={props.computerAvailable}
+              computerUnavailableReason={props.computerUnavailableReason}
               onPlanMode={() =>
                 props.onRuntimeSettingsChange?.({
                   model: effectiveModel,

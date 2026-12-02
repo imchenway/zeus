@@ -1,6 +1,6 @@
 import { Collapsible } from '../ui/Collapsible.js';
 import { AnimatedSize } from '../ui/AnimatedSize.js';
-import { type FocusEvent, type KeyboardEvent, createContext, useContext, memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, type FocusEvent, type KeyboardEvent, createContext, useContext, memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useReadingScroll, useReadingState } from '../ui/readingState.js';
 import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CheckCircleIcon as CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
@@ -28,6 +28,7 @@ import type { SessionUiLanguage } from './ThreadItemView.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import type { CodexApiClient } from '../features/codex/codexApiClient.js';
 import { Button } from '../ui/Button.js';
+import { SessionReasoningText, SessionStatusTitle } from './SessionReasoningText.js';
 import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 
 /** 会话及其子线程共用当前连接的技能清单读取入口。 */
@@ -116,6 +117,101 @@ interface SessionActivityGroupProps {
   onLoadToolResult?: (handle: string, offset?: number) => Promise<NativeConversationToolResultPage>;
   /** 工具详情展开后沿用会话全文补载，恢复被分页截断的长命令。 */
   onLoadContent?: (handle: string) => Promise<void>;
+}
+
+/** 活动阶段保留最近五条记录，单条详情沿用全量时间线的阅读状态。 */
+export const liveProcessItemLimit = 5;
+
+export const SessionLiveProcessFeed = memo(function SessionLiveProcessFeed(
+  props: Pick<SessionActivityGroupProps, 'items' | 'language' | 'enteringItemKeys' | 'onOpenResource' | 'onLoadToolResult' | 'onLoadContent' | 'onLoadResourcePreview'> & {
+    totalCount?: number;
+    earlierHeadings: string[];
+    liveThought: { key: string; text: string; streaming: boolean; rollingTail: boolean } | null;
+    paused: boolean;
+    onExpandAll?: () => void;
+    renderThoughtDetail?: (item: NativeSessionItemBuffer) => ReactNode;
+  },
+) {
+  const recent = useMemo(() => props.items.slice(-liveProcessItemLimit), [props.items]);
+  const visible = useNamedSkillItems(recent);
+  if (!visible.length && !props.earlierHeadings.length && !props.liveThought) return null;
+  // 目录只计工具操作。之前的思考可占一行，但不从目录的工具总数扣除。
+  const visibleOperations = visible.filter((item) => normalizeType(item.type) !== 'reasoning').length;
+  const hiddenCount = Math.max(props.items.length - visible.length, (props.totalCount ?? 0) - visibleOperations);
+  return (
+    <div className="session-live-stream-shell session-activity-body" data-paused={props.paused || undefined}>
+      {hiddenCount > 0 && props.onExpandAll ? (
+        <Button unstyled type="button" className="session-live-earlier-trigger" onClick={props.onExpandAll}>
+          {props.language === 'zh-CN' ? `前 ${hiddenCount} 项操作 · 展开全部` : `${hiddenCount} earlier · Show all`}
+        </Button>
+      ) : null}
+      {visible.length ? (
+        <ol className="session-live-ops-list" data-clipped={hiddenCount > 0 || undefined}>
+          {visible.map((item) =>
+            normalizeType(item.type) === 'reasoning' ? (
+              <CompletedThoughtRow key={item.key} item={item} language={props.language} renderDetail={props.renderThoughtDetail} />
+            ) : (
+              <ActivityItemRow
+                key={item.key}
+                item={item}
+                language={props.language}
+                animateEntrance={!props.paused && props.enteringItemKeys?.has(item.key)}
+                onOpenResource={props.onOpenResource}
+                onLoadToolResult={props.onLoadToolResult}
+                onLoadContent={props.onLoadContent}
+                onLoadResourcePreview={props.onLoadResourcePreview}
+                previewImages
+              />
+            ),
+          )}
+        </ol>
+      ) : props.earlierHeadings.length ? (
+        <ul className="session-live-heading-history">
+          {props.earlierHeadings.map((heading, index) => (
+            <li key={index}>{heading}</li>
+          ))}
+        </ul>
+      ) : null}
+      {props.liveThought ? (
+        <div className="session-live-thought-box">
+          <SessionReasoningText
+            key={props.liveThought.key}
+            mode="live"
+            className="session-current-status-text"
+            text={props.liveThought.text}
+            streaming={props.liveThought.streaming}
+            rollingTail={props.liveThought.rollingTail}
+            paused={props.paused}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+/** 流过的思考占一行，打开后按原有内容句柄读取全文。 */
+function CompletedThoughtRow(props: { item: NativeSessionItemBuffer; language: SessionUiLanguage; renderDetail?: (item: NativeSessionItemBuffer) => ReactNode }) {
+  const [open, setOpen] = useReadingState(`activity:${props.item.key}`, false);
+  const preview = singleLine(props.item.text.slice(0, 92));
+  const charCount = props.item.text.trim().length;
+  return (
+    <li data-kind="thought">
+      <span className="session-activity-item-icon" aria-hidden="true">
+        <ListChecks />
+      </span>
+      <details className="session-activity-item-detail" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+        <summary className="session-activity-item-summary">
+          <span className="session-activity-item-title session-activity-path">
+            <span className="session-activity-verb">{props.language === 'zh-CN' ? '已思考' : 'Thought'}</span>
+            {preview ? <span className="session-activity-thought-preview">{preview}</span> : null}
+          </span>
+          {charCount > 0 ? <span className="session-activity-badge">{props.language === 'zh-CN' ? `${charCount} 字` : `${charCount} chars`}</span> : null}
+          <CaretDown className="session-activity-item-caret" aria-hidden="true" weight="regular" />
+        </summary>
+        {open ? <div className="session-activity-item-detail-body is-prose">{props.renderDetail?.(props.item)}</div> : null}
+      </details>
+    </li>
+  );
 }
 
 /** 每段操作复用对应范围的数量入口，避免同一段嵌套两个相同入口。 */
@@ -235,6 +331,8 @@ const ActivityItemRow = memo(function ActivityItemRow(props: {
   /** 入场只由外层稳定身份判定，组件重渲染不会重复播放。 */
   animateEntrance?: boolean;
   motionActive?: boolean;
+  previewImages?: boolean;
+  onLoadResourcePreview?: SessionActivityGroupProps['onLoadResourcePreview'];
   onOpenResource?: (resource: ConversationResource, target: ConversationOpenTarget, location?: ConversationFileLocation) => void | Promise<void>;
   onLoadToolResult?: (handle: string, offset?: number) => Promise<NativeConversationToolResultPage>;
   /** 与思考正文共用现有内容句柄读取入口。 */
@@ -243,33 +341,51 @@ const ActivityItemRow = memo(function ActivityItemRow(props: {
   const title = activityItemTitle(props.item, props.language);
   const detail = activityItemDetail(props.item);
   const target = activityItemTarget(props.item, props.language);
+  const outcome = activityOutcome(props.item);
+  const running = outcome === 'running';
   /** 技能链接显示完整名称标题，保留原有文件打开入口。 */
   const skillActivity = activitySkillNames([props.item]).length > 0;
   /** 打开处理过程不自动打开命令，也不提前读取截断正文。 */
   const [open, setOpen] = useReadingState(`activity:${props.item.key}`, false);
+  const [copiedCommand, setCopiedCommand] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
   const Icon = activityItemIcon(props.item);
   const toolResult = activityToolResult(props.item);
-  const titleNode = target ? (
-    <span className="session-activity-item-title">
-      {!skillActivity ? (
-        <>
-          <span>{target.prefix}</span>{' '}
-        </>
-      ) : null}
-      <Button unstyled type="button" className="session-activity-resource-link" data-icon-tooltip={target.title} onClick={() => props.onOpenResource?.(target.resource, defaultOpenTarget(target.resource))}>
-        {skillActivity ? title : target.label}
-      </Button>
+  const images = props.previewImages ? activityImageResources([props.item]) : [];
+  const structured = !skillActivity ? activityStructuredTitle(props.item, title, target, outcome, props.language) : null;
+  const badge = activityItemBadge(props.item, detail, outcome, images.length, Boolean(structured), props.language);
+  const liveTail = running && !open && detail?.output ? lastNonEmptyLine(detail.output) : null;
+  const link = target && (
+    <Button unstyled type="button" className="session-activity-resource-link" data-icon-tooltip={target.title} onClick={() => props.onOpenResource?.(target.resource, defaultOpenTarget(target.resource))}>
+      {skillActivity ? title : target.label}
+    </Button>
+  );
+  const titleNode = structured ? (
+    <span className="session-activity-item-title session-activity-path" title={structured.tooltip}>
+      <span className="session-activity-verb">{structured.verb}</span>
+      {link ?? <span className="session-activity-target-primary">{structured.primary}</span>}
+      {structured.context ? <span className="session-activity-target-context">{structured.context}</span> : null}
     </span>
   ) : (
-    <span className="session-activity-item-title">{title}</span>
+    <span className="session-activity-item-title" title={title}>
+      {target && !skillActivity ? <>{target.prefix} </> : null}
+      {link ?? title}
+    </span>
   );
+  const itemKind = activitySemanticKind(props.item);
   return (
-    <li className={props.animateEntrance ? 'is-entering' : undefined} data-status={activityOutcome(props.item)} data-motion-active={props.motionActive || undefined}>
+    <li className={props.animateEntrance ? 'is-entering' : undefined} data-status={outcome} data-kind={itemKind} data-motion-active={props.motionActive || undefined}>
       <span className="session-activity-item-icon" aria-hidden="true">
-        <Icon weight="regular" />
+        {running ? <CircleNotch weight="bold" className="session-activity-item-spinner" /> : <Icon weight="regular" />}
       </span>
       <div className="session-activity-item-copy">
-        {detail ? (
+        {detail || images.length ? (
           <details
             className="session-activity-item-detail"
             open={open}
@@ -282,33 +398,72 @@ const ActivityItemRow = memo(function ActivityItemRow(props: {
           >
             <summary className="session-activity-item-summary">
               {titleNode}
-              <CaretDown className="session-activity-item-caret" aria-hidden="true" weight="bold" />
+              {badge ? (
+                <span className="session-activity-badge" data-tone={badge.tone}>
+                  {badge.label}
+                </span>
+              ) : null}
+              <CaretDown className="session-activity-item-caret" aria-hidden="true" weight="regular" />
             </summary>
+            {liveTail ? <div className="session-activity-live-tail">{liveTail}</div> : null}
             {open ? (
               <div className="session-activity-item-detail-body">
                 {/* 旧缓存可能只有详情句柄，读取完成前保留明确的进度反馈。 */}
-                {!detail.command && !detail.cwd && !detail.output && detail.exitCode === null && !toolResult && props.item.payload.v2ContentTruncated === true ? (
+                {detail && !detail.command && !detail.cwd && !detail.output && detail.exitCode === null && !toolResult && props.item.payload.v2ContentTruncated === true ? (
                   <small role="status">{props.language === 'zh-CN' ? '正在读取命令…' : 'Loading command…'}</small>
                 ) : null}
-                {detail.command ? <code>{detail.command}</code> : null}
-                {detail.cwd ? <small>{detail.cwd}</small> : null}
-                {/* 终止只描述进程结束，原始非零退出码仍供用户核对。 */}
-                {detail.exitCode !== null ? <small>{props.language === 'zh-CN' ? `退出码：${detail.exitCode}` : `Exit code: ${detail.exitCode}`}</small> : null}
-                {detail.output || toolResult ? (
+                {detail?.command ? (
+                  <div className="session-activity-detail-head">
+                    <code title={detail.command}>
+                      <span className="session-activity-detail-prompt" aria-hidden="true">
+                        $
+                      </span>
+                      {detail.command}
+                    </code>
+                    <span className="session-activity-detail-meta">
+                      <Button
+                        unstyled
+                        type="button"
+                        className="session-activity-detail-copy"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(detail.command!).catch(() => undefined);
+                          setCopiedCommand(true);
+                          if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+                          copyTimerRef.current = window.setTimeout(() => {
+                            copyTimerRef.current = null;
+                            setCopiedCommand(false);
+                          }, 1200);
+                        }}
+                      >
+                        {copiedCommand ? (props.language === 'zh-CN' ? '已复制' : 'Copied') : props.language === 'zh-CN' ? '复制' : 'Copy'}
+                      </Button>
+                    </span>
+                  </div>
+                ) : null}
+                {detail?.output || toolResult ? (
                   <ActivityItemOutput
                     key={toolResult?.handle ?? props.item.key}
                     identity={toolResult?.handle ?? props.item.key}
-                    output={detail.output}
+                    output={detail?.output ?? null}
                     toolResult={toolResult}
                     language={props.language}
                     onLoadToolResult={props.onLoadToolResult}
                   />
                 ) : null}
+                {detail?.cwd ? <small className="session-activity-detail-cwd">{detail.cwd}</small> : null}
+                {images.length ? <ConversationResourceCards resources={images} language={props.language} onOpenResource={props.onOpenResource} onLoadResourcePreview={props.onLoadResourcePreview} /> : null}
               </div>
             ) : null}
           </details>
         ) : (
-          titleNode
+          <div className="session-activity-item-static">
+            {titleNode}
+            {badge ? (
+              <span className="session-activity-badge" data-tone={badge.tone}>
+                {badge.label}
+              </span>
+            ) : null}
+          </div>
         )}
       </div>
     </li>
@@ -395,6 +550,8 @@ function ActivityItemOutput(props: {
     if (!lastPage || outputText.loadedCharacters < Math.min(visibleCharacters, outputText.projectedCharacters) || (!outputPreview.truncated && output.scrollHeight - output.clientHeight - output.scrollTop <= 24)) void loadNextPage();
   }, [canLoadMore, lastPage, loadError, loadNextPage, loading, outputPreview.truncated, outputText.loadedCharacters, outputText.projectedCharacters, visibleCharacters]);
 
+  const renderDiff = outputPreview.text.length <= 24_000 && looksLikeUnifiedDiff(outputPreview.text);
+
   return (
     <div className="session-activity-item-output" aria-busy={loading || undefined}>
       <pre
@@ -408,7 +565,16 @@ function ActivityItemOutput(props: {
           else if (canLoadMore && !loadError) return loadNextPage();
         }}
       >
-        {outputPreview.text}
+        {renderDiff
+          ? outputPreview.text.split('\n').map((line, index) => {
+              const kind = line.startsWith('@@') ? 'hunk' : line.startsWith('+') && !line.startsWith('+++') ? 'add' : line.startsWith('-') && !line.startsWith('---') ? 'del' : undefined;
+              return (
+                <span key={index} className="session-activity-diff-line" data-diff={kind}>
+                  {line}
+                </span>
+              );
+            })
+          : outputPreview.text}
       </pre>
       {loading ? <small role="status">{props.language === 'zh-CN' ? '正在读取输出…' : 'Loading output…'}</small> : null}
       {loadError ? (
@@ -624,8 +790,10 @@ export function SessionTurnDuration(props: {
   fallback?: string;
   /** 正文可见后显示用时，真实轮次结束前继续沿用现有计时。 */
   replyVisible?: boolean;
-  /** 底部水平光丝底脚仅显示纯时长数字，不重复拼接「处理中」前缀。 */
+  /** 活动顶栏只显示时长，状态由标题表达。 */
   compact?: boolean;
+  /** 等待与短暂重连期间冻结顶栏时间。 */
+  paused?: boolean;
   /** 时长实际可展示时附带的前置分隔符，避免 duration 缺失时残留孤立分隔点。 */
   prefix?: ReactNode;
 }) {
@@ -638,12 +806,12 @@ export function SessionTurnDuration(props: {
   /** 过程展示随正文切换，后台轮次的终态和结束时间继续由真实事件决定。 */
   const processing = active && !props.replyVisible;
   useEffect(() => {
-    if (!active || !retainedVisible) return;
+    if (!active || !retainedVisible || props.paused) return;
     setNow(Date.now());
     /** 沿用每秒刷新频率。 */
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
-  }, [active, retainedVisible]);
+  }, [active, retainedVisible, props.paused]);
   /** 无有效起止时间时保留原有过程入口文案，不虚构耗时。 */
   const rawDuration = useMemo(() => turnDurationMs(props.turn, props.requests, now), [now, props.requests, props.turn]);
   /** 同一轮次跨快照与终态统一用稳定轮次身份，防止落盘完成时间略早于本地时钟时显示秒数倒退。 */
@@ -661,8 +829,8 @@ export function SessionTurnDuration(props: {
   const totalSeconds = Math.max(0, Math.floor(duration / 1_000));
   /** 紧凑时长与参考布局一致。 */
   const value = formatDuration(totalSeconds);
-  /** 已有失败详情由统一错误反馈承载，耗时不再重复报错；缺少详情和用户中断仍保留状态。 */
-  const terminalStatus = props.turn.status === 'interrupted' || (props.turn.status === 'failed' && !props.turn.error) ? props.turn.status : 'completed';
+  /** 失败原因由外置错误卡片承载，耗时入口只标出终态。 */
+  const terminalStatus = props.turn.status === 'interrupted' || props.turn.status === 'failed' ? props.turn.status : 'completed';
   /** 状态文案随界面语言变化。 */
   const label = props.compact
     ? value
@@ -680,7 +848,7 @@ export function SessionTurnDuration(props: {
           ? `Interrupted after ${value}`
           : terminalStatus === 'failed'
             ? `Failed after ${value}`
-            : `Time taken: ${value}`;
+            : `Took ${value}`;
   return (
     <>
       {props.prefix}
@@ -688,6 +856,51 @@ export function SessionTurnDuration(props: {
         {label}
       </time>
     </>
+  );
+}
+
+function operationCountLabel(count: number | undefined, language: SessionUiLanguage) {
+  if (!count) return null;
+  return language === 'zh-CN' ? `${count} 项操作` : `${count} ${count === 1 ? 'operation' : 'operations'}`;
+}
+
+/** 独立运行提示和活动过程共用一行，首条工具到达时保持标题、时长与圆点对齐。 */
+export function SessionProcessStatusHeader(props: {
+  titleText: string;
+  language: SessionUiLanguage;
+  waiting: boolean;
+  paused: boolean;
+  compacting: boolean;
+  compactingRatio: number | null;
+  leadingIcon?: ReactNode;
+  turn?: NativeTurnSnapshot;
+  requests?: NativePendingRequest[];
+  itemCount?: number;
+}) {
+  const countLabel = operationCountLabel(props.itemCount, props.language);
+  const separator = <span aria-hidden="true">·</span>;
+  return (
+    <span className="session-process-header" data-waiting={props.waiting || undefined}>
+      {props.leadingIcon ?? <span aria-hidden="true" className="session-live-beacon" data-state={props.waiting ? 'waiting' : 'running'} data-paused={props.paused || undefined} />}
+      <SessionStatusTitle text={props.titleText} paused={props.paused} />
+      {props.leadingIcon ? null : props.compacting ? (
+        props.compactingRatio !== null ? (
+          <progress className="session-inline-progress" value={props.compactingRatio} max={1} aria-label={props.titleText} />
+        ) : (
+          <span className="session-inline-progress is-indeterminate" aria-hidden="true" />
+        )
+      ) : props.turn || countLabel ? (
+        <span className="session-process-meta">
+          {props.turn ? <SessionTurnDuration turn={props.turn} requests={props.requests ?? []} language={props.language} compact paused={props.paused} prefix={separator} /> : null}
+          {countLabel ? (
+            <>
+              {separator}
+              <span>{countLabel}</span>
+            </>
+          ) : null}
+        </span>
+      ) : null}
+    </span>
   );
 }
 
@@ -719,32 +932,33 @@ export function SessionTurnProcessDisclosure(props: {
   open?: boolean;
   /** 触发元素用于上层在内容增高时保持精确的阅读锚点。 */
   onOpenChange?: (open: boolean, trigger: HTMLButtonElement) => void;
-  /** 运行中在底部水平光丝上方承载的实时思考浮升区。 */
-  liveSlot?: ReactNode;
-  /** 底部 1.5px 水平光丝基线；完成态收卷关闭。 */
-  filament?: ReactNode;
-  /** 运行中由光丝底脚显示的动态标题（如 Codex 分段标题或实时状态词）。 */
-  headingSlot?: ReactNode;
-  /** 状态色阶（等待交互/中断告警）。 */
-  tone?: 'default' | 'warning' | 'danger';
-  /** 处于活动流式态时为容器标记状态，供虚拟化与可见性样式联动。 */
-  liveActive?: boolean;
+  /** 活动尾段的状态按钮；其它阶段直接显示操作数或耗时。 */
+  statusHeader?: ReactNode;
+  /** 整理历史或长时间重连时，顶栏保留焦点，暂时收起全部明细。 */
+  headerOnly?: boolean;
+  /** 实时过程跨 key 切换为完成态时，延续信标收缩与 240ms 收口过渡。 */
+  completedFromLive?: boolean;
+  closingLiveStream?: { node: ReactNode; height: number };
+  onClosingLiveStreamDone?: () => void;
+  /** 全量关闭时才挂载最近操作；展开后焦点留在持续存在的顶栏按钮。 */
+  renderLiveStream?: (expandAll: () => void) => ReactNode;
 }) {
   /** 未受外层控制的阶段列表保留独立开合选择。 */
   const [internalOpen, setInternalOpen] = useState(false);
   /** 受控整轮入口沿用时间线保存的开合状态。 */
-  const open = props.open ?? internalOpen;
+  const open = !props.headerOnly && (props.open ?? internalOpen);
   /** 展开时读取最新回调，不因回调引用变化重复补载。 */
   const onOpenRef = useRef(props.onOpen);
   onOpenRef.current = props.onOpen;
   /** 固定内容区身份供原生按钮与辅助技术关联。 */
   const bodyId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open || !onOpenRef.current) return;
     void Promise.resolve(onOpenRef.current()).catch(() => undefined);
   }, [open, props.loadKey]);
   /** 数量由当前真实条目生成，作为阶段入口的固定摘要。 */
-  const countLabel = props.itemCount ? (props.language === 'zh-CN' ? `${props.itemCount} 项操作` : `${props.itemCount} ${props.itemCount === 1 ? 'operation' : 'operations'}`) : null;
+  const countLabel = operationCountLabel(props.itemCount, props.language);
   /** 轮次过程和补载详情共用同一个入口组件。 */
   const label =
     props.labelKind === 'details'
@@ -767,87 +981,111 @@ export function SessionTurnProcessDisclosure(props: {
   /** 悬停提示和无障碍名称仍说明查看或收起动作，并保留真实操作数量。 */
   const detailLabel = props.summaryLabel ?? countLabel;
   const accessibleLabel = detailLabel ? `${label}${props.language === 'zh-CN' ? '，' : ', '}${detailLabel}` : label;
-  const horizonSeparator = (
-    <span className="session-horizon-foot-sep" aria-hidden="true">
-      ·
-    </span>
-  );
-  const durationNode = props.turn ? (
-    <SessionTurnDuration
-      turn={props.turn}
-      requests={props.requests ?? []}
-      language={props.language}
-      fallback={props.headingSlot ? undefined : label}
-      replyVisible={props.replyVisible}
-      compact={Boolean(props.headingSlot)}
-      prefix={props.headingSlot ? horizonSeparator : undefined}
-    />
-  ) : null;
+  const durationNode = props.turn ? <SessionTurnDuration turn={props.turn} requests={props.requests ?? []} language={props.language} fallback={label} replyVisible={props.replyVisible} /> : null;
+  const terminalAlert = props.turn?.status === 'interrupted' || props.turn?.status === 'failed';
+  /** 回复到达时通过 240ms 连续高度过渡平滑收口活体流，消除 0ms 瞬塌跳屏。 */
+  const liveCollapseTiming = useMemo(() => ({ enterMs: 220, exitMs: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }), []);
+  const liveOpen = !open && !props.headerOnly && Boolean(props.renderLiveStream);
+  const expandAllLive = useCallback(() => {
+    const trigger = triggerRef.current!;
+    trigger.focus({ preventScroll: true });
+    if (props.open === undefined) setInternalOpen(true);
+    props.onOpenChange?.(true, trigger);
+  }, [props.onOpenChange, props.open]);
+  const liveNode = liveOpen ? props.renderLiveStream?.(expandAllLive) : null;
+  const lastLiveNodeRef = useRef<ReactNode>(null);
+  if (liveNode) lastLiveNodeRef.current = liveNode;
+  if (open || props.headerOnly) lastLiveNodeRef.current = null;
+  useEffect(() => {
+    if (liveOpen || !lastLiveNodeRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastLiveNodeRef.current = null;
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [liveOpen]);
+  const [handoffClosing, setHandoffClosing] = useState(() => Boolean(!liveOpen && !open && !props.headerOnly && props.closingLiveStream));
+  const onClosingDoneRef = useRef(props.onClosingLiveStreamDone);
+  onClosingDoneRef.current = props.onClosingLiveStreamDone;
+  useEffect(() => {
+    if (!handoffClosing) return;
+    if (open || props.headerOnly || liveOpen) {
+      setHandoffClosing(false);
+      onClosingDoneRef.current?.();
+      return;
+    }
+    const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const timer = window.setTimeout(
+      () => {
+        setHandoffClosing(false);
+        onClosingDoneRef.current?.();
+      },
+      reduced ? 0 : 250,
+    );
+    return () => window.clearTimeout(timer);
+  }, [handoffClosing, liveOpen, open, props.headerOnly]);
+  /** 仅从实时运行态平滑转入完成态时播放信标收缩与耗时标题交接，冷开历史保持静止。 */
+  const hadActiveHeaderRef = useRef(Boolean(props.completedFromLive));
+  if (props.statusHeader || props.completedFromLive) hadActiveHeaderRef.current = true;
+  const completingFromLive = !props.statusHeader && !terminalAlert && hadActiveHeaderRef.current;
+  function setExpanded(next: boolean, trigger: HTMLButtonElement) {
+    if (props.open === undefined) setInternalOpen(next);
+    props.onOpenChange?.(next, trigger);
+  }
   return (
-    <section
-      className="session-turn-process"
-      data-label-kind={props.labelKind ?? 'process'}
-      data-open={open || undefined}
-      data-active={props.liveActive || undefined}
-      data-tone={props.tone && props.tone !== 'default' ? props.tone : undefined}
-      aria-busy={props.loading || undefined}
-    >
-      {/* 过程内容与实时思考均位于水平光丝及触发行上方，点击展开同侧原位舒展，绝不上下倒转。 */}
-      <Collapsible id={bodyId} open={open} animateHeight>
-        <div className="session-turn-process-body">
-          {props.loading || (props.contentPending && !props.error) ? (
-            <p className="session-v2-page-status" role="status" aria-live="polite">
-              {props.language === 'zh-CN' ? '正在读取处理过程…' : 'Loading process…'}
-            </p>
+    <section className="session-turn-process" data-label-kind={props.labelKind ?? 'process'} data-open={open || undefined} data-active={Boolean(props.statusHeader) || undefined} aria-busy={props.loading || undefined}>
+      <div className="session-turn-process-control">
+        <Button
+          ref={triggerRef}
+          unstyled
+          type="button"
+          aria-label={props.headerOnly ? undefined : accessibleLabel}
+          data-icon-tooltip={props.headerOnly ? undefined : accessibleLabel}
+          aria-expanded={props.headerOnly ? undefined : open}
+          aria-controls={props.headerOnly ? undefined : bodyId}
+          aria-disabled={props.headerOnly || undefined}
+          tabIndex={props.headerOnly ? -1 : undefined}
+          onClick={props.headerOnly ? undefined : (event) => setExpanded(!open, event.currentTarget)}
+        >
+          {terminalAlert ? (
+            <span aria-hidden="true" className="session-live-beacon" data-state={props.turn?.status} />
+          ) : completingFromLive ? (
+            <span aria-hidden="true" className="session-live-beacon is-completing" data-state="completed" />
           ) : null}
-          {props.contentPending ? null : props.children}
-          {props.error ? (
-            <p className="session-v2-page-error" role="alert">
-              <VisibleApplicationError error={props.error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
-            </p>
-          ) : null}
-        </div>
-      </Collapsible>
-      {props.liveSlot}
-      {props.filament}
-      <div className="session-turn-process-foot">
-        <div className="session-turn-process-control">
-          <Button
-            unstyled
-            type="button"
-            aria-label={accessibleLabel}
-            data-icon-tooltip={accessibleLabel}
-            aria-expanded={open}
-            aria-controls={bodyId}
-            onClick={(event) => {
-              const nextOpen = !open;
-              if (props.open === undefined) setInternalOpen(nextOpen);
-              return props.onOpenChange?.(nextOpen, event.currentTarget);
-            }}
-          >
-            {props.headingSlot ? (
-              <>
-                {props.headingSlot}
-                {durationNode || visibleCountLabel ? (
-                  <span className="session-horizon-foot-meta">
-                    {durationNode}
-                    {visibleCountLabel ? (
-                      <>
-                        {horizonSeparator}
-                        <span>{visibleCountLabel}</span>
-                      </>
-                    ) : null}
-                  </span>
-                ) : null}
-              </>
-            ) : (
-              <span>{props.summaryLabel ?? visibleCountLabel ?? durationNode ?? label}</span>
-            )}
-            <CaretDown className="session-turn-process-caret" aria-hidden="true" weight="bold" />
-          </Button>
-        </div>
-        {props.afterSummary}
+          {props.statusHeader ?? <span className={completingFromLive ? 'session-turn-duration-handoff' : undefined}>{props.summaryLabel ?? visibleCountLabel ?? durationNode ?? label}</span>}
+          {props.headerOnly ? null : <CaretDown className="session-turn-process-caret" aria-hidden="true" weight="bold" />}
+        </Button>
       </div>
+      {props.afterSummary}
+      {!open && !props.headerOnly && handoffClosing && props.closingLiveStream ? (
+        <div className="session-live-collapse-content is-handoff-closing" data-closing="true" style={{ '--session-collapse-from': `${props.closingLiveStream.height}px` } as CSSProperties} aria-hidden="true">
+          {props.closingLiveStream.node}
+        </div>
+      ) : !open && !props.headerOnly && (liveOpen || lastLiveNodeRef.current) ? (
+        <Collapsible open={liveOpen} animateHeight heightMotionTiming={liveCollapseTiming}>
+          <div className="session-live-collapse-content" data-closing={!liveOpen || undefined}>
+            {liveNode ?? lastLiveNodeRef.current}
+          </div>
+        </Collapsible>
+      ) : null}
+      {!props.headerOnly && (
+        <Collapsible id={bodyId} open={open} animateHeight heightMotionTiming={liveCollapseTiming}>
+          {open || !props.statusHeader ? (
+            <div className="session-turn-process-body">
+              {props.loading || (props.contentPending && !props.error) ? (
+                <p className="session-v2-page-status" role="status" aria-live="polite">
+                  {props.language === 'zh-CN' ? '正在读取处理过程…' : 'Loading process…'}
+                </p>
+              ) : null}
+              {props.contentPending ? null : props.children}
+              {props.error ? (
+                <p className="session-v2-page-error" role="alert">
+                  <VisibleApplicationError error={props.error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+        </Collapsible>
+      )}
     </section>
   );
 }
@@ -885,7 +1123,7 @@ function activitySkillNames(items: NativeSessionItemBuffer[]): Array<string | nu
 }
 
 /** 实时行和展开详情共享技能标题，未知名称不回退到内部目录标识。 */
-function activityItemTitle(item: NativeSessionItemBuffer, language: SessionUiLanguage): string {
+export function activityItemTitle(item: NativeSessionItemBuffer, language: SessionUiLanguage): string {
   /** 原生工具按来源、动作和真实结果展示，内部名称留在详情。 */
   const nativeTitle = nativeActivityTitle(item, language === 'zh-CN');
   if (nativeTitle) return nativeTitle;
@@ -943,6 +1181,108 @@ function activityItemTitle(item: NativeSessionItemBuffer, language: SessionUiLan
   return tool ? (language === 'zh-CN' ? `${active ? '正在使用' : '已使用'} ${tool}` : `${active ? 'Using' : 'Used'} ${tool}`) : language === 'zh-CN' ? (active ? '正在使用工具' : '已使用工具') : active ? 'Using tool' : 'Used tool';
 }
 
+/** 统一拆分全类型操作为「动词 + 等宽主目标 + 相对目录上下文」，不再退化成单色平文本。 */
+function activityStructuredTitle(
+  item: NativeSessionItemBuffer,
+  title: string,
+  target: ReturnType<typeof activityItemTarget>,
+  outcome: ReturnType<typeof activityOutcome>,
+  language: SessionUiLanguage,
+): { verb: string; primary: string; context?: string; tooltip: string } | null {
+  if (target && target.resource.kind !== 'file') return null;
+  const action = commandActions(item)[0];
+  const type = normalizeType(item.type);
+  const cwd = primitive(item.payload.cwd)?.replace(/\\/gu, '/').replace(/\/$/u, '');
+  const relativePath = (raw: string) => {
+    const normalized = raw.replace(/\\/gu, '/').replace(/\/$/u, '');
+    return cwd && normalized.startsWith(`${cwd}/`) ? normalized.slice(cwd.length + 1) : normalized.replace(/^.*\/\.zeus-worktrees\/[^/]+\/[^/]+\/[^/]+\//u, '');
+  };
+  if (outcome !== 'completed' && outcome !== 'running') {
+    const rawTarget = commandText(item.payload.command) ?? primitive(item.payload.path ?? item.payload.filePath ?? action?.path ?? item.payload.toolName ?? item.payload.tool);
+    if (!rawTarget) return null;
+    return { verb: activityOutcomeLabel(outcome, language === 'zh-CN'), primary: truncate(singleLine(rawTarget), 120), tooltip: title };
+  }
+  const filePath =
+    target?.title ?? (type === 'filechange' || type === 'file' ? primitive(item.payload.path ?? item.payload.filePath) : ['read', 'listFiles', 'search'].includes(String(action?.type)) ? primitive(action?.path ?? action?.filePath) : null);
+  if (filePath) {
+    const rel = relativePath(filePath);
+    const parts = rel.split('/').filter(Boolean);
+    const name = parts.pop() ?? rel;
+    const directory = parts.join('/');
+    const suffix = title.endsWith(filePath) ? filePath : truncate(filePath, 120);
+    const verb = target?.prefix ?? (title.endsWith(suffix) ? title.slice(0, -suffix.length).trimEnd() : commandStatusPrefix(item.status, language));
+    if (verb && name) return { verb, primary: name, context: directory || undefined, tooltip: filePath };
+  }
+  if (type === 'commandexecution' || type === 'command') {
+    const cmd = singleLine(commandText(item.payload.command) ?? item.text.trim());
+    if (cmd) {
+      const verb = commandStatusPrefix(item.status, language);
+      const relCwd = cwd ? relativePath(cwd) : undefined;
+      return { verb, primary: truncate(cmd, 120), context: relCwd && !relCwd.startsWith('/') ? relCwd : undefined, tooltip: cmd };
+    }
+  }
+  if (type === 'websearch') {
+    const query = primitive(item.payload.query);
+    if (query) return { verb: language === 'zh-CN' ? '搜索' : 'Searched', primary: truncate(query, 120), tooltip: title };
+  }
+  const tool = primitive(item.payload.toolName ?? item.payload.name ?? item.payload.server);
+  if (tool && !nativeActivityTool(item.payload)) {
+    const active = item.status !== 'completed' && item.status !== 'failed';
+    const verb = language === 'zh-CN' ? (active ? '正在使用' : '已使用') : active ? 'Using' : 'Used';
+    return { verb, primary: tool, tooltip: title };
+  }
+  return null;
+}
+
+/** 仅按真实载荷字段生成结果微徽标，绝不虚构统计数字，也不与前缀失败动词重复。 */
+function activityItemBadge(
+  item: NativeSessionItemBuffer,
+  detail: ReturnType<typeof activityItemDetail>,
+  outcome: ReturnType<typeof activityOutcome>,
+  imageCount: number,
+  hasStructuredVerb: boolean,
+  language: SessionUiLanguage,
+): { label: string; tone: 'neutral' | 'info' | 'fail' } | null {
+  if (outcome === 'running') return null;
+  const zh = language === 'zh-CN';
+  if (detail && detail.exitCode !== null) return { label: zh ? `退出码 ${detail.exitCode}` : `Exit ${detail.exitCode}`, tone: 'fail' };
+  if (outcome !== 'completed') return hasStructuredVerb ? null : { label: activityOutcomeLabel(outcome, zh), tone: outcome === 'failed' ? 'fail' : 'neutral' };
+  if (imageCount > 0) return { label: zh ? `${imageCount} 张图像` : `${imageCount} ${imageCount === 1 ? 'image' : 'images'}`, tone: 'info' };
+  const durationMs = typeof item.payload.durationMs === 'number' && Number.isFinite(item.payload.durationMs) && item.payload.durationMs > 0 ? item.payload.durationMs : null;
+  if (durationMs !== null) {
+    return { label: durationMs < 1_000 ? `${Math.round(durationMs)}ms` : `${(durationMs / 1_000).toFixed(1)}s`, tone: 'neutral' };
+  }
+  return null;
+}
+
+/** 细粒度操作语义，用于完成态轻色阶图标区分（编辑/搜索/读取/命令）。 */
+function activitySemanticKind(item: NativeSessionItemBuffer): 'edit' | 'search' | 'read' | 'command' | 'context' | 'tool' {
+  const type = normalizeType(item.type);
+  if (type === 'filechange' || type === 'file') return 'edit';
+  if (type === 'websearch') return 'search';
+  if (type === 'contextcompaction') return 'context';
+  if (type === 'commandexecution' || type === 'command') {
+    const actionType = primitive(commandActions(item)[0]?.type);
+    if (actionType === 'search') return 'search';
+    if (actionType === 'read' || actionType === 'listFiles') return 'read';
+    return 'command';
+  }
+  return 'tool';
+}
+
+function lastNonEmptyLine(text: string): string | null {
+  const lines = text.split(/\r?\n/u);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const trimmed = lines[index]!.trim();
+    if (trimmed) return truncate(trimmed, 140);
+  }
+  return null;
+}
+
+function looksLikeUnifiedDiff(text: string): boolean {
+  return /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/mu.test(text) || (/^--- /mu.test(text) && /^\+\+\+ /mu.test(text));
+}
+
 function activityItemTarget(
   item: NativeSessionItemBuffer,
   language: SessionUiLanguage,
@@ -965,32 +1305,40 @@ function activityItemTarget(
         ? active
           ? '正在编辑'
           : '已编辑'
-        : actionType === 'read' || actionType === 'listfiles'
+        : type === 'imageview'
           ? active
-            ? '正在读取'
-            : '已读取'
-          : type === 'websearch' || actionType === 'search'
+            ? '正在查看'
+            : '已查看'
+          : actionType === 'read' || actionType === 'listfiles'
             ? active
-              ? '正在搜索'
-              : '已搜索'
-            : active
-              ? '正在使用'
-              : '已使用'
+              ? '正在读取'
+              : '已读取'
+            : type === 'websearch' || actionType === 'search'
+              ? active
+                ? '正在搜索'
+                : '已搜索'
+              : active
+                ? '正在使用'
+                : '已使用'
       : type === 'filechange' || type === 'file'
         ? active
           ? 'Editing'
           : 'Edited'
-        : actionType === 'read' || actionType === 'listfiles'
+        : type === 'imageview'
           ? active
-            ? 'Reading'
-            : 'Read'
-          : type === 'websearch' || actionType === 'search'
+            ? 'Viewing'
+            : 'Viewed'
+          : actionType === 'read' || actionType === 'listfiles'
             ? active
-              ? 'Searching'
-              : 'Searched'
-            : active
-              ? 'Using'
-              : 'Used';
+              ? 'Reading'
+              : 'Read'
+            : type === 'websearch' || actionType === 'search'
+              ? active
+                ? 'Searching'
+                : 'Searched'
+              : active
+                ? 'Using'
+                : 'Used';
   return {
     prefix: ['completed', 'running'].includes(activityOutcome(item)) ? prefix : activityOutcomeLabel(activityOutcome(item), language === 'zh-CN'),
     label: resource.displayName,

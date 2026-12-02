@@ -601,9 +601,10 @@ function conversationFeatureCatalog(model: ConversationCapabilityModel, piTools:
       goals: localOnly,
       subagents: localOnly,
       autoReview: grok ? unavailable('Grok Build 的工具审批由用户处理。') : unknown('优先使用当前 Antigravity 会话公布的 Auto 审查，需确认时转人工。'),
-      mcp: localOnly,
+      mcp: unknown('以本轮已启用的 Zeus Plugin MCP 和实际工具目录为准；调用时返回具体配置或接口错误。'),
       search: localOnly,
-      browser: localOnly,
+      browser: available('已通过 Zeus 原生回环 MCP 接入浏览器自动化工具。'),
+      computer: available('已通过 Zeus 原生回环 MCP 接入 Computer Use 电脑操作工具；实际执行仍受全局开关与系统权限约束。'),
     };
   }
   const nativeKernel = model.runtimeAdapter !== 'pi_sdk' && model.agentKind === 'codex';
@@ -629,7 +630,8 @@ function conversationFeatureCatalog(model: ConversationCapabilityModel, piTools:
     autoReview: model.agentKind === 'copilot' ? unavailable('Copilot 独立权限审查尚未接入；工具审批需人工处理。') : nativeKernel ? unknown('原生接口支持请求独立审批审查；是否启用以实际调用回报为准，允许正常尝试。') : tools('bash'),
     mcp: external,
     search: { ...external, reason: '搜索通过当前已启用 MCP 提供；未注册搜索服务时明确报告。' },
-    browser: unknown('以本轮 Zeus 浏览器工具注册和浏览器状态为准。'),
+    browser: model.tools === 'unsupported' ? unavailable('当前模型接口明确不支持工具调用。') : unknown('以本轮 Zeus 浏览器工具注册和浏览器状态为准。'),
+    computer: model.tools === 'unsupported' ? unavailable('当前模型接口明确不支持工具调用。') : unknown('以本轮 Zeus Computer Use 工具注册、全局开关与系统权限为准。'),
   };
   if (!model.available) for (const key of Object.keys(result) as Array<keyof ConversationFeatureCatalog>) result[key] = { state: 'needs_configuration', reason: model.availabilityReason };
   return result;

@@ -1,5 +1,9 @@
 import type { CanonicalRequestUserInputQuestion } from '@zeus/shared';
 import { validateCanonicalRequestUserInputAnswers } from '@zeus/shared';
+import { zeusAcpMcpServerName } from './acpNativeMcpBridge.js';
+
+const zeusNativeBridgedToolPattern = /^(zeus_(?:browser|computer|work|conversation|automation))_([a-z0-9_]+)$/u;
+const zeusNativeTitlePattern = new RegExp(`^(?:mcp_)?${zeusAcpMcpServerName}(?:__|[:/.]\\s*|_)(zeus_[a-z0-9_]+|read_conversation_tool_(?:result|image))$`, 'iu');
 
 /** 单次 ACP 决定。原生永久授权没有 Zeus 会话内授权的作用域。 */
 export type AcpDecision = 'accept' | 'decline' | 'cancel';
@@ -47,9 +51,23 @@ export function mergeAcpTool(previous: Record<string, unknown> | undefined, upda
 /** 路径来自工具参数、ACP 位置及编辑差异；命令标题仅用作名称。 */
 export function readAcpTool(call: Record<string, unknown>, defaultName = 'Antigravity'): AcpTool {
   const raw = acpRecord(call.rawInput);
+  const kind = textField(call.kind) ?? 'other';
+  const command = textField(raw.CommandLine, raw.commandLine, raw.command_line, raw.command);
   const native = acpRecord(acpRecord(call._meta)['x.ai/tool']);
-  const qualified = native.namespace === 'mcp' && typeof native.name === 'string' ? native.name.split('__') : [];
-  const args = qualified.length === 2 && qualified.every((part) => /^[a-z0-9_-]+$/iu.test(part)) ? { ...raw, ServerName: qualified[0], ToolName: qualified[1] } : raw;
+  const xaiMcpName = native.namespace === 'mcp' && typeof native.name === 'string' ? native.name : '';
+  const xaiSplit = xaiMcpName.indexOf('__');
+  const xaiServer = xaiSplit > 0 ? xaiMcpName.slice(0, xaiSplit) : '';
+  const xaiTool = xaiSplit > 0 ? xaiMcpName.slice(xaiSplit + 2) : '';
+  const titleText = textField(call.title) ?? '';
+  const titleBridgeMatch = !command && kind !== 'execute' ? zeusNativeTitlePattern.exec(titleText.trim()) : null;
+  const args =
+    typeof raw.ServerName === 'string' && raw.ServerName.trim() && typeof raw.ToolName === 'string' && raw.ToolName.trim()
+      ? raw
+      : xaiServer && xaiTool && /^[a-z0-9_-]+$/iu.test(xaiServer) && /^[a-z0-9_-]+$/iu.test(xaiTool)
+        ? { ...raw, ServerName: xaiServer, ToolName: xaiTool }
+        : titleBridgeMatch
+          ? { ...raw, ServerName: zeusAcpMcpServerName, ToolName: titleBridgeMatch[1]! }
+          : raw;
   const paths = new Set<string>();
   const targets = [
     args.AbsolutePath,
@@ -80,10 +98,10 @@ export function readAcpTool(call: Record<string, unknown>, defaultName = 'Antigr
   for (const target of targets) if (typeof target === 'string' && target.trim()) paths.add(target);
   return {
     toolName: textField(call.title, call.kind) ?? defaultName,
-    kind: textField(call.kind) ?? 'other',
+    kind,
     args,
     paths: [...paths],
-    command: textField(args.CommandLine, args.commandLine, args.command_line, args.command),
+    command,
     cwd: textField(args.Cwd, args.WorkingDirectory, args.working_dir, args.workingDir, args.cwd),
   };
 }
@@ -103,15 +121,23 @@ export function acpToolProgress(call: Record<string, unknown>, defaultName?: str
   const exitCode = output.exitCode ?? output.exit_code;
   const command = tool.command ?? textField(output.commandLine, output.command_line);
   const cwd = tool.cwd ?? textField(output.workingDir, output.working_dir);
-  /** ACP 工具明确提供服务器和工具身份时，交给公共 MCP 清单。 */
+  /** ACP 工具明确提供服务器和工具身份时，Zeus 内部桥接还原为原生工具语义，外部服务器交给公共 MCP 清单。 */
   const server = textField(tool.args.ServerName);
   const toolName = textField(tool.args.ToolName);
+  const zeusBridged = server === zeusAcpMcpServerName && Boolean(toolName);
+  const zeusNative = zeusBridged && toolName ? zeusNativeBridgedToolPattern.exec(toolName) : null;
   return {
     toolCallId: call.toolCallId,
-    toolName: tool.toolName,
-    toolKind: tool.kind,
+    toolName: zeusBridged && toolName ? toolName : tool.toolName,
+    toolKind: zeusBridged ? 'other' : tool.kind,
     arguments: tool.args,
-    ...(server && toolName ? { type: 'mcpToolCall', server, tool: toolName } : {}),
+    ...(zeusNative
+      ? { type: 'dynamicToolCall', namespace: zeusNative[1], tool: zeusNative[2] }
+      : zeusBridged && toolName
+        ? { type: 'dynamicToolCall', tool: toolName }
+        : server && toolName
+          ? { type: 'mcpToolCall', server, tool: toolName }
+          : {}),
     ...(command ? { command } : {}),
     ...(cwd ? { cwd } : {}),
     ...(aggregatedOutput ? { aggregatedOutput, output: aggregatedOutput } : {}),

@@ -190,7 +190,7 @@ export function createZeusConversationPluginRuntime(options: {
       ...sessionStart.systemMessages,
       ...sessionStart.additionalContext,
       activations.some((activation) => activation.components.mcpServers.length > 0 || activation.connectors.some((connector) => connector.connected))
-        ? 'Plugin MCP 工具按需读取当前目录。Codex 使用 zeus_plugin.catalog/invoke，Pi 使用 zeus_plugin_catalog/zeus_plugin_invoke；删除、停用或权限变更立即影响后续调用。'
+        ? 'Plugin MCP 工具按需读取当前目录。Codex 使用 zeus_plugin.catalog/invoke，其余运行时使用 zeus_plugin_catalog/zeus_plugin_invoke；删除、停用或权限变更立即影响后续调用。'
         : '',
       skills.length > 0 ? `当前可用的 Zeus Plugin Skill 如下；删除或停用后立即不可用：\n${skills.map((skill) => `- ${skill.name}: ${skill.description} (${skill.path})`).join('\n')}` : '',
     ]

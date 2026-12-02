@@ -32,8 +32,6 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { ArrowsInLineHorizontalIcon as ArrowsInLineHorizontal } from '@phosphor-icons/react/dist/csr/ArrowsInLineHorizontal';
-import { ArrowsOutLineHorizontalIcon as ArrowsOutLineHorizontal } from '@phosphor-icons/react/dist/csr/ArrowsOutLineHorizontal';
 import { ArrowUpIcon as ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
 import { ModelBrainIcon } from './ModelBrainIcon.js';
 import { GlobeSimpleIcon as GlobeSimple } from '@phosphor-icons/react/dist/csr/GlobeSimple';
@@ -2059,10 +2057,6 @@ function SessionQueueProjection(props: Omit<QueuedConversationMessagesProps, 'st
 const labels = {
   'zh-CN': {
     workspace: '会话工作区',
-    /** 横向宽度按钮的名称。 */
-    ultraWide: '超宽模式',
-    /** 超宽模式开启时，提示可恢复标准宽度。 */
-    standardWidth: '恢复标准宽度',
     loading: '正在加载会话',
     refreshing: '正在刷新会话',
     reconnecting: '正在重新连接',
@@ -2116,10 +2110,6 @@ const labels = {
   },
   'en-US': {
     workspace: 'Conversation workspace',
-    /** 横向宽度按钮的名称。 */
-    ultraWide: 'Extra-wide mode',
-    /** 超宽模式开启时，提示可恢复标准宽度。 */
-    standardWidth: 'Restore standard width',
     loading: 'Loading conversation',
     refreshing: 'Refreshing conversation',
     reconnecting: 'Reconnecting',
@@ -2253,8 +2243,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     sideQuestionState,
     setSideQuestionState,
   } = useSessionContextWorkspace(props.conversation?.projectId, navigationId);
-  /** 顶栏和正文从首次渲染起共用本机宽度偏好。 */
-  const conversationUltraWide = useSyncExternalStore(subscribeConversationUltraWide, readConversationUltraWide, readConversationUltraWide);
   useEffect(() => {
     if (!props.renderSideQuestion || !props.conversation || sideQuestionState) return;
     /** 完整目录保留侧栏身份；新窗口也能恢复已有主子会话，而非新建同名会话。 */
@@ -2488,6 +2476,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const selectedComposerModel = resolveModelCapability(props.capabilities?.models, composerRuntimeSettings?.model ?? props.state?.snapshot?.nextTurnSettings?.model ?? props.state?.providerSettings?.model);
   const assistantLabel = selectedComposerModel?.sourceName?.trim() || ((selectedComposerModel?.agentKind ?? props.state?.snapshot?.agent?.kind ?? props.conversation?.agent?.kind) === 'pi' ? 'Pi' : 'Codex');
   const goalAvailable = !legacy && (selectedComposerModel?.features?.goals.state === 'available' || (!selectedComposerModel?.features && goalCapability.supported && goalCapability.enabled));
+  const computerFeature = selectedComposerModel?.features?.computer;
+  const computerAvailable = !legacy && computerFeature?.state !== 'unsupported';
+  const computerUnavailableReason = computerFeature?.state === 'unsupported' ? computerFeature.reason : undefined;
   /** 历史会话可显式操作目标，归档、只读和不支持目标的会话仍禁止写入。 */
   const goalWritable = goalAvailable && !hardInteractionReadOnly;
   const subagentActivity = useMemo(() => projectSubagentActivity(Object.values(props.state?.items ?? {})), [props.state?.items]);
@@ -3280,6 +3271,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         permissionMode={composerRuntimeSettings?.permissionMode ?? props.state.snapshot?.nextTurnSettings?.permissionMode ?? props.state.snapshot?.permissionMode ?? props.conversation?.permissionMode ?? 'read-only'}
         collaborationMode={composerRuntimeSettings?.collaborationMode ?? props.state.snapshot?.nextTurnSettings?.collaborationMode ?? props.state.snapshot?.collaborationMode ?? props.conversation?.collaborationMode ?? 'default'}
         goalAvailable={goalAvailable}
+        computerAvailable={computerAvailable}
+        computerUnavailableReason={computerUnavailableReason}
         goal={goal}
         goalBusy={goalBusy}
         onSetGoal={actions.onSetGoal ? (objective) => runGoalAction(() => actions.onSetGoal?.(objective)) : undefined}
@@ -3468,19 +3461,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
           <div className="session-context-header-tools">
             <div className="session-thread-header-actions">
               {props.embeddedInTask ? conversationInformation : null}
-              {!props.quickActionsSuppressed && !contextCoversConversation && (legacy || sessionReady) ? (
-                <Button
-                  unstyled
-                  type="button"
-                  className="session-thread-header-action"
-                  aria-label={copy.ultraWide}
-                  aria-pressed={conversationUltraWide}
-                  data-icon-tooltip={conversationUltraWide ? copy.standardWidth : copy.ultraWide}
-                  onClick={toggleConversationUltraWide}
-                >
-                  {conversationUltraWide ? <ArrowsInLineHorizontal aria-hidden="true" /> : <ArrowsOutLineHorizontal aria-hidden="true" />}
-                </Button>
-              ) : null}
               {!legacy && props.conversation && props.state ? (
                 <SessionQuickActionsCard
                   gitContext={props.gitContext}
@@ -3656,13 +3636,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                 data-context-kind={contextWorkspace.kind}
                 data-browser-resizing={browserResizing || undefined}
               >
-                <div className="session-conversation-pane" data-ultra-wide={conversationUltraWide || undefined} inert={contextCoversConversation}>
+                <div className="session-conversation-pane" inert={contextCoversConversation}>
                   <SessionTranscriptProjection
                     state={props.state}
                     controller={props.stateController}
                     navigationId={navigationId}
                     language={props.language}
-                    ultraWide={conversationUltraWide}
                     assistantLabel={assistantLabel}
                     historyOnly={props.historyOnly}
                     composerQueueVisible={!props.historyOnly && !props.suppressComposer}
@@ -4010,7 +3989,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     >
       <div
         className={`session-primary-pane${!legacy && props.state ? ' session-sidecar-layout' : ''}`}
-        data-ultra-wide={(legacy && conversationUltraWide) || undefined}
         data-context-resizing={browserResizing || undefined}
         data-context-open={contextPresent ? contextOpen : undefined}
         style={{ '--session-context-width': `${keepContextWidth ? resolvedBrowserTargetWidth : 0}px` } as CSSProperties}
@@ -4542,6 +4520,9 @@ export function NewConversationComposer(props: {
   /** 空目录和未登录的订阅目录都需要先连接模型。 */
   const needsModelSetup = Boolean(activeCapabilities && !hasAvailableConversationModel(activeCapabilities));
   const goalAvailable = Boolean(selectedModel?.features?.goals.state === 'available' || (!selectedModel?.features && activeCapabilities?.goals?.supported && activeCapabilities?.goals?.enabled));
+  const computerFeature = selectedModel?.features?.computer;
+  const computerAvailable = computerFeature?.state !== 'unsupported';
+  const computerUnavailableReason = computerFeature?.state === 'unsupported' ? computerFeature.reason : undefined;
   const goalInputActive = goalInputOpen && goalAvailable;
   /** 目标已进入首发消息时，输入区按空内容计数，原目标仍可在失败后恢复。 */
   const goalCount = goalInputActive ? [...composerState.draft.trim()].length : 0;
@@ -4950,6 +4931,8 @@ export function NewConversationComposer(props: {
               loadCatalog={props.onLoadSkills}
               loadEmployees={props.onLoadDigitalEmployees}
               goalAvailable={goalAvailable}
+              computerAvailable={computerAvailable}
+              computerUnavailableReason={computerUnavailableReason}
               onPlanMode={() => setCollaborationMode((current) => (current === 'plan' ? 'default' : 'plan'))}
               onGoalMode={() => {
                 if (!goalAvailable) return;
@@ -5219,41 +5202,6 @@ function browserConversationStorage(): Storage | undefined {
   } catch {
     return undefined;
   }
-}
-
-/** 正文宽度在本机按应用保存，项目和会话共用同一个值。 */
-const conversationUltraWideKey = 'zeus.conversation.ultra-wide';
-
-/** 首次打开和重启时读取已保存的宽度，缺省为标准宽度。 */
-function readConversationUltraWide(): boolean {
-  return browserConversationStorage()?.getItem(conversationUltraWideKey) === 'true';
-}
-
-/** 当前窗口接收即时通知，其他窗口接收同一偏好的存储事件。 */
-function subscribeConversationUltraWide(listener: () => void): () => void {
-  /** 只在宽度偏好被修改或清空时重新读取。 */
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === conversationUltraWideKey || event.key === null) listener();
-  };
-  window.addEventListener(conversationUltraWideKey, listener);
-  window.addEventListener('storage', onStorage);
-  return () => {
-    window.removeEventListener(conversationUltraWideKey, listener);
-    window.removeEventListener('storage', onStorage);
-  };
-}
-
-/** 从最新共享值切换宽度，保存成功后更新当前窗口。 */
-function toggleConversationUltraWide(): void {
-  /** 本机存储不可用时保持当前宽度。 */
-  const storage = browserConversationStorage();
-  if (!storage) return;
-  try {
-    storage.setItem(conversationUltraWideKey, String(!readConversationUltraWide()));
-  } catch {
-    return;
-  }
-  window.dispatchEvent(new Event(conversationUltraWideKey));
 }
 
 function conversationNextTurnSettingsStorageKey(projectId: string, conversationId: string): string {

@@ -2220,12 +2220,18 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     const active = taskIntegrations.findActive(workspace.id, targetBranch);
     if (active) {
       if (active.taskHeadSha === taskHeadSha && active.targetHeadSha === targetHeadSha) return workspaceGitResponse({ integration: await readTaskIntegrationSnapshot(active) }, active.state === 'conflicted' ? 202 : 409);
-      /** 冲突开发线可能已交付原任务成果；只用当前 Git 包含关系关闭过期记录，绝不删除旧处理现场。 */
+      /** 冲突开发线或主任务分支可能已更新；仅在确认安全时关闭过期记录，始终保留旧处理现场目录不删除。 */
       const comparison = targetHeadSha ? await getTaskBranchComparison(repositoryPath, targetBranch, workspace.branchName) : null;
-      if (!comparison || comparison.ahead !== 0 || comparison.taskHeadSha !== taskHeadSha || comparison.sourceHeadSha !== targetHeadSha) {
-        workspaceGitReject(409, 'ZEUS_TASK_HEAD_CHANGED', '原合入基线已变化，仍有尚未合入的任务提交；请进入原冲突会话保留已有处理成果后继续完整交付。');
+      const resolution = await resolveStaleActiveIntegrationSupersedeReason(active, comparison, taskHeadSha, targetHeadSha);
+      if (!resolution.supersedeReason) {
+        workspaceGitReject(409, 'ZEUS_TASK_HEAD_CHANGED', resolution.blockingMessage ?? '原合入基线已变化，仍有尚未合入的任务提交；请进入原冲突会话保留已有处理成果后继续完整交付。');
       }
-      taskIntegrations.update(active.id, { state: 'failed', lastError: '当前来源分支已包含任务提交，旧候选已失效；原处理现场保留，由本次完整交付重新记录当前合入事实。' });
+      db.transaction(() => {
+        taskIntegrations.update(active.id, { state: 'failed', lastError: resolution.supersedeReason });
+        for (const attempt of resolution.activeAttempts) {
+          taskIntegrationAttempts.update(attempt.id, { state: 'stale', lastError: resolution.supersedeReason });
+        }
+      });
       await db.save();
     }
     const integrationId = `task_integration_${createHash('sha256').update(`workspace_git_integration\0${workspace.id}\0${targetBranch}\0${operationIdentity}`).digest('hex').slice(0, 24)}`;
@@ -2493,6 +2499,76 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
         createdAt: new Date().toISOString(),
       });
     });
+  }
+
+  /** 判断过期冲突候选是否可安全让位给最新基线，同时保留旧处理现场目录不删除。 */
+  async function resolveStaleActiveIntegrationSupersedeReason(
+    active: ZeusTaskIntegrationRecord,
+    comparison: Awaited<ReturnType<typeof getTaskBranchComparison>> | null,
+    taskHeadSha: string,
+    targetHeadSha: string,
+  ): Promise<{ supersedeReason: string | null; blockingMessage?: string; activeAttempts: ReturnType<typeof taskIntegrationAttempts.listByIntegration> }> {
+    const activeAttempts = taskIntegrationAttempts.listByIntegration(active.id).filter((attempt) => attempt.state === 'preparing' || attempt.state === 'active');
+    const exactComparison = Boolean(comparison && comparison.taskHeadSha === taskHeadSha && comparison.sourceHeadSha === targetHeadSha);
+    if (exactComparison && comparison!.ahead === 0) {
+      return {
+        supersedeReason: '当前来源分支已包含任务提交，旧候选已失效；原处理现场保留，由本次完整交付重新记录当前合入事实。',
+        activeAttempts,
+      };
+    }
+    if (active.state !== 'conflicted') {
+      return { supersedeReason: null, activeAttempts };
+    }
+    // 关联冲突 AI 会话仍在准备或执行时，不能绕开原现场建立新候选。
+    const hasRunningAttempt = activeAttempts.some(
+      (attempt) =>
+        attempt.state === 'preparing' ||
+        conversationSubmissions.hasInFlightByConversation(attempt.conversationId) ||
+        conversationTurns.listByConversation(attempt.conversationId).some((turn) => turn.status === 'running' || turn.status === 'waiting' || turn.status === 'dispatching'),
+    );
+    if (hasRunningAttempt) {
+      return {
+        supersedeReason: null,
+        blockingMessage: '原冲突处理会话仍在运行，请先停止或等待该会话结束后再重新合入。',
+        activeAttempts,
+      };
+    }
+    // 主任务分支已合入最新目标分支（behind === 0），说明用户已在任务分支完成同步与解冲突。
+    if (exactComparison && comparison!.behind === 0) {
+      return {
+        supersedeReason: '主任务分支已同步最新目标分支，旧冲突候选已失效；原处理现场保留，按当前分支重新合入。',
+        activeAttempts,
+      };
+    }
+    // 所有旧冲突工作树均不存在，或仍残留未解冲突且未产生新提交（如终止交付后未继续解冲突），无已解决成果会丢失。
+    const candidatePaths = [...new Set([active.integrationPath, ...activeAttempts.map((attempt) => attempt.worktreePath)].filter((value): value is string => Boolean(value)))];
+    let hasResolvedWork = false;
+    for (const worktreePath of candidatePaths) {
+      if (!existsSync(worktreePath)) continue;
+      try {
+        const [worktreeContext, conflictFiles] = await Promise.all([getGitRepositoryContext(worktreePath), readTaskIntegrationConflictPaths(worktreePath)]);
+        const advancedCommit = Boolean(worktreeContext.headSha && active.targetHeadSha && worktreeContext.headSha !== active.targetHeadSha);
+        if (advancedCommit || conflictFiles.length === 0) {
+          hasResolvedWork = true;
+          break;
+        }
+      } catch {
+        // 无法安全确认旧工作树状态时按保守策略保护原现场。
+        hasResolvedWork = true;
+        break;
+      }
+    }
+    if (!hasResolvedWork) {
+      return {
+        supersedeReason: '旧冲突候选已过期且原冲突现场无已完成解决成果；原处理现场保留，按当前最新分支重新建立合入。',
+        activeAttempts,
+      };
+    }
+    return {
+      supersedeReason: null,
+      blockingMessage: '原合入基线已变化，且旧冲突会话已包含处理成果；请进入原冲突会话核对，或在主任务分支合并最新目标分支后重新交付。',
+      activeAttempts,
+    };
   }
 
   /** 校验候选使用的任务与来源提交，并返回已核对的任务头。 */

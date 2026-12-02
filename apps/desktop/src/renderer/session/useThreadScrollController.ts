@@ -12,7 +12,7 @@ export interface ThreadScrollState {
   suppressBounceUntil: number;
 }
 
-export type ThreadScrollEffect = { type: 'none' } | { type: 'scroll_to_bottom' };
+export type ThreadScrollEffect = { type: 'none' } | { type: 'scroll_to_bottom' } | { type: 'stage_latest_turn' };
 
 export interface ThreadScrollController {
   getState(): ThreadScrollState;
@@ -21,7 +21,10 @@ export interface ThreadScrollController {
   /** 明确定位历史时先暂停跟随，等待目标真实挂载。 */
   onExplicitHistoryRequest(): void;
   onDelta(): ThreadScrollEffect;
-  onMessageSubmitted(): ThreadScrollEffect;
+  /** 多轮会话发送新消息进入顶部锚定舞台；首轮直接贴顶自然生长。 */
+  onMessageSubmitted(hasPriorHistory?: boolean): ThreadScrollEffect;
+  /** 本轮内容撑满视口且动态尾台归零后，无缝交棒给底部跟随。 */
+  onStageFilled(): void;
   onTurnStarted(): ThreadScrollEffect;
 }
 
@@ -34,9 +37,17 @@ export function createThreadScrollController(initialMode: ThreadFollowMode = 'us
   return {
     getState: () => state,
     onUserScroll(metrics) {
+      const nearBottom = distanceFromBottom(metrics) <= FOLLOW_DISTANCE_PX;
+      if (state.mode === 'turn_stage_top') {
+        state = {
+          ...state,
+          mode: nearBottom ? 'turn_stage_top' : 'static',
+        };
+        return state;
+      }
       state = {
         ...state,
-        mode: distanceFromBottom(metrics) <= FOLLOW_DISTANCE_PX ? 'user_follow' : 'static',
+        mode: nearBottom ? 'user_follow' : 'static',
       };
       return state;
     },
@@ -49,17 +60,25 @@ export function createThreadScrollController(initialMode: ThreadFollowMode = 'us
     },
     onDelta() {
       if (state.mode === 'static') return { type: 'none' };
+      if (state.mode === 'turn_stage_top') return { type: 'stage_latest_turn' };
       return { type: 'scroll_to_bottom' };
     },
-    onMessageSubmitted() {
-      // 明确发送后进入最新内容跟随，不再为尚未出现的回复制造空白占位。
+    onMessageSubmitted(hasPriorHistory = false) {
+      if (hasPriorHistory) {
+        state = { mode: 'turn_stage_top', suppressBounceUntil: 0 };
+        return { type: 'stage_latest_turn' };
+      }
       state = { mode: 'user_follow', suppressBounceUntil: 0 };
       return { type: 'scroll_to_bottom' };
+    },
+    onStageFilled() {
+      if (state.mode === 'turn_stage_top') state = { mode: 'user_follow', suppressBounceUntil: 0 };
     },
     onTurnStarted() {
       // 新轮次不能按“离底部不远”抢走历史阅读位置；本地提交会先通过
       // onMessageSubmitted 明确恢复跟随，其他轮次只沿用当前状态。
       if (state.mode === 'static') return { type: 'none' };
+      if (state.mode === 'turn_stage_top') return { type: 'stage_latest_turn' };
       return { type: 'scroll_to_bottom' };
     },
   };

@@ -934,14 +934,15 @@ function MessageLayoutQa() {
     const answer = contentRef.current?.querySelector('.session-thread-item-assistant[data-item-phase="final_answer"] .session-markdown');
     /** 空的流式占位不代表最终正文已经开始。 */
     const hasVisibleReply = Boolean(answer?.textContent?.trim());
-    /** 数量入口只属于尚未归并到最终正文的逐段进展。 */
-    const countOnlyControl = controls.some((control) => /\d+\s*(?:项操作|operations?)/u.test(control.textContent?.trim() ?? ''));
+    /** 全部入口都是纯数量时才没有轮次总耗时。 */
+    const countOnlyControl = controls.length > 0 && controls.every((control) => /\d+\s*(?:项操作|operations?)/u.test(control.textContent?.trim() ?? ''));
     /** 长过程在两个基础阶段之外增加三十段进展。 */
     const phaseCount = 2 + (longProcess ? 30 : 0);
-    /** 运行态按可见阶段保留入口，最终正文出现后归并为整轮入口。 */
-    const expectedControlCount = parameters.has('no-process') ? 0 : processGroups ? (hasVisibleReply ? 1 : phaseCount) : active && !hasVisibleReply ? 0 : 1;
-    /** 正文出现后沿用真实计时，未结束的轮次仍可以更新用时。 */
-    const expectedDurationCount = (!active || hasVisibleReply) && !parameters.has('no-time') && (active || !parameters.has('no-end-time')) && !countOnlyControl ? 1 : 0;
+    /** 运行态与完成态共享过程入口；有最终正文后整轮归并为单个入口。 */
+    const expectedControlCount = parameters.has('no-process') ? 0 : processGroups && !hasVisibleReply ? phaseCount : 1;
+    /** 活动顶栏与终态摘要均复用真实计时；仅重连十秒后或无起止时间时隐藏。 */
+    const reconnectingHeaderOnly = Boolean(contentRef.current?.querySelector('.session-turn-process[data-active="true"] > .session-turn-process-control > button[aria-disabled="true"]'));
+    const expectedDurationCount = !parameters.has('no-time') && (active ? !connectionState && !reconnectingHeaderOnly : !parameters.has('no-end-time') && !countOnlyControl && (!parameters.has('no-process') || hasVisibleReply)) ? 1 : 0;
     if (durations.length !== expectedDurationCount || controls.length !== expectedControlCount) throw new Error('耗时或过程入口数量不正确');
     if (durations.length && !active && durations[0]?.getAttribute('datetime') !== 'PT181S') throw new Error('耗时未沿用真实轮次的起止时间');
     /** 有后续交付资源时，耗时仍应位于最终正文前面。 */
@@ -999,21 +1000,45 @@ function MessageLayoutQa() {
     /** 每段数量文案不随开合动作改变。 */
     const expectedLabels = expectedCounts.map((count) => (parameters.has('en') ? `${count} ${count === 1 ? 'operation' : 'operations'}` : `${count} 项操作`));
     if ((active && !replyText) || parameters.has('no-answer')) {
+      const readsBeforeOpen = processReadCount.current;
       /** 逐段进展已有数量入口，里面不能再套同一段数量。 */
       const phaseControls = [...content.querySelectorAll<HTMLButtonElement>('.session-turn-process-control > button')].filter((control) => !control.closest('.session-activity-group'));
-      if (phaseControls.length !== expectedLabels.length || phaseControls.some((control, index) => control.textContent?.trim() !== expectedLabels[index])) throw new Error('逐段过程未显示真实数量入口');
+      if (
+        phaseControls.length !== expectedLabels.length ||
+        phaseControls.some((control, index) => {
+          const activePhase = control.closest('.session-turn-process')?.getAttribute('data-active') === 'true';
+          const text = control.textContent?.trim() ?? '';
+          if (activePhase && control.getAttribute('aria-disabled') === 'true') return !text;
+          if (!active && index === phaseControls.length - 1) return !control.querySelector('time.session-turn-duration') && text !== (parameters.has('en') ? 'View process' : '查看处理过程');
+          return activePhase ? !text.endsWith(expectedLabels[index]!) : text !== expectedLabels[index];
+        })
+      )
+        throw new Error('逐段过程未显示真实数量入口');
       for (const control of phaseControls) if (control.getAttribute('aria-expanded') === 'true') control.click();
       await settle();
       content.querySelectorAll('[data-animate-height]').forEach((node) => node.getAnimations().forEach((animation) => animation.finish()));
       await waitForState(() => !content.querySelector('.session-activity-group'));
-      if (content.querySelector('.session-activity-item-title, .session-activity-live, .session-activity-images, .session-activity-item-detail-body')) throw new Error('收起操作后仍挂载命令或图片');
+      /** 非活动前置阶段收起后零挂载；活动末尾阶段保留最多五条活体预览且不展开详情。 */
+      const inactivePhases = [...content.querySelectorAll<HTMLElement>('.session-turn-process:not([data-active])')];
+      if (inactivePhases.some((phase) => phase.querySelector('.session-activity-item-title, .session-activity-live, .session-activity-images, .session-activity-item-detail-body'))) throw new Error('非活动阶段收起操作后仍挂载命令或图片');
+      const activePhase = content.querySelector<HTMLElement>('.session-turn-process[data-active="true"]');
+      const activeHeaderOnly = activePhase?.querySelector('.session-turn-process-control > button')?.getAttribute('aria-disabled') === 'true';
+      if (activePhase && !activeHeaderOnly) {
+        const liveRows = activePhase.querySelectorAll('.session-live-stream-shell .session-live-ops-list > li');
+        if (liveRows.length === 0 || liveRows.length > 5 || activePhase.querySelector('.session-activity-item-detail-body')) throw new Error('活动末尾阶段收起态活体行数超限或自动展开了详情');
+      } else if (activePhase?.querySelector('.session-live-stream-shell, .session-turn-process-body')) {
+        throw new Error('仅顶栏态仍残留活体流或过程明细');
+      }
       /** 操作开合不能改变既有会话行的位置与身份。 */
       const phaseStructure = [...content.querySelectorAll<HTMLElement>('[data-transcript-row-key]')].map((node) => node.dataset.transcriptRowKey).join('|');
       for (const control of phaseControls) {
+        if (control.getAttribute('aria-disabled') === 'true') continue;
         /** 直接点击该段入口必须得到列表，不能再要求点击一次相同数量。 */
         const phase = control.closest('.session-turn-process')!;
+        const isActivePhase = phase.dataset.active === 'true';
         control.click();
-        await waitForState(() => Boolean(phase.querySelector('.session-activity-item-title, .session-activity-live')));
+        await waitForState(() => Boolean(phase.querySelector('.session-activity-group .session-activity-item-title, .session-activity-group .session-activity-live')));
+        if (isActivePhase && phase.querySelector('.session-live-stream-shell')) throw new Error('活动阶段展开全量时未卸载活体过程流');
         if (phase.querySelector('.session-activity-group .session-turn-process-control, .session-activity-item-detail-body')) throw new Error('逐段入口重复嵌套或自动打开了命令输出');
         control.click();
         await settle();
@@ -1025,7 +1050,7 @@ function MessageLayoutQa() {
       }
       if ([...content.querySelectorAll<HTMLElement>('[data-transcript-row-key]')].map((node) => node.dataset.transcriptRowKey).join('|') !== phaseStructure) throw new Error('逐段开合改变了消息位置或顺序');
       if (processPaging && processReadCount.current !== readsBeforeOpen) throw new Error('逐段展开触发了已读过程补页');
-      setLinkResult('运行检查通过：操作列表默认收起，重复展开保持消息顺序、分组身份和数量，未隐式补页');
+      setLinkResult('运行检查通过：非活动阶段零挂载、活动末尾阶段最多保留五条活体行，重复展开保持消息顺序、分组身份和数量，未隐式补页');
       return;
     }
     /** 外层关闭时，命令标题、输出和图片资源都不能进入 DOM。 */
@@ -1295,6 +1320,7 @@ function MessageLayoutQa() {
     conversationId: 'qa-layout',
     contextDraft: { responseAnnotations, codeComments: [] },
     activeTurnId: active ? 'qa-layout-turn' : null,
+    startedTurnId: active ? 'qa-layout-turn' : null,
     transportState: 'ready',
     conversationState: active ? 'active_prework' : 'idle',
     items: Object.fromEntries(items.map((item) => [item.key, item])),
@@ -1324,6 +1350,7 @@ function MessageLayoutQa() {
     state.providerReconnectAttempts = 5;
     state.providerReconnectTurnId = providerConnectionFailed ? null : 'qa-layout-turn';
     state.activeTurnId = providerConnectionFailed ? null : 'qa-layout-turn';
+    state.startedTurnId = providerConnectionFailed ? null : 'qa-layout-turn';
     state.conversationState = providerConnectionFailed ? 'turn_failed' : 'active_prework';
     state.terminalTurnIds = providerConnectionFailed ? { 'qa-layout-turn': 'failed' } : {};
     state.snapshot = { id: state.conversationId, turns: [turn] } as NativeSessionState['snapshot'];

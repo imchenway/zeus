@@ -958,6 +958,25 @@ async function createDurableSessionManager(cwd: string, sessionDirectory: string
   return SessionManager.open(sessionPath, sessionDirectory, cwd);
 }
 
+/** 受管工具结果图片的按需回读定义，由 Pi 与 ACP 共用。 */
+const piManagedArtifactTools: PiDynamicToolSpec[] = [
+  {
+    name: 'read_conversation_tool_image',
+    label: '读取工具图片',
+    description: '按 Zeus 句柄读取受管工具图片。low 保持有界；original 必须显式请求且可能占用大量上下文。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        handle: { type: 'string' },
+        detail: { type: 'string', enum: ['low', 'original'] },
+      },
+      required: ['handle'],
+      additionalProperties: false,
+    },
+    deferLoading: true,
+  },
+];
+
 /** 能力查询读取实际内置工具注册，不创建会话或触发 Provider 登录。 */
 export function readPiBuiltinToolCatalog(): PiZeusToolDefinitionSpec[] {
   return createZeusTools(
@@ -970,6 +989,13 @@ export function readPiBuiltinToolCatalog(): PiZeusToolDefinitionSpec[] {
     [],
     [],
   ).map((tool) => ({ name: tool.name, label: tool.label, description: tool.description, parameters: tool.parameters as Record<string, unknown> }));
+}
+
+/** 供 ACP 桥接复用文本分页与受管图片回读定义，不重复维护 Schema。 */
+export function readPiArtifactToolCatalog(): PiZeusToolDefinitionSpec[] {
+  const textReader = readPiBuiltinToolCatalog().filter((tool) => tool.name === 'read_conversation_tool_result');
+  const imageReader = piManagedArtifactTools.map((tool) => ({ name: tool.name, label: tool.label, description: tool.description, parameters: tool.inputSchema, deferLoading: tool.deferLoading }));
+  return [...textReader, ...imageReader];
 }
 
 /** 所有工具执行共用 Core 的校验、权限、结果与错误处理。 */
@@ -1182,24 +1208,7 @@ function createZeusTools(getEntry: () => PiSessionEntry | null, broker: PiZeusTo
       execute: (id, args, signal) => execute(id, 'process', args, signal),
     }),
   ];
-  const managedArtifactTools: PiDynamicToolSpec[] = [
-    {
-      name: 'read_conversation_tool_image',
-      label: '读取工具图片',
-      description: '按 Zeus 句柄读取受管工具图片。low 保持有界；original 必须显式请求且可能占用大量上下文。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          handle: { type: 'string' },
-          detail: { type: 'string', enum: ['low', 'original'] },
-        },
-        required: ['handle'],
-        additionalProperties: false,
-      },
-      deferLoading: true,
-    },
-  ];
-  const allDynamicTools = [...managedArtifactTools, ...dynamicTools];
+  const allDynamicTools = [...piManagedArtifactTools, ...dynamicTools];
   const deferredTools = [
     ...allDynamicTools.filter((tool) => tool.deferLoading).map((tool) => ({ ...tool, parameters: tool.inputSchema, kind: 'Plugin' as const })),
     ...nativeTools.filter((tool) => tool.deferLoading).map((tool) => ({ ...tool, inputSchema: tool.parameters, kind: 'Zeus 原生' as const })),

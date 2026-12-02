@@ -8,6 +8,6 @@ export interface ConversationFeatureAvailability {
 
 /** 与模型品牌无关的会话功能目录。 */
 export type ConversationFeatureCatalog = Record<
-  'skills' | 'imageInput' | 'imageGeneration' | 'questions' | 'plan' | 'processes' | 'steering' | 'goals' | 'subagents' | 'autoReview' | 'mcp' | 'search' | 'browser',
+  'skills' | 'imageInput' | 'imageGeneration' | 'questions' | 'plan' | 'processes' | 'steering' | 'goals' | 'subagents' | 'autoReview' | 'mcp' | 'search' | 'browser' | 'computer',
   ConversationFeatureAvailability
 >;

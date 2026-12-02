@@ -32,7 +32,7 @@ export type TransportState = 'disconnected' | 'connecting' | 'hydrating' | 'read
 export type ConversationState =
   'legacy_readonly' | 'native_loading' | 'native_idle' | 'starting_turn' | 'active_prework' | 'active_final_answer' | 'waiting_approval' | 'waiting_user_input' | 'interrupt_confirm' | 'interrupting' | 'turn_failed';
 
-export type ThreadFollowMode = 'static' | 'prework_watch' | 'prework_follow' | 'user_follow';
+export type ThreadFollowMode = 'static' | 'prework_watch' | 'prework_follow' | 'user_follow' | 'turn_stage_top';
 export type NativePermissionMode = 'read-only' | 'auto' | 'auto-review' | 'full-access';
 export type NativeCollaborationMode = 'default' | 'plan';
 export type NativeGoalStatus = 'active' | 'paused' | 'blocked' | 'usageLimited' | 'budgetLimited' | 'complete';

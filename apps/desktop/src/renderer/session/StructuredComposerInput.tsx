@@ -75,6 +75,8 @@ export interface StructuredComposerInputProps {
   loadEmployees?: (projectId: string) => Promise<DigitalEmployeeRecord[]>;
   goalAvailable?: boolean;
   goalActive?: boolean;
+  computerAvailable?: boolean;
+  computerUnavailableReason?: string;
   onPlanMode(): void;
   onGoalMode(): void;
   onOpenComputerSettings?(): void;
@@ -222,13 +224,29 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
         id: 'computer:request',
         group: 'Computer Use',
         label: 'Computer Use',
-        detail: computerEnabled ? (zh ? '明确指定使用电脑操作' : 'Request computer interaction') : zh ? '需要先在设置中全局启用' : 'Enable globally in Settings first',
-        disabled: !computerEnabled || selectedIds.has('computer:computer-use'),
-        disabledReason: !computerEnabled ? (zh ? 'Computer Use 尚未启用' : 'Computer Use is disabled') : undefined,
+        detail:
+          props.computerAvailable === false
+            ? (props.computerUnavailableReason ?? (zh ? '当前模型或运行时不支持 Computer Use' : 'Not supported by the selected model or runtime'))
+            : computerEnabled
+              ? zh
+                ? '明确指定使用电脑操作'
+                : 'Request computer interaction'
+              : zh
+                ? '需要先在设置中全局启用'
+                : 'Enable globally in Settings first',
+        disabled: props.computerAvailable === false || !computerEnabled || selectedIds.has('computer:computer-use'),
+        disabledReason:
+          props.computerAvailable === false
+            ? (props.computerUnavailableReason ?? (zh ? '当前模型或运行时不支持 Computer Use' : 'Not supported by the selected model or runtime'))
+            : !computerEnabled
+              ? zh
+                ? 'Computer Use 尚未启用'
+                : 'Computer Use is disabled'
+              : undefined,
         token: { kind: 'computer', label: '/Computer Use', stableId: 'computer-use', invocation: zh ? '使用 Computer Use。' : 'Use Computer Use.' },
       },
     ];
-    if (!computerEnabled && props.onOpenComputerSettings) {
+    if (props.computerAvailable !== false && !computerEnabled && props.onOpenComputerSettings) {
       fixed.push({
         id: 'computer:settings',
         group: 'Computer Use',
@@ -278,7 +296,7 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
       const leftRank = commandMatchRank(left.label, query);
       return leftRank - commandMatchRank(right.label, query) || (leftRank < 3 ? left.label.length - right.label.length : 0);
     });
-  }, [catalog?.plugins, catalog?.skills, computerEnabled, employees, props.goalActive, props.goalAvailable, props.onOpenComputerSettings, tokens, trigger, zh]);
+  }, [catalog?.plugins, catalog?.skills, computerEnabled, employees, props.computerAvailable, props.computerUnavailableReason, props.goalActive, props.goalAvailable, props.onOpenComputerSettings, tokens, trigger, zh]);
 
   useEffect(() => {
     const nextKey = options.map((option) => option.id).join('\u0000');

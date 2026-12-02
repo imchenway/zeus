@@ -7,85 +7,60 @@ export function isAntigravityReasoningText(payload: Record<string, unknown>): bo
   return isAcpAgentKind(payload.provider) || payload.protocolFamily === 'antigravity_acp' || payload.protocolFamily === 'grok_acp';
 }
 
-/** 同一条思考保留全部可读摘要，按提供方的分段顺序显示。 */
-export function reasoningSummaryText(item: Pick<NativeSessionItemBuffer, 'text' | 'payload'>): string {
-  // AGY / Grok / Pi / Copilot 的思考原文直接按提供方正文呈现；超预算实时尾窗优先用于最新显示。
-  if (isRawReasoningText(item.payload)) return item.text;
-  // 完成回执可能补全最后一段；旧载荷可从实时展示字段恢复分段。
-  const summary = stringSegments(item.payload.summary);
-  const summarySegments = summary.length ? summary : stringSegments(recordValue(item.payload.presentation).summarySegments);
-  const text = summarySegments.length ? summarySegments.join('\n\n') : item.text;
-  // 接连返回的加粗动作标题各占一段；流式输入标题及段间星号保持前缀单调，避免闪烁与重播。
-  return normalizeReasoningSummary(text);
+/** 同一条思考中的最新动作、前序动作和可读正文。 */
+export interface ReasoningPresentation {
+  heading: string | null;
+  earlierHeadings: string[];
+  body: string;
 }
 
-/** 拆出底部光丝所需的当前动作标题与正文内容；纯原文模型不伪造标题。 */
-export function parseReasoningPresentation(item: Pick<NativeSessionItemBuffer, 'text' | 'payload'>): { heading: string | null; body: string } {
-  const liveTail = typeof item.payload.liveTail === 'string' && item.payload.liveTail ? item.payload.liveTail : null;
+/** 同一条思考保留全部可读摘要，按提供方的分段顺序显示。 */
+export function reasoningSummaryText(item: Pick<NativeSessionItemBuffer, 'text' | 'payload'>): string {
+  if (isRawReasoningText(item.payload)) return item.text.trim() ? item.text : '';
+  return codexSummaryLines(item)
+    .map(({ heading, body }) => (heading ?? '') + body)
+    .join('\n')
+    .trim();
+}
+
+/** 原文流使用最新尾窗；Codex 当前标题与已出现的短句分别进入顶栏和过程区。 */
+export function parseReasoningPresentation(item: Pick<NativeSessionItemBuffer, 'text' | 'payload'>): ReasoningPresentation {
   if (isRawReasoningText(item.payload)) {
-    return { heading: null, body: liveTail ?? item.text };
+    const liveTail = item.payload.liveTail;
+    const body = typeof liveTail === 'string' && liveTail ? liveTail : item.text;
+    return { heading: null, earlierHeadings: [], body: body.trim() ? body : '' };
   }
+  const headings: string[] = [];
+  const bodyLines: string[] = [];
+  for (const { heading, body } of codexSummaryLines(item)) {
+    const title = heading?.trim();
+    if (title && headings.at(-1) !== title) headings.push(title);
+    if (heading === null || body.trim()) bodyLines.push(body);
+  }
+  return { heading: headings.pop() ?? null, earlierHeadings: headings, body: bodyLines.join('\n').trim() };
+}
+
+/** 快照分段和流式行使用同一解析规则，尚未闭合的标题只显示已经到达的字。 */
+function codexSummaryLines(item: Pick<NativeSessionItemBuffer, 'text' | 'payload'>) {
   const summary = stringSegments(item.payload.summary);
-  const summarySegments = summary.length ? summary : stringSegments(recordValue(item.payload.presentation).summarySegments);
-  const raw = (summarySegments.length ? summarySegments.join('\n\n') : item.text)
+  const segments = summary.length ? summary : stringSegments(recordValue(item.payload.presentation).summarySegments);
+  const text = segments.length ? segments.join('\n\n') : item.text;
+  return text
     .replace(/\r\n?/gu, '\n')
     .trimStart()
-    .replace(/(\*\*[^*\n]+\*\*)[ \t]*(?=\*\*)/gu, '$1\n\n');
-  if (!raw) return { heading: null, body: '' };
-
-  let heading: string | null = null;
-  const bodyLines: string[] = [];
-  const rawLines = raw.split('\n');
-  for (const line of rawLines) {
-    // 刚收到段首的一两颗星号时先暂隐，等待后续标题正文到达。
-    if (/^\*{1,2}$/u.test(line)) continue;
-    if (line.startsWith('**')) {
+    .replace(/(\*\*[^*\n]+\*\*)[ \t]*(?=\*\*)/gu, '$1\n\n')
+    .split('\n')
+    .map((line) => {
+      if (/^\*{1,2}$/u.test(line)) return { heading: null, body: '' };
+      if (!line.startsWith('**')) return { heading: null, body: line };
       const closed = /^\*\*([^*\n]+)\*\*(.*)$/u.exec(line);
-      if (closed) {
-        const title = closed[1]!.trim();
-        const rest = closed[2]!.replace(/^[ \t]*\*{1,2}$/u, '').trim();
-        if (title) heading = title;
-        if (rest) bodyLines.push(rest);
-        continue;
-      }
-      // 仍在流式输入的加粗标题：去掉前导 ** 与尾部孤立 *，单调更新底脚标题防闪烁。
-      const partial = line.slice(2).replace(/\*$/u, '').trim();
-      if (partial) heading = partial;
-      continue;
-    }
-    bodyLines.push(line);
-  }
-  const body = bodyLines.join('\n').trim();
-  return { heading, body };
+      return closed ? { heading: closed[1], body: closed[2]!.replace(/^[ \t]*\*{1,2}$/u, '') } : { heading: line.slice(2).replace(/\*$/u, ''), body: '' };
+    });
 }
 
 /** 判断思考条目是否为提供方直出原文（AGY / Grok / Pi / Copilot）。 */
 function isRawReasoningText(payload: Record<string, unknown>): boolean {
-  return isAntigravityReasoningText(payload) || payload.reasoningPresentation === 'process_text' || recordValue(payload.detail).reasoningPresentation === 'process_text';
-}
-
-/** 剥离行首动作标题加粗星号并保持流式前缀递增，防止未闭合星号引起抖动。 */
-function normalizeReasoningSummary(raw: string): string {
-  const normalized = raw
-    .replace(/\r\n?/gu, '\n')
-    .trimStart()
-    .replace(/(\*\*[^*\n]+\*\*)[ \t]*(?=\*\*)/gu, '$1\n\n');
-  const lines = normalized.split('\n').map((line) => {
-    // 刚收到段首的一两颗星号时先暂隐，等待后续标题正文到达。
-    if (/^\*{1,2}$/u.test(line)) return '';
-    if (line.startsWith('**')) {
-      const closed = /^\*\*([^*\n]+)\*\*(.*)$/u.exec(line);
-      if (closed) {
-        // 闭合标题后紧跟的孤立星号属于下一段标题前缀，暂隐等待完整。
-        const rest = closed[2]!.replace(/^[ \t]*\*{1,2}$/u, '');
-        return `${closed[1]!}${rest}`;
-      }
-      // 仍在输入的加粗标题：去掉前导 ** 及尾部尚未成对的单颗 *。
-      return line.slice(2).replace(/\*$/u, '');
-    }
-    return line;
-  });
-  return lines.join('\n').trim();
+  return isAntigravityReasoningText(payload) || [payload.reasoningPresentation, recordValue(payload.detail).reasoningPresentation].some((kind) => kind === 'process_text' || kind === 'details_collapsed');
 }
 
 /** 过滤尚未填入正文的摘要分段。 */
