@@ -13,6 +13,7 @@
 		B00000000000000000000006 /* ConversationView.swift */ = {isa = PBXBuildFile; fileRef = F00000000000000000000006; };
 		B00000000000000000000007 /* InteractionViews.swift */ = {isa = PBXBuildFile; fileRef = F00000000000000000000007; };
 		B00000000000000000000008 /* Assets.xcassets */ = {isa = PBXBuildFile; fileRef = F00000000000000000000008; };
+		B0000000000000000000000A /* PrivacyInfo.xcprivacy */ = {isa = PBXBuildFile; fileRef = F0000000000000000000000A; };
 		F00000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSONValue.swift; sourceTree = "<group>"; };
 		F00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAPI.swift; sourceTree = "<group>"; };
 		F00000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileStore.swift; sourceTree = "<group>"; };
@@ -22,6 +23,7 @@
 		F00000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InteractionViews.swift; sourceTree = "<group>"; };
 		F00000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F00000000000000000000009 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = ZeusMobileTest.app; sourceTree = BUILT_PRODUCTS_DIR; includeInIndex = 0; };
+		F0000000000000000000000A = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 /* 工程只有一个 iPhone 应用目标；签名团队由本机 Xcode 选择。 */
 		A00000000000000000000001 = {
 			isa = PBXProject;
@@ -49,11 +51,11 @@
 			productType = "com.apple.product-type.application";
 		};
 		E00000000000000000000001 = {isa = PBXGroup; children = (E00000000000000000000002, E00000000000000000000003); sourceTree = "<group>"; };
-		E00000000000000000000002 = {isa = PBXGroup; path = Zeus; sourceTree = "<group>"; children = (F00000000000000000000001, F00000000000000000000002, F00000000000000000000003, F00000000000000000000004, F00000000000000000000005, F00000000000000000000006, F00000000000000000000007, F00000000000000000000008); };
+		E00000000000000000000002 = {isa = PBXGroup; path = Zeus; sourceTree = "<group>"; children = (F00000000000000000000001, F00000000000000000000002, F00000000000000000000003, F00000000000000000000004, F00000000000000000000005, F00000000000000000000006, F00000000000000000000007, F00000000000000000000008, F0000000000000000000000A); };
 		E00000000000000000000003 = {isa = PBXGroup; name = Products; sourceTree = "<group>"; children = (F00000000000000000000009); };
 		900000000000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (B00000000000000000000001, B00000000000000000000002, B00000000000000000000003, B00000000000000000000004, B00000000000000000000005, B00000000000000000000006, B00000000000000000000007); runOnlyForDeploymentPostprocessing = 0; };
 		900000000000000000000002 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		900000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (B00000000000000000000008); runOnlyForDeploymentPostprocessing = 0; };
+		900000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (B00000000000000000000008, B0000000000000000000000A); runOnlyForDeploymentPostprocessing = 0; };
 /* 最低 iOS 17，系统 Swift 6 严格并发检查；不加入后台保活或推送权限。 */
 		C00000000000000000000001 = {isa = XCConfigurationList; buildConfigurations = (D00000000000000000000001, D00000000000000000000002); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		C00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (D00000000000000000000003, D00000000000000000000004); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };

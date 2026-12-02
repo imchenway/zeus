@@ -31,6 +31,20 @@
 - 会话输入栏可保存模型、思考强度、速度和权限。权限变化会同步到当前执行。待发送消息可以编辑、删除；活动轮次可接收队首引导。
 - 原生界面单独维护，优点是系统导航、相机、安全输入与钥匙串可直接使用；代价是需要同步维护移动展示协议，且 Mac 与 Tailscale 必须在线才能操作。
 
+## TestFlight 外测资料
+
+在 GitHub Actions 打开 **iOS TestFlight** 工作流，选择默认分支并勾选「签名并上传到 App Store Connect」。工作流使用团队的 `APPLE_TEAM_ID`、`APPLE_API_KEY_ID`、`APPLE_API_ISSUER`、`APPLE_API_KEY_P8` secrets，API 密钥需要签名及上传权限。先在 Apple 后台建立与工程 Bundle ID 相同的 iOS App 记录；已有记录使用其他标识时，将仓库变量 `IOS_BUNDLE_ID` 设为该标识。
+
+构建处理完毕后，在 App Store Connect 的 TestFlight 中为外部群组选择该构建，填写测试资料并提交 Beta App Review。外测获批并向该组开放后，在群组中启用公开链接，使用 Apple 提供的 `https://testflight.apple.com/join/…` 地址邀请用户。[Apple 外部测试说明](https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers/)
+
+仅需归档时，手动运行时保留「上传」未勾选，或推送以 `ios-archive-` 开头的 Git 标签。工作流会保存未签名的 `.xcarchive`，可下载并解压后用 Xcode Organizer 查看。
+
+**Beta App 描述**　Zeus 让你在 iPhone 上继续 Mac 上的工作。配对后可以查看项目和任务、继续会话，也可以在手机上回答问题和确认审批。需要 iOS 17 或更高版本，并保持运行 Zeus 的 Mac 在线。
+
+**给审核员的说明**　iPhone 和 Mac 须连接同一 Tailscale 网络。在 Mac 的 Zeus「设置 → 运行时 → iPhone 移动设备」启用连接并添加设备。在 iPhone 点「扫描 Mac 上的二维码」，或手动输入 Mac 显示的 HTTPS 地址和六位配对码。在 Mac 确认后，iPhone 会显示「概览」「项目」「会话」「连接」。配对码五分钟有效，应在配对时生成。
+
+发布负责人在 App Store Connect 填写实际接收反馈的邮箱、审核联系人的姓名、邮箱和电话，并安排审核期间可用的配对环境。[Apple 外测资料说明](https://developer.apple.com/help/app-store-connect/test-a-beta-version/provide-test-information/)
+
 ## 验证入口
 
 在仓库根目录执行：
