@@ -25,8 +25,8 @@ export function estimateAntigravityUsage(model: string, usage: TokenUsageBreakdo
     else if (id === 'gemini-3.1-pro-preview') {
       snapshot.longContext = usage.inputTokens > 200_000;
       rates = snapshot.longContext ? [4, 0.4, 18, null] : [2, 0.2, 12, null];
-    } else if (/^claude-sonnet-5[.-]5(?:-(?:thinking|low|medium|high|max))*$/u.test(id)) rates = [2, 0.1, 10, null];
-    else if (/^claude-opus-5[.-]5(?:-(?:thinking|low|medium|high|max))*$/u.test(id)) rates = [4, 0.2, 20, null];
+    } else if (/^claude-sonnet-5[.-]5(?:-(?:thinking|low|medium|high|xhigh|max))*$/u.test(id)) rates = [2, 0.1, 10, null];
+    else if (/^claude-opus-5[.-]5(?:-(?:thinking|low|medium|high|xhigh|max))*$/u.test(id)) rates = [4, 0.2, 20, null];
     if (rates) {
       const [input, cachedInput, output, cacheWrite] = rates;
       snapshot.catalogDate = catalogDate;

@@ -685,7 +685,7 @@ const officialDeepSeekReasoningOptions = sameNameReasoningOptions(['low', 'high'
 
 /**
  * 判定一个模型该用哪份推理档位清单，命中即止：
- * 用户手工指定 → 原生 Claude 型号或官方端点档案 → 厂商档位表 → 内置目录 → 家族预设。
+ * 用户手工指定 → 已识别 Claude 型号或官方端点档案 → 厂商档位表 → 内置目录 → 家族预设。
  * 第三方 GPT 匹配 Codex 的具体型号，目录缺项时可沿用之前匹配到的清单。
  */
 function resolveReasoningProfile(model: ConfiguredModelDefinition, route: ReasoningRoute, codexCatalog?: ReadonlyMap<string, CodexReasoningCatalogEntry>): ConfiguredReasoningProfile {
@@ -694,23 +694,27 @@ function resolveReasoningProfile(model: ConfiguredModelDefinition, route: Reason
   const observedAt = stored.checkedAt;
   if (stored.basis === 'user' && stored.options.length > 0) return { ...stored, state: 'supported' };
   const normalizedId = route.modelId.toLowerCase();
-  if (route.protocolFamily === 'anthropic_messages') {
-    /** Claude 的档位取决于具体型号和原生 Messages 协议。 */
-    const claude = resolveClaudeReasoningSettings(normalizedId);
-    if (claude) {
+  // 图像、视频、语音这类模型没有推理档位，不参与任何按名字来的推断（厂商文档档位表和家族预设都不参与）。
+  const nonChat = nonChatModelKeywords.some((keyword) => normalizedId.includes(keyword));
+  const anthropicMessages = route.protocolFamily === 'anthropic_messages';
+  /** 已知 Claude 型号在 OpenAI 兼容中转上同样按官方档位表生效，但仅原生 Messages 协议保留 off。 */
+  const claude = !nonChat ? resolveClaudeReasoningSettings(normalizedId) : undefined;
+  if (claude) {
+    const levels = anthropicMessages ? claude.levels : claude.levels.filter((level) => level !== 'off');
+    if (levels.length > 0) {
       return {
         state: 'supported',
-        options: claude.levels.map((level) => ({ id: level, piLevel: level, label: null, wire: level === 'off' ? null : level })),
-        defaultId: claude.defaultLevel,
+        options: levels.map((level) => ({ id: level, piLevel: level, label: null, wire: level === 'off' ? null : level })),
+        defaultId: levels.includes(claude.defaultLevel) ? claude.defaultLevel : levels[0]!,
         thinkingFormat: route.thinkingFormat,
         basis: 'vendor_docs',
         checkedAt: observedAt,
       };
     }
-    // 无法识别型号时，保留上游默认行为和手工设置入口。
-    if (/(?:^|[^a-z0-9])(?:claude|fable|mythos)(?:$|[^a-z0-9])/u.test(normalizedId)) {
-      return { state: 'unverified', options: [], defaultId: null, thinkingFormat: route.thinkingFormat, basis: 'unidentified', checkedAt: observedAt };
-    }
+  }
+  // 无法识别型号时，原生 Anthropic 保留上游默认行为和手工设置入口。
+  if (anthropicMessages && /(?:^|[^a-z0-9])(?:claude|fable|mythos)(?:$|[^a-z0-9])/u.test(normalizedId)) {
+    return { state: 'unverified', options: [], defaultId: null, thinkingFormat: route.thinkingFormat, basis: 'unidentified', checkedAt: observedAt };
   }
   if (isOfficialDeepSeekApiConnection(route)) {
     return {
@@ -722,8 +726,6 @@ function resolveReasoningProfile(model: ConfiguredModelDefinition, route: Reason
       checkedAt: observedAt,
     };
   }
-  // 图像、视频、语音这类模型没有推理档位，不参与任何按名字来的推断（厂商文档档位表和家族预设都不参与）。
-  const nonChat = nonChatModelKeywords.some((keyword) => normalizedId.includes(keyword));
   // 已核对过厂商文档的家族优先于目录：目录里的档位表可能是过期的。
   for (const vendor of nonChat ? [] : verifiedVendorReasoningProfiles) {
     if (!vendor.keywords.some((keyword) => normalizedId.includes(keyword))) continue;
