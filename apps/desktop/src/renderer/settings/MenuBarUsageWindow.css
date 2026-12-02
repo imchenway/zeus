@@ -689,9 +689,17 @@ body:has(.menu-bar-usage-root),
   font-size: 11px;
 }
 
-.menu-bar-usage-cost-detail > strong {
+.menu-bar-usage-cost-detail > strong,
+.menu-bar-usage-cost-detail > header > strong {
   font-size: 12px;
   font-weight: 650;
+}
+
+.menu-bar-usage-cost-note {
+  margin: 4px 0 0;
+  color: var(--usage-muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .menu-bar-usage-cost-table-scroll {

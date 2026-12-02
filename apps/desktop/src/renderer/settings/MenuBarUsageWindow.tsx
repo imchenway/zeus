@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { formatZeusDateTime, formatCodexCredits, hasPositiveCodexCredits, hasEquivalentUsageCost, isCodexSubscriptionUsage } from '@zeus/shared';
-import type { CodexOfficialRateWindow, KiloAccountUsage, UsageModelCostBreakdown, UsageModelOutputRateBreakdown, UsageOverviewRange, UsageOverviewSnapshot, UsageProviderSummary } from '@zeus/shared';
+import type { CodexOfficialRateWindow, KiloAccountUsage, UsageModelCostBreakdown, UsageModelOutputRateBreakdown, UsageOverviewRange, UsageOverviewRangeSummary, UsageOverviewSnapshot, UsageProviderSummary } from '@zeus/shared';
 import type { AppShellSettings, DashboardClient } from '../apiClient.js';
 import { compareModelNames } from '../modelOptionPresentation.js';
 import { ModelProviderBadge, useModelProviderAppearances } from '../modelProviderAppearance.js';
@@ -44,7 +44,8 @@ type ChartSource = 'local' | 'account';
 type DailySlot = { date: string; value: number | null; complete: boolean };
 
 /** 指标明细复用同一个独立原生浮窗，并由类型决定表格内容。 */
-type MetricDetail = { kind: 'cost'; label: string; entries: UsageModelCostBreakdown[]; equivalentCost: boolean } | { kind: 'output-rate'; label: string; entries: UsageModelOutputRateBreakdown[] };
+type MetricDetail =
+  { kind: 'cost'; label: string; entries: UsageModelCostBreakdown[]; equivalentCost: boolean; coverageNote: string; hasUnpricedTokens: boolean } | { kind: 'output-rate'; label: string; entries: UsageModelOutputRateBreakdown[] };
 
 /** 指标展示值可选携带结构化明细。 */
 type MetricValue = {
@@ -93,6 +94,11 @@ const copy = {
     equivalentCostDetail: '模型等价费用明细',
     /** 等价费用说明保持本地估算与官方扣款的区别。 */
     equivalentCostHint: '按已知模型费率估算 Zeus 本地等价费用，非实际扣款。',
+    missingUsageTurns: (count: number) => `${count.toLocaleString('zh-CN')} 轮缺少用量。`,
+    usageNotRecorded: '有用量未记入账本。',
+    recordedTokensPriced: '已记录的可计费 Token 均已计价。',
+    unpricedUsage: (tokens: number | undefined, share: string) => (tokens === undefined ? `本期已记录可计费 Token 中，${share} 未计价。` : `${tokens.toLocaleString('zh-CN')} Token 未计价，占本期已记录可计费 Token 的 ${share}。`),
+    knownCostOnly: '仅含已记录且已计价的用量',
     /** 官方账户剩余点数与订阅额度分别展示。 */
     remainingCredits: '剩余点数',
     costDetail: '模型费用明细',
@@ -178,6 +184,12 @@ const copy = {
     equivalentCostDetail: 'Model equivalent cost details',
     /** 英文等价费用与实际扣款的边界说明。 */
     equivalentCostHint: 'Zeus-local equivalent cost estimated at known model rates; not actual charges.',
+    missingUsageTurns: (count: number) => `${count.toLocaleString('en-US')} ${count === 1 ? 'turn is' : 'turns are'} missing usage data.`,
+    usageNotRecorded: 'Some usage could not be recorded.',
+    recordedTokensPriced: 'All recorded billable tokens are priced.',
+    unpricedUsage: (tokens: number | undefined, share: string) =>
+      tokens === undefined ? `${share} of recorded billable tokens in this period are unpriced.` : `${tokens.toLocaleString('en-US')} unpriced ${tokens === 1 ? 'token' : 'tokens'} (${share} of recorded billable tokens in this period).`,
+    knownCostOnly: 'Includes recorded, priced usage only',
     /** 英文官方剩余点数标签。 */
     remainingCredits: 'Credits remaining',
     costDetail: 'Model cost details',
@@ -710,13 +722,13 @@ function readMetricValues(provider: UsageProviderSummary, language: Language, ra
   const equivalentCost = hasEquivalentUsageCost(provider);
   /** 今日范围无需重复解释单价周期，只隐藏周期，不改变费用聚合结果。 */
   const costBreakdown = range === 'today' ? summary.costBreakdown.map((entry) => ({ ...entry, pricePeriod: null })) : summary.costBreakdown;
+  const coverage = describeCostCoverage(summary, language);
   return [
     { label: text.tokens, value: formatIncompleteTokens(local.totalTokens, summary.complete, language) },
     {
       label: equivalentCost ? text.equivalentCost : text.cost,
-      // 只要当前范围已有已计价费用即展示，不完整或部分缺价时统一标明“部分”。
-      value: local.apiEquivalentUsd !== null && local.priceCoverage ? formatIncompleteUsd(local.apiEquivalentUsd, complete && local.priceCoverage === 1, language) : complete ? text.noPrice : '—',
-      detail: costBreakdown.length ? { kind: 'cost', label: equivalentCost ? text.equivalentCostDetail : text.costDetail, entries: costBreakdown, equivalentCost } : undefined,
+      value: formatUsd(local.apiEquivalentUsd, local.priceCoverage, language, complete ? text.noPrice : '—'),
+      detail: costBreakdown.length || coverage.coverageNote ? { kind: 'cost', label: equivalentCost ? text.equivalentCostDetail : text.costDetail, entries: costBreakdown, equivalentCost, ...coverage } : undefined,
     },
     { label: text.cacheHit, value: cacheAvailable ? formatPercent(local.cacheHitRate, language, '—') : text.cacheUnsupported },
     {
@@ -725,6 +737,29 @@ function readMetricValues(provider: UsageProviderSummary, language: Language, ra
       detail: summary.outputRateBreakdown.length ? { kind: 'output-rate', label: text.outputRateDetail, entries: summary.outputRateBreakdown } : undefined,
     },
   ];
+}
+
+/** 费用图标只标记未计价 Token；明细分别说明缺用量的轮数与未计价占比。 */
+function describeCostCoverage(summary: UsageOverviewRangeSummary, language: Language) {
+  const text = copy[language];
+  const {
+    costCoverage,
+    local: { priceCoverage },
+  } = summary;
+  const notes: string[] = [];
+  if (costCoverage?.incompleteTurnCount) notes.push(text.missingUsageTurns(costCoverage.incompleteTurnCount));
+  if (costCoverage?.hasWriteFailure) notes.push(text.usageNotRecorded);
+  if (!costCoverage && !summary.complete) notes.push(text.incomplete + (language === 'zh-CN' ? '。' : '.'));
+
+  const hasUnpricedTokens = priceCoverage !== null && priceCoverage < 1;
+  if (hasUnpricedTokens) {
+    const share = 1 - priceCoverage;
+    const percent = share < 0.0001 ? '<0.01%' : new Intl.NumberFormat(language, { style: 'percent', maximumFractionDigits: 2 }).format(share);
+    notes.push(text.unpricedUsage(costCoverage?.unpricedTokens, percent));
+  } else if (!summary.complete && priceCoverage === 1) {
+    notes.push(text.recordedTokensPriced);
+  }
+  return { hasUnpricedTokens, coverageNote: notes.join(language === 'zh-CN' ? '' : ' ') };
 }
 
 /** 完整展示官方额度窗口，避免备用额度的较低余额遮住重置后的主额度。 */
@@ -1074,6 +1109,7 @@ function MetricDetailPopover(props: { detail: MetricDetail; language: Language; 
         type="button"
         className="menu-bar-usage-cost-detail-trigger"
         aria-label={`${props.detail.label} · ${props.detail.kind === 'cost' ? text.showCostDetail : text.showOutputRateDetail}`}
+        aria-description={props.detail.kind === 'cost' ? props.detail.coverageNote || undefined : undefined}
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={togglePinned}
@@ -1083,7 +1119,7 @@ function MetricDetailPopover(props: { detail: MetricDetail; language: Language; 
           showCostDetail(true);
         }}
       >
-        <span aria-hidden="true">?</span>
+        <span aria-hidden="true">{props.detail.kind === 'cost' && props.detail.hasUnpricedTokens ? '!' : '?'}</span>
       </Button>
     </div>
   );
@@ -1150,11 +1186,7 @@ export function MenuBarUsageCostDetailWindow(props: { initialPayload: MenuBarUsa
 /** 独立窗口按载荷类型渲染对应表格，窗口交互和定位保持共用。 */
 function MetricDetailPanel(props: { payload: NonNullable<MenuBarUsageCostDetailPayload> }) {
   const { payload } = props;
-  return payload.kind === 'cost' ? (
-    <CostBreakdownPanel entries={payload.entries} label={payload.label} language={payload.language} equivalentCost={payload.equivalentCost} provider={payload.provider} />
-  ) : (
-    <OutputRateBreakdownPanel entries={payload.entries} label={payload.label} language={payload.language} provider={payload.provider} />
-  );
+  return payload.kind === 'cost' ? <CostBreakdownPanel {...payload} /> : <OutputRateBreakdownPanel entries={payload.entries} label={payload.label} language={payload.language} provider={payload.provider} />;
 }
 
 /** 按模型和速度档位展示同一时间范围内加权后的请求输出速率。 */
@@ -1224,7 +1256,7 @@ function compareModelPriceTiers(left: UsageModelCostBreakdown, right: UsageModel
 }
 
 /** 费用明细按原始模型 ID 分组，每行对应一个计费档位和价格快照。 */
-function CostBreakdownPanel(props: { entries: UsageModelCostBreakdown[]; label: string; language: Language; equivalentCost?: boolean; provider?: UsageModelProviderAppearance }) {
+function CostBreakdownPanel(props: { entries: UsageModelCostBreakdown[]; label: string; language: Language; equivalentCost?: boolean; provider?: UsageModelProviderAppearance; coverageNote?: string }) {
   /** 列名和辅助说明始终跟随当前语言。 */
   const text = copy[props.language];
   /** 独立窗口读取明确的计费口径，不通过标题文字猜测供应商类型。 */
@@ -1235,8 +1267,11 @@ function CostBreakdownPanel(props: { entries: UsageModelCostBreakdown[]; label: 
   const modelGroups = [...Map.groupBy(props.entries, (entry) => entry.model)].sort(([left], [right]) => compareModelNames(left, right, 'ascending'));
   return (
     <section className="menu-bar-usage-cost-detail menu-bar-usage-cost-detail-window" role="dialog" aria-label={props.label}>
-      <strong>{props.label}</strong>
-      <div className="menu-bar-usage-cost-table-scroll" data-scrollable={props.entries.length > 8}>
+      <header>
+        <strong>{props.label}</strong>
+        {props.coverageNote && <p className="menu-bar-usage-cost-note">{props.coverageNote}</p>}
+      </header>
+      <div className="menu-bar-usage-cost-table-scroll" data-scrollable={props.entries.length > 8} hidden={!props.entries.length}>
         <table>
           <thead>
             <tr>
@@ -1483,7 +1518,7 @@ function formatCurrency(value: number, language: Language): string {
   return formatCostAmount(value, 'USD', language);
 }
 
-/** 主金额只标记估算属性；未计价范围由紧邻指标区的覆盖率说明统一承载。 */
+/** 主金额只标记估算属性，计价覆盖范围由费用明细说明。 */
 function formatUsd(value: number | null, coverage: number | null | undefined, language: Language, unavailable: string): string {
   if (value === null || !coverage) return unavailable;
   return `~${formatCurrency(value, language)}`;
@@ -1491,12 +1526,9 @@ function formatUsd(value: number | null, coverage: number | null | undefined, la
 
 /** 柱图槽位金额：槽位已按天过滤缺失与未定价，这里只做格式化。 */
 function formatUsdText(value: number | null, language: Language, complete: boolean): string {
-  return value === null ? '' : formatIncompleteUsd(value, complete, language);
-}
-
-/** 不完整费用显示已计价部分，不能把估算金额表达成真实账单下限。 */
-function formatIncompleteUsd(value: number, complete: boolean, language: Language): string {
-  return `${complete ? '' : language === 'zh-CN' ? '部分 ' : 'Partial '}~${formatCurrency(value, language)}`;
+  if (value === null) return '';
+  const amount = `~${formatCurrency(value, language)}`;
+  return complete ? amount : `${amount} · ${copy[language].knownCostOnly}`;
 }
 
 /** 直接显示本地日期和时间，跨日重置无需悬停猜测。 */

@@ -192,6 +192,15 @@ export interface UsageOverviewRangeSummary {
   local: CodexLocalUsageTotals;
   /** 当前范围内按模型和历史单价归组的费用依据。 */
   costBreakdown: UsageModelCostBreakdown[];
+  /** 当前周期的费用统计缺项，旧版概览没有具体数量。 */
+  costCoverage?: {
+    /** 已入账但用量不完整的轮数。 */
+    incompleteTurnCount: number;
+    /** 已记录的可计费 Token 中尚未计价的数量。 */
+    unpricedTokens: number;
+    /** 仍有未补齐的账本写入，涉及的轮数未知。 */
+    hasWriteFailure: boolean;
+  };
   /** 当前范围内按实际请求模型和速度档位归组的输出速率。 */
   outputRateBreakdown: UsageModelOutputRateBreakdown[];
   /** 当前范围内有完整用量，且没有未补齐的写入失败。 */

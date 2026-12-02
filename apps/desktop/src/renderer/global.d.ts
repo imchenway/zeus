@@ -76,7 +76,8 @@ type MenuBarUsageDetailBridgeBase = {
 };
 
 /** 费用或模型速率明细使用可判别联合，Renderer 不猜测条目结构。 */
-type MenuBarUsageCostDetailBridgePayload = MenuBarUsageDetailBridgeBase & ({ kind: 'cost'; entries: UsageModelCostBreakdown[]; equivalentCost: boolean } | { kind: 'output-rate'; entries: UsageModelOutputRateBreakdown[] });
+type MenuBarUsageCostDetailBridgePayload = MenuBarUsageDetailBridgeBase &
+  ({ kind: 'cost'; entries: UsageModelCostBreakdown[]; equivalentCost: boolean; coverageNote?: string } | { kind: 'output-rate'; entries: UsageModelOutputRateBreakdown[] });
 
 declare global {
   interface Window {

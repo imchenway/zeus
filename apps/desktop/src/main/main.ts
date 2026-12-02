@@ -486,6 +486,8 @@ type MenuBarUsageCostDetailPayload = {
   pinned: boolean;
   /** 明确传递 Codex 订阅的等价费用口径，独立明细窗口不猜测标题语义。 */
   equivalentCost: boolean;
+  /** 当前周期的用量和计价缺项说明。 */
+  coverageNote?: string;
   /** 模型用量表的供应商身份及可选本地图标。 */
   provider?: import('@zeus/shared').UsageModelProviderAppearance;
 };
@@ -3445,7 +3447,8 @@ function normalizeMenuBarUsageCostDetailPayload(input: unknown): MenuBarUsageCos
   if (candidate.language !== 'zh-CN' && candidate.language !== 'en-US') throw new TypeError('菜单栏费用明细语言无效。');
   if (candidate.appearance !== 'light' && candidate.appearance !== 'dark' && candidate.appearance !== 'system') throw new TypeError('菜单栏费用明细外观无效。');
   if (candidate.kind !== 'cost' && candidate.kind !== 'output-rate') throw new TypeError('菜单栏指标明细类型无效。');
-  if (!entries?.length || entries.length > 100 || entries.some((entry) => !entry || typeof entry !== 'object' || Array.isArray(entry))) throw new TypeError('菜单栏费用明细条目无效。');
+  const coverageNote = candidate.kind === 'cost' && typeof candidate.coverageNote === 'string' ? candidate.coverageNote.trim().slice(0, 400) : undefined;
+  if (!entries || (!entries.length && !coverageNote) || entries.length > 100 || entries.some((entry) => !entry || typeof entry !== 'object' || Array.isArray(entry))) throw new TypeError('菜单栏费用明细条目无效。');
   if (!anchor || typeof anchor.x !== 'number' || !Number.isFinite(anchor.x) || typeof anchor.y !== 'number' || !Number.isFinite(anchor.y)) throw new TypeError('菜单栏费用明细锚点无效。');
   if (typeof candidate.pinned !== 'boolean') throw new TypeError('菜单栏费用明细固定状态无效。');
   if (candidate.equivalentCost !== undefined && typeof candidate.equivalentCost !== 'boolean') throw new TypeError('菜单栏费用明细计费口径无效。');
@@ -3471,6 +3474,7 @@ function normalizeMenuBarUsageCostDetailPayload(input: unknown): MenuBarUsageCos
     anchor: { x: anchor.x, y: anchor.y },
     pinned: candidate.pinned,
     equivalentCost: candidate.equivalentCost === true,
+    coverageNote,
     provider,
   };
 }

@@ -342,11 +342,18 @@ function buildProviderSummary(input: {
 
 /** 统一构造菜单栏单个时间范围的指标、费用明细和模型速率明细。 */
 function buildOverviewRangeSummary(rows: readonly CodexUsageLedgerRecord[], pricePeriods: ReadonlyMap<string, UsageModelPricePeriod>, outputRateByTurn: OutputRateIndex, hasWriteFailure: boolean): UsageOverviewRangeSummary {
+  let incompleteTurnCount = 0;
+  let unpricedTokens = 0;
+  for (const { usageComplete, estimate } of rows) {
+    if (!usageComplete) incompleteTurnCount++;
+    unpricedTokens += estimate.billableTokens - estimate.pricedTokens;
+  }
   return {
     local: aggregateRows(rows, outputRateByTurn),
     costBreakdown: aggregateCostBreakdown(rows, pricePeriods),
+    costCoverage: { incompleteTurnCount, unpricedTokens, hasWriteFailure },
     outputRateBreakdown: aggregateOutputRateBreakdown(rows, outputRateByTurn),
-    complete: !hasWriteFailure && rows.every((row) => row.usageComplete),
+    complete: !hasWriteFailure && incompleteTurnCount === 0,
   };
 }
 
