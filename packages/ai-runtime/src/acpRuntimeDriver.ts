@@ -509,13 +509,7 @@ export abstract class AcpRuntimeDriver {
           }
           const retryKind = attemptError.retryKind;
           const canRetryError =
-            Boolean(retryPolicy && retryKind) &&
-            !run.interactionError &&
-            !run.abort.signal.aborted &&
-            !connection.isClosed &&
-            this.processes.has(connection) &&
-            !this.runBlocked() &&
-            (retryKind !== 'not_found' || run.progressVersion > 0);
+            Boolean(retryPolicy && retryKind) && !run.interactionError && !run.abort.signal.aborted && !connection.isClosed && this.processes.has(connection) && !this.runBlocked() && (retryKind !== 'not_found' || run.progressVersion > 0);
           if (!canRetryError || !retryPolicy || !retryKind) {
             attemptError.apply?.();
             this.finish(session, false, attemptError.error);

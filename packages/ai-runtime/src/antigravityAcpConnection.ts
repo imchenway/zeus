@@ -36,12 +36,7 @@ export async function readAntigravityVerification(connection: AcpConnection, sin
 }
 
 /** 普通警告文本只有与本轮执行器的错误同时出现时才改变终态。 */
-export async function antigravityPromptFailure(
-  connection: AcpConnection,
-  text: string,
-  since: number | null,
-  stopReason?: string,
-): Promise<{ error: Error; verification?: { url: string | null }; retryKind?: AntigravityRetryKind } | null> {
+export async function antigravityPromptFailure(connection: AcpConnection, text: string, since: number | null, stopReason?: string): Promise<{ error: Error; verification?: { url: string | null }; retryKind?: AntigravityRetryKind } | null> {
   const hasNotice = text.trimStart().startsWith('⚠');
   if (!hasNotice && stopReason !== 'error') return null;
   const diagnostics = await diagnosticTail(connection, since);
