@@ -22,3 +22,24 @@
   overflow: auto;
   position: absolute;
 }
+
+/* 允许直接划选复制图表内文字，作用域限定在画布容器而不影响缩放按钮。 */
+.session-mermaid-preview div:has(> [data-mermaid-wrapper]),
+.session-mermaid-preview [data-mermaid-wrapper],
+.session-mermaid-preview [data-mermaid-wrapper] svg,
+.session-mermaid-preview [data-mermaid-wrapper] svg * {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+
+/* 未放大或未平移时默认展示常规指针，避免误导用户只能拖动画布。 */
+.session-mermaid-preview:not([data-pannable='true']) div:has(> [data-mermaid-wrapper]),
+.session-mermaid-preview:not([data-pannable='true']) [data-mermaid-wrapper] {
+  cursor: default !important;
+}
+
+/* 图表文字始终可命中并展示文本光标，覆盖 Mermaid 内部样式的高优先级规则。 */
+.session-mermaid-preview [data-mermaid-wrapper] svg :is(text, tspan, textPath, foreignObject, foreignObject *) {
+  cursor: text !important;
+  pointer-events: auto !important;
+}

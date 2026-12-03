@@ -6,13 +6,14 @@ import 'markstream-react/index.css';
 import './conversationMermaid.css';
 // 公式与字体资源随应用打包，供所有 Markdown 展示入口共用。
 import 'katex/dist/katex.min.css';
-import { memo, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { memo, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { ConversationInlineResource, ConversationMarkdownImage, ConversationResourceCard, ConversationResourceVideo, isImageResource, isVideoResource } from './ConversationResources.js';
 import { SessionCodeBlock, SessionMarkdownTable } from './SessionMarkdownBlocks.js';
 import { MessageCheckIcon } from './SessionMessageIcons.js';
 import { MarkdownDocumentOutline } from './MarkdownDocumentOutline.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
 import { Button } from '../ui/Button.js';
+import { copyText } from '../ui/clipboard.js';
 
 export type ConversationMarkdownPhase = 'streaming' | 'final';
 
@@ -791,6 +792,14 @@ function sketchMermaidGeometry(diagram: SVGSVGElement, isDark: boolean): (() => 
   };
 }
 
+/** 按计算变换矩阵判断图表是否处于放大或已平移状态，用于区分选字与拖拽平移。 */
+function isMermaidWrapperPannable(wrapper: HTMLElement): boolean {
+  const transform = getComputedStyle(wrapper).transform;
+  if (!transform || transform === 'none') return false;
+  const matrix = new DOMMatrixReadOnly(transform);
+  return matrix.a > 1.001 || Math.abs(matrix.e) > 0.5 || Math.abs(matrix.f) > 0.5;
+}
+
 /** 自定义节点不会收到默认 loading=false，须显式结束已闭合图表的生成状态。 */
 function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>) {
   /** 语言和正文阶段来自所有 Markdown 展示入口共用的上下文。 */
@@ -969,6 +978,37 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
       active = false;
     };
   }, [languageLabels.diagramRenderFailed, languageLabels.diagramRuntimeUnavailable, languageLabels.diagramSyntaxInvalid, onRenderError, props.node.code, streaming]);
+  /** 同步并返回当前是否处于放大或平移状态，保持背景指针与拖拽分流一致。 */
+  const syncMermaidPannable = useCallback((): boolean => {
+    const preview = previewRef.current;
+    const wrapper = preview?.querySelector<HTMLElement>('[data-mermaid-wrapper]');
+    const pannable = Boolean(wrapper && isMermaidWrapperPannable(wrapper));
+    if (preview) {
+      if (pannable) preview.dataset.pannable = 'true';
+      else delete preview.dataset.pannable;
+    }
+    return pannable;
+  }, []);
+  useLayoutEffect(() => {
+    delete previewRef.current?.dataset.pannable;
+  }, [previewKey]);
+  /** 默认 100% 视图优先原生文字拖选；放大或平移后仅文字节点拦截拖拽，空白区域继续平移。 */
+  const handlePreviewMouseDownCapture = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      const target = event.target instanceof Element ? event.target : event.target instanceof Node ? event.target.parentElement : null;
+      if (!target || target.closest('button')) return;
+      const pannable = syncMermaidPannable();
+      const onText = Boolean(target.closest('text, tspan, textPath, foreignObject'));
+      if (!pannable || onText) {
+        event.stopPropagation();
+        return;
+      }
+      // 放大后拖动空白区域平移时阻止浏览器顺带启动文字选区。
+      event.preventDefault();
+    },
+    [syncMermaidPannable],
+  );
   return (
     <div
       ref={containerRef}
@@ -980,7 +1020,20 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
       aria-busy={streaming || undefined}
     >
       <div className="session-mermaid-content">
-        <div ref={previewRef} className="session-mermaid-preview" data-default-theme={useDefaultTheme} hidden={Boolean(diagnostic)} inert={showSource}>
+        <div
+          ref={previewRef}
+          className="session-mermaid-preview"
+          data-default-theme={useDefaultTheme}
+          hidden={Boolean(diagnostic)}
+          inert={showSource}
+          onMouseDownCapture={handlePreviewMouseDownCapture}
+          onClick={(event) => {
+            if (event.target instanceof Element && event.target.closest('button')) requestAnimationFrame(syncMermaidPannable);
+          }}
+          onMouseUp={() => {
+            if (previewRef.current?.dataset.pannable) syncMermaidPannable();
+          }}
+        >
           {/* 重建后的图从整体视图开始，宽度测量读取当前布局的 SVG。 */}
           <MermaidBlockNode key={previewKey} {...props} node={node} loading={streaming} isDark={isDark} showHeader={false} onRenderError={onRenderError} />
         </div>
@@ -1351,35 +1404,4 @@ function decodeReferencePath(href: string): string {
     .replace(/#L\d+(?:-L?\d+)?$/iu, '')
     .replace(/:L\d+(?:-L?\d+)?$/iu, '')
     .replace(/:\d+(?::\d+)?$/u, '');
-}
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    const result = await globalThis.window?.zeus?.writeClipboardText?.(text);
-    if (result?.written) return true;
-  } catch {
-    // 原生桥不可用时继续尝试浏览器剪贴板。
-  }
-  try {
-    if (globalThis.navigator?.clipboard?.writeText) {
-      await globalThis.navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // file:// 页面通常没有 Clipboard API 权限，继续使用同步选区兜底。
-  }
-  if (typeof document === 'undefined' || !document.body || typeof document.execCommand !== 'function') return false;
-  const textarea = document.createElement('textarea');
-  textarea.value = text;
-  textarea.readOnly = true;
-  textarea.style.inset = '0 auto auto -10000px';
-  textarea.style.opacity = '0';
-  textarea.style.position = 'fixed';
-  document.body.append(textarea);
-  textarea.select();
-  try {
-    return document.execCommand('copy');
-  } finally {
-    textarea.remove();
-  }
 }
