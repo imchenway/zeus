@@ -190,7 +190,7 @@
 }
 
 /* 常见卡片和图表 surface 只改变材质与边界，不改变其原有尺寸。 */
-.macos-ai-app.zeus-shell :where(.task-board-card, .session-resource-card, .git-review-workbench, .project-settings-card, .model-definition-card, .im-connection-card, .codex-usage-section) {
+.macos-ai-app.zeus-shell :where(.task-board-card, .git-review-workbench, .project-settings-card, .model-definition-card, .im-connection-card, .codex-usage-section) {
   background: light-dark(color-mix(in srgb, var(--agentdesk-surface-strong) 82%, transparent), var(--zeus-dark-surface));
   border-color: var(--agentdesk-border);
   box-shadow: var(--agentdesk-shadow-soft);
@@ -385,8 +385,8 @@ body:has(.macos-ai-app.zeus-shell) {
   background: transparent;
 }
 
-/* 通用内容卡片不叠加描边；会话审阅卡片自行区分同色背景。 */
-.macos-ai-app.zeus-shell :where(.task-board-card, .session-resource-card, .git-review-workbench, .project-settings-card, .model-definition-card, .im-connection-card, .codex-usage-section, .memory-record) {
+/* 通用内容卡片不叠加描边；会话审阅和资源卡片自行区分同色背景。 */
+.macos-ai-app.zeus-shell :where(.task-board-card, .git-review-workbench, .project-settings-card, .model-definition-card, .im-connection-card, .codex-usage-section, .memory-record) {
   background: var(--zeus-card-background);
   border: 0;
   box-shadow: none;
@@ -863,7 +863,7 @@ body:has(.macos-ai-app.zeus-shell) {
   box-shadow: var(--zeus-card-shadow-soft) !important;
 }
 
-/* 通用内容卡片共用圆角与底色；会话审阅和环境操作保留自身边界。 */
+/* 通用内容卡片共用圆角与底色；会话审阅、资源卡和环境操作保留自身边界。 */
 .macos-ai-app.zeus-shell
   :where(
     .task-table-workbench,
@@ -875,7 +875,6 @@ body:has(.macos-ai-app.zeus-shell) {
     .model-definition-card,
     .im-connection-card,
     .task-board-card,
-    .session-resource-card,
     .session-goal-panel
   ) {
   background: var(--zeus-card-background) !important;

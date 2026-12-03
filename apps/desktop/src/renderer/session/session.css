@@ -9541,9 +9541,9 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 .session-codex-parity-v1 .session-resource-card {
   grid-column: 1 / -1;
   align-items: center;
-  /* 文件与草稿附件共用扁平层次，缩小图标和留白，保留清晰的打开入口。 */
+  /* 文件与草稿附件共用扁平层次，深色下补细边线避免融进同色画布。 */
   background: var(--session-message-background);
-  border: 0;
+  border: 1px solid light-dark(transparent, var(--zeus-card-border, var(--session-line)));
   border-radius: 12px;
   box-sizing: border-box;
   display: flex;
@@ -9556,18 +9556,20 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   position: relative;
 }
 
-.session-codex-parity-v1 .session-resource-card[data-error='true'] {
-  background: color-mix(in srgb, var(--session-danger) 6%, var(--session-canvas));
-}
-
-/* 网页的标题区和打开方式共用一行，窄窗口只缩短文字和操作标签。 */
+/* 网页的标题区和打开方式共用一行，并与文件审阅卡保持同一画布底与细边线。 */
 .session-codex-parity-v1 .session-resource-card[data-web-page]:not([data-compact]) {
   align-items: center;
-  border: 1px solid var(--session-line);
+  background: var(--session-canvas);
+  border-color: var(--zeus-card-border, var(--session-line));
   container-type: inline-size;
   flex-wrap: nowrap;
   min-block-size: 60px;
   padding-inline: 10px;
+}
+
+.session-codex-parity-v1 .session-resource-card[data-error='true'],
+.session-codex-parity-v1 .session-resource-card[data-web-page]:not([data-compact])[data-error='true'] {
+  background: color-mix(in srgb, var(--session-danger) 6%, var(--session-canvas));
 }
 
 .session-codex-parity-v1 .session-resource-card[data-web-page] .session-resource-card-icon {
