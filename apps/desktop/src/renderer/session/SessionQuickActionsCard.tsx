@@ -86,7 +86,7 @@ interface SourceRow {
 }
 
 /** 正文列扣掉常驻卡 332px 后，仍能容纳 768px 正文和两侧留白。 */
-const PERSISTENT_CARD_MIN_COLUMN_WIDTH = 1200;
+export const PERSISTENT_CARD_MIN_COLUMN_WIDTH = 1200;
 const DEFAULT_VISIBLE_SOURCE_COUNT = 3;
 /** 只保留最近 32 个范围的显示结果，打开时仍重新读取真实 Git 状态。 */
 const environmentStatusCache = new WeakMap<DashboardClient, Map<string, GitEnvironmentStatus>>();

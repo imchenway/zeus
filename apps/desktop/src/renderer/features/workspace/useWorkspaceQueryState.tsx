@@ -1304,21 +1304,11 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     if (sessionViewCachePersistTimerRef.current !== null) window.clearTimeout(sessionViewCachePersistTimerRef.current);
     sessionViewCachePersistTimerRef.current = window.setTimeout(persistNativeConversationViewCache, 2_500);
   }, [persistNativeConversationViewCache]);
-  /** 悬停且已命中热缓存的离屏预挂载会话编号，用 startTransition 低优提交避免阻塞交互。 */
-  const [hoverPremountConversationId, setHoverPremountConversationId] = useState<string | null>(null);
-  const hoverPremountTimerRef = useRef<number | undefined>(undefined);
-  const pendingHoverPremountIdRef = useRef<string | null>(null);
-  const selectedNativeConversationRealIdRef = useRef<string | undefined>(selectedNativeConversation?.id);
-  selectedNativeConversationRealIdRef.current = selectedNativeConversation?.id;
-  /** 后台首屏与前台水合共用持久化队列，不额外序列化整份缓存；悬停等待预挂的会话命中后即刻进入离屏槽。 */
+  /** 后台首屏与前台水合共用持久化队列，不额外序列化整份缓存。 */
   const persistPreloadedConversation = useCallback(
     (conversationId: string): void => {
       dirtySessionViewCacheRef.current.add(conversationId);
       scheduleNativeConversationViewCachePersistence();
-      if (pendingHoverPremountIdRef.current === conversationId && selectedNativeConversationRealIdRef.current !== conversationId) {
-        pendingHoverPremountIdRef.current = null;
-        startTransition(() => setHoverPremountConversationId(conversationId));
-      }
     },
     [scheduleNativeConversationViewCachePersistence],
   );
@@ -1330,41 +1320,8 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     selectedConversationId: selectedNativeConversation?.id,
     onCached: persistPreloadedConversation,
   });
-  /** 鼠标和键盘预先经过的行共享后台预取队列；停留 120ms 后触发单槽离屏预挂载，快速划过零额外挂载。 */
-  const prioritizeConversation = useCallback(
-    (id: string): void => {
-      observeConversationPreload(undefined, id);
-      if (hoverPremountTimerRef.current !== undefined) window.clearTimeout(hoverPremountTimerRef.current);
-      pendingHoverPremountIdRef.current = null;
-      if (id === selectedNativeConversationRealIdRef.current) return;
-      hoverPremountTimerRef.current = window.setTimeout(() => {
-        hoverPremountTimerRef.current = undefined;
-        if (id === selectedNativeConversationRealIdRef.current) return;
-        if (nativeConversationHotCacheRef.current.get(id)?.state.snapshot) {
-          startTransition(() => setHoverPremountConversationId(id));
-        } else {
-          pendingHoverPremountIdRef.current = id;
-        }
-      }, 120);
-    },
-    [observeConversationPreload],
-  );
-  useEffect(() => {
-    if (hoverPremountTimerRef.current !== undefined) {
-      window.clearTimeout(hoverPremountTimerRef.current);
-      hoverPremountTimerRef.current = undefined;
-    }
-    pendingHoverPremountIdRef.current = null;
-    if (selectedNativeConversation?.id) {
-      setHoverPremountConversationId((current) => (current === selectedNativeConversation.id ? null : current));
-    }
-  }, [selectedNativeConversation?.id]);
-  useEffect(
-    () => () => {
-      if (hoverPremountTimerRef.current !== undefined) window.clearTimeout(hoverPremountTimerRef.current);
-    },
-    [],
-  );
+  /** 鼠标和键盘预先经过的行共享现有后台预取队列，仅预热数据而不离屏挂载 DOM。 */
+  const prioritizeConversation = useCallback((id: string): void => observeConversationPreload(undefined, id), [observeConversationPreload]);
   useEffect(() => {
     const flush = (): void => {
       if (sessionViewCachePersistTimerRef.current !== null) window.clearTimeout(sessionViewCachePersistTimerRef.current);
@@ -1621,45 +1578,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     () => (nativeSessionTask ? (projectedTaskConversationChoices[nativeSessionTask.id] ?? []) : nativeSessionProject ? (nativeConversationChoicesByProject[nativeSessionProject.id]?.choices ?? []) : []),
     [nativeConversationChoicesByProject, nativeSessionProject, nativeSessionTask, projectedTaskConversationChoices],
   );
-  /** 悬停离屏预挂载目标：仅对已命中可读热缓存且非当前/创建中的原生会话生效，确保点击命中后原地零重建转正。 */
-  const hoverPremountTarget = useMemo(() => {
-    if (!hoverPremountConversationId || hoverPremountConversationId === selectedNativeConversation?.id) return null;
-    const choice = nativeConversationChoices.find((candidate) => candidate.id === hoverPremountConversationId);
-    if (!choice || choice.transportKind !== 'codex_native' || choice.archived || choice.taskPushCreating) return null;
-    if (Object.values(taskModelPushPendingByTask).some((pending) => pending.choice.id === choice.id)) return null;
-    const cachedState = nativeConversationHotCacheRef.current.get(choice.id)?.state;
-    if (!cachedState?.snapshot) return null;
-    const project = projectsById.get(choice.projectId);
-    if (!project) return null;
-    const taskRecordSource = choice.taskId ? tasksById.get(choice.taskId) : undefined;
-    const taskRecord = taskRecordSource ? projectTaskModelPushManagementStatus(taskRecordSource) : undefined;
-    const optimisticStatus = taskRecord ? optimisticTerminalTaskStatuses[taskRecord.id] : undefined;
-    const effectiveTaskRecord = taskRecord && optimisticStatus ? { ...taskRecord, managementStatus: optimisticStatus } : taskRecord;
-    const task = effectiveTaskRecord ? createSessionWorkspaceTask(effectiveTaskRecord, appShellSettings, appShellSettings.appLanguage) : null;
-    const owner: SessionConversationOwner = task ? { kind: 'task', projectId: task.projectId, projectName: project.name, taskId: task.id, taskTitle: task.title } : { kind: 'project', projectId: project.id, projectName: project.name };
-    const choices = task ? (projectedTaskConversationChoices[task.id] ?? []) : (nativeConversationChoicesByProject[project.id]?.choices ?? []);
-    return {
-      key: `${choice.projectId}:${choice.navigationId ?? choice.id}`,
-      choice,
-      project,
-      task,
-      owner,
-      choices,
-      cachedState,
-    };
-  }, [
-    appShellSettings,
-    hoverPremountConversationId,
-    nativeConversationChoices,
-    nativeConversationChoicesByProject,
-    optimisticTerminalTaskStatuses,
-    projectTaskModelPushManagementStatus,
-    projectedTaskConversationChoices,
-    projectsById,
-    selectedNativeConversation?.id,
-    taskModelPushPendingByTask,
-    tasksById,
-  ]);
   const nativeSessionChoiceTaskState = nativeSessionTask ? nativeConversationChoiceTaskStates[nativeSessionTask.id] : nativeSessionProject ? nativeConversationChoiceProjectStates[nativeSessionProject.id] : undefined;
   const nativeLegacyMessages = useMemo(() => {
     const entries: Array<[string, Array<{ id: string; role: string; content: string }>]> = [];
@@ -1794,7 +1712,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     nativeConversationHotCacheRef,
     observeConversationPreload,
     prioritizeConversation,
-    hoverPremountTarget,
     tasksById,
     nativeConversationStartState,
     setNativeConversationStartState,

@@ -226,18 +226,21 @@
   position: absolute;
 }
 
-/* 常驻卡片的占位与分栏同步调整，卡片从左边缘进入并裁切多出的部分。 */
+/* 常驻卡片首帧直接按状态占位，仅用户手动切换收起/展开时启用过渡。 */
 .session-codex-parity-v1 .session-quick-actions-persistent-host {
   flex: 0 0 0;
   min-inline-size: 0;
   overflow: clip;
   pointer-events: none;
   position: relative;
-  transition: flex-basis 180ms var(--zeus-motion-ease-out);
   z-index: 30;
 }
 
-.session-codex-parity-v1 .session-quick-actions-persistent-host:has(> .session-quick-actions-surface[data-presentation='persistent']:not([hidden])) {
+.session-codex-parity-v1 .session-quick-actions-persistent-host[data-persistent-animated='true'] {
+  transition: flex-basis 180ms var(--zeus-motion-ease-out);
+}
+
+.session-codex-parity-v1 .session-quick-actions-persistent-host[data-persistent-open='true'] {
   flex-basis: 332px;
 }
 
@@ -3306,7 +3309,7 @@
   content-visibility: visible;
 }
 
-/* 驻留会话叠放容器：隐藏槽位通过 visibility 与 contain 保留排版缓存并暂停动画，切出与切入仅走合成层过渡。 */
+/* 驻留会话叠放容器：隐藏槽位通过 content-visibility 休眠，切出与切入仅走合成层过渡。 */
 .conversation-workspace-cache {
   block-size: 100%;
   display: flex;
@@ -3332,50 +3335,10 @@
 
 .conversation-workspace-slot[data-visibility='hidden'] {
   animation: none;
-  contain: layout style paint;
-  opacity: 0;
+  content-visibility: hidden;
   pointer-events: none;
   visibility: hidden;
   z-index: 0;
-}
-
-/* 后台驻留槽位暂停循环动效，避免隐藏会话持续占用主线程与合成帧，不使用通配符以免切换时整树样式失效。 */
-.conversation-workspace-slot[data-visibility='hidden']
-  :is(
-    .session-streaming-skeleton,
-    .session-new-conversation-context-spinner,
-    .session-terminal-spinner,
-    .session-sweep-text,
-    .session-status-symbol,
-    .session-loading-line,
-    .session-thinking-pulse,
-    .session-live-beacon,
-    .session-status-title-current,
-    .session-inline-progress,
-    .session-live-stream-shell,
-    .session-activity-item-spinner,
-    .session-activity-item-icon,
-    .session-plan-summary-symbol,
-    .session-plan-step-icon,
-    .session-suggestion-spinner,
-    .session-suggestion-sparkle-body,
-    .session-suggestion-sparkle-accent,
-    .session-command-spinner,
-    .browser-tab-loading,
-    .session-reconnect-symbol,
-    .session-connection-symbol,
-    .browser-workspace-loading-symbol,
-    .session-subagent-status-dot,
-    .session-streaming-cursor,
-    .session-streaming-markdown-placeholder,
-    .session-source-loading-gutter,
-    .session-source-loading-bar
-  ),
-.conversation-workspace-slot[data-visibility='hidden']
-  :is(.session-live-beacon, .session-inline-progress, .session-live-stream-shell, .session-plan-summary)::before,
-.conversation-workspace-slot[data-visibility='hidden']
-  :is(.session-inline-progress, .session-live-stream-shell, .session-activity-body > ol > li[data-status='running'], .session-markdown [data-streaming-tail-anchor='true'])::after {
-  animation-play-state: paused !important;
 }
 
 .conversation-workspace-slot[data-visibility='exiting'] {
@@ -3391,7 +3354,6 @@
 
 .conversation-workspace-slot[data-visibility='visible'][data-switched='true'] {
   animation: conversation-slot-enter var(--zeus-motion-duration-workspace, 160ms) var(--zeus-motion-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
-  will-change: opacity, transform;
 }
 
 @keyframes conversation-slot-enter {
@@ -11900,18 +11862,17 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   color: var(--session-danger);
 }
 
-/* 活动轮次的行保留稳定布局层，由合成器承接同一状态行在时间线中的位置变化。 */
+/* 活动轮次的行入场由关键帧承担，入场结束后不长期占用常驻合成层。 */
 .session-codex-parity-v1 .session-live-turn-row {
   animation: zeus-object-enter var(--zeus-motion-duration-object) var(--zeus-motion-ease-out) both;
   display: grid;
   inline-size: 100%;
   min-inline-size: 0;
   transform-origin: center top;
-  will-change: transform;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .session-codex-parity-v1 .session-quick-actions-persistent-host,
+  .session-codex-parity-v1 .session-quick-actions-persistent-host[data-persistent-animated='true'],
   .session-codex-parity-v1 .session-terminal-panel {
     transition: none;
   }

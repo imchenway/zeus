@@ -385,6 +385,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   const latestPositionConvergenceRequestedRef = useRef(false);
   const maintainLatestPositionRef = useRef<() => void>(() => undefined);
   const latestVisibilityFrameRef = useRef<number | null>(null);
+  const readingRowFrameRef = useRef<number | null>(null);
   const lastReportedLatestVisibilityRef = useRef<boolean | null>(null);
   /** 前一帧确认的正文轮次，用于同一位置上结果更新后重新上报。 */
   const lastReportedAttentionTurnRef = useRef<string | null>(null);
@@ -956,6 +957,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     onFollowingLatestGeometryChange: requestLatestPositionAfterGeometryChange,
   });
   const synchronizeTranscriptViewport = viewportVirtualizer.synchronizeViewport;
+  const getTranscriptRowElement = viewportVirtualizer.rowElement;
   const springScrollTo = useCallback(
     (container: HTMLElement, targetTop: number, omega = 13): void => {
       const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
@@ -1289,15 +1291,28 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       /** 底部留白仍属于最后一次发言。 */
       let next = rowKey ? (navigationKeyByRow.get(rowKey) ?? null) : (navigationEntries.at(-1)?.rowKey ?? null);
       /** 展开的过程只检查当前已挂载卡片，滚动时同步对应刻度。 */
-      for (const child of container.querySelectorAll<HTMLElement>('[data-navigation-row-key]')) {
-        if (child.closest<HTMLElement>('[data-transcript-row-key]')?.dataset.transcriptRowKey !== rowKey) continue;
-        if (child.getBoundingClientRect().top > container.getBoundingClientRect().top + 25) break;
-        if (navigationEntries.some((entry) => entry.rowKey === child.dataset.navigationRowKey)) next = child.dataset.navigationRowKey!;
+      const activeRow = rowKey ? getTranscriptRowElement(rowKey) : null;
+      if (activeRow) {
+        const containerTop = container.getBoundingClientRect().top;
+        for (const child of activeRow.querySelectorAll<HTMLElement>('[data-navigation-row-key]')) {
+          if (child.getBoundingClientRect().top > containerTop + 25) break;
+          if (navigationEntries.some((entry) => entry.rowKey === child.dataset.navigationRowKey)) next = child.dataset.navigationRowKey!;
+        }
       }
       setActiveNavigationKey((current) => (current === next ? current : next));
     },
-    [historyPositioned, isFollowingLatest, navigationEntries, navigationKeyByRow, props.onLoadNavigation, turnRowsByKey],
+    [getTranscriptRowElement, historyPositioned, isFollowingLatest, navigationEntries, navigationKeyByRow, props.onLoadNavigation, turnRowsByKey],
   );
+  const updateVisibleReadingRowRef = useRef(updateVisibleReadingRow);
+  updateVisibleReadingRowRef.current = updateVisibleReadingRow;
+  /** 将滚动期阅读行与导航刻度采样合并到同一动画帧，避免每次 scroll 同步扫全量 DOM。 */
+  const scheduleVisibleReadingRow = useCallback(() => {
+    if (readingRowFrameRef.current !== null) return;
+    readingRowFrameRef.current = requestAnimationFrame(() => {
+      readingRowFrameRef.current = null;
+      if (retainedVisibleRef.current && containerRef.current) updateVisibleReadingRowRef.current(containerRef.current);
+    });
+  }, []);
 
   /** 导航显式进入历史阅读，先挂载目标行，再由布局阶段定位。 */
   const navigateToEntry = useCallback(
@@ -1349,7 +1364,13 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   }, [navigationTargetKey, navigationEntries, expandedRowKeys, viewportVirtualizer.projection, scheduleLatestContentVisibility]);
 
   useEffect(() => {
-    if (!retainedVisible) return;
+    if (!retainedVisible) {
+      if (readingRowFrameRef.current !== null) {
+        cancelAnimationFrame(readingRowFrameRef.current);
+        readingRowFrameRef.current = null;
+      }
+      return;
+    }
     // 投影变化后延后到下一帧刷新目录刻度并保留已有阅读钉选，避免与 pinnedRowKeys 形成同步重绘环。
     const frame = requestAnimationFrame(() => {
       if (retainedVisibleRef.current && containerRef.current) updateVisibleReadingRow(containerRef.current, false);
@@ -1499,6 +1520,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       if (latestVisibilityFrameRef.current !== null) cancelAnimationFrame(latestVisibilityFrameRef.current);
       // 缓存会话隐藏时会清理副作用并保留引用，重新显示后必须能安排新的测量。
       latestVisibilityFrameRef.current = null;
+      if (readingRowFrameRef.current !== null) cancelAnimationFrame(readingRowFrameRef.current);
+      readingRowFrameRef.current = null;
       if (userScrollIntentTimerRef.current) clearTimeout(userScrollIntentTimerRef.current);
       lastReportedLatestVisibilityRef.current = false;
       latestVisibilityCallbackRef.current?.(false);
@@ -2192,7 +2215,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             if (userDriven && mode.mode !== 'static') maintainLatestPosition();
             if (userDriven && !userScrollPointerActiveRef.current) scheduleUserScrollIntentEnd();
             viewportVirtualizer.synchronizeViewport(container);
-            updateVisibleReadingRow(container);
+            scheduleVisibleReadingRow();
             scheduleLatestContentVisibility();
           }}
         >

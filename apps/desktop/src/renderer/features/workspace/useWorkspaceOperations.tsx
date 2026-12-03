@@ -85,7 +85,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     gitTargetRef,
     loadTaskBoard,
     mergeTaskRecord,
-    hoverPremountTarget,
     tasksById,
     nativeConversationHotCacheRef,
     nativeLegacyMessageError,
@@ -1764,11 +1763,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
 
   /** 稳定化会话工作区 Git 上下文引用，避免父层重绘触发子卡片无谓重载。 */
   const sessionGitContext = useMemo(() => (props.commandClient && selectedProject ? { client: props.commandClient, project: selectedProject } : undefined), [props.commandClient, selectedProject]);
-  /** 悬停预挂载槽位复用稳定 Git 上下文引用，跨项目悬停也不击穿 ConnectedSessionWorkspace memo。 */
-  const premountGitContext = useMemo(
-    () => (props.commandClient && hoverPremountTarget?.project ? (hoverPremountTarget.project.id === selectedProject?.id ? sessionGitContext : { client: props.commandClient, project: hoverPremountTarget.project }) : undefined),
-    [hoverPremountTarget?.project, props.commandClient, selectedProject?.id, sessionGitContext],
-  );
   /** 稳定化模型设置入口回调，避免每次渲染重建引用。 */
   const openSessionAiSettings = useCallback((section: 'runtime' | 'models') => {
     window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: section === 'runtime' ? 'codex' : 'choose' }));
@@ -1843,65 +1837,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
   function renderNativeConversationWorkspace(onOpenTaskDetail: (taskId: string) => void, embeddedInTask = false): ReactNode {
     /** 原会话阅读与输入保持同一控制器，不因后台团队状态重读重新创建。 */
     const workspace = renderNativeConversationWorkspaceContent(onOpenTaskDetail, embeddedInTask);
-    /** 悬停离屏预挂载槽位：以 controllerEnabled=false 零副作用预排 DOM，命中点击时按同 key 原地转正。 */
-    const premount =
-      !embeddedInTask && hoverPremountTarget && props.nativeConversationClient
-        ? (() => {
-            const premountSession = (
-              <ConnectedSessionWorkspace
-                key={hoverPremountTarget.key}
-                language={appShellSettings.appLanguage}
-                client={props.nativeConversationClient}
-                controllerEnabled={false}
-                inputSuggestionSettings={appShellSettings.inputSuggestions}
-                conversation={hoverPremountTarget.choice}
-                task={hoverPremountTarget.task}
-                owner={hoverPremountTarget.owner}
-                projectPath={hoverPremountTarget.project.localPath}
-                terminalClient={sessionTerminalClient}
-                choices={hoverPremountTarget.choices}
-                initialCachedState={hoverPremountTarget.cachedState}
-                suppressComposer={hoverPremountTarget.choice.readOnly}
-                embeddedInTask={false}
-                taskManagementStatusChangeBusy={updatingTaskBusy}
-                onChooseAttachments={props.onChooseConversationResources ? stableChooseNativeConversationAttachments : undefined}
-                onStateChange={recordNativeConversationRuntimeState}
-                onStartConversation={stableStartNativeConversation}
-                onStartProjectConversation={stableStartProjectConversation}
-                onLoadSkills={props.nativeConversationClient.loadSkills}
-                onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
-                onOpenAiSettings={openSessionAiSettings}
-                onOpenComputerSettings={stableOpenComputerSettings}
-                onOpenTaskDetail={onOpenTaskDetail}
-                onTaskManagementStatusChange={stableUpdateTaskManagementStatus}
-                gitContext={premountGitContext}
-                onOpenTaskGitDelivery={stableOpenTaskGitDelivery}
-                onLatestContentVisibilityChange={setLatestConversationContentVisible}
-              />
-            );
-            return {
-              key: hoverPremountTarget.key,
-              conversationId: hoverPremountTarget.choice.id,
-              content:
-                hoverPremountTarget.task && props.commandClient ? (
-                  <div className="task-conversation-with-team-progress">
-                    <TaskDigitalTeamProgress
-                      key={`${hoverPremountTarget.task.id}:${hoverPremountTarget.choice.id}`}
-                      task={hoverPremountTarget.task}
-                      conversationId={hoverPremountTarget.choice.id}
-                      language={appShellSettings.appLanguage}
-                      client={props.commandClient}
-                      subscribe={props.onSubscribeRealtimeEvents}
-                      onOpenRun={stableOpenDigitalTeamRun}
-                    />
-                    {premountSession}
-                  </div>
-                ) : (
-                  premountSession
-                ),
-            };
-          })()
-        : null;
     /** 保留正文与团队进展的共同外壳，跨项目切换不改变已有页面在树中的位置。 */
     const retainWorkspace = (content: ReactNode): ReactNode => (
       <ConversationWorkspaceCache
@@ -1911,7 +1846,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
             ? `${selectedNativeConversation.projectId}:${selectedTaskModelPushOperation?.navigationId ?? selectedNativeConversation.navigationId ?? selectedNativeConversation.id}`
             : undefined
         }
-        premount={premount}
       >
         {content}
       </ConversationWorkspaceCache>
@@ -2011,7 +1945,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
       );
     }
     if (selectedNativeConversation && props.nativeConversationClient && selectedNativeConversation.transportKind === 'codex_native' && nativeSessionOwner) {
-      const targetWorkspace = (
+      return (
         <ConnectedSessionWorkspace
           key={`${selectedNativeConversation.projectId}:${selectedTaskModelPushOperation?.navigationId ?? selectedNativeConversation.navigationId ?? selectedNativeConversation.id}`}
           language={appShellSettings.appLanguage}
@@ -2066,7 +2000,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           onLatestContentVisibilityChange={setLatestConversationContentVisible}
         />
       );
-      return targetWorkspace;
     }
     return (
       <SessionWorkspace

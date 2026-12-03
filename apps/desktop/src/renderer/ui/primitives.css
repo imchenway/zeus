@@ -1583,7 +1583,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app {
   justify-content: end;
   pointer-events: auto;
   position: fixed;
-  will-change: opacity;
   z-index: 70;
 }
 
@@ -1608,7 +1607,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app {
   overflow: hidden;
   position: fixed;
   transform-origin: right center;
-  will-change: opacity, transform;
   z-index: 72;
 }
 

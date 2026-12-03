@@ -1,4 +1,4 @@
-import { type RefCallback, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type RefCallback, type RefObject, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 export const transcriptViewportEstimatedRowHeightPx = 132;
 export const transcriptViewportRowGapPx = 14;
@@ -17,6 +17,8 @@ const transcriptViewportWarmExpandDelayMs = 190;
 const transcriptViewportUpdateFallbackMs = 80;
 /** 忽略小于 1 像素的视口浮点抖动，避免与行高 0.5 像素更新阈值冲突形成同步重绘环。 */
 const transcriptViewportScrollEpsilonPx = 1;
+/** 滚动停稳后再采集宽变阅读锚点，避免连续滚动期间同步扫描整页块级 DOM。 */
+const transcriptViewportWidthAnchorDelayMs = 120;
 
 /** 比较两次视口坐标是否在亚像素误差范围内，避免高分屏滚动锚定引发无意义重绘。 */
 function sameViewportMetric(left: number | null, right: number | null): boolean {
@@ -46,6 +48,26 @@ export interface TranscriptViewportProjection {
   windowStartIndex: number;
   windowEndIndex: number;
   estimatedTotalHeight: number;
+}
+
+/** 比较两次投影的可见行与占位高度是否等价，等价时跳过无意义的整树重渲染。 */
+function sameProjectionSlots(left: TranscriptViewportProjection, right: TranscriptViewportProjection): boolean {
+  if (
+    left.renderedRowCount !== right.renderedRowCount ||
+    left.pinnedRowCount !== right.pinnedRowCount ||
+    left.windowStartIndex !== right.windowStartIndex ||
+    left.windowEndIndex !== right.windowEndIndex ||
+    left.slots.length !== right.slots.length
+  ) {
+    return false;
+  }
+  for (let index = 0; index < left.slots.length; index += 1) {
+    const a = left.slots[index]!;
+    const b = right.slots[index]!;
+    if (a.kind !== b.kind || a.key !== b.key) return false;
+    if (a.kind === 'spacer' && b.kind === 'spacer' && Math.abs(a.height - b.height) >= 0.5) return false;
+  }
+  return true;
 }
 
 /** 只保存最近测量值；淘汰后按稳定行身份和保守估高恢复，不保留 DOM 或正文。 */
@@ -458,8 +480,16 @@ export function useTranscriptViewportVirtualizer(input: {
   const lastWidthAnchorRef = useRef<ViewportWidthAnchor | null>(null);
   /** 宽度变化期间待二次校准的阅读锚点，避免虚拟投影更新后再产生漂移。 */
   const pendingWidthAnchorRef = useRef<ViewportWidthAnchor | null>(null);
-  const [layoutRevision, setLayoutRevision] = useState(0);
-  const [viewport, setViewport] = useState<{ scopeKey: string | null; scrollTop: number | null; viewportHeight: number }>({ scopeKey: input.scopeKey, scrollTop: null, viewportHeight: 720 });
+  const widthAnchorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 最新视口坐标留在 ref，仅当窗口槽位或占位高度变化时才递增版本触发 React 重渲染。 */
+  const viewportRef = useRef<{ scopeKey: string | null; scrollTop: number | null; viewportHeight: number }>({ scopeKey: input.scopeKey, scrollTop: null, viewportHeight: 720 });
+  const committedProjectionRef = useRef<{ scopeKey: string | null; projection: TranscriptViewportProjection } | null>(null);
+  const projectionConfigRef = useRef<{ pinnedRowKeys: ReadonlySet<string>; overscanPx: number; eagerRetainLimit: number }>({
+    pinnedRowKeys: input.pinnedRowKeys,
+    overscanPx: transcriptViewportOverscanPx,
+    eagerRetainLimit: transcriptViewportMaximumWindowRows,
+  });
+  const [projectionVersion, setProjectionVersion] = useState(0);
   /** 冷打开长会话首帧仅挂载末尾视口行，待切页入场动画结束再按空闲期展开剩余短会话行。 */
   const [warmStage, setWarmStage] = useState<{ scopeKey: string | null; mode: 'full' | 'scrolling' } | null>(null);
 
@@ -470,8 +500,14 @@ export function useTranscriptViewportVirtualizer(input: {
       cancelAnimationFrame(viewportSyncFrameRef.current);
       viewportSyncFrameRef.current = null;
     }
+    if (widthAnchorTimerRef.current !== null) {
+      clearTimeout(widthAnchorTimerRef.current);
+      widthAnchorTimerRef.current = null;
+    }
     cacheRef.current = conversationMeasurementCache(input.scopeKey).measurements;
     layoutRef.current = new TranscriptViewportLayout();
+    viewportRef.current = { scopeKey: input.scopeKey, scrollTop: null, viewportHeight: 720 };
+    committedProjectionRef.current = null;
     lastWidthAnchorRef.current = null;
     pendingWidthAnchorRef.current = null;
     scopeRef.current = input.scopeKey;
@@ -490,7 +526,9 @@ export function useTranscriptViewportVirtualizer(input: {
       if (!visibleRef.current) return;
       // 仍在底部跟随时补齐完整短会话保留预算；若用户已上滑则只恢复大缓冲，避免顶部插入引发位移。
       const mode = input.isFollowingLatest?.() === false ? 'scrolling' : 'full';
-      setWarmStage({ scopeKey: input.scopeKey, mode });
+      startTransition(() => {
+        setWarmStage({ scopeKey: input.scopeKey, mode });
+      });
     };
     const timer = window.setTimeout(() => {
       if (typeof window.requestIdleCallback === 'function') {
@@ -505,7 +543,54 @@ export function useTranscriptViewportVirtualizer(input: {
     };
   }, [input.isFollowingLatest, input.scopeKey, needsColdWarmup, visible]);
 
-  /** 一帧内多行的高度变化只提交一次占位投影。 */
+  const clearWidthAnchorTimer = useCallback(() => {
+    if (widthAnchorTimerRef.current !== null) {
+      clearTimeout(widthAnchorTimerRef.current);
+      widthAnchorTimerRef.current = null;
+    }
+  }, []);
+
+  /** 滚动停稳后再采集宽变阅读锚点，避免连续滚动期间高频扫描块级 DOM。 */
+  const scheduleWidthAnchorCapture = useCallback(
+    (container: HTMLElement) => {
+      clearWidthAnchorTimer();
+      if (input.isFollowingLatest?.()) {
+        lastWidthAnchorRef.current = null;
+        return;
+      }
+      widthAnchorTimerRef.current = setTimeout(() => {
+        widthAnchorTimerRef.current = null;
+        if (!visibleRef.current || !container.isConnected || pendingWidthAnchorRef.current) return;
+        const cachedWidth = conversationMeasurementCache(scopeRef.current).width;
+        if (cachedWidth !== null && Math.abs(cachedWidth - container.clientWidth) > 1) return;
+        lastWidthAnchorRef.current = input.isFollowingLatest?.() ? null : captureViewportWidthAnchor(container);
+      }, transcriptViewportWidthAnchorDelayMs);
+    },
+    [clearWidthAnchorTimer, input.isFollowingLatest],
+  );
+
+  /** 按最新坐标与高度树试算窗口，仅当渲染行集合或占位高度变化时才提交 React 重渲染。 */
+  const commitProjectionIfChanged = useCallback(() => {
+    const committed = committedProjectionRef.current;
+    if (!committed || committed.scopeKey !== scopeRef.current) {
+      setProjectionVersion((version) => version + 1);
+      return;
+    }
+    const currentViewport = viewportRef.current.scopeKey === scopeRef.current ? viewportRef.current : { scopeKey: scopeRef.current, scrollTop: null, viewportHeight: 720 };
+    const config = projectionConfigRef.current;
+    const next = layoutRef.current.project({
+      scrollTop: input.isFollowingLatest?.() ? null : currentViewport.scrollTop,
+      viewportHeight: currentViewport.viewportHeight,
+      pinnedRowKeys: config.pinnedRowKeys,
+      overscanPx: config.overscanPx,
+      eagerRetainLimit: config.eagerRetainLimit,
+    });
+    if (!sameProjectionSlots(committed.projection, next)) {
+      setProjectionVersion((version) => version + 1);
+    }
+  }, [input.isFollowingLatest]);
+
+  /** 一帧内多行的高度变化只试算并按需提交一次占位投影。 */
   const scheduleMeasurementUpdate = useCallback(() => {
     if (updateFrameRef.current !== null) return;
     /** 动画帧与后备定时器只允许其中一个提交本批测量。 */
@@ -514,11 +599,11 @@ export function useTranscriptViewportVirtualizer(input: {
       if (updateTimerRef.current !== null) clearTimeout(updateTimerRef.current);
       updateFrameRef.current = null;
       updateTimerRef.current = null;
-      setLayoutRevision((revision) => revision + 1);
+      commitProjectionIfChanged();
     };
     updateFrameRef.current = requestAnimationFrame(flush);
     updateTimerRef.current = setTimeout(flush, transcriptViewportUpdateFallbackMs);
-  }, []);
+  }, [commitProjectionIfChanged]);
 
   const measureElement = useCallback(
     (element: HTMLElement): void => {
@@ -565,6 +650,7 @@ export function useTranscriptViewportVirtualizer(input: {
   /** 容器宽度或字体变化时重建高度树，并在历史阅读态下以宽变前锚点锁住视口位置。 */
   const rebuildLayoutForWidth = useCallback(
     (container: HTMLElement, nextCache: TranscriptConversationMeasurementCache, nextWidth: number, typography?: string): void => {
+      clearWidthAnchorTimer();
       const anchor = !input.isFollowingLatest?.() ? (pendingWidthAnchorRef.current ?? lastWidthAnchorRef.current) : null;
       if (anchor) {
         pendingWidthAnchorRef.current = anchor;
@@ -583,15 +669,15 @@ export function useTranscriptViewportVirtualizer(input: {
         layoutRef.current.updateMeasuredHeight(rowKey, element.getBoundingClientRect().height, cacheRef.current);
       }
       if (anchor) {
-        const scrollTop = container.scrollTop;
-        const viewportHeight = positiveMetric(container.clientHeight, 720);
-        setViewport((current) =>
-          current.scopeKey === scopeRef.current && sameViewportMetric(current.scrollTop, scrollTop) && sameViewportMetric(current.viewportHeight, viewportHeight) ? current : { scopeKey: scopeRef.current, scrollTop, viewportHeight },
-        );
+        viewportRef.current = {
+          scopeKey: scopeRef.current,
+          scrollTop: container.scrollTop,
+          viewportHeight: positiveMetric(container.clientHeight, 720),
+        };
       }
-      setLayoutRevision((revision) => revision + 1);
+      setProjectionVersion((version) => version + 1);
     },
-    [input.isFollowingLatest, input.rowKeys],
+    [clearWidthAnchorTimer, input.isFollowingLatest, input.rowKeys],
   );
 
   useLayoutEffect(() => {
@@ -632,18 +718,19 @@ export function useTranscriptViewportVirtualizer(input: {
             }
           }
         }
-        if (invalidated) setLayoutRevision((revision) => revision + 1);
+        if (invalidated) commitProjectionIfChanged();
       }
-      setViewport((current) => {
-        const nextScrollTop = current.scopeKey === input.scopeKey ? current.scrollTop : null;
-        const nextViewportHeight = positiveMetric(container.clientHeight, current.viewportHeight);
-        if (current.scopeKey === input.scopeKey && sameViewportMetric(current.scrollTop, nextScrollTop) && sameViewportMetric(current.viewportHeight, nextViewportHeight)) return current;
-        return {
+      const current = viewportRef.current;
+      const nextScrollTop = current.scopeKey === input.scopeKey ? current.scrollTop : null;
+      const nextViewportHeight = positiveMetric(container.clientHeight, current.viewportHeight);
+      if (current.scopeKey !== input.scopeKey || !sameViewportMetric(current.scrollTop, nextScrollTop) || !sameViewportMetric(current.viewportHeight, nextViewportHeight)) {
+        viewportRef.current = {
           scopeKey: input.scopeKey,
           scrollTop: nextScrollTop,
           viewportHeight: nextViewportHeight,
         };
-      });
+        commitProjectionIfChanged();
+      }
     };
     let revealFrame: number | null = null;
     // 已有排版缓存的热驻留槽位切回前台时，不在点击当帧同步强读几何属性；交由下一帧与 ResizeObserver 异步校验。
@@ -670,10 +757,12 @@ export function useTranscriptViewportVirtualizer(input: {
       } else {
         nextCache.width = nextWidth;
       }
-      setViewport((current) => {
-        const nextViewportHeight = positiveMetric(container.clientHeight, current.viewportHeight);
-        return sameViewportMetric(current.viewportHeight, nextViewportHeight) ? current : { ...current, viewportHeight: nextViewportHeight };
-      });
+      const current = viewportRef.current;
+      const nextViewportHeight = positiveMetric(container.clientHeight, current.viewportHeight);
+      if (!sameViewportMetric(current.viewportHeight, nextViewportHeight)) {
+        viewportRef.current = { ...current, scopeKey: scopeRef.current, viewportHeight: nextViewportHeight };
+        commitProjectionIfChanged();
+      }
       if (input.isFollowingLatest?.()) input.onFollowingLatestGeometryChange?.();
     });
     observer.observe(container);
@@ -681,7 +770,7 @@ export function useTranscriptViewportVirtualizer(input: {
       if (revealFrame !== null) cancelAnimationFrame(revealFrame);
       observer.disconnect();
     };
-  }, [input.containerRef, input.isFollowingLatest, input.onFollowingLatestGeometryChange, input.rowKeys, input.rowLayoutSignature, input.scopeKey, measureElement, rebuildLayoutForWidth, visible]);
+  }, [commitProjectionIfChanged, input.containerRef, input.isFollowingLatest, input.onFollowingLatestGeometryChange, input.rowKeys, input.rowLayoutSignature, input.scopeKey, measureElement, rebuildLayoutForWidth, visible]);
 
   useLayoutEffect(() => {
     if (!visible || typeof ResizeObserver !== 'function') return;
@@ -702,11 +791,12 @@ export function useTranscriptViewportVirtualizer(input: {
       if (updateFrameRef.current !== null) cancelAnimationFrame(updateFrameRef.current);
       if (updateTimerRef.current !== null) clearTimeout(updateTimerRef.current);
       if (viewportSyncFrameRef.current !== null) cancelAnimationFrame(viewportSyncFrameRef.current);
+      clearWidthAnchorTimer();
       updateFrameRef.current = null;
       updateTimerRef.current = null;
       viewportSyncFrameRef.current = null;
     },
-    [],
+    [clearWidthAnchorTimer],
   );
 
   const rowRef = useCallback(
@@ -734,22 +824,23 @@ export function useTranscriptViewportVirtualizer(input: {
     [measureElement],
   );
 
-  /** 用户滚动和程序定位直接更新可见窗口，不再等下一次动画帧才挂载正文。 */
+  /** 用户滚动和程序定位直接更新可见窗口，仅在槽位变化时重渲染，避免滚动每像素重建整页。 */
   const synchronizeViewport = useCallback(
     (container: HTMLElement): void => {
       if (!visibleRef.current || container.clientHeight < 1) return;
-      // 仅在容器宽度稳定时刷新阅读锚点，避免宽变瞬间副产物 scroll 覆盖宽变前的原始锚点。
+      // 仅在容器宽度稳定时于滚动停稳后刷新阅读锚点，避免宽变瞬间副产物 scroll 覆盖原始锚点。
       const cachedWidth = conversationMeasurementCache(scopeRef.current).width;
       if (!pendingWidthAnchorRef.current && (cachedWidth === null || Math.abs(cachedWidth - container.clientWidth) <= 1)) {
-        lastWidthAnchorRef.current = input.isFollowingLatest?.() ? null : captureViewportWidthAnchor(container);
+        scheduleWidthAnchorCapture(container);
       }
       const scrollTop = container.scrollTop;
       const viewportHeight = positiveMetric(container.clientHeight, 720);
-      setViewport((current) =>
-        current.scopeKey === scopeRef.current && sameViewportMetric(current.scrollTop, scrollTop) && sameViewportMetric(current.viewportHeight, viewportHeight) ? current : { scopeKey: scopeRef.current, scrollTop, viewportHeight },
-      );
+      const current = viewportRef.current;
+      if (current.scopeKey === scopeRef.current && sameViewportMetric(current.scrollTop, scrollTop) && sameViewportMetric(current.viewportHeight, viewportHeight)) return;
+      viewportRef.current = { scopeKey: scopeRef.current, scrollTop, viewportHeight };
+      commitProjectionIfChanged();
     },
-    [input.isFollowingLatest],
+    [commitProjectionIfChanged, scheduleWidthAnchorCapture],
   );
 
   /** 将普通投影变更后的滚动位置对账合并到下一帧，切断布局副作用中的同步重绘环。 */
@@ -771,7 +862,9 @@ export function useTranscriptViewportVirtualizer(input: {
     if (element) windowObserverRef.current?.observe(element);
   }, []);
 
-  const effectiveViewport = viewport.scopeKey === input.scopeKey ? viewport : { scopeKey: input.scopeKey, scrollTop: null, viewportHeight: 720 };
+  const rowElement = useCallback((rowKey: string): HTMLElement | null => bindingsRef.current.get(rowKey)?.element ?? null, []);
+
+  const effectiveViewport = viewportRef.current.scopeKey === input.scopeKey ? viewportRef.current : { scopeKey: input.scopeKey, scrollTop: null, viewportHeight: 720 };
   /** 跟随最新内容时按当前行高定位末尾，避免旧 scrollTop 将末尾行移出渲染窗口。 */
   const projectionScrollTop = input.isFollowingLatest?.() ? null : effectiveViewport.scrollTop;
   const overscanPx = needsColdWarmup ? transcriptViewportColdOverscanPx : transcriptViewportOverscanPx;
@@ -784,18 +877,25 @@ export function useTranscriptViewportVirtualizer(input: {
     pinned.add(pendingWidthRowKey);
     return pinned;
   }, [input.pinnedRowKeys, pendingWidthRowKey]);
+  projectionConfigRef.current = { pinnedRowKeys: effectivePinnedRowKeys, overscanPx, eagerRetainLimit };
   /** 测量值和行集合变化后，按当前滚动位置重算可见行与占位。 */
-  const projection = useMemo(
-    () => layout.project({ scrollTop: projectionScrollTop, viewportHeight: effectiveViewport.viewportHeight, pinnedRowKeys: effectivePinnedRowKeys, overscanPx, eagerRetainLimit }),
-    [eagerRetainLimit, effectivePinnedRowKeys, effectiveViewport.viewportHeight, input.rowKeys, layout, layoutRevision, overscanPx, projectionScrollTop],
-  );
+  const projection = useMemo(() => {
+    const next = layout.project({ scrollTop: projectionScrollTop, viewportHeight: effectiveViewport.viewportHeight, pinnedRowKeys: effectivePinnedRowKeys, overscanPx, eagerRetainLimit });
+    const committed = committedProjectionRef.current;
+    if (!pendingWidthAnchorRef.current && committed && committed.scopeKey === input.scopeKey && sameProjectionSlots(committed.projection, next)) {
+      return committed.projection;
+    }
+    return next;
+  }, [eagerRetainLimit, effectivePinnedRowKeys, effectiveViewport.viewportHeight, input.rowKeys, input.scopeKey, layout, overscanPx, projectionScrollTop, projectionVersion]);
 
   useLayoutEffect(() => {
+    committedProjectionRef.current = { scopeKey: input.scopeKey, projection };
     if (!visible) {
       if (viewportSyncFrameRef.current !== null) {
         cancelAnimationFrame(viewportSyncFrameRef.current);
         viewportSyncFrameRef.current = null;
       }
+      clearWidthAnchorTimer();
       return;
     }
     // 行测量会先修改高度树、再提交新的 spacer/窗口投影。必须在投影真正进入 DOM 后
@@ -805,6 +905,7 @@ export function useTranscriptViewportVirtualizer(input: {
         cancelAnimationFrame(viewportSyncFrameRef.current);
         viewportSyncFrameRef.current = null;
       }
+      clearWidthAnchorTimer();
       pendingWidthAnchorRef.current = null;
       lastWidthAnchorRef.current = null;
       input.onFollowingLatestGeometryChange?.();
@@ -820,13 +921,13 @@ export function useTranscriptViewportVirtualizer(input: {
         scheduleViewportSync(container);
       }
     }
-  }, [input.containerRef, input.isFollowingLatest, input.onFollowingLatestGeometryChange, projection, scheduleViewportSync, synchronizeViewport, visible]);
+  }, [clearWidthAnchorTimer, input.containerRef, input.isFollowingLatest, input.onFollowingLatestGeometryChange, input.scopeKey, projection, scheduleViewportSync, synchronizeViewport, visible]);
 
   return {
     projection,
     windowRef,
     rowRef,
-    rowElement: (rowKey: string): HTMLElement | null => bindingsRef.current.get(rowKey)?.element ?? null,
+    rowElement,
     synchronizeViewport,
     measurementCacheSize: cacheRef.current.size,
   };

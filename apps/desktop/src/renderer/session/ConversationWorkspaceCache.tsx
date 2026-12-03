@@ -5,7 +5,7 @@ import type { SessionController } from './useSessionController.js';
 /** 会话载出动画的兜底清理时间，略大于 120ms 退场动画，单位为毫秒。 */
 const CONVERSATION_EXIT_FALLBACK_MS = 145;
 
-/** 保留槽位的展示阶段：visible 正在阅读、exiting 正在载出、hidden 已进入后台休眠。 */
+/** 保留槽位的展示阶段：visible 正在阅读、exiting 正在载出、hidden 已进入渲染休眠。 */
 type RetainedViewVisibility = 'visible' | 'exiting' | 'hidden';
 
 /** 主页面控制器由保留页面持有；子会话仍沿用自身的挂载生命周期。 */
@@ -19,7 +19,7 @@ function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-/** 保留页面的真实 DOM 与组件状态；隐藏通过 visibility、contain 与 inert 保留排版缓存并隔离交互，不拆建编辑器与布局副作用。 */
+/** 保留页面的真实 DOM 与组件状态；隐藏通过 content-visibility 与 inert 暂停渲染和交互，不拆建编辑器与布局副作用。 */
 const RetainedConversationView = memo(function RetainedConversationView(props: { slotKey: string; conversationId?: string; visibility: RetainedViewVisibility; switched: boolean; onExitEnd: (key: string) => void; children: ReactNode }) {
   const visible = props.visibility === 'visible';
   /** 真实身份更换时释放旧控制器，稳定导航别名不混用其运行状态。 */
@@ -53,18 +53,12 @@ const RetainedConversationView = memo(function RetainedConversationView(props: {
   );
 });
 
-/** 保留最近会话的 DOM 和组件状态；切换时在同一叠放容器内直接执行合成层载出与载入，并支持单槽悬停离屏预挂载。 */
+/** 保留最近会话的 DOM 和组件状态；切换时在同一叠放容器内直接执行合成层载出与载入，避免销毁重建重型子树。 */
 export function ConversationWorkspaceCache(props: {
   /** 真实项目与稳定导航身份共同隔离页面；新建或旧协议页面不进入保留队列。 */
   conversationKey?: string;
   /** 控制器按真实身份保留，导航别名只用于页面节点复用。 */
   conversationId?: string;
-  /** 悬停且已命中热缓存的未驻留会话离屏预挂载槽位；不挤占活跃驻留槽，点击命中后按原 key 无缝转正。 */
-  premount?: {
-    key: string;
-    conversationId?: string;
-    content: ReactNode;
-  } | null;
   /** 当前会话始终使用本次导航的新权限和操作回调。 */
   children: ReactNode;
 }) {
@@ -121,27 +115,24 @@ export function ConversationWorkspaceCache(props: {
     }
   }, [activeKey, props.conversationId, props.children, exitingKey]);
 
-  /** 新目标在当前提交中直接显示，已有页面保持原有 React 身份；未驻留的悬停预挂槽追加在末尾并在点击命中时原地转正。 */
+  /** 新目标在当前提交中直接显示，已有页面保持原有 React 身份。 */
   const keys = [...views.current.keys()];
   if (activeKey && !views.current.has(activeKey)) keys.push(activeKey);
-  const premountKey = props.premount && props.premount.key !== activeKey && !views.current.has(props.premount.key) ? props.premount.key : null;
-  if (premountKey) keys.push(premountKey);
   return (
     <div className="conversation-workspace-cache">
       {keys.map((key) => {
-        const isPremount = key === premountKey;
         const visibility: RetainedViewVisibility = key === activeKey ? 'visible' : key === exitingKey ? 'exiting' : 'hidden';
         const stored = views.current.get(key);
         return (
           <RetainedConversationView
             key={key}
             slotKey={key}
-            conversationId={key === activeKey ? props.conversationId : isPremount ? props.premount?.conversationId : stored?.conversationId}
+            conversationId={key === activeKey ? props.conversationId : stored?.conversationId}
             visibility={visibility}
             switched={transition.switched}
             onExitEnd={finishExit}
           >
-            {key === activeKey ? props.children : isPremount ? props.premount?.content : stored?.content}
+            {key === activeKey ? props.children : stored?.content}
           </RetainedConversationView>
         );
       })}

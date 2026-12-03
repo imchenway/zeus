@@ -6,8 +6,8 @@ import { retainResourcesOwnedByItem } from './conversationResourceProjection.js'
 
 /** 普通会话热缓存的最大数量。 */
 export const ordinarySessionHotCacheLimit = 12;
-/** 保留挂载态 DOM 的最近会话槽位上限，覆盖高频轮切并控制渲染进程常驻内存。 */
-export const retainedConversationDomSlotLimit = 6;
+/** 保留挂载态 DOM 的最近会话槽位上限，控制渲染进程常驻内存与后台订阅数。 */
+export const retainedConversationDomSlotLimit = 4;
 /** 全部热缓存的估算字节上限。 */
 export const sessionHotCacheByteLimit = 32 * 1024 * 1024;
 /** 单个会话热缓存的估算字节上限。 */

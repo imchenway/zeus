@@ -10715,7 +10715,6 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
 
 .macos-ai-app [data-motion-surface='popover']:not([hidden]) {
   transform-origin: top right;
-  will-change: opacity, transform;
 }
 
 @media (prefers-reduced-motion: reduce) {

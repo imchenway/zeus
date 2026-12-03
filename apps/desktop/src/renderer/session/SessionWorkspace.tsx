@@ -128,7 +128,7 @@ import { ContextUsageIndicator } from './ContextUsageIndicator.js';
 import { IconTooltip } from '../ui/IconTooltip.js';
 import { ServiceTierSelect } from './ServiceTierSelect.js';
 import { useConversationInputResources } from './useConversationInputResources.js';
-import { SessionQuickActionsCard } from './SessionQuickActionsCard.js';
+import { PERSISTENT_CARD_MIN_COLUMN_WIDTH, SessionQuickActionsCard } from './SessionQuickActionsCard.js';
 import type { SessionCodeReviewSelection } from './SessionCodeReviewDialog.js';
 import { conversationDisplayTitle } from './conversationDisplayTitle.js';
 import { conversationRuntimePreferenceKind, readConversationRuntimePreferences, writeConversationRuntimePreferences } from './conversationRuntimePreferences.js';
@@ -2269,6 +2269,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const contextWorkspaceRef = useRef<SessionContextWorkspace>(contextWorkspace);
   contextWorkspaceRef.current = contextWorkspace;
   const [quickActionsPersistentHost, setQuickActionsPersistentHost] = useState<HTMLDivElement | null>(null);
+  /** 仅用户点击环境入口展开/收起时启用占位过渡，冷切与改窗宽一次排定宽度避免逐帧回流。 */
+  const [environmentToggleAnimated, setEnvironmentToggleAnimated] = useState(false);
   /** 右侧工作面的标签和标题直接挂在会话顶栏。 */
   const [contextToolbarHost, setContextToolbarHost] = useState<HTMLDivElement | null>(null);
   /** 审阅顶栏承载环境卡的交付入口，退出期间与顶栏一起保留。 */
@@ -2365,6 +2367,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const previousBlockingInteractionCountRef = useRef(0);
   const composerFocusRestorationPendingRef = useRef(false);
   const legacy = props.conversation && props.conversation.transportKind !== 'codex_native';
+  /** 首帧按正文列宽与折叠偏好直接锁定常驻卡占位，不等 portal 挂载后再从 0 扩到 332px。 */
+  const persistentQuickActionsOpen = !legacy && Boolean(props.conversation && props.state) && !props.quickActionsSuppressed && !environmentCollapsed && conversationColumnWidth >= PERSISTENT_CARD_MIN_COLUMN_WIDTH;
   /** 旧会话复用已读取的正文，通知不会为确认已读而重新启动执行。 */
   const legacyMessages = props.conversation ? (props.legacyMessages?.[props.conversation.legacySourceConversationId ?? props.conversation.id] ?? []) : [];
   /** 旧会话的底部标记提供与原生正文相同的可见证据。 */
@@ -3612,7 +3616,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                   deliveryActionHost={contextPresent && contextWorkspace.kind === 'turn_diff' ? turnDiffDeliveryHost : null}
                   conversationColumnWidth={conversationColumnWidth}
                   environmentCollapsed={environmentCollapsed}
-                  onEnvironmentCollapsedChange={setEnvironmentCollapsed}
+                  onEnvironmentCollapsedChange={(collapsed) => {
+                    setEnvironmentToggleAnimated(true);
+                    setEnvironmentCollapsed(collapsed);
+                  }}
                   suppressed={props.quickActionsSuppressed}
                   capabilities={props.capabilities}
                   onLoadCapabilities={actions.onLoadCapabilities}
@@ -3873,7 +3880,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                   ) : null}
                 </div>
                 {/* 常驻环境卡与会话并排占位，让正文和输入框一起避让。 */}
-                <div ref={setQuickActionsPersistentHost} className="session-quick-actions-persistent-host" />
+                <div
+                  ref={setQuickActionsPersistentHost}
+                  className="session-quick-actions-persistent-host"
+                  data-persistent-open={persistentQuickActionsOpen || undefined}
+                  data-persistent-animated={environmentToggleAnimated || undefined}
+                  onTransitionEnd={(event) => {
+                    if (event.target === event.currentTarget && event.propertyName === 'flex-basis') setEnvironmentToggleAnimated(false);
+                  }}
+                />
                 {props.conversation && contextPresent && contextWorkspace.kind !== 'none' ? (
                   <aside
                     ref={contextMotionRef}

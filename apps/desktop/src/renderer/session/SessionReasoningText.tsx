@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useRef, useState } from 'react';
+import { memo, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 
 /** 实时思考窗口约十三行，单位为 CSS 像素。 */
@@ -92,7 +92,8 @@ export const SessionReasoningText = memo(function SessionReasoningText(props: {
   latest.current = { text: props.text, streaming: props.streaming, rollingTail: props.rollingTail, paused: props.paused, visible };
   const syncRef = useRef<(() => void) | null>(null);
 
-  useEffect(() => {
+  /** 在浏览器首帧排版与折叠容器测高之前填充静态段落，避免展开过程动画中途被高度突变打断。 */
+  useLayoutEffect(() => {
     const viewport = viewportRef.current;
     const track = trackRef.current;
     if (!viewport || !track) return;
@@ -254,7 +255,7 @@ export const SessionReasoningText = memo(function SessionReasoningText(props: {
     }
 
     function schedule() {
-      if (frame || !awake() || latest.current.paused) return;
+      if (frame || !awake() || latest.current.paused || (!pending.length && !activeSpans && !bounded)) return;
       lastTs = performance.now();
       frame = requestAnimationFrame(tick);
     }
@@ -272,7 +273,8 @@ export const SessionReasoningText = memo(function SessionReasoningText(props: {
         return;
       }
       const chunk = nextReasoningChunk(committed, text, Boolean(rollingTail));
-      if (resumeFromSnapshot || (!initialized && (!streaming || text.length > 240)) || chunk === null || ((!streaming || reduced.matches) && (text !== committed || pending.length || activeSpans))) {
+      const needsResumeStatic = resumeFromSnapshot && (!initialized || streaming || text !== committed || pending.length > 0 || activeSpans > 0);
+      if (needsResumeStatic || (!initialized && (!streaming || text.length > 240)) || chunk === null || ((!streaming || reduced.matches) && (text !== committed || pending.length || activeSpans))) {
         renderStatic(text);
       } else if (chunk) {
         for (const unit of tokenizeReasoningUnits(chunk)) pending.push(unit);
@@ -305,7 +307,7 @@ export const SessionReasoningText = memo(function SessionReasoningText(props: {
     };
   }, [cap]);
 
-  useEffect(() => syncRef.current?.(), [props.text, props.streaming, props.rollingTail, props.paused, visible]);
+  useLayoutEffect(() => syncRef.current?.(), [props.text, props.streaming, props.rollingTail, props.paused, visible]);
   return (
     <div ref={viewportRef} className={`session-reasoning-text ${props.className}`} data-mode={mode} data-reasoning-stream="true" hidden={props.hidden}>
       <div ref={trackRef} className="session-reasoning-track" />
