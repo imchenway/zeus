@@ -1,7 +1,7 @@
 import { nativeViewportOccluded, nativeViewportOverlaysChanged, nativeViewportPopoverSelector, waitForNativeViewportSidecarEnter } from '../ui/nativeViewport.js';
 import { platformShortcutLabel } from '../platform.js';
 import { createPortal } from 'react-dom';
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { ArrowLeftIcon as ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
 import { ArrowRightIcon as ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { ArrowUpIcon as ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
@@ -31,6 +31,80 @@ import { MenuSurface } from '../ui/MenuSurface.js';
 import { ModelProviderBadge, modelProviderMenuIcons, useModelProviderAppearanceQuery } from '../modelProviderAppearance.js';
 import { BrowserDownloadsPanel } from './BrowserDownloadsPanel.js';
 import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
+
+/** 进程内内置浏览器快照镜像上限，避免长期运行无限增长。 */
+const BROWSER_SNAPSHOT_CACHE_LIMIT = 48;
+/** 按真实会话编号保存最近内置浏览器快照，供冷切首帧同步判断分栏并免等首轮 IPC。 */
+const browserSnapshotCache = new Map<string, ZeusBrowserConversationSnapshot>();
+/** 同会话并发预取去重表。 */
+const browserSnapshotInFlight = new Map<string, Promise<ZeusBrowserConversationSnapshot | null>>();
+let browserSnapshotMirrorInstalled = false;
+
+/** 懒订阅全局浏览器快照推送，持续保持内存镜像最新。 */
+function ensureBrowserSnapshotMirror(): void {
+  if (browserSnapshotMirrorInstalled || typeof window === 'undefined' || !window.zeus?.onBrowserEvent) return;
+  browserSnapshotMirrorInstalled = true;
+  window.zeus.onBrowserEvent((event) => {
+    if (event.type === 'snapshot') rememberBrowserSnapshot(event.snapshot);
+  });
+}
+
+/** 写入或刷新会话内置浏览器快照镜像。 */
+export function rememberBrowserSnapshot(snapshot: ZeusBrowserConversationSnapshot): void {
+  browserSnapshotCache.delete(snapshot.conversationId);
+  browserSnapshotCache.set(snapshot.conversationId, snapshot);
+  while (browserSnapshotCache.size > BROWSER_SNAPSHOT_CACHE_LIMIT) {
+    const oldest = browserSnapshotCache.keys().next().value;
+    if (oldest === undefined) break;
+    browserSnapshotCache.delete(oldest);
+  }
+}
+
+/** 关闭会话浏览器后清除缓存镜像，防止切换回来误判为仍打开。 */
+export function forgetBrowserSnapshot(conversationId: string): void {
+  browserSnapshotCache.delete(conversationId);
+}
+
+/** 同步读取当前会话已知的内置浏览器快照。 */
+export function readCachedBrowserSnapshot(conversationId: string | undefined): ZeusBrowserConversationSnapshot | null {
+  ensureBrowserSnapshotMirror();
+  return conversationId ? (browserSnapshotCache.get(conversationId) ?? null) : null;
+}
+
+/** 悬停或后台预热内置浏览器快照，让冷切首帧免等 IPC 往返。 */
+export function preloadBrowserSnapshot(conversationId: string): Promise<ZeusBrowserConversationSnapshot | null> {
+  ensureBrowserSnapshotMirror();
+  const bridge = typeof window !== 'undefined' ? window.zeus : undefined;
+  if (!bridge?.getBrowserSnapshot) return Promise.resolve(null);
+  const existing = browserSnapshotInFlight.get(conversationId);
+  if (existing) return existing;
+  const request = bridge
+    .getBrowserSnapshot(conversationId)
+    .then((snapshot) => {
+      if (snapshot) rememberBrowserSnapshot(snapshot);
+      return snapshot ?? null;
+    })
+    .catch(() => null)
+    .finally(() => {
+      if (browserSnapshotInFlight.get(conversationId) === request) browserSnapshotInFlight.delete(conversationId);
+    });
+  browserSnapshotInFlight.set(conversationId, request);
+  return request;
+}
+
+/** 读取槽位入场动画的纵向位移（像素），避免首帧挂载原生视图因 5px 进场位移产生二次跳动。 */
+function readSlotTranslateY(viewport: HTMLElement): number {
+  const slot = viewport.closest<HTMLElement>('.conversation-workspace-slot');
+  if (!slot || typeof DOMMatrixReadOnly === 'undefined') return 0;
+  const transform = viewport.ownerDocument.defaultView?.getComputedStyle(slot).transform;
+  if (!transform || transform === 'none') return 0;
+  try {
+    const offset = new DOMMatrixReadOnly(transform).m42;
+    return Number.isFinite(offset) ? offset : 0;
+  } catch {
+    return 0;
+  }
+}
 
 /** 浏览器正文保持原生视图，标签栏可挂到会话顶栏。 */
 interface BrowserWorkspaceProps {
@@ -144,7 +218,7 @@ const copy = {
 } as const;
 
 /** 同步会话标签与原生网页，最后一个标签关闭时退出浏览器工作面。 */
-export function BrowserWorkspace(props: BrowserWorkspaceProps) {
+export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWorkspaceProps) {
   const labels = copy[props.language];
   const providerQuery = useModelProviderAppearanceQuery();
   /** BrowserOS 直接打开 Chromium 原生管理页。 */
@@ -170,7 +244,10 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
   /** 事件始终使用最新关闭回调，不因父界面刷新而重新订阅或打开标签。 */
   const closeRef = useRef(props.onClose);
   closeRef.current = props.onClose;
-  const [snapshot, setSnapshot] = useState<ZeusBrowserConversationSnapshot | null>(() => (props.initialSnapshot?.conversationId === props.conversationId ? props.initialSnapshot : null));
+  const [snapshot, setSnapshot] = useState<ZeusBrowserConversationSnapshot | null>(() => {
+    const initial = props.initialSnapshot?.conversationId === props.conversationId ? props.initialSnapshot : readCachedBrowserSnapshot(props.conversationId);
+    return initial;
+  });
   const [address, setAddress] = useState('');
   const [addressFocused, setAddressFocused] = useState(false);
   /** 地址输入框接收权限入口消失后的键盘焦点。 */
@@ -233,6 +310,7 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
       if (!active) return;
       if (event.type === 'snapshot' && event.snapshot.conversationId === props.conversationId) {
         snapshotReceived = true;
+        rememberBrowserSnapshot(event.snapshot);
         if (event.snapshot.tabs.length === 0) {
           // 工具关闭最后一个标签与手动关闭一致；迟到的初始化结果不得重新打开工作面。
           active = false;
@@ -250,6 +328,7 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
       .then(async (current) => {
         if (!active || snapshotReceived) return;
         const resolved = current.tabs.length ? current : await bridge.openBrowserTab!({ conversationId: props.conversationId });
+        rememberBrowserSnapshot(resolved);
         if (active && !snapshotReceived) setSnapshot(resolved);
       })
       .catch((loadError) => {
@@ -347,9 +426,6 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
     if (!bridge?.setBrowserLayout || !viewport || !tabId || !retainedVisible) return;
     // 只保留最新一帧的显示请求，弹窗出现时立即取消。
     let frame = 0;
-    let revealFrame = 0;
-    /** 首次切入会话先等新页面完成首帧绘制，再挂载原生网页，避免盖在旧会话上。 */
-    let pendingReveal = true;
     /** 旧标签或旧布局订阅返回的截图不能写入当前工作面。 */
     let disposed = false;
     /** 过滤重复布局同步，避免属性变化但区域未变时多余跨进程调用。 */
@@ -360,9 +436,7 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
     const isSuspended = (): boolean => nativeViewportOccluded(viewport, popovers);
     const cancelPendingFrames = (): void => {
       cancelAnimationFrame(frame);
-      cancelAnimationFrame(revealFrame);
       frame = 0;
-      revealFrame = 0;
     };
     // 每次提交都重新读取弹窗状态和尺寸，避免延迟回调把网页重新盖到弹窗上。
     const syncLayout = (): void => {
@@ -379,10 +453,11 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
       ) {
         return;
       }
-      /** 同一轮布局提交网页和权限锚点，浮窗不参与网页尺寸测量。 */
+      /** 同一轮布局提交网页和权限锚点，浮窗不参与网页尺寸测量；抵消槽位入场 5px 位移避免落定跳动。 */
       const permissionPrompt = permissionPromptRef.current;
       const anchor = visible && permissionPrompt ? permissionTrigger.current?.getBoundingClientRect() : null;
-      const bounds = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      const slotOffsetY = visible ? readSlotTranslateY(viewport) : 0;
+      const bounds = { x: rect.x, y: rect.y - slotOffsetY, width: rect.width, height: rect.height };
       const layoutKey = JSON.stringify({
         visible,
         x: Math.round(bounds.x),
@@ -421,22 +496,11 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
           }
         });
     };
-    // 隐藏立即提交；切入首帧等两帧确保目标 DOM 先绘制，后续尺寸变化仍按单帧合并。
+    // 隐藏立即提交；切入首帧等一帧提交目标 DOM 后即发起原生挂载，减少切页黑框时长。
     const apply = (): void => {
       cancelPendingFrames();
-      if (isSuspended()) {
-        pendingReveal = false;
-        syncLayout();
-      } else if (pendingReveal) {
-        frame = requestAnimationFrame(() => {
-          revealFrame = requestAnimationFrame(() => {
-            pendingReveal = false;
-            syncLayout();
-          });
-        });
-      } else {
-        frame = requestAnimationFrame(syncLayout);
-      }
+      if (isSuspended()) syncLayout();
+      else frame = requestAnimationFrame(syncLayout);
     };
     // 占位区尺寸变化继续复用同一布局入口。
     const observer = new ResizeObserver(apply);
@@ -1015,7 +1079,7 @@ export function BrowserWorkspace(props: BrowserWorkspaceProps) {
       </div>
     </section>
   );
-}
+});
 
 function displayBrowserAddress(value: string): string {
   if (!value.startsWith('file://')) return value;

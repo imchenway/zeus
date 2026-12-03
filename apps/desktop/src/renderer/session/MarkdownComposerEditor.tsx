@@ -2,7 +2,7 @@ import { defaultKeymap, history, historyKeymap, insertNewline, invertedEffects, 
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { Compartment, EditorState, StateEffect, Transaction } from '@codemirror/state';
 import { drawSelection, EditorView, keymap, placeholder } from '@codemirror/view';
-import { type ClipboardEventHandler, type KeyboardEventHandler, type RefObject, useLayoutEffect, useRef } from 'react';
+import { type ClipboardEventHandler, type KeyboardEventHandler, memo, type RefObject, useLayoutEffect, useRef } from 'react';
 import type { StructuredToken } from './StructuredComposerInput.js';
 import { composerMarkdownPreview } from './composerMarkdownPreview.js';
 import { canAppendCompletion, composerInlineCompletion } from './composerInlineCompletion.js';
@@ -70,8 +70,39 @@ interface MarkdownComposerEditorProps {
   onBlur?(value: string): void;
 }
 
+/** 构建编辑器可变属性扩展，初始化与后续重配共用同一定义，避免冷挂载触发二次 dispatch。 */
+function buildComposerOptionExtensions(props: Pick<MarkdownComposerEditorProps, 'disabled' | 'placeholder' | 'suggestion' | 'completion' | 'language' | 'ariaLabel' | 'ariaKeyShortcuts' | 'listboxId' | 'activeDescendant'>) {
+  const { suggestion } = props;
+  return [
+    EditorState.readOnly.of(Boolean(props.disabled)),
+    EditorView.editable.of(!props.disabled),
+    placeholder(suggestion ? (view) => labeledSuggestion(view.contentDOM.ownerDocument, suggestion, props.language) : props.placeholder),
+    EditorView.contentAttributes.of({
+      role: 'textbox',
+      'aria-multiline': 'true',
+      'aria-label': props.ariaLabel,
+      /** placeholder 不属于正文；辅助技术通过描述读出建议及采纳方法。 */
+      'aria-description': props.completion
+        ? props.language === 'zh-CN'
+          ? `补全：${props.completion} 按 Tab 追加到正文，按 Escape 清除。`
+          : `Completion: ${props.completion} Press Tab to append, or Escape to dismiss.`
+        : props.suggestion
+          ? props.language === 'zh-CN'
+            ? `输入建议：${props.suggestion} 按 Tab 采用后编辑，或按 Escape 清除。`
+            : `Input suggestion: ${props.suggestion} Press Tab to use and edit it, or Escape to dismiss.`
+          : '',
+      'aria-keyshortcuts': props.ariaKeyShortcuts ?? '',
+      'aria-disabled': String(Boolean(props.disabled)),
+      'aria-autocomplete': props.listboxId ? 'list' : props.completion ? 'inline' : 'none',
+      'aria-expanded': String(Boolean(props.listboxId)),
+      'aria-controls': props.listboxId ?? '',
+      'aria-activedescendant': props.activeDescendant ?? '',
+    }),
+  ];
+}
+
 /** 同一个编辑器持续保存原文、撤销和输入法状态，外部草稿仅在实际变化时写入。 */
-export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
+export const MarkdownComposerEditor = memo(function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
   /** React 更新回调时不重建正在输入的编辑器。 */
   const latest = useRef(props);
   latest.current = props;
@@ -87,6 +118,9 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
   const applying = useRef(false);
   /** 从原生组合输入开始到最终文本收取期间，保持 Markdown 装饰的 DOM 边界。 */
   const composing = useRef(false);
+  /** 标记首次挂载已完成，避免冷挂载同帧重复派发 reconfigure 与空事务。 */
+  const optionsMounted = useRef(false);
+  const valueMounted = useRef(false);
 
   useLayoutEffect(() => {
     if (!hostRef.current) return;
@@ -111,7 +145,7 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
             () => composing.current,
           ),
           composerInlineCompletion(() => ({ draft: latest.current.value, text: latest.current.completion, menuOpen: Boolean(latest.current.listboxId), onActiveChange: latest.current.onCompletionActiveChange })),
-          options.current.of([]),
+          options.current.of(buildComposerOptionExtensions(latest.current)),
           EditorView.updateListener.of((update) => {
             if (applying.current) return;
             if (update.docChanged) {
@@ -173,45 +207,29 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
     if (latest.current.autoFocus) view.focus();
     return () => {
       if (latest.current.inputRef.current === handle) latest.current.inputRef.current = null;
+      optionsMounted.current = false;
+      valueMounted.current = false;
       viewRef.current = null;
       view.destroy();
     };
   }, []);
 
   useLayoutEffect(() => {
+    if (!optionsMounted.current) {
+      optionsMounted.current = true;
+      return;
+    }
     /** 禁用和菜单语义同步到实际可编辑节点。 */
-    const { suggestion } = props;
     viewRef.current?.dispatch({
-      effects: options.current.reconfigure([
-        EditorState.readOnly.of(Boolean(props.disabled)),
-        EditorView.editable.of(!props.disabled),
-        placeholder(suggestion ? (view) => labeledSuggestion(view.contentDOM.ownerDocument, suggestion, props.language) : props.placeholder),
-        EditorView.contentAttributes.of({
-          role: 'textbox',
-          'aria-multiline': 'true',
-          'aria-label': props.ariaLabel,
-          /** placeholder 不属于正文；辅助技术通过描述读出建议及采纳方法。 */
-          'aria-description': props.completion
-            ? props.language === 'zh-CN'
-              ? `补全：${props.completion} 按 Tab 追加到正文，按 Escape 清除。`
-              : `Completion: ${props.completion} Press Tab to append, or Escape to dismiss.`
-            : props.suggestion
-              ? props.language === 'zh-CN'
-                ? `输入建议：${props.suggestion} 按 Tab 采用后编辑，或按 Escape 清除。`
-                : `Input suggestion: ${props.suggestion} Press Tab to use and edit it, or Escape to dismiss.`
-              : '',
-          'aria-keyshortcuts': props.ariaKeyShortcuts ?? '',
-          'aria-disabled': String(Boolean(props.disabled)),
-          'aria-autocomplete': props.listboxId ? 'list' : props.completion ? 'inline' : 'none',
-          'aria-expanded': String(Boolean(props.listboxId)),
-          'aria-controls': props.listboxId ?? '',
-          'aria-activedescendant': props.activeDescendant ?? '',
-        }),
-      ]),
+      effects: options.current.reconfigure(buildComposerOptionExtensions(props)),
     });
   }, [props.disabled, props.placeholder, props.suggestion, props.completion, props.language, props.ariaLabel, props.ariaKeyShortcuts, props.listboxId, props.activeDescendant]);
 
   useLayoutEffect(() => {
+    if (!valueMounted.current) {
+      valueMounted.current = true;
+      return;
+    }
     /** 本地输入的回显不替换文档；发送清空同时清理撤销，避免下一轮撤销恢复已发消息。 */
     const view = viewRef.current;
     if (!view || composing.current || view.composing) return;
@@ -262,7 +280,7 @@ export function MarkdownComposerEditor(props: MarkdownComposerEditorProps) {
       onBlur={() => props.onBlur?.(viewRef.current?.state.doc.toString() ?? props.value)}
     />
   );
-}
+});
 
 /** 空输入建议以独立标签区分来源，普通占位提示沿用原样。 */
 function labeledSuggestion(document: Document, text: string, language: MarkdownComposerEditorProps['language']): HTMLElement {

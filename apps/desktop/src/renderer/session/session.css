@@ -3306,7 +3306,7 @@
   content-visibility: visible;
 }
 
-/* 驻留会话叠放容器：隐藏槽位通过 content-visibility 休眠，切出与切入仅走合成层过渡。 */
+/* 驻留会话叠放容器：隐藏槽位通过 visibility 与 contain 保留排版缓存并暂停动画，切出与切入仅走合成层过渡。 */
 .conversation-workspace-cache {
   block-size: 100%;
   display: flex;
@@ -3321,6 +3321,7 @@
 }
 
 .conversation-workspace-slot {
+  contain: layout style;
   display: flex;
   flex-direction: column;
   inset: 0;
@@ -3331,10 +3332,50 @@
 
 .conversation-workspace-slot[data-visibility='hidden'] {
   animation: none;
-  content-visibility: hidden;
+  contain: layout style paint;
+  opacity: 0;
   pointer-events: none;
   visibility: hidden;
   z-index: 0;
+}
+
+/* 后台驻留槽位暂停循环动效，避免隐藏会话持续占用主线程与合成帧，不使用通配符以免切换时整树样式失效。 */
+.conversation-workspace-slot[data-visibility='hidden']
+  :is(
+    .session-streaming-skeleton,
+    .session-new-conversation-context-spinner,
+    .session-terminal-spinner,
+    .session-sweep-text,
+    .session-status-symbol,
+    .session-loading-line,
+    .session-thinking-pulse,
+    .session-live-beacon,
+    .session-status-title-current,
+    .session-inline-progress,
+    .session-live-stream-shell,
+    .session-activity-item-spinner,
+    .session-activity-item-icon,
+    .session-plan-summary-symbol,
+    .session-plan-step-icon,
+    .session-suggestion-spinner,
+    .session-suggestion-sparkle-body,
+    .session-suggestion-sparkle-accent,
+    .session-command-spinner,
+    .browser-tab-loading,
+    .session-reconnect-symbol,
+    .session-connection-symbol,
+    .browser-workspace-loading-symbol,
+    .session-subagent-status-dot,
+    .session-streaming-cursor,
+    .session-streaming-markdown-placeholder,
+    .session-source-loading-gutter,
+    .session-source-loading-bar
+  ),
+.conversation-workspace-slot[data-visibility='hidden']
+  :is(.session-live-beacon, .session-inline-progress, .session-live-stream-shell, .session-plan-summary)::before,
+.conversation-workspace-slot[data-visibility='hidden']
+  :is(.session-inline-progress, .session-live-stream-shell, .session-activity-body > ol > li[data-status='running'], .session-markdown [data-streaming-tail-anchor='true'])::after {
+  animation-play-state: paused !important;
 }
 
 .conversation-workspace-slot[data-visibility='exiting'] {
@@ -3350,6 +3391,7 @@
 
 .conversation-workspace-slot[data-visibility='visible'][data-switched='true'] {
   animation: conversation-slot-enter var(--zeus-motion-duration-workspace, 160ms) var(--zeus-motion-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
+  will-change: opacity, transform;
 }
 
 @keyframes conversation-slot-enter {
@@ -9181,8 +9223,13 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
     opacity var(--zeus-motion-duration-layer-enter) var(--zeus-motion-ease-out);
 }
 
+/* 切会话自动恢复已打开的右侧面板时随整槽入场，不叠加二次滑入过渡，避免拖慢原生浏览器首帧挂载。 */
+.session-codex-parity-v1 :is(.session-context-sidecar, .session-context-toolbar-host)[data-context-open='true'][data-context-restored='true'] {
+  transition: none;
+}
+
 @starting-style {
-  .session-codex-parity-v1 :is(.session-context-sidecar, .session-context-toolbar-host)[data-context-open='true'] {
+  .session-codex-parity-v1 :is(.session-context-sidecar, .session-context-toolbar-host)[data-context-open='true']:not([data-context-restored='true']) {
     translate: 12px 0;
     opacity: 0;
   }

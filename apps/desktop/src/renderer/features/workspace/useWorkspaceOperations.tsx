@@ -1,6 +1,6 @@
 import type { AsyncQuestionNotification, FilePreviewSourceWorkspace } from '@zeus/shared';
 import { formatVisibleApplicationError, modelSetupRequestedEvent } from '../../ui/ApplicationErrorDialog.js';
-import { useCallback, useMemo, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useCallback, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { temporaryWorkspaceId, cloneTaskManagementStatusConfig, type TaskManagementStatusConfig } from '@zeus/shared';
 import { notifyMainAppShellSettingsChanged, recordManualUpdateCheckInMain } from '../../appShellBridge.js';
 import { ConnectedSessionWorkspace, SessionWorkspace, readCachedCodexConversationCapabilities, refreshCodexConversationCapabilities, type NewConversationDraftStore } from '../../session/SessionWorkspace.js';
@@ -85,6 +85,8 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     gitTargetRef,
     loadTaskBoard,
     mergeTaskRecord,
+    hoverPremountTarget,
+    tasksById,
     nativeConversationHotCacheRef,
     nativeLegacyMessageError,
     nativeLegacyMessageLoadState,
@@ -1762,15 +1764,149 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
 
   /** 稳定化会话工作区 Git 上下文引用，避免父层重绘触发子卡片无谓重载。 */
   const sessionGitContext = useMemo(() => (props.commandClient && selectedProject ? { client: props.commandClient, project: selectedProject } : undefined), [props.commandClient, selectedProject]);
+  /** 悬停预挂载槽位复用稳定 Git 上下文引用，跨项目悬停也不击穿 ConnectedSessionWorkspace memo。 */
+  const premountGitContext = useMemo(
+    () =>
+      props.commandClient && hoverPremountTarget?.project
+        ? hoverPremountTarget.project.id === selectedProject?.id
+          ? sessionGitContext
+          : { client: props.commandClient, project: hoverPremountTarget.project }
+        : undefined,
+    [hoverPremountTarget?.project, props.commandClient, selectedProject?.id, sessionGitContext],
+  );
   /** 稳定化模型设置入口回调，避免每次渲染重建引用。 */
   const openSessionAiSettings = useCallback((section: 'runtime' | 'models') => {
     window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: section === 'runtime' ? 'codex' : 'choose' }));
+  }, []);
+  /** 稳定化会话工作区动作回调，防止工作台无关按钮点击击穿 ConnectedSessionWorkspace memo。 */
+  const sessionActionSourcesRef = useRef({
+    chooseNativeConversationAttachments,
+    startNativeConversation,
+    startProjectConversation,
+    setSettingsCategory,
+    handleMainNavigate,
+    updateTaskManagementStatus,
+    openTaskGitDelivery,
+    nativeSessionTask,
+    commandClient: props.commandClient,
+    tasksById,
+    requestWorkspaceLeave,
+    setDigitalTeamTask,
+    setDigitalTeamEntrySelection,
+    setActiveNavTarget,
+    workspaceScrollRef,
+    recordLocalError,
+  });
+  sessionActionSourcesRef.current = {
+    chooseNativeConversationAttachments,
+    startNativeConversation,
+    startProjectConversation,
+    setSettingsCategory,
+    handleMainNavigate,
+    updateTaskManagementStatus,
+    openTaskGitDelivery,
+    nativeSessionTask,
+    commandClient: props.commandClient,
+    tasksById,
+    requestWorkspaceLeave,
+    setDigitalTeamTask,
+    setDigitalTeamEntrySelection,
+    setActiveNavTarget,
+    workspaceScrollRef,
+    recordLocalError,
+  };
+  const stableChooseNativeConversationAttachments = useCallback(() => sessionActionSourcesRef.current.chooseNativeConversationAttachments(), []);
+  const stableStartNativeConversation = useCallback((...args: Parameters<typeof startNativeConversation>) => sessionActionSourcesRef.current.startNativeConversation(...args), []);
+  const stableStartProjectConversation = useCallback((...args: Parameters<typeof startProjectConversation>) => sessionActionSourcesRef.current.startProjectConversation(...args), []);
+  const stableOpenComputerSettings = useCallback(() => {
+    sessionActionSourcesRef.current.setSettingsCategory('browser');
+    sessionActionSourcesRef.current.handleMainNavigate('settings');
+  }, []);
+  const stableUpdateTaskManagementStatus = useCallback((taskId: string, status: string) => sessionActionSourcesRef.current.updateTaskManagementStatus(taskId, status), []);
+  const stableOpenTaskGitDelivery = useCallback((taskId: string, workspaceId?: string | null) => sessionActionSourcesRef.current.openTaskGitDelivery(taskId, workspaceId), []);
+  const stableOpenDigitalTeamRun = useCallback(async (runId: string) => {
+    const current = sessionActionSourcesRef.current;
+    const taskRecord = current.nativeSessionTask;
+    if (!taskRecord || !current.commandClient) return;
+    try {
+      /** 完整任务可能尚未进入列表，缺少时读取真实任务，不能让可见入口静默失效。 */
+      const task = current.tasksById.get(taskRecord.id) ?? (await current.commandClient.loadTask(taskRecord.id));
+      /** 任务入口保留准确运行选择；全局导航会清除该选择，不能复用。 */
+      current.requestWorkspaceLeave(() => {
+        current.setDigitalTeamTask(task);
+        current.setDigitalTeamEntrySelection({ kind: 'run', runId });
+        current.setActiveNavTarget('digital-teams');
+        window.history.replaceState(null, '', '#digital-teams');
+        current.workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    } catch (cause) {
+      current.recordLocalError('open-task-digital-team-run', cause);
+    }
   }, []);
 
   /** 任务详情由左栏显示团队状态，独立会话页保留原进展入口。 */
   function renderNativeConversationWorkspace(onOpenTaskDetail: (taskId: string) => void, embeddedInTask = false): ReactNode {
     /** 原会话阅读与输入保持同一控制器，不因后台团队状态重读重新创建。 */
     const workspace = renderNativeConversationWorkspaceContent(onOpenTaskDetail, embeddedInTask);
+    /** 悬停离屏预挂载槽位：以 controllerEnabled=false 零副作用预排 DOM，命中点击时按同 key 原地转正。 */
+    const premount =
+      !embeddedInTask && hoverPremountTarget && props.nativeConversationClient
+        ? (() => {
+            const premountSession = (
+              <ConnectedSessionWorkspace
+                key={hoverPremountTarget.key}
+                language={appShellSettings.appLanguage}
+                client={props.nativeConversationClient}
+                controllerEnabled={false}
+                inputSuggestionSettings={appShellSettings.inputSuggestions}
+                conversation={hoverPremountTarget.choice}
+                task={hoverPremountTarget.task}
+                owner={hoverPremountTarget.owner}
+                projectPath={hoverPremountTarget.project.localPath}
+                terminalClient={sessionTerminalClient}
+                choices={hoverPremountTarget.choices}
+                initialCachedState={hoverPremountTarget.cachedState}
+                suppressComposer={hoverPremountTarget.choice.readOnly}
+                embeddedInTask={false}
+                taskManagementStatusChangeBusy={updatingTaskBusy}
+                onChooseAttachments={props.onChooseConversationResources ? stableChooseNativeConversationAttachments : undefined}
+                onStateChange={recordNativeConversationRuntimeState}
+                onStartConversation={stableStartNativeConversation}
+                onStartProjectConversation={stableStartProjectConversation}
+                onLoadSkills={props.nativeConversationClient.loadSkills}
+                onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
+                onOpenAiSettings={openSessionAiSettings}
+                onOpenComputerSettings={stableOpenComputerSettings}
+                onOpenTaskDetail={onOpenTaskDetail}
+                onTaskManagementStatusChange={stableUpdateTaskManagementStatus}
+                gitContext={premountGitContext}
+                onOpenTaskGitDelivery={stableOpenTaskGitDelivery}
+                onLatestContentVisibilityChange={setLatestConversationContentVisible}
+              />
+            );
+            return {
+              key: hoverPremountTarget.key,
+              conversationId: hoverPremountTarget.choice.id,
+              content:
+                hoverPremountTarget.task && props.commandClient ? (
+                  <div className="task-conversation-with-team-progress">
+                    <TaskDigitalTeamProgress
+                      key={`${hoverPremountTarget.task.id}:${hoverPremountTarget.choice.id}`}
+                      task={hoverPremountTarget.task}
+                      conversationId={hoverPremountTarget.choice.id}
+                      language={appShellSettings.appLanguage}
+                      client={props.commandClient}
+                      subscribe={props.onSubscribeRealtimeEvents}
+                      onOpenRun={stableOpenDigitalTeamRun}
+                    />
+                    {premountSession}
+                  </div>
+                ) : (
+                  premountSession
+                ),
+            };
+          })()
+        : null;
     /** 保留正文与团队进展的共同外壳，跨项目切换不改变已有页面在树中的位置。 */
     const retainWorkspace = (content: ReactNode): ReactNode => (
       <ConversationWorkspaceCache
@@ -1780,6 +1916,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
             ? `${selectedNativeConversation.projectId}:${selectedTaskModelPushOperation?.navigationId ?? selectedNativeConversation.navigationId ?? selectedNativeConversation.id}`
             : undefined
         }
+        premount={premount}
       >
         {content}
       </ConversationWorkspaceCache>
@@ -1795,24 +1932,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           language={appShellSettings.appLanguage}
           client={props.commandClient}
           subscribe={props.onSubscribeRealtimeEvents}
-          onOpenRun={async (runId) => {
-            try {
-              /** 完整任务可能尚未进入列表，缺少时读取真实任务，不能让可见入口静默失效。 */
-              const task = snapshot.tasks.find((candidate) => candidate.id === nativeSessionTask.id) ?? (await props.commandClient!.loadTask(nativeSessionTask.id));
-              /** 任务入口保留准确运行选择；全局导航会清除该选择，不能复用。 */
-              requestWorkspaceLeave(() => {
-                /** 内嵌入口先关闭任务详情，不能让原弹层覆盖已打开的运行记录。 */
-                if (embeddedInTask) closeTaskDetail();
-                setDigitalTeamTask(task);
-                setDigitalTeamEntrySelection({ kind: 'run', runId });
-                setActiveNavTarget('digital-teams');
-                window.history.replaceState(null, '', '#digital-teams');
-                workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-              });
-            } catch (cause) {
-              recordLocalError('open-task-digital-team-run', cause);
-            }
-          }}
+          onOpenRun={stableOpenDigitalTeamRun}
         />
         {workspace}
       </div>,
@@ -1881,19 +2001,16 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
                   }
           }
           localActions={taskModelPushWorkspaceActions(pending, onOpenTaskDetail)}
-          onStartConversation={startNativeConversation}
-          onStartProjectConversation={startProjectConversation}
+          onStartConversation={stableStartNativeConversation}
+          onStartProjectConversation={stableStartProjectConversation}
           onLoadSkills={props.nativeConversationClient.loadSkills}
           onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
           onOpenAiSettings={openSessionAiSettings}
-          onOpenComputerSettings={() => {
-            setSettingsCategory('browser');
-            handleMainNavigate('settings');
-          }}
+          onOpenComputerSettings={stableOpenComputerSettings}
           onOpenTaskDetail={onOpenTaskDetail}
-          onTaskManagementStatusChange={(taskId, status) => updateTaskManagementStatus(taskId, status)}
+          onTaskManagementStatusChange={stableUpdateTaskManagementStatus}
           gitContext={sessionGitContext}
-          onOpenTaskGitDelivery={(taskId, workspaceId) => openTaskGitDelivery(taskId, workspaceId)}
+          onOpenTaskGitDelivery={stableOpenTaskGitDelivery}
           onLatestContentVisibilityChange={setLatestConversationContentVisible}
         />
       );
@@ -1939,21 +2056,18 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           suppressComposer={selectedNativeConversation.readOnly}
           embeddedInTask={embeddedInTask}
           taskManagementStatusChangeBusy={updatingTaskBusy}
-          onChooseAttachments={props.onChooseConversationResources ? chooseNativeConversationAttachments : undefined}
+          onChooseAttachments={props.onChooseConversationResources ? stableChooseNativeConversationAttachments : undefined}
           onStateChange={recordNativeConversationRuntimeState}
-          onStartConversation={startNativeConversation}
-          onStartProjectConversation={startProjectConversation}
+          onStartConversation={stableStartNativeConversation}
+          onStartProjectConversation={stableStartProjectConversation}
           onLoadSkills={props.nativeConversationClient.loadSkills}
           onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
           onOpenAiSettings={openSessionAiSettings}
-          onOpenComputerSettings={() => {
-            setSettingsCategory('browser');
-            handleMainNavigate('settings');
-          }}
+          onOpenComputerSettings={stableOpenComputerSettings}
           onOpenTaskDetail={onOpenTaskDetail}
-          onTaskManagementStatusChange={(taskId, status) => updateTaskManagementStatus(taskId, status)}
+          onTaskManagementStatusChange={stableUpdateTaskManagementStatus}
           gitContext={sessionGitContext}
-          onOpenTaskGitDelivery={(taskId, workspaceId) => openTaskGitDelivery(taskId, workspaceId)}
+          onOpenTaskGitDelivery={stableOpenTaskGitDelivery}
           onLatestContentVisibilityChange={setLatestConversationContentVisible}
         />
       );

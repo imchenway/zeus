@@ -1225,47 +1225,53 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
       disposeNotification?.();
     };
   }, []);
-  const selectedTaskModelPushOperation = Object.values(taskModelPushPendingByTask).find((pending) => pending.navigationId === selectedNativeConversationId);
+  const selectedTaskModelPushOperation = useMemo(
+    () => Object.values(taskModelPushPendingByTask).find((pending) => pending.navigationId === selectedNativeConversationId),
+    [selectedNativeConversationId, taskModelPushPendingByTask],
+  );
   const selectedTaskModelPushOptimisticState = selectedTaskModelPushOperation?.status === 'accepted' && selectedTaskModelPushOperation.choice.id === selectedNativeConversation?.id ? selectedTaskModelPushOperation.session : undefined;
   useEffect(() => {
     selectedNativeConversationIdRef.current = selectedNativeConversationId;
   }, [selectedNativeConversationId]);
-  const nativeConversationGroups = useMemo<ProjectConversationGroup[]>(
-    () =>
-      orderedProjects.map((project) => {
-        return {
-          projectId: project.id,
-          projectName: project.name,
-          conversations: [...(nativeConversationChoicesByProject[project.id]?.choices ?? [])].filter((conversation) => !conversation.archived).sort(compareConversationWorkStartedDesc),
-          taskStatuses: activeTaskManagementStatusConfig.statuses.map((status) => ({
-            id: status.id,
-            label: formatConfiguredTaskManagementStatus(status, activeTaskManagementStatusConfig, appShellSettings.appLanguage),
-          })),
-          tasks: snapshot.tasks
-            .filter((task) => task.projectId === project.id)
-            .map(projectTaskModelPushManagementStatus)
-            .map((task) => ({
-              taskId: task.id,
-              taskCode: task.taskCode?.trim() || task.id,
-              taskTitle: task.title,
-              managementStatus: resolveTaskManagementStatus(task),
-              canComplete: !terminalTaskIds.has(task.id),
-              conversations: conversationTreeHiddenTaskIds.has(task.id) ? [] : [...(projectedTaskConversationChoices[task.id] ?? [])].filter((conversation) => !conversation.archived).sort(compareConversationWorkStartedDesc),
-            })),
-        };
-      }),
-    [
-      appShellSettings.appLanguage,
-      activeTaskManagementStatusConfig,
-      conversationTreeHiddenTaskIds,
-      nativeConversationChoicesByProject,
-      orderedProjects,
-      projectTaskModelPushManagementStatus,
-      projectedTaskConversationChoices,
-      snapshot.tasks,
-      terminalTaskIds,
-    ],
-  );
+  const tasksById = useMemo(() => new Map(snapshot.tasks.map((task) => [task.id, task])), [snapshot.tasks]);
+  const projectsById = useMemo(() => new Map(snapshot.projects.map((project) => [project.id, project])), [snapshot.projects]);
+  const nativeConversationGroups = useMemo<ProjectConversationGroup[]>(() => {
+    /** 先按项目一次分桶任务，避免多项目工作区按项目×全量任务重复扫描。 */
+    const tasksByProject = new Map<string, TaskRecord[]>();
+    for (const task of snapshot.tasks) {
+      const list = tasksByProject.get(task.projectId);
+      if (list) list.push(task);
+      else tasksByProject.set(task.projectId, [task]);
+    }
+    const taskStatuses = activeTaskManagementStatusConfig.statuses.map((status) => ({
+      id: status.id,
+      label: formatConfiguredTaskManagementStatus(status, activeTaskManagementStatusConfig, appShellSettings.appLanguage),
+    }));
+    return orderedProjects.map((project) => ({
+      projectId: project.id,
+      projectName: project.name,
+      conversations: [...(nativeConversationChoicesByProject[project.id]?.choices ?? [])].filter((conversation) => !conversation.archived).sort(compareConversationWorkStartedDesc),
+      taskStatuses,
+      tasks: (tasksByProject.get(project.id) ?? []).map(projectTaskModelPushManagementStatus).map((task) => ({
+        taskId: task.id,
+        taskCode: task.taskCode?.trim() || task.id,
+        taskTitle: task.title,
+        managementStatus: resolveTaskManagementStatus(task),
+        canComplete: !terminalTaskIds.has(task.id),
+        conversations: conversationTreeHiddenTaskIds.has(task.id) ? [] : [...(projectedTaskConversationChoices[task.id] ?? [])].filter((conversation) => !conversation.archived).sort(compareConversationWorkStartedDesc),
+      })),
+    }));
+  }, [
+    appShellSettings.appLanguage,
+    activeTaskManagementStatusConfig,
+    conversationTreeHiddenTaskIds,
+    nativeConversationChoicesByProject,
+    orderedProjects,
+    projectTaskModelPushManagementStatus,
+    projectedTaskConversationChoices,
+    snapshot.tasks,
+    terminalTaskIds,
+  ]);
   /** 会话投影只更新状态，项目顺序由独立的小时统计决定。 */
   const reconcileNativeConversationProjectionStates = useCallback((choices: readonly NativeConversationChoice[]): void => {
     if (choices.length === 0) return;
@@ -1301,11 +1307,21 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     if (sessionViewCachePersistTimerRef.current !== null) window.clearTimeout(sessionViewCachePersistTimerRef.current);
     sessionViewCachePersistTimerRef.current = window.setTimeout(persistNativeConversationViewCache, 2_500);
   }, [persistNativeConversationViewCache]);
-  /** 后台首屏与前台水合共用持久化队列，不额外序列化整份缓存。 */
+  /** 悬停且已命中热缓存的离屏预挂载会话编号，用 startTransition 低优提交避免阻塞交互。 */
+  const [hoverPremountConversationId, setHoverPremountConversationId] = useState<string | null>(null);
+  const hoverPremountTimerRef = useRef<number | undefined>(undefined);
+  const pendingHoverPremountIdRef = useRef<string | null>(null);
+  const selectedNativeConversationRealIdRef = useRef<string | undefined>(selectedNativeConversation?.id);
+  selectedNativeConversationRealIdRef.current = selectedNativeConversation?.id;
+  /** 后台首屏与前台水合共用持久化队列，不额外序列化整份缓存；悬停等待预挂的会话命中后即刻进入离屏槽。 */
   const persistPreloadedConversation = useCallback(
     (conversationId: string): void => {
       dirtySessionViewCacheRef.current.add(conversationId);
       scheduleNativeConversationViewCachePersistence();
+      if (pendingHoverPremountIdRef.current === conversationId && selectedNativeConversationRealIdRef.current !== conversationId) {
+        pendingHoverPremountIdRef.current = null;
+        startTransition(() => setHoverPremountConversationId(conversationId));
+      }
     },
     [scheduleNativeConversationViewCachePersistence],
   );
@@ -1317,8 +1333,41 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     selectedConversationId: selectedNativeConversation?.id,
     onCached: persistPreloadedConversation,
   });
-  /** 鼠标和键盘预先经过的行共享现有后台队列。 */
-  const prioritizeConversation = useCallback((id: string): void => observeConversationPreload(undefined, id), [observeConversationPreload]);
+  /** 鼠标和键盘预先经过的行共享后台预取队列；停留 120ms 后触发单槽离屏预挂载，快速划过零额外挂载。 */
+  const prioritizeConversation = useCallback(
+    (id: string): void => {
+      observeConversationPreload(undefined, id);
+      if (hoverPremountTimerRef.current !== undefined) window.clearTimeout(hoverPremountTimerRef.current);
+      pendingHoverPremountIdRef.current = null;
+      if (id === selectedNativeConversationRealIdRef.current) return;
+      hoverPremountTimerRef.current = window.setTimeout(() => {
+        hoverPremountTimerRef.current = undefined;
+        if (id === selectedNativeConversationRealIdRef.current) return;
+        if (nativeConversationHotCacheRef.current.get(id)?.state.snapshot) {
+          startTransition(() => setHoverPremountConversationId(id));
+        } else {
+          pendingHoverPremountIdRef.current = id;
+        }
+      }, 120);
+    },
+    [observeConversationPreload],
+  );
+  useEffect(() => {
+    if (hoverPremountTimerRef.current !== undefined) {
+      window.clearTimeout(hoverPremountTimerRef.current);
+      hoverPremountTimerRef.current = undefined;
+    }
+    pendingHoverPremountIdRef.current = null;
+    if (selectedNativeConversation?.id) {
+      setHoverPremountConversationId((current) => (current === selectedNativeConversation.id ? null : current));
+    }
+  }, [selectedNativeConversation?.id]);
+  useEffect(
+    () => () => {
+      if (hoverPremountTimerRef.current !== undefined) window.clearTimeout(hoverPremountTimerRef.current);
+    },
+    [],
+  );
   useEffect(() => {
     const flush = (): void => {
       if (sessionViewCachePersistTimerRef.current !== null) window.clearTimeout(sessionViewCachePersistTimerRef.current);
@@ -1345,6 +1394,8 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
         dirtySessionViewCacheRef.current.add(conversationId);
         scheduleNativeConversationViewCachePersistence();
       }
+      // 尚未完成权威水合的冷打开态可能仅恢复了磁盘旧缓存，不得覆盖服务端列表给出的真实侧栏运行态，避免闪出假转圈与列表跳行。
+      if (state.transportState === 'connecting' || state.transportState === 'hydrating' || state.transportState === 'disconnected') return;
       const runtimeState = conversationTreeRuntimeStateFromSession(state);
       setNativeConversationRuntimeStates((current) => (current[conversationId] === runtimeState ? current : { ...current, [conversationId]: runtimeState }));
       const taskRunStatus = taskAgentRunStatusFromSession(state);
@@ -1530,13 +1581,19 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   );
 
   const nativeSessionTaskRecordSource = selectedNativeConversation?.taskId
-    ? snapshot.tasks.find((task) => task.id === selectedNativeConversation.taskId)
+    ? tasksById.get(selectedNativeConversation.taskId)
     : conversationDraftOpen && taskDetail && (!activeProjectId || taskDetail.projectId === activeProjectId)
       ? taskDetail
       : undefined;
-  const nativeSessionTaskRecord = nativeSessionTaskRecordSource ? projectTaskModelPushManagementStatus(nativeSessionTaskRecordSource) : undefined;
+  const nativeSessionTaskRecord = useMemo(
+    () => (nativeSessionTaskRecordSource ? projectTaskModelPushManagementStatus(nativeSessionTaskRecordSource) : undefined),
+    [nativeSessionTaskRecordSource, projectTaskModelPushManagementStatus],
+  );
   const optimisticNativeSessionTaskStatus = nativeSessionTaskRecord ? optimisticTerminalTaskStatuses[nativeSessionTaskRecord.id] : undefined;
-  const effectiveNativeSessionTaskRecord = nativeSessionTaskRecord && optimisticNativeSessionTaskStatus ? { ...nativeSessionTaskRecord, managementStatus: optimisticNativeSessionTaskStatus } : nativeSessionTaskRecord;
+  const effectiveNativeSessionTaskRecord = useMemo(
+    () => (nativeSessionTaskRecord && optimisticNativeSessionTaskStatus ? { ...nativeSessionTaskRecord, managementStatus: optimisticNativeSessionTaskStatus } : nativeSessionTaskRecord),
+    [nativeSessionTaskRecord, optimisticNativeSessionTaskStatus],
+  );
   const nativeSessionTaskStatusConfig = effectiveNativeSessionTaskRecord ? activeTaskManagementStatusConfig : null;
   /** 已归档会话、新建会话和任务结束中的操作沿用重新打开入口；未归档原会话可以继续。 */
   const nativeSessionTaskReadOnly = Boolean(
@@ -1546,20 +1603,71 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     (resolveTaskManagementStatus(effectiveNativeSessionTaskRecord) === nativeSessionTaskStatusConfig.roles.completedStatusId ||
       resolveTaskManagementStatus(effectiveNativeSessionTaskRecord) === nativeSessionTaskStatusConfig.roles.cancelledStatusId),
   );
-  const nativeSessionTask: SessionWorkspaceTask | null = effectiveNativeSessionTaskRecord ? createSessionWorkspaceTask(effectiveNativeSessionTaskRecord, appShellSettings, appShellSettings.appLanguage) : null;
-  const nativeSessionProject = activeProjectId ? snapshot.projects.find((project) => project.id === activeProjectId) : undefined;
-  const nativeSessionOwner: SessionConversationOwner | undefined = nativeSessionTask
-    ? {
-        kind: 'task',
-        projectId: nativeSessionTask.projectId,
-        projectName: nativeSessionProject?.name ?? nativeSessionTask.projectId,
-        taskId: nativeSessionTask.id,
-        taskTitle: nativeSessionTask.title,
-      }
-    : nativeSessionProject
-      ? { kind: 'project', projectId: nativeSessionProject.id, projectName: nativeSessionProject.name }
-      : undefined;
-  const nativeSessionChoices = nativeSessionTask ? (projectedTaskConversationChoices[nativeSessionTask.id] ?? []) : nativeSessionProject ? (nativeConversationChoicesByProject[nativeSessionProject.id]?.choices ?? []) : [];
+  const nativeSessionTask: SessionWorkspaceTask | null = useMemo(
+    () => (effectiveNativeSessionTaskRecord ? createSessionWorkspaceTask(effectiveNativeSessionTaskRecord, appShellSettings, appShellSettings.appLanguage) : null),
+    [effectiveNativeSessionTaskRecord, appShellSettings],
+  );
+  const nativeSessionProject = activeProjectId ? projectsById.get(activeProjectId) : undefined;
+  const nativeSessionOwner: SessionConversationOwner | undefined = useMemo(
+    () =>
+      nativeSessionTask
+        ? {
+            kind: 'task',
+            projectId: nativeSessionTask.projectId,
+            projectName: nativeSessionProject?.name ?? nativeSessionTask.projectId,
+            taskId: nativeSessionTask.id,
+            taskTitle: nativeSessionTask.title,
+          }
+        : nativeSessionProject
+          ? { kind: 'project', projectId: nativeSessionProject.id, projectName: nativeSessionProject.name }
+          : undefined,
+    [nativeSessionProject?.id, nativeSessionProject?.name, nativeSessionTask],
+  );
+  const nativeSessionChoices = useMemo(
+    () => (nativeSessionTask ? (projectedTaskConversationChoices[nativeSessionTask.id] ?? []) : nativeSessionProject ? (nativeConversationChoicesByProject[nativeSessionProject.id]?.choices ?? []) : []),
+    [nativeConversationChoicesByProject, nativeSessionProject, nativeSessionTask, projectedTaskConversationChoices],
+  );
+  /** 悬停离屏预挂载目标：仅对已命中可读热缓存且非当前/创建中的原生会话生效，确保点击命中后原地零重建转正。 */
+  const hoverPremountTarget = useMemo(() => {
+    if (!hoverPremountConversationId || hoverPremountConversationId === selectedNativeConversation?.id) return null;
+    const choice = nativeConversationChoices.find((candidate) => candidate.id === hoverPremountConversationId);
+    if (!choice || choice.transportKind !== 'codex_native' || choice.archived || choice.taskPushCreating) return null;
+    if (Object.values(taskModelPushPendingByTask).some((pending) => pending.choice.id === choice.id)) return null;
+    const cachedState = nativeConversationHotCacheRef.current.get(choice.id)?.state;
+    if (!cachedState?.snapshot) return null;
+    const project = projectsById.get(choice.projectId);
+    if (!project) return null;
+    const taskRecordSource = choice.taskId ? tasksById.get(choice.taskId) : undefined;
+    const taskRecord = taskRecordSource ? projectTaskModelPushManagementStatus(taskRecordSource) : undefined;
+    const optimisticStatus = taskRecord ? optimisticTerminalTaskStatuses[taskRecord.id] : undefined;
+    const effectiveTaskRecord = taskRecord && optimisticStatus ? { ...taskRecord, managementStatus: optimisticStatus } : taskRecord;
+    const task = effectiveTaskRecord ? createSessionWorkspaceTask(effectiveTaskRecord, appShellSettings, appShellSettings.appLanguage) : null;
+    const owner: SessionConversationOwner = task
+      ? { kind: 'task', projectId: task.projectId, projectName: project.name, taskId: task.id, taskTitle: task.title }
+      : { kind: 'project', projectId: project.id, projectName: project.name };
+    const choices = task ? (projectedTaskConversationChoices[task.id] ?? []) : (nativeConversationChoicesByProject[project.id]?.choices ?? []);
+    return {
+      key: `${choice.projectId}:${choice.navigationId ?? choice.id}`,
+      choice,
+      project,
+      task,
+      owner,
+      choices,
+      cachedState,
+    };
+  }, [
+    appShellSettings,
+    hoverPremountConversationId,
+    nativeConversationChoices,
+    nativeConversationChoicesByProject,
+    optimisticTerminalTaskStatuses,
+    projectTaskModelPushManagementStatus,
+    projectedTaskConversationChoices,
+    projectsById,
+    selectedNativeConversation?.id,
+    taskModelPushPendingByTask,
+    tasksById,
+  ]);
   const nativeSessionChoiceTaskState = nativeSessionTask ? nativeConversationChoiceTaskStates[nativeSessionTask.id] : nativeSessionProject ? nativeConversationChoiceProjectStates[nativeSessionProject.id] : undefined;
   const nativeLegacyMessages = useMemo(() => {
     const entries: Array<[string, Array<{ id: string; role: string; content: string }>]> = [];
@@ -1568,9 +1676,12 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     }
     return Object.fromEntries(entries);
   }, [nativeLegacyConversationDetails]);
-  const activeTaskManagementStatusLabels = buildConfiguredTaskManagementStatusLabels(activeTaskManagementStatusConfig, appShellSettings.appLanguage);
-  const activeTaskManagementStatusIds = activeTaskManagementStatusConfig.statuses.map((status) => status.id);
-  const taskStatusFilterValues: readonly TaskStatusFilter[] = ['', 'unfinished', ...activeTaskManagementStatusIds];
+  const activeTaskManagementStatusLabels = useMemo(
+    () => buildConfiguredTaskManagementStatusLabels(activeTaskManagementStatusConfig, appShellSettings.appLanguage),
+    [activeTaskManagementStatusConfig, appShellSettings.appLanguage],
+  );
+  const activeTaskManagementStatusIds = useMemo(() => activeTaskManagementStatusConfig.statuses.map((status) => status.id), [activeTaskManagementStatusConfig.statuses]);
+  const taskStatusFilterValues: readonly TaskStatusFilter[] = useMemo(() => ['', 'unfinished', ...activeTaskManagementStatusIds], [activeTaskManagementStatusIds]);
   const selectedTask = conversationDraftOpen ? undefined : taskDetail && (!activeProjectId || taskDetail.projectId === activeProjectId) ? taskDetail : currentProjectTasks[0];
   const selectedTaskConversation = useMemo(() => {
     if (!selectedTask) return undefined;
@@ -1694,6 +1805,8 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     nativeConversationHotCacheRef,
     observeConversationPreload,
     prioritizeConversation,
+    hoverPremountTarget,
+    tasksById,
     nativeConversationStartState,
     setNativeConversationStartState,
     nativeConversationRuntimeStates,

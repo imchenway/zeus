@@ -1,6 +1,6 @@
 import type { SideQuestionState } from './SideQuestionWorkspace.js';
 import { ProjectToolContext } from '../features/workspace/projectToolContext.js';
-import { useCallback, useContext, useSyncExternalStore, type SetStateAction } from 'react';
+import { useCallback, useContext, useRef, useSyncExternalStore, type SetStateAction } from 'react';
 import type { ConversationFileLocation, FilePreviewRequest } from '@zeus/shared';
 import type { NativeConversationChoice, NativeSessionItemBuffer, NativeSessionState } from './sessionTypes.js';
 import type { SourceWorkspacePreview, SourceWorkspaceState, SourceWorkspaceViewMode } from './SourceWorkspace.js';
@@ -41,6 +41,11 @@ const emptyState: SessionContextState = {
   imagePreviewRequest: null,
   sourceState: null,
   questionState: null,
+};
+/** 冷切已知已打开内置浏览器的会话共用稳定首帧快照，避免首帧满屏再跳分栏。 */
+const restoredBrowserState: SessionContextState = {
+  ...emptyState,
+  workspace: { kind: 'browser' },
 };
 /** 与终端可见性一致，状态跨组件卸载保留到当前窗口结束。 */
 const workspaces = new Map<string, SessionContextState>();
@@ -107,13 +112,21 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** 按项目和稳定会话身份恢复工作区，手动关闭后释放对应资源引用。 */
-export function useSessionContextWorkspace(projectId: string | undefined, conversationId: string | undefined) {
+export function useSessionContextWorkspace(projectId: string | undefined, conversationId: string | undefined, initialBrowserOpen = false) {
   /** 用户主动打开会话内容时，让出项目工具占用的右侧区域。 */
   const { revealSessionContext } = useContext(ProjectToolContext);
   /** 临时会话接管为真实会话时沿用同一导航身份。 */
   const key = projectId && conversationId ? JSON.stringify([projectId, conversationId]) : null;
+  /** 仅在当前会话首次挂载且尚未写入外部存储时应用冷恢复默认值，关闭后立即回落到空态避免无法关闭。 */
+  const defaultStateRef = useRef<{ key: string | null; state: SessionContextState }>({ key: null, state: emptyState });
+  if (defaultStateRef.current.key !== key) {
+    defaultStateRef.current = { key, state: initialBrowserOpen ? restoredBrowserState : emptyState };
+  }
   /** 同一状态始终返回同一快照，避免订阅产生重复渲染。 */
-  const getSnapshot = useCallback(() => (key === null ? emptyState : (workspaces.get(key) ?? emptyState)), [key]);
+  const getSnapshot = useCallback(
+    () => (key === null ? emptyState : (workspaces.get(key) ?? (defaultStateRef.current.key === key ? defaultStateRef.current.state : emptyState))),
+    [key],
+  );
   /** 会话切换在首次渲染时就读取目标状态，避免显示前一个会话的内容。 */
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   /** 更新只作用于回调所属会话，迟到结果不会写入新会话。 */
@@ -121,10 +134,11 @@ export function useSessionContextWorkspace(projectId: string | undefined, conver
     (update: (current: SessionContextState) => SessionContextState): void => {
       if (key === null) return;
       /** 更新基于最新状态，保留同一轮中的其他界面操作。 */
-      const current = workspaces.get(key) ?? emptyState;
+      const current = workspaces.get(key) ?? (defaultStateRef.current.key === key ? defaultStateRef.current.state : emptyState);
       /** 状态不变时无需通知订阅方。 */
       const next = update(current);
       if (next === current) return;
+      defaultStateRef.current = { key, state: emptyState };
       if (next.workspace.kind === 'none' && !next.environmentCollapsed && !next.imagePreviewRequest && !next.questionState) workspaces.delete(key);
       else workspaces.set(key, next);
       for (const listener of listeners) listener();

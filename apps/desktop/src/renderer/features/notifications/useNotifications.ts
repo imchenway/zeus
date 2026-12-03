@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AsyncQuestionNotification, AutomationNotification, CommandRun, CommandRunNotification, NotificationItem, NotificationListFilter, TaskReminder } from '@zeus/shared';
 import type { DashboardClient } from '../../apiClient.js';
 import type { WorkspacePageProps } from '../workspace/workspaceContracts.js';
@@ -184,19 +184,21 @@ export function useNotifications(input: {
     pendingRead,
   ]);
 
-  return {
-    items,
-    unreadCount,
-    nextCursor,
-    loaded,
-    loading,
-    loadError,
-    actionError,
-    busyId,
-    refresh,
-    filter,
-    /** 切换视图时清空旧分页，保留全局未读数。 */
-    changeFilter(next: NotificationListFilter): void {
+  /** 始终读取最新导航回调，避免父页面普通渲染导致通知模型对象重建、击穿侧栏 memo。 */
+  const handlersRef = useRef({
+    onOpenConversation: input.onOpenConversation,
+    onOpenTask: input.onOpenTask,
+    onOpenCommand: input.onOpenCommand,
+  });
+  handlersRef.current = {
+    onOpenConversation: input.onOpenConversation,
+    onOpenTask: input.onOpenTask,
+    onOpenCommand: input.onOpenCommand,
+  };
+
+  /** 切换视图时清空旧分页，保留全局未读数。 */
+  const changeFilter = useCallback(
+    (next: NotificationListFilter): void => {
       if (next.view === filterRef.current.view && next.projectId === filterRef.current.projectId) return;
       filterRef.current = next;
       setFilter(next);
@@ -205,25 +207,30 @@ export function useNotifications(input: {
       setLoaded(false);
       void refresh();
     },
-    /** 全部已读覆盖服务端全部分页，写入成功后再刷新，失败时保留现有通知。 */
-    async markAllRead(): Promise<void> {
-      if (actionInFlight.current || !client) return;
-      actionInFlight.current = true;
-      // 单条操作使用来源与身份组合，all 仅标识全量操作。
-      setBusyId('all');
-      setActionError(null);
-      try {
-        await client.acknowledgeAllNotifications();
-        await refresh();
-      } catch (error) {
-        setActionError(formatVisibleApplicationError(error, language === 'zh-CN' ? 'zh-CN' : 'en'));
-      } finally {
-        actionInFlight.current = false;
-        setBusyId(null);
-      }
-    },
-    /** 只确认成功打开的对象，失败时保留操作错误并刷新列表。 */
-    async open(item: NotificationItem): Promise<boolean> {
+    [refresh],
+  );
+
+  /** 全部已读覆盖服务端全部分页，写入成功后再刷新，失败时保留现有通知。 */
+  const markAllRead = useCallback(async (): Promise<void> => {
+    if (actionInFlight.current || !client) return;
+    actionInFlight.current = true;
+    // 单条操作使用来源与身份组合，all 仅标识全量操作。
+    setBusyId('all');
+    setActionError(null);
+    try {
+      await client.acknowledgeAllNotifications();
+      await refresh();
+    } catch (error) {
+      setActionError(formatVisibleApplicationError(error, language === 'zh-CN' ? 'zh-CN' : 'en'));
+    } finally {
+      actionInFlight.current = false;
+      setBusyId(null);
+    }
+  }, [client, language, refresh]);
+
+  /** 只确认成功打开的对象，失败时保留操作错误并刷新列表。 */
+  const open = useCallback(
+    async (item: NotificationItem): Promise<boolean> => {
       if (actionInFlight.current || !client || (item.source === 'automation' && !item.conversationId)) return false;
       actionInFlight.current = true;
       setBusyId(`${item.source}:${item.id}`);
@@ -231,12 +238,12 @@ export function useNotifications(input: {
       try {
         /** 用户取消未保存内容的离开确认时，不产生已读。 */
         let opened = true;
-        if (item.source === 'automation' || item.source === 'question') opened = await input.onOpenConversation(item);
-        else if (item.source === 'command') await input.onOpenCommand(item);
+        if (item.source === 'automation' || item.source === 'question') opened = await handlersRef.current.onOpenConversation(item);
+        else if (item.source === 'command') await handlersRef.current.onOpenCommand(item);
         else if (item.source === 'git_delivery') {
           if (!window.zeus?.openTaskGitDeliveryWindow) throw new Error('代码交付窗口不可用。');
           await window.zeus.openTaskGitDeliveryWindow(item.scope.kind === 'task' ? { taskId: item.scope.taskId } : { projectId: item.projectId, conversationId: item.scope.conversationId });
-        } else await input.onOpenTask(item);
+        } else await handlersRef.current.onOpenTask(item);
         if (opened && item.source !== 'git_delivery' && item.source !== 'question') setPendingRead(item);
         return opened;
       } catch (error) {
@@ -248,8 +255,12 @@ export function useNotifications(input: {
         setBusyId(null);
       }
     },
-    /** 恢复成功后仅确认点击时的通知修订，失败时保留异常和原运行入口。 */
-    async resume(item: AutomationNotification): Promise<boolean> {
+    [client, language, refresh],
+  );
+
+  /** 恢复成功后仅确认点击时的通知修订，失败时保留异常和原运行入口。 */
+  const resume = useCallback(
+    async (item: AutomationNotification): Promise<boolean> => {
       if (actionInFlight.current || !client || !item.canResume) return false;
       actionInFlight.current = true;
       setBusyId(`resume:${item.id}`);
@@ -268,8 +279,12 @@ export function useNotifications(input: {
         setBusyId(null);
       }
     },
-    /** 单条图标可确认任意通知，不导航、不恢复或启动任何工作。 */
-    async markRead(item: NotificationItem): Promise<void> {
+    [client, language, refresh],
+  );
+
+  /** 单条图标可确认任意通知，不导航、不恢复或启动任何工作。 */
+  const markRead = useCallback(
+    async (item: NotificationItem): Promise<void> => {
       if (actionInFlight.current || !client || item.source === 'question') return;
       actionInFlight.current = true;
       setBusyId(`${item.source}:${item.id}`);
@@ -281,7 +296,29 @@ export function useNotifications(input: {
         setBusyId(null);
       }
     },
-  };
+    [acknowledge, client],
+  );
+
+  return useMemo(
+    () => ({
+      items,
+      unreadCount,
+      nextCursor,
+      loaded,
+      loading,
+      loadError,
+      actionError,
+      busyId,
+      refresh,
+      filter,
+      changeFilter,
+      markAllRead,
+      open,
+      resume,
+      markRead,
+    }),
+    [actionError, busyId, changeFilter, filter, items, loadError, loaded, loading, markAllRead, markRead, nextCursor, open, refresh, resume, unreadCount],
+  );
 }
 
 /** 弹层只消费数据和操作，不拥有后台连接。 */

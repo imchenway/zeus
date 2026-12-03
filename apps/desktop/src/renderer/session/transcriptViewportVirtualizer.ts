@@ -7,10 +7,10 @@ export const transcriptViewportMaximumWindowRows = 48;
 export const transcriptViewportMeasurementCacheLimit = 384;
 /** 最近访问的会话测量缓存上限，与普通会话热缓存上限对齐，避免频繁回退估高。 */
 export const transcriptViewportConversationCacheLimit = 12;
-/** 冷打开长会话首帧直接全量保留的行数上限，超出部分先按视口窗口出屏。 */
-const transcriptViewportInitialColdRows = 12;
-/** 冷打开首帧使用紧凑预渲染缓冲（单位：CSS 像素），减少首次切入时的 Markdown 同步挂载量。 */
-const transcriptViewportColdOverscanPx = 320;
+/** 冷打开长会话首帧直接全量保留的行数上限，刚好覆盖首屏底部视口，减少首次切入时的 Markdown 同步解析量。 */
+const transcriptViewportInitialColdRows = 6;
+/** 冷打开首帧使用紧凑预渲染缓冲（单位：CSS 像素），动画结束后再于空闲期补齐完整缓冲。 */
+const transcriptViewportColdOverscanPx = 200;
 /** 错开切页入场动画（160ms）后再于空闲期补挂短会话剩余行，避免动画期掉帧。 */
 const transcriptViewportWarmExpandDelayMs = 190;
 /** 后台窗口可能暂停动画帧，测量投影最多等待 80 毫秒。 */
@@ -437,6 +437,8 @@ export function useTranscriptViewportVirtualizer(input: {
 }) {
   const visible = input.visible ?? true;
   const visibleRef = useRef(visible);
+  /** 记录上一轮提交的可见态，用于区分热切回前台与持续可见期更新。 */
+  const previousLayoutVisibleRef = useRef(visible);
   visibleRef.current = visible;
   const scopeRef = useRef(input.scopeKey);
   const layoutSignatureRef = useRef(input.rowLayoutSignature);
@@ -593,52 +595,71 @@ export function useTranscriptViewportVirtualizer(input: {
   );
 
   useLayoutEffect(() => {
+    const wasVisible = previousLayoutVisibleRef.current;
+    previousLayoutVisibleRef.current = visible;
     if (!visible) return;
     const container = input.containerRef.current;
     if (!container) return;
-    const width = container.clientWidth;
-    // 隐藏态过渡瞬间或容器尚未排版时宽度为 0，不可误清空已有行高测量缓存。
-    if (width < 1) return;
     const cached = conversationMeasurementCache(input.scopeKey);
-    const style = getComputedStyle(container);
-    const typography = [style.fontFamily, style.fontSize, style.lineHeight, style.letterSpacing, style.zoom, window.devicePixelRatio].join('|');
-    if (cached.typography !== typography || (cached.width !== null && Math.abs(cached.width - width) > 1)) {
-      rebuildLayoutForWidth(container, cached, width, typography);
-    } else {
-      cached.width = width;
-      cached.typography = typography;
-    }
-    if (input.rowLayoutSignature) {
-      let invalidated = false;
-      for (const [key, signature] of cached.signatures) {
-        if (cached.measurements.peek(key) === undefined) {
-          cached.signatures.delete(key);
-          continue;
-        }
-        if (input.rowLayoutSignature(key) !== signature) {
-          const element = bindingsRef.current.get(key)?.element;
-          if (element) measureElement(element);
-          else {
-            cached.measurements.forget(key);
+    const reconcileGeometry = (): void => {
+      if (!visibleRef.current || !container.isConnected) return;
+      const width = container.clientWidth;
+      // 隐藏态过渡瞬间或容器尚未排版时宽度为 0，不可误清空已有行高测量缓存。
+      if (width < 1) return;
+      const style = getComputedStyle(container);
+      const typography = [style.fontFamily, style.fontSize, style.lineHeight, style.letterSpacing, style.zoom, window.devicePixelRatio].join('|');
+      if (cached.typography !== typography || (cached.width !== null && Math.abs(cached.width - width) > 1)) {
+        rebuildLayoutForWidth(container, cached, width, typography);
+      } else {
+        cached.width = width;
+        cached.typography = typography;
+      }
+      if (input.rowLayoutSignature) {
+        let invalidated = false;
+        for (const [key, signature] of cached.signatures) {
+          if (cached.measurements.peek(key) === undefined) {
             cached.signatures.delete(key);
-            layoutRef.current.invalidateRow(key);
-            invalidated = true;
+            continue;
+          }
+          if (input.rowLayoutSignature(key) !== signature) {
+            const element = bindingsRef.current.get(key)?.element;
+            if (element) measureElement(element);
+            else {
+              cached.measurements.forget(key);
+              cached.signatures.delete(key);
+              layoutRef.current.invalidateRow(key);
+              invalidated = true;
+            }
           }
         }
+        if (invalidated) setLayoutRevision((revision) => revision + 1);
       }
-      if (invalidated) setLayoutRevision((revision) => revision + 1);
+      setViewport((current) => {
+        const nextScrollTop = current.scopeKey === input.scopeKey ? current.scrollTop : null;
+        const nextViewportHeight = positiveMetric(container.clientHeight, current.viewportHeight);
+        if (current.scopeKey === input.scopeKey && sameViewportMetric(current.scrollTop, nextScrollTop) && sameViewportMetric(current.viewportHeight, nextViewportHeight)) return current;
+        return {
+          scopeKey: input.scopeKey,
+          scrollTop: nextScrollTop,
+          viewportHeight: nextViewportHeight,
+        };
+      });
+    };
+    let revealFrame: number | null = null;
+    // 已有排版缓存的热驻留槽位切回前台时，不在点击当帧同步强读几何属性；交由下一帧与 ResizeObserver 异步校验。
+    if (!wasVisible && cached.width !== null && cached.typography !== null) {
+      revealFrame = requestAnimationFrame(() => {
+        revealFrame = null;
+        reconcileGeometry();
+      });
+    } else {
+      reconcileGeometry();
     }
-    setViewport((current) => {
-      const nextScrollTop = current.scopeKey === input.scopeKey ? current.scrollTop : null;
-      const nextViewportHeight = positiveMetric(container.clientHeight, current.viewportHeight);
-      if (current.scopeKey === input.scopeKey && sameViewportMetric(current.scrollTop, nextScrollTop) && sameViewportMetric(current.viewportHeight, nextViewportHeight)) return current;
-      return {
-        scopeKey: input.scopeKey,
-        scrollTop: nextScrollTop,
-        viewportHeight: nextViewportHeight,
+    if (typeof ResizeObserver !== 'function') {
+      return () => {
+        if (revealFrame !== null) cancelAnimationFrame(revealFrame);
       };
-    });
-    if (typeof ResizeObserver !== 'function') return;
+    }
     const observer = new ResizeObserver(() => {
       if (!visibleRef.current) return;
       const nextWidth = container.clientWidth;
@@ -656,7 +677,10 @@ export function useTranscriptViewportVirtualizer(input: {
       if (input.isFollowingLatest?.()) input.onFollowingLatestGeometryChange?.();
     });
     observer.observe(container);
-    return () => observer.disconnect();
+    return () => {
+      if (revealFrame !== null) cancelAnimationFrame(revealFrame);
+      observer.disconnect();
+    };
   }, [input.containerRef, input.isFollowingLatest, input.onFollowingLatestGeometryChange, input.rowKeys, input.rowLayoutSignature, input.scopeKey, measureElement, rebuildLayoutForWidth, visible]);
 
   useLayoutEffect(() => {

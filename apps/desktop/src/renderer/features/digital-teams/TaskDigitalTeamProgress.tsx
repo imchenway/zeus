@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { memo, useContext, useEffect, useState } from 'react';
 import type { TaskRecord } from '../../apiClient.js';
 import type { ZeusRealtimeConnectionState, ZeusRealtimeEvent } from '../../transport/dashboardClientContracts.js';
+import { ConversationVisibilityContext } from '../../session/ConversationWorkspaceCache.js';
 import { Button } from '../../ui/Button.js';
 import { VisibleApplicationError } from '../../ui/ApplicationErrorDialog.js';
 import type { DigitalTeamApiClient, DigitalTeamRunProjection } from './digitalTeamApiClient.js';
@@ -37,7 +38,9 @@ interface TeamProgressState {
 }
 
 /** 当前任务只显示紧凑状态，受阻详情与准确运行仍可主动打开。 */
-export function TaskDigitalTeamProgress(props: TaskDigitalTeamProgressProps) {
+export const TaskDigitalTeamProgress = memo(function TaskDigitalTeamProgress(props: TaskDigitalTeamProgressProps) {
+  /** 后台驻留或悬停预挂载槽位暂停拉取与轮询，切回前台再读取。 */
+  const retainedVisible = useContext(ConversationVisibilityContext);
   /** 不同任务的状态不得相互复用。 */
   const identity = JSON.stringify([props.task.projectId, props.task.id, props.conversationId ?? null]);
   /** 当前语言仅影响展示，不改变已保存的诊断原文。 */
@@ -48,6 +51,7 @@ export function TaskDigitalTeamProgress(props: TaskDigitalTeamProgressProps) {
   const [reloadRevision, setReloadRevision] = useState(0);
 
   useEffect(() => {
+    if (!retainedVisible) return;
     /** 组件卸载或任务切换后忽略旧请求和订阅回调。 */
     let active = true;
     /** 同一组件只允许一次状态读取，重叠事件在完成后再校准一次。 */
@@ -112,7 +116,7 @@ export function TaskDigitalTeamProgress(props: TaskDigitalTeamProgressProps) {
       window.clearInterval(timer);
       if (typeof dispose === 'function') dispose();
     };
-  }, [identity, props.client, props.subscribe, props.task.id, props.task.projectId, props.conversationId, reloadRevision]);
+  }, [identity, props.client, props.subscribe, props.task.id, props.task.projectId, props.conversationId, reloadRevision, retainedVisible]);
 
   /** 只展示当前任务的事实；初始化时不插入空进度条。 */
   const current = state.identity === identity ? state : null;
@@ -151,4 +155,4 @@ export function TaskDigitalTeamProgress(props: TaskDigitalTeamProgressProps) {
       )}
     </section>
   );
-}
+});

@@ -6,7 +6,7 @@ import { TerminalIcon as TerminalGlyph } from '@phosphor-icons/react/dist/csr/Te
 import { WarningCircleIcon as WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import { interactiveTerminalInitialSize } from '@zeus/shared';
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   AiRuntimeSession,
   AiRuntimeSessionStatus,
@@ -129,7 +129,7 @@ const terminalCopy = {
   },
 } as const;
 
-export function SessionTerminalPanel(props: SessionTerminalPanelProps) {
+export const SessionTerminalPanel = memo(function SessionTerminalPanel(props: SessionTerminalPanelProps) {
   /** 搜索独立于会话输入队列，只访问当前显示实例的缓冲区。 */
   const search = useTerminalSearch();
   /** 标签与输出面板共享的唯一标识。 */
@@ -592,7 +592,7 @@ export function SessionTerminalPanel(props: SessionTerminalPanelProps) {
       </div>
     </section>
   );
-}
+});
 
 function TerminalViewport(props: {
   client: SessionTerminalClient;

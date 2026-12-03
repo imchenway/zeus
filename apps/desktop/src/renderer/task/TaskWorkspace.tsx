@@ -1,6 +1,6 @@
 import { defaultTaskManagementStatusConfig, findAwaitingReleaseTaskStatus, matchesTaskDeadline, isTaskDeadlineFilter, type TaskDeadlineFilter } from '@zeus/shared';
 import './task-deadline.css';
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { GearSixIcon as GearSix } from '@phosphor-icons/react/dist/csr/GearSix';
 import { type TaskBoardFilterGroup, type TaskManagementStatusDefinition } from '@zeus/shared';
 import type {
@@ -226,7 +226,7 @@ function arrayShallowEqual<T>(left: readonly T[], right: readonly T[]): boolean 
   return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
-export function TaskWorkspace(props: TaskWorkspaceProps) {
+export const TaskWorkspace = memo(function TaskWorkspace(props: TaskWorkspaceProps) {
   const [boardSettingsSection, setBoardSettingsSection] = useState<TaskBoardSettingsSection | null>(null);
   const [bulkTargetStatus, setBulkTargetStatus] = useState<TaskManagementStatus>(() => props.statusDefinitions[0]?.id ?? 'todo');
   /** 原生弹出层使用独立身份，浏览器负责顶层显示、外部点击和 Escape 关闭。 */
@@ -745,4 +745,4 @@ export function TaskWorkspace(props: TaskWorkspaceProps) {
       </section>
     </section>
   );
-}
+});

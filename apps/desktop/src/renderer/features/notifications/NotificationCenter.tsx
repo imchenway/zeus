@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BellIcon } from '@phosphor-icons/react/dist/csr/Bell';
 import { CheckIcon } from '@phosphor-icons/react/dist/csr/Check';
@@ -22,7 +22,7 @@ const notificationDescriptions: Record<AutomationNotificationStatus | CommandRun
 };
 
 /** 原生顶层弹层提供统一列表，正文导航与已读管理各自独立。 */
-export function NotificationCenter({
+export const NotificationCenter = memo(function NotificationCenter({
   model,
   language,
   projects,
@@ -321,4 +321,4 @@ export function NotificationCenter({
         : null}
     </>
   );
-}
+});

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { ZeusRealtimeEvent } from '../apiClient.js';
+import { preloadBrowserSnapshot } from './BrowserWorkspace.js';
 import { preloadConversationDiagram } from './ConversationMarkdown.js';
 import { isImageResource, preloadConversationImage } from './ConversationResources.js';
 import { attachV2ResourcesToSnapshot } from './conversationResourceProjection.js';
@@ -116,7 +117,8 @@ export function useConversationPreload(options: {
       try {
         /** 单个预取最多等待十秒，前台读取可以立即抢占。 */
         const signal = AbortSignal.any([cancellation.signal, controller.signal, AbortSignal.timeout(10_000)]);
-        /** 正文尾页与活动摘要由同一个服务端读取水位返回。 */
+        /** 正文尾页、活动摘要与内置浏览器快照并行预热，冷切首帧免等二次 IPC。 */
+        void preloadBrowserSnapshot(choice.id);
         const readable = await client.loadNativeConversationReadableSnapshot(choice.projectId, choice.id, { signal });
         if (signal.aborted || latest.current.selectedConversationId === choice.id || cache.get(choice.id) !== previous || (previous?.state.snapshot && previous.state.snapshot.throughEventSeq > readable.snapshot.throughEventSeq)) return;
         /** 请求期间归档或退出工作集的会话不再写回。 */
@@ -182,7 +184,7 @@ export function useConversationPreload(options: {
       } finally {
         inFlight = undefined;
         // 悬停候选等待补取时快速续跑，其余流式后台刷新保持 500 毫秒节流间隔。
-        const nextDelay = preferredConversationId && dirty.has(preferredConversationId) ? 40 : 500;
+        const nextDelay = preferredConversationId && dirty.has(preferredConversationId) ? 20 : 500;
         if (!cancellation.signal.aborted) timer ??= setTimeout(() => void preload(), nextDelay);
       }
     }
@@ -190,7 +192,11 @@ export function useConversationPreload(options: {
     /** 列表变化只唤醒队列；流式事件在有界工作集中合并，重连补读漏失内容。 */
     scheduleRef.current = (event, preferred): void => {
       const preferredHover = Boolean(preferred && preferred !== latest.current.selectedConversationId);
-      if (preferredHover) preferredConversationId = preferred;
+      if (preferredHover && preferred) {
+        preferredConversationId = preferred;
+        // 悬停即并行预热内置浏览器快照，轻量单次 IPC 不阻塞正文预取。
+        void preloadBrowserSnapshot(preferred);
+      }
       if (!event) backgroundChoices = candidates();
       if (event?.type === 'server.connected') {
         for (const choice of backgroundChoices) dirty.add(choice.id);
@@ -202,18 +208,21 @@ export function useConversationPreload(options: {
         dirty.add(choice.id);
         if (event.type === 'conversation.turn.completed' || (event.type === 'conversation.item.completed' && ['userMessage', 'agentMessage', 'imageGeneration'].includes(String(event.payload.itemType)))) dirtyPreviews.add(choice.id);
       }
-      if (inFlight && (inFlight.conversationId === latest.current.selectedConversationId || !foregroundReady())) {
+      const needsPreferredPreload = Boolean(preferredHover && preferred && !cache.get(preferred)?.state.snapshot);
+      if (needsPreferredPreload && preferred) dirty.add(preferred);
+      if (inFlight && (inFlight.conversationId === latest.current.selectedConversationId || !foregroundReady() || (needsPreferredPreload && inFlight.conversationId !== preferred))) {
+        // 悬停未命中热缓存的会话时立即抢占低优后台图集预热，重新放回队列稍后补读。
         dirty.add(inFlight.conversationId);
         inFlight.controller.abort();
       }
       if (!inFlight) {
-        if (preferredHover && preferred && !cache.get(preferred)?.state.snapshot) {
+        if (needsPreferredPreload) {
           // 鼠标悬停或键盘聚焦未命中热缓存的会话时，抢占低优先级定时器尽快预热首屏。
           if (timer !== undefined) {
             clearTimeout(timer);
             timer = undefined;
           }
-          timer = setTimeout(() => void preload(), 40);
+          timer = setTimeout(() => void preload(), 20);
         } else {
           timer ??= setTimeout(() => void preload(), event ? 500 : 150);
         }

@@ -47,10 +47,29 @@ export function installIconTooltips(root: Document | ShadowRoot): () => void {
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   /** 普通按钮、文本提示与网页评论统一等待，目标内部移动不重置。 */
   const hoverIntent = createHoverIntent();
-  /** 只在提示显示时观察文案变化和控件移除。 */
-  const observer = new MutationObserver(() => {
-    if (!active?.isConnected || !active.getAttribute('data-icon-tooltip')) hide();
-    else update();
+  /** 合并同帧多次属性/子节点变更，避免流式渲染期间触发同步强制回流。 */
+  let updateFrame: number | undefined;
+  function scheduleUpdate(): void {
+    if (updateFrame !== undefined) return;
+    updateFrame = window.requestAnimationFrame(() => {
+      updateFrame = undefined;
+      if (active?.isConnected && active.getAttribute('data-icon-tooltip')) update();
+      else if (active) hide();
+    });
+  }
+  /** 只在提示显示时监听卸载与目标自身变化，忽略页面无关区域的流式 DOM 更新。 */
+  const observer = new MutationObserver((records) => {
+    if (!active?.isConnected || !active.getAttribute('data-icon-tooltip')) {
+      hide();
+      return;
+    }
+    for (let i = 0; i < records.length; i += 1) {
+      const record = records[i]!;
+      if (record.type === 'attributes' || active.contains(record.target) || record.target === active.parentElement) {
+        scheduleUpdate();
+        return;
+      }
+    }
   });
 
   /** 只有回到触发器或提示内容时才撤销离开计时。 */
@@ -69,6 +88,10 @@ export function installIconTooltips(root: Document | ShadowRoot): () => void {
   function hide(): void {
     hoverIntent.cancel();
     cancelClose();
+    if (updateFrame !== undefined) {
+      window.cancelAnimationFrame(updateFrame);
+      updateFrame = undefined;
+    }
     observer.disconnect();
     if (described) {
       /** 其他功能的说明仍然保留。 */

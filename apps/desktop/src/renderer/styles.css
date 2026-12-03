@@ -10991,10 +10991,15 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
 
 .macos-ai-app .zeus-select-popover[data-zeus-select-measuring='true'] .zeus-select-search-row,
 .macos-ai-app .zeus-select-popover[data-zeus-select-measuring='true'] .zeus-select-listbox,
+.macos-ai-app .zeus-select-popover[data-zeus-select-measuring='true'] .zeus-select-option-row,
 .macos-ai-app .zeus-select-popover[data-zeus-select-measuring='true'] .zeus-select-option,
 .macos-ai-app .zeus-select-popover[data-zeus-select-measuring='true'] .zeus-select-option-group,
 .macos-ai-app .zeus-select-popover[data-zeus-select-measuring='true'] .zeus-select-empty {
   inline-size: max-content;
+}
+
+.macos-ai-app .zeus-select-popover[data-zeus-select-measuring='true'] .zeus-select-option-row {
+  grid-template-columns: max-content 28px;
 }
 
 .macos-ai-app .zeus-select-popover[data-zeus-select-measuring='true'] .zeus-select-option {

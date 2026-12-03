@@ -5,7 +5,7 @@ import { Collapsible } from '../../ui/Collapsible.js';
 import { HugeiconsIcon } from '../../ui/HugeiconsIcon.js';
 import { FileTypeIcon } from '../../code/FileTypeIcon.js';
 import { handleSourceListKeyboardNavigation } from './workspaceSupport.js';
-import { type CSSProperties, type FormEvent, type ReactNode, type UIEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, type FormEvent, memo, type ReactNode, type UIEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FolderOpenIcon as FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
 import { FolderPlusIcon as FolderPlus } from '@phosphor-icons/react/dist/csr/FolderPlus';
@@ -295,7 +295,7 @@ export function ProjectRenameDialog(props: {
 }
 
 /** 项目切换器固定在左上角，左侧活动栏保留会话、任务与全局入口。 */
-export function ProjectWorkspaceNavigation(props: {
+export const ProjectWorkspaceNavigation = memo(function ProjectWorkspaceNavigation(props: {
   project: ProjectRecord;
   projects: ProjectRecord[];
   onSelectProject: (project: ProjectRecord) => void;
@@ -591,13 +591,13 @@ export function ProjectWorkspaceNavigation(props: {
       </nav>
     </>
   );
-}
+});
 
 /** 项目会话列表的开合时序，时长单位为毫秒。 */
 const projectConversationHeightMotion = { enterMs: 280, exitMs: 220, easing: 'cubic-bezier(0.2, 0, 0.2, 1)' };
 
 /** 项目导航保留状态筛选，会话始终平铺，文字检索统一在搜索弹窗。 */
-export function SidebarNav(props: {
+export const SidebarNav = memo(function SidebarNav(props: {
   /** 通知状态驻留工作台，标题行仅承载全局入口。 */
   notificationCenter?: ReactNode;
   /** 经典会话页把全局搜索放到品牌和通知同行。 */
@@ -719,8 +719,14 @@ export function SidebarNav(props: {
     (props.activeNavTarget !== 'skills' && props.activeNavTarget !== 'digital-employees' && props.activeNavTarget !== 'digital-teams' && props.activeNavTarget !== 'automations' && props.activeProjectSection === 'sessions');
   const scopeToCurrentProject = showConversationNavigation && props.mainLayout !== 'upstream' && props.activeProjectId;
   /** 会话侧栏严格跟随顶部选中的当前项目，其他项目通过顶部入口切换。 */
-  const scopedProjects = scopeToCurrentProject ? props.projects.filter((project) => project.id === props.activeProjectId) : props.projects;
-  const scopedConversationGroups = scopeToCurrentProject ? props.conversationGroups.filter((group) => group.projectId === props.activeProjectId) : props.conversationGroups;
+  const scopedProjects = useMemo(
+    () => (scopeToCurrentProject ? props.projects.filter((project) => project.id === props.activeProjectId) : props.projects),
+    [props.activeProjectId, props.projects, scopeToCurrentProject],
+  );
+  const scopedConversationGroups = useMemo(
+    () => (scopeToCurrentProject ? props.conversationGroups.filter((group) => group.projectId === props.activeProjectId) : props.conversationGroups),
+    [props.activeProjectId, props.conversationGroups, scopeToCurrentProject],
+  );
   const contextTitle =
     props.activeNavTarget === 'automations'
       ? zh
@@ -785,34 +791,60 @@ export function SidebarNav(props: {
       setProjectRenameBusy(false);
     }
   };
-  /** 相同状态身份合并为一个选项；项目自定义名称不同则并列显示，避免误读。 */
-  const statusLabelsById = new Map<string, Set<string>>();
-  for (const group of scopedConversationGroups) {
-    for (const status of [...group.taskStatuses, ...group.tasks.filter((task) => !group.taskStatuses.some((status) => status.id === task.managementStatus)).map((task) => ({ id: task.managementStatus, label: task.managementStatus }))]) {
-      if (!statusLabelsById.has(status.id)) statusLabelsById.set(status.id, new Set());
-      statusLabelsById.get(status.id)!.add(status.label);
-    }
-  }
+  /** 缓存各项目“展开更多”稳定回调，避免重渲染击穿 ProjectConversationTree memo。 */
+  const showMoreHandlersRef = useRef(new Map<string, () => void>());
+  const getShowMoreHandler = useCallback((projectId: string): (() => void) => {
+    const existing = showMoreHandlersRef.current.get(projectId);
+    if (existing) return existing;
+    const handler = () =>
+      setVisibleConversationCountByProject((current) => ({
+        ...current,
+        [projectId]: (current[projectId] ?? defaultVisibleConversationCount) + additionalVisibleConversationCount,
+      }));
+    showMoreHandlersRef.current.set(projectId, handler);
+    return handler;
+  }, []);
   /** 任务状态、会话运行状态与其他会话分区展示；清除选择不属于可选值。 */
-  const statusFilterOptions = [
-    ...Array.from(statusLabelsById, ([id, labels]) => ({ value: `status:${id}`, label: [...labels].join(' / '), group: copy.taskStatusFilterGroup })),
-    ...sidebarConversationRunStatusGroups.map(({ value }) => ({ value: `run:${value}`, label: copy.conversationRunStatusGroups[value], group: copy.conversationStatusFilterGroup })),
-    { value: 'project', label: copy.projectConversationsOnly, group: copy.otherConversationFilterGroup },
-  ];
+  const statusFilterOptions = useMemo(() => {
+    /** 相同状态身份合并为一个选项；项目自定义名称不同则并列显示，避免误读。 */
+    const statusLabelsById = new Map<string, Set<string>>();
+    for (const group of scopedConversationGroups) {
+      const knownStatusIds = new Set(group.taskStatuses.map((status) => status.id));
+      for (const status of group.taskStatuses) {
+        let labelSet = statusLabelsById.get(status.id);
+        if (!labelSet) {
+          labelSet = new Set();
+          statusLabelsById.set(status.id, labelSet);
+        }
+        labelSet.add(status.label);
+      }
+      for (const task of group.tasks) {
+        if (knownStatusIds.has(task.managementStatus)) continue;
+        let labelSet = statusLabelsById.get(task.managementStatus);
+        if (!labelSet) {
+          labelSet = new Set();
+          statusLabelsById.set(task.managementStatus, labelSet);
+        }
+        labelSet.add(task.managementStatus);
+      }
+    }
+    return [
+      ...Array.from(statusLabelsById, ([id, labels]) => ({ value: `status:${id}`, label: [...labels].join(' / '), group: copy.taskStatusFilterGroup })),
+      ...sidebarConversationRunStatusGroups.map(({ value }) => ({ value: `run:${value}`, label: copy.conversationRunStatusGroups[value], group: copy.conversationStatusFilterGroup })),
+      { value: 'project', label: copy.projectConversationsOnly, group: copy.otherConversationFilterGroup },
+    ];
+  }, [copy.conversationRunStatusGroups, copy.conversationStatusFilterGroup, copy.otherConversationFilterGroup, copy.projectConversationsOnly, copy.taskStatusFilterGroup, scopedConversationGroups]);
   /** 忽略已删除的状态；未选择状态时显示全部会话。 */
-  const activeStatusFilters = conversationStatusFilters.filter((value) => statusFilterOptions.some((option) => option.value === value));
+  const activeStatusFilters = useMemo(
+    () => conversationStatusFilters.filter((value) => statusFilterOptions.some((option) => option.value === value)),
+    [conversationStatusFilters, statusFilterOptions],
+  );
   /** 任意维度已选择时，漏斗与清除操作同步显示已筛选。 */
   const hasStatusFilter = activeStatusFilters.length > 0;
   /** 任务状态与直属会话沿用并集，未选择该维度时不限。 */
   const hasTaskStatusFilter = activeStatusFilters.some((value) => value === 'project' || value.startsWith('status:'));
   /** 运行状态独立多选，再与任务维度取交集。 */
-  const activeRunStatusFilters = activeStatusFilters.filter((value) => value.startsWith('run:'));
-  /** 从当前权威投影派生所属分组，连接、等待等细分状态更新无需额外同步。 */
-  function matchesConversationRunStatus(conversation: NativeConversationChoice): boolean {
-    return (
-      activeRunStatusFilters.length === 0 || activeRunStatusFilters.includes(`run:${sidebarConversationRunStatusGroup(taskRunStatusFromConversationTreeState(resolveConversationTreeRuntimeState(conversation, props.conversationStates)))}`)
-    );
-  }
+  const activeRunStatusFilters = useMemo(() => activeStatusFilters.filter((value) => value.startsWith('run:')), [activeStatusFilters]);
   /** 状态筛选或同任务去重生效时，漏斗和空项目选项都反映当前筛选。 */
   const hasConversationFilter = hasStatusFilter || latestConversationOnly;
   /** 已选状态只出现在漏斗悬停提示中，不额外占用侧栏空间。 */
@@ -822,25 +854,50 @@ export function SidebarNav(props: {
         .map((option) => option.label)
         .join(props.appLanguage === 'zh-CN' ? '、' : ', ')
     : copy.allConversations;
-  /** 上游已按用户发起时间倒序；先取每个任务首条，再筛选运行状态和分页，避免旧会话重新出现。 */
-  const filteredConversationGroups = scopedConversationGroups.map((group) => {
-    return {
-      ...group,
-      conversations: !hasTaskStatusFilter || activeStatusFilters.includes('project') ? group.conversations?.filter((conversation) => matchesConversationRunStatus(conversation)) : [],
-      tasks: (!hasTaskStatusFilter ? group.tasks : group.tasks.filter((task) => activeStatusFilters.includes(`status:${task.managementStatus}`))).map((task) => ({
+  /** 上游已按用户发起时间倒序；先取每个任务首条，再筛选运行状态和分页，并按项目缓存单元素数组供子树 memo 复用。 */
+  const filteredGroupEntriesByProjectId = useMemo(() => {
+    const matchesRunStatus = (conversation: NativeConversationChoice): boolean =>
+      activeRunStatusFilters.length === 0 ||
+      activeRunStatusFilters.includes(`run:${sidebarConversationRunStatusGroup(taskRunStatusFromConversationTreeState(resolveConversationTreeRuntimeState(conversation, props.conversationStates)))}`);
+    const includeProjectConversations = !hasTaskStatusFilter || activeStatusFilters.includes('project');
+    const entries = new Map<string, { group: ProjectConversationGroup; singleton: ProjectConversationGroup[]; hasConversations: boolean }>();
+    for (const group of scopedConversationGroups) {
+      const conversations = includeProjectConversations ? (group.conversations?.filter(matchesRunStatus) ?? []) : [];
+      const tasks = (!hasTaskStatusFilter ? group.tasks : group.tasks.filter((task) => activeStatusFilters.includes(`status:${task.managementStatus}`))).map((task) => ({
         ...task,
-        conversations: (latestConversationOnly ? task.conversations.slice(0, 1) : task.conversations).filter((conversation) => matchesConversationRunStatus(conversation)),
-      })),
-    };
-  });
+        conversations: (latestConversationOnly ? task.conversations.slice(0, 1) : task.conversations).filter(matchesRunStatus),
+      }));
+      const filtered: ProjectConversationGroup = {
+        ...group,
+        projectName: group.projectId === temporaryWorkspaceId ? copy.withoutProject : group.projectName,
+        conversations,
+        tasks,
+      };
+      const hasConversations = conversations.length > 0 || tasks.some((task) => task.conversations.length > 0);
+      entries.set(group.projectId, { group: filtered, singleton: [filtered], hasConversations });
+    }
+    return entries;
+  }, [activeRunStatusFilters, activeStatusFilters, copy.withoutProject, hasTaskStatusFilter, latestConversationOnly, props.conversationStates, scopedConversationGroups]);
+  /** 仅向包含当前选中会话的项目传入选中身份，避免同项目内切换牵连其余项目的会话树重渲染。 */
+  const selectedConversationProjectId = useMemo(() => {
+    if (!props.selectedConversationId) return null;
+    for (const [projectId, entry] of filteredGroupEntriesByProjectId) {
+      if (entry.group.conversations?.some((conversation) => (conversation.navigationId ?? conversation.id) === props.selectedConversationId)) return projectId;
+      for (const task of entry.group.tasks) {
+        if (task.conversations.some((conversation) => (conversation.navigationId ?? conversation.id) === props.selectedConversationId)) return projectId;
+      }
+    }
+    return null;
+  }, [filteredGroupEntriesByProjectId, props.selectedConversationId]);
   /** 空项目是否隐藏由独立显示选项决定；全部模式仍保留空项目。 */
-  const visibleProjects = scopedProjects.filter((project) => {
-    /** 列表与漏斗共用已筛选的数据，不能由被筛掉的会话撑起空项目。 */
-    const group = filteredConversationGroups.find((candidate) => candidate.projectId === project.id);
-    /** 项目直属会话与符合状态的任务会话。 */
-    const conversations = [...(group?.conversations ?? []), ...(group?.tasks.flatMap((task) => task.conversations) ?? [])];
-    return !(showConversationNavigation && hasConversationFilter && hideEmptyFilteredProjects && conversations.length === 0);
-  });
+  const visibleProjects = useMemo(
+    () =>
+      scopedProjects.filter((project) => {
+        const entry = filteredGroupEntriesByProjectId.get(project.id);
+        return !(showConversationNavigation && hasConversationFilter && hideEmptyFilteredProjects && !entry?.hasConversations);
+      }),
+    [filteredGroupEntriesByProjectId, hasConversationFilter, hideEmptyFilteredProjects, scopedProjects, showConversationNavigation],
+  );
   const enteringProjectIds = useNewItemMotionIds(scopedProjects.map((project) => project.id));
   /** macOS 的窗口按钮覆盖应用内容，Windows 的系统标题栏在内容区之外。 */
   const hasTrafficLights = isMacOSPlatform();
@@ -1066,7 +1123,7 @@ export function SidebarNav(props: {
               /** 保留关闭动画的视觉表面，输入入口只取当前业务菜单。 */
               const menuOpen = projectContextMenu?.projectId === project.id;
               const menuPosition = menuOpen ? projectContextMenu.position : undefined;
-              const conversationGroup = filteredConversationGroups.find((group) => group.projectId === project.id);
+              const conversationGroupEntry = filteredGroupEntriesByProjectId.get(project.id);
               /** 每个项目的整行按钮与会话区域使用同一稳定关联。 */
               const projectConversationsId = `${projectsListId}-${project.id}`;
               const projectMorePopover =
@@ -1202,10 +1259,10 @@ export function SidebarNav(props: {
                   {showConversationNavigation ? (
                     <Collapsible open={expanded} id={projectConversationsId} animateHeight heightMotionTiming={projectConversationHeightMotion}>
                       <div className="project-sidebar-conversations">
-                        {showConversationNavigation && conversationGroup ? (
+                        {showConversationNavigation && conversationGroupEntry ? (
                           <ProjectConversationTree
-                            groups={[isTemporaryWorkspace ? { ...conversationGroup, projectName: projectLabel } : conversationGroup]}
-                            selectedConversationId={props.selectedConversationId}
+                            groups={conversationGroupEntry.singleton}
+                            selectedConversationId={selectedConversationProjectId === project.id ? props.selectedConversationId : null}
                             conversationStates={props.conversationStates}
                             onSelectConversation={props.onSelectConversation}
                             onPrepareConversation={props.onPrepareConversation}
@@ -1217,12 +1274,7 @@ export function SidebarNav(props: {
                             showEmptyState={false}
                             query=""
                             visibleConversationCount={visibleConversationCountByProject[project.id] ?? defaultVisibleConversationCount}
-                            onShowMore={() =>
-                              setVisibleConversationCountByProject((current) => ({
-                                ...current,
-                                [project.id]: (current[project.id] ?? defaultVisibleConversationCount) + additionalVisibleConversationCount,
-                              }))
-                            }
+                            onShowMore={getShowMoreHandler(project.id)}
                           />
                         ) : null}
                       </div>
@@ -1298,7 +1350,7 @@ export function SidebarNav(props: {
       </MotionPresence>
     </aside>
   );
-}
+});
 
 /** 顶栏按更新状态显示入口，安装与重启由原生更新窗口确认。 */
 export function AutomaticUpdateIndicatorButton(props: { state: AutomaticUpdateIndicatorState | null; language: AppLanguage; onOpen: () => void }) {

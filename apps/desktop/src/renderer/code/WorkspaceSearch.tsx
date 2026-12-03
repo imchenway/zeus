@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { Fragment, memo, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { XIcon } from '@phosphor-icons/react/dist/csr/X';
 import { temporaryWorkspaceId, type FilePreviewSourceWorkspace, type ProjectSourceContentMatch } from '@zeus/shared';
@@ -82,8 +82,9 @@ interface WorkspaceSearchProps {
 /** 单次可见结果有界；更多命中通过分类和项目范围继续缩小。 */
 const searchResultLimit = 100;
 
-/** 右上角的统一搜索复用原代码弹窗、全文查询、文件高亮和导航保护。 */
-export function WorkspaceSearch(props: WorkspaceSearchProps) {
+/** 右上角的统一搜索复用原代码弹窗、全文查询、文件高亮和导航保护；关闭期间跳过无关父重渲染。 */
+export const WorkspaceSearch = memo(
+  function WorkspaceSearch(props: WorkspaceSearchProps) {
   /** 标签跟随应用语言。 */
   const zh = props.language === 'zh-CN';
   /** 输入与结果列表共享稳定标识。 */
@@ -520,7 +521,9 @@ export function WorkspaceSearch(props: WorkspaceSearchProps) {
       ) : null}
     </MotionPresence>
   );
-}
+},
+  (previous, next) => !previous.open && !next.open,
+);
 
 /** 使用搜索服务给出的真实偏移高亮，不重新猜测大小写或单词边界。 */
 function SearchMatchPreview({ match }: { match: ProjectSourceContentMatch }) {

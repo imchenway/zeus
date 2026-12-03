@@ -114,65 +114,41 @@ function parseCssPixel(value: string): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/** 利用测量态 max-content 样式一次性量取弹层自然宽度，避免逐项克隆 DOM 触发 O(N) 强制回流。 */
 function measurePopoverContentWidth(popover: HTMLElement, maxWidth: number): number {
   const previousWidth = popover.style.width;
   const previousMinWidth = popover.style.minWidth;
   const previousMaxWidth = popover.style.maxWidth;
   const previousMeasuringState = popover.dataset.zeusSelectMeasuring;
-  const labelMeasurements: Array<{ option: HTMLElement; clone: HTMLElement }> = [];
   popover.dataset.zeusSelectMeasuring = 'true';
   popover.style.width = 'max-content';
   popover.style.minWidth = '0px';
   popover.style.maxWidth = `${maxWidth}px`;
 
   try {
-    for (const label of popover.querySelectorAll<HTMLElement>('.zeus-select-option-label')) {
-      const option = label.closest<HTMLElement>('.zeus-select-option');
-      if (!option) continue;
-      const clone = label.cloneNode(true) as HTMLElement;
-      clone.style.inlineSize = 'max-content';
-      clone.style.maxInlineSize = 'none';
-      clone.style.minInlineSize = 'max-content';
-      clone.style.overflow = 'visible';
-      clone.style.pointerEvents = 'none';
-      clone.style.position = 'absolute';
-      clone.style.textOverflow = 'clip';
-      clone.style.visibility = 'hidden';
-      clone.style.whiteSpace = 'nowrap';
-      popover.appendChild(clone);
-      labelMeasurements.push({ option, clone });
-    }
-
-    const popoverStyle = popover.ownerDocument.defaultView!.getComputedStyle(popover);
-    const popoverHorizontalInset = parseCssPixel(popoverStyle.paddingInlineStart) + parseCssPixel(popoverStyle.paddingInlineEnd) + parseCssPixel(popoverStyle.borderInlineStartWidth) + parseCssPixel(popoverStyle.borderInlineEndWidth);
+    const measuredWidth = popover.getBoundingClientRect().width;
     const searchRow = popover.querySelector<HTMLElement>('.zeus-select-search-row');
     const searchMeasure = popover.querySelector<HTMLElement>('.zeus-select-search-width-measure');
     let searchRowWidth = 0;
     if (searchRow && searchMeasure) {
-      const searchRowStyle = searchRow.ownerDocument.defaultView!.getComputedStyle(searchRow);
+      const view = popover.ownerDocument.defaultView!;
+      const popoverStyle = view.getComputedStyle(popover);
+      const popoverHorizontalInset =
+        parseCssPixel(popoverStyle.paddingInlineStart) + parseCssPixel(popoverStyle.paddingInlineEnd) + parseCssPixel(popoverStyle.borderInlineStartWidth) + parseCssPixel(popoverStyle.borderInlineEndWidth);
+      const searchRowStyle = view.getComputedStyle(searchRow);
       const searchIcon = searchRow.querySelector<HTMLElement>('.zeus-select-search-icon');
       const firstGridTrack = searchRowStyle.gridTemplateColumns.split(' ')[0];
       const searchIconWidth = Math.max(searchIcon?.getBoundingClientRect().width ?? 0, parseCssPixel(firstGridTrack));
-      searchRowWidth = parseCssPixel(searchRowStyle.paddingInlineStart) + parseCssPixel(searchRowStyle.paddingInlineEnd) + searchIconWidth + parseCssPixel(searchRowStyle.columnGap) + searchMeasure.getBoundingClientRect().width;
+      searchRowWidth =
+        popoverHorizontalInset +
+        parseCssPixel(searchRowStyle.paddingInlineStart) +
+        parseCssPixel(searchRowStyle.paddingInlineEnd) +
+        searchIconWidth +
+        parseCssPixel(searchRowStyle.columnGap) +
+        searchMeasure.getBoundingClientRect().width;
     }
-    let optionWidth = 0;
-    for (const { option, clone } of labelMeasurements) {
-      const optionStyle = option.ownerDocument.defaultView!.getComputedStyle(option);
-      const hasColor = option.querySelector('.zeus-select-option-color') !== null;
-      const markerWidth = hasColor ? 10 : 0;
-      // 标记可在文字前后展示，宽度不再依赖最后一列的位置。
-      const checkWidth = Math.max(16, option.querySelector('.zeus-select-option-check')?.getBoundingClientRect().width ?? 0);
-      const gapCount = hasColor ? 2 : 1;
-      /** 置顶按钮占据独立列，测量时为图钉和列间距预留空间。 */
-      const pinWidth = option.parentElement?.classList.contains('zeus-select-option-row') ? 32 : 0;
-      const rowWidth =
-        parseCssPixel(optionStyle.paddingInlineStart) + parseCssPixel(optionStyle.paddingInlineEnd) + markerWidth + checkWidth + parseCssPixel(optionStyle.columnGap) * gapCount + clone.getBoundingClientRect().width + pinWidth;
-      optionWidth = Math.max(optionWidth, rowWidth);
-    }
-    const measuredWidth = popover.getBoundingClientRect().width;
-    return Math.min(Math.max(measuredWidth, optionWidth + popoverHorizontalInset, searchRowWidth + popoverHorizontalInset), maxWidth);
+    return Math.min(Math.max(measuredWidth, searchRowWidth), maxWidth);
   } finally {
-    for (const { clone } of labelMeasurements) clone.remove();
     popover.style.width = previousWidth;
     popover.style.minWidth = previousMinWidth;
     popover.style.maxWidth = previousMaxWidth;

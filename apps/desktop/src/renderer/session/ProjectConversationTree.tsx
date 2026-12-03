@@ -1,5 +1,5 @@
 import { GitBranchIcon as GitBranch } from '@phosphor-icons/react/dist/csr/GitBranch';
-import { type AnimationEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from 'react';
+import { type AnimationEvent, type KeyboardEvent, memo, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { ArchiveIcon as Archive } from '@phosphor-icons/react/dist/csr/Archive';
 import { ChatCircleIcon as ChatCircle } from '@phosphor-icons/react/dist/csr/ChatCircle';
 import { CheckCircleIcon as CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
@@ -134,7 +134,7 @@ interface FlattenedConversation {
 }
 
 /** 按会话更新时间平铺项目内容，键盘导航只包含当前可见项。 */
-export function ProjectConversationTree(props: ProjectConversationTreeProps) {
+export const ProjectConversationTree = memo(function ProjectConversationTree(props: ProjectConversationTreeProps) {
   const copy = labels[props.language];
   const providerAppearances = useModelProviderAppearances();
   /** 行末共用位置只显示当前动作的进度。 */
@@ -143,6 +143,8 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
   const [rowActionError, setRowActionError] = useState<{ conversationId: string; error: unknown } | null>(null);
   /** 在绘制禁用态之前也阻止重复点击。 */
   const rowActionRequestRef = useRef(false);
+  /** 记录本次鼠标按下已提前触发切换的会话身份，防止紧随的 click 重复派发。 */
+  const pointerSelectedRef = useRef<string | null>(null);
   /** 右键菜单状态 */
   const [contextMenuState, setContextMenuState] = useState<{
     conversation: NativeConversationChoice;
@@ -150,31 +152,42 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
   } | null>(null);
   const normalizedQuery = props.query?.trim().toLocaleLowerCase() ?? '';
   /** 搜索命中全部展示；数量限制只折叠普通会话，进行中的会话始终保留。 */
-  const flattenedGroups = props.groups.map((project) => {
-    /** 过滤后的完整列表同时作为“展开更多”的计数依据。 */
-    const conversations = flattenProjectConversations(project, normalizedQuery, props.language);
-    /** 每个项目单独计算普通会话额度，展开更多仍追加相同数量的普通会话。 */
-    let ordinaryConversationCount = 0;
-    return {
-      project,
-      conversations,
-      visibleConversations:
-        normalizedQuery || props.visibleConversationCount === undefined
-          ? conversations
-          : conversations.filter(({ conversation }) => {
-              /** 与侧栏运行图标一致，执行、排队及连接阶段都不能被数量限制隐藏。 */
-              const runStatus = taskRunStatusFromConversationTreeState(resolveConversationTreeRuntimeState(conversation, props.conversationStates));
-              if (runStatus === 'running' || runStatus === 'connecting' || runStatus === 'reconnecting') return true;
-              return ordinaryConversationCount++ < Math.max(0, props.visibleConversationCount!);
-            }),
-    };
-  });
+  const flattenedGroups = useMemo(
+    () =>
+      props.groups.map((project) => {
+        /** 过滤后的完整列表同时作为“展开更多”的计数依据。 */
+        const conversations = flattenProjectConversations(project, normalizedQuery, props.language);
+        /** 每个项目单独计算普通会话额度，展开更多仍追加相同数量的普通会话。 */
+        let ordinaryConversationCount = 0;
+        return {
+          project,
+          conversations,
+          visibleConversations:
+            normalizedQuery || props.visibleConversationCount === undefined
+              ? conversations
+              : conversations.filter(({ conversation }) => {
+                  /** 与侧栏运行图标一致，执行、排队及连接阶段都不能被数量限制隐藏。 */
+                  const runStatus = taskRunStatusFromConversationTreeState(resolveConversationTreeRuntimeState(conversation, props.conversationStates));
+                  if (runStatus === 'running' || runStatus === 'connecting' || runStatus === 'reconnecting') return true;
+                  return ordinaryConversationCount++ < Math.max(0, props.visibleConversationCount!);
+                }),
+        };
+      }),
+    [props.conversationStates, props.groups, props.language, props.visibleConversationCount, normalizedQuery],
+  );
   /** 焦点和上下键导航沿用实际展示的顺序。 */
-  const visibleConversations = flattenedGroups.flatMap((group) => group.visibleConversations);
-  const conversationIds = visibleConversations.map((entry) => conversationNavigationId(entry.conversation));
+  const visibleConversations = useMemo(() => flattenedGroups.flatMap((group) => group.visibleConversations), [flattenedGroups]);
+  const conversationIds = useMemo(() => visibleConversations.map((entry) => conversationNavigationId(entry.conversation)), [visibleConversations]);
   /** 仅在可见成员或顺序变化时平移原有行，状态图标刷新不重启动效。 */
   const conversationListRef = useListReorderMotion<HTMLElement>(JSON.stringify(conversationIds));
-  const allConversationIds = props.groups.flatMap((project) => flattenProjectConversations(project, '', props.language).map((entry) => conversationNavigationId(entry.conversation)));
+  /** 无检索词时直接复用已平铺结果，避免每次渲染二次遍历排序全部项目任务。 */
+  const allConversationIds = useMemo(
+    () =>
+      normalizedQuery
+        ? props.groups.flatMap((project) => flattenProjectConversations(project, '', props.language).map((entry) => conversationNavigationId(entry.conversation)))
+        : flattenedGroups.flatMap((group) => group.conversations.map((entry) => conversationNavigationId(entry.conversation))),
+    [flattenedGroups, normalizedQuery, props.groups, props.language],
+  );
   const enteringConversationIds = useNewItemMotionIds(allConversationIds);
   const fallbackTabStopId = props.selectedConversationId && conversationIds.includes(props.selectedConversationId) ? null : (conversationIds[0] ?? null);
 
@@ -267,7 +280,21 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
             data-icon-tooltip-provider={Boolean(modelTooltip) || undefined}
             onPointerEnter={prepareConversation}
             onFocus={prepareConversation}
-            onClick={() => {
+            onPointerDown={(event: ReactPointerEvent<HTMLButtonElement>) => {
+              // 主鼠标左键无修饰键按下时立即切换，省去按下到抬起约 60~110ms 的等待；触屏、右键与键盘仍沿用 click。
+              if (event.pointerType !== 'mouse' || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || Boolean(pendingLabel)) return;
+              pointerSelectedRef.current = navigationId;
+              if (!current && conversation.transportKind === 'codex_native' && !conversation.taskPushCreating) {
+                beginConversationNavigationTrace(conversation.projectId, conversation.id);
+              }
+              props.onSelectConversation(conversation);
+            }}
+            onClick={(event) => {
+              if (event.detail > 0 && pointerSelectedRef.current === navigationId) {
+                pointerSelectedRef.current = null;
+                return;
+              }
+              pointerSelectedRef.current = null;
               if (!current && conversation.transportKind === 'codex_native' && !conversation.taskPushCreating) {
                 beginConversationNavigationTrace(conversation.projectId, conversation.id);
               }
@@ -357,7 +384,7 @@ export function ProjectConversationTree(props: ProjectConversationTreeProps) {
       />
     </>
   );
-}
+});
 
 function conversationNavigationId(conversation: NativeConversationChoice): string {
   return conversation.navigationId ?? conversation.id;

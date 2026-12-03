@@ -1243,7 +1243,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     });
   }, [publishLatestContentVisibility]);
 
-  useLayoutEffect(() => {
+  // 阅读回执仅用于未读提醒，放在绘制后的副作用提交，避免切走旧槽位时在 useLayoutEffect 内触发整页同步二次重渲染。
+  useEffect(() => {
     // 即使底部位置未变化，加载完成、可见性切换或会话身份变化后也必须重新报告可见事实。
     lastReportedLatestVisibilityRef.current = null;
     if (!retainedVisible) {
@@ -1667,10 +1668,19 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     previousTurnIdRef.current = activeTurnId;
   }, [activeTurnId, historyHydrated, latestSubmittedMessageId, maintainLatestPosition, positionLatest, scrollController, syncTailStage]);
 
+  /** 记录上次已完成贴底收敛的内容指纹；热切回且隐藏期间内容未变时跳过同步 scrollHeight 强制回流。 */
+  const lastMaintainedSignatureRef = useRef<string | null>(null);
+  const previousMaintainVisibleRef = useRef(retainedVisible);
   useLayoutEffect(() => {
+    const wasVisible = previousMaintainVisibleRef.current;
+    previousMaintainVisibleRef.current = retainedVisible;
+    if (!retainedVisible) return;
+    const signature = `${props.state.conversationId}:${props.state.transcriptRevision}:${props.state.itemOrder.length}:${props.state.itemOrder.at(-1) ?? ''}:${historyHydrated}:${Boolean(props.historyLoading)}:${props.creationStatus?.state ?? ''}:${props.creationStatus?.error ?? ''}`;
+    if (!wasVisible && historyPositioned && lastMaintainedSignatureRef.current === signature) return;
+    lastMaintainedSignatureRef.current = signature;
     // 原位文字变化由实际行高和 DOM 观察器接管，只有条目增删或重排需要主动贴底。
-    if (retainedVisible) maintainLatestPosition();
-  }, [historyHydrated, maintainLatestPosition, props.creationStatus?.error, props.creationStatus?.state, props.historyLoading, props.state.itemOrder, retainedVisible]);
+    maintainLatestPosition();
+  }, [historyHydrated, historyPositioned, maintainLatestPosition, props.creationStatus?.error, props.creationStatus?.state, props.historyLoading, props.state.conversationId, props.state.itemOrder, props.state.transcriptRevision, retainedVisible]);
 
   useEffect(() => {
     const container = containerRef.current;

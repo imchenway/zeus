@@ -34,20 +34,39 @@ export function waitForNativeViewportSidecarEnter(viewport: HTMLElement, onSettl
   return false;
 }
 
+/** 快速判断节点是否为可能遮挡原生视图的浮层表面，避免高频 style 变动触发复合选择器匹配。 */
+function isNativeViewportOverlayElement(element: Element): boolean {
+  if (element.getAttribute('data-motion-surface') === 'popover') return true;
+  const primitive = element.getAttribute('data-zeus-primitive');
+  return primitive === 'modal' || primitive === 'drawer' || primitive === 'overlay';
+}
+
 /** 原生表面只需响应影响遮挡的 DOM 变化。 */
 export function nativeViewportOverlaysChanged(records: MutationRecord[], viewport: HTMLElement): boolean {
-  return records.some((record) => {
+  for (let i = 0; i < records.length; i += 1) {
+    const record = records[i]!;
     if (record.type === 'attributes') {
-      if (record.target.nodeType !== 1) return false;
+      if (record.target.nodeType !== 1) continue;
       const surface = record.target as Element;
-      return surface.matches(nativeViewportOverlaySelector) || ((record.attributeName === 'hidden' || record.attributeName === 'inert') && surface.contains(viewport));
+      const attribute = record.attributeName;
+      if (attribute === 'style') {
+        if (isNativeViewportOverlayElement(surface)) return true;
+        continue;
+      }
+      if (isNativeViewportOverlayElement(surface) || ((attribute === 'hidden' || attribute === 'inert') && surface.contains(viewport))) return true;
+      continue;
     }
-    return [...record.addedNodes, ...record.removedNodes].some((node) => {
-      if (node.nodeType !== 1) return false;
-      const surface = node as Element;
-      return surface.matches(nativeViewportOverlaySelector) || surface.querySelector(nativeViewportOverlaySelector);
-    });
-  });
+    for (const list of [record.addedNodes, record.removedNodes]) {
+      for (let j = 0; j < list.length; j += 1) {
+        const node = list[j]!;
+        if (node.nodeType !== 1) continue;
+        const surface = node as Element;
+        if (isNativeViewportOverlayElement(surface)) return true;
+        if (surface.childElementCount > 0 && surface.querySelector(nativeViewportOverlaySelector)) return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** 浮层的绘制表面用于判断覆盖，不使用无尺寸的门户容器。 */

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { isMacOSPlatform } from '../../platform.js';
 import { ArrowsInSimpleIcon } from '@phosphor-icons/react/dist/csr/ArrowsInSimple';
 import { ArrowsOutSimpleIcon } from '@phosphor-icons/react/dist/csr/ArrowsOutSimple';
@@ -51,7 +51,7 @@ interface ProjectToolsWorkspaceProps {
 }
 
 /** 源码编辑器与普通 Git 底栏上下分区，会话等页面继续使用覆盖层。 */
-export function ProjectToolsWorkspace(props: ProjectToolsWorkspaceProps) {
+export const ProjectToolsWorkspace = memo(function ProjectToolsWorkspace(props: ProjectToolsWorkspaceProps) {
   /** 底部覆盖层以当前工作区为定位和调高边界。 */
   const layoutRef = useRef<HTMLDivElement>(null);
   /** 切换工具后把键盘焦点放到新的可见面板。 */
@@ -157,7 +157,7 @@ export function ProjectToolsWorkspace(props: ProjectToolsWorkspaceProps) {
       </div>
     </ProjectToolContext.Provider>
   );
-}
+});
 
 /** 每个项目只有一个 Git 实例，收起保留提交草稿和工作台位置。 */
 function ProjectGitPanel(props: ProjectToolsWorkspaceProps) {

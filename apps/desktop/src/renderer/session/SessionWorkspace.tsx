@@ -22,6 +22,7 @@ import {
   type ReactNode,
   type Dispatch,
   type SetStateAction,
+  memo,
   useCallback,
   useContext,
   useDeferredValue,
@@ -75,7 +76,7 @@ import { CollaborationModeControl } from './CollaborationModeControl.js';
 import { ComposerDropdown } from './ComposerDropdown.js';
 import { PlanImplementationRequestSurface } from './PlanImplementationRequestSurface.js';
 import { PlanWorkspace } from './PlanWorkspace.js';
-import { BrowserWorkspace } from './BrowserWorkspace.js';
+import { BrowserWorkspace, forgetBrowserSnapshot, readCachedBrowserSnapshot, rememberBrowserSnapshot } from './BrowserWorkspace.js';
 import { defaultSourceWorkspaceViewMode, FilePreviewWorkspace, SourceWorkspace, type SourceWorkspacePreview } from './SourceWorkspace.js';
 import { TurnDiffWorkspace } from './TurnChanges.js';
 import { SubagentWorkspace } from './SubagentWorkspace.js';
@@ -572,7 +573,7 @@ export function cacheCodexConversationCapabilities(client: SessionControllerClie
   });
 }
 
-export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps) {
+export const ConnectedSessionWorkspace = memo(function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps) {
   /** 保留槽位位于后台时视为不可见，暂停子代理轮询与提醒刷新。 */
   const retainedVisible = useContext(ConversationVisibilityContext);
   const effectiveContentVisible = props.contentVisible !== false && retainedVisible;
@@ -1138,7 +1139,7 @@ export function ConnectedSessionWorkspace(props: ConnectedSessionWorkspaceProps)
       actions={workspaceActions}
     />
   );
-}
+});
 
 export function resolveSessionWorkspaceEscape(input: {
   controller: SessionEscapeController;
@@ -2029,11 +2030,11 @@ function useOptionalSessionStateSlice(controller: SessionController | undefined,
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-function SessionTranscriptProjection(props: Omit<ConversationTranscriptProps, 'state'> & { state: NativeSessionState; controller?: SessionController }) {
+const SessionTranscriptProjection = memo(function SessionTranscriptProjection(props: Omit<ConversationTranscriptProps, 'state'> & { state: NativeSessionState; controller?: SessionController }) {
   const { controller, state: fallbackState, ...transcriptProps } = props;
   const state = useOptionalSessionStateSlice(controller, fallbackState, createConversationTranscriptStateSelector);
   return <ConversationTranscript {...transcriptProps} state={state} onLoadNavigation={controller?.loadNavigation} onLoadNavigationTurn={controller?.loadNavigationTurn} onSaveSystemMessage={controller?.saveSystemMessage} />;
-}
+});
 
 /** 任务会话和新对话共用配置模型按钮，由当前会话处理配置完成后的刷新。 */
 function ConfigureModelButton(props: { language: SessionUiLanguage; onClick: () => void; disabled?: boolean }) {
@@ -2044,18 +2045,18 @@ function ConfigureModelButton(props: { language: SessionUiLanguage; onClick: () 
   );
 }
 
-function SessionComposerProjection(props: Omit<ConversationComposerProps, 'state'> & { state: NativeSessionState; controller?: SessionController }) {
+const SessionComposerProjection = memo(function SessionComposerProjection(props: Omit<ConversationComposerProps, 'state'> & { state: NativeSessionState; controller?: SessionController }) {
   const { controller, state: fallbackState, ...composerProps } = props;
   const state = useOptionalSessionStateSlice(controller, fallbackState, createConversationComposerStateSelector);
   return <ConversationComposer {...composerProps} state={state} />;
-}
+});
 
 /** 排队卡片独立订阅队列，避免输入编辑器跟随队列操作重建。 */
-function SessionQueueProjection(props: Omit<QueuedConversationMessagesProps, 'state'> & { state: NativeSessionState; controller?: SessionController }) {
+const SessionQueueProjection = memo(function SessionQueueProjection(props: Omit<QueuedConversationMessagesProps, 'state'> & { state: NativeSessionState; controller?: SessionController }) {
   const { controller, state: fallbackState, ...queueProps } = props;
   const state = useOptionalSessionStateSlice(controller, fallbackState, createConversationQueueStateSelector);
   return <QueuedConversationMessages key={JSON.stringify([state.projectId, state.conversationId])} {...queueProps} state={state} />;
-}
+});
 
 const labels = {
   'zh-CN': {
@@ -2200,6 +2201,9 @@ function LegacyConversationTranscript(props: { label: string; children: ReactNod
   );
 }
 
+/** 记忆最近一次实测有效工作区宽度，供冷切新会话首帧即排定常驻环境栏，消除 0→实测宽的二次重排。 */
+let lastMeasuredBrowserLayoutWidth = 0;
+
 export function SessionWorkspace(props: SessionWorkspaceProps) {
   /** 保留槽位在后台时暂停全局快捷键、终端显示与尺寸回流。 */
   const retainedVisible = useContext(ConversationVisibilityContext);
@@ -2222,9 +2226,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   }, [props.focusComposerRequest]);
   const contextReturnFocusRef = useRef<HTMLElement | null>(null);
   const terminalReturnFocusRef = useRef<HTMLElement | null>(null);
-  const browserSnapshotRef = useRef<ZeusBrowserConversationSnapshot | null>(null);
+  const browserConversationId = props.state?.conversationId ?? props.conversation?.id;
+  const cachedBrowserSnapshot = readCachedBrowserSnapshot(browserConversationId);
+  const browserSnapshotRef = useRef<ZeusBrowserConversationSnapshot | null>(cachedBrowserSnapshot);
+  if (cachedBrowserSnapshot && browserSnapshotRef.current?.conversationId !== browserConversationId) {
+    browserSnapshotRef.current = cachedBrowserSnapshot;
+  }
   /** 防止关闭后的空标签通知重复触发同一会话的清理。 */
   const closingBrowserConversationsRef = useRef(new Set<string>());
+  /** 标记右侧浏览器面板是否为切会话自动恢复，自动恢复随整槽入场而跳过二次滑入等待。 */
+  const initialRestoredBrowser = Boolean(browserConversationId && cachedBrowserSnapshot?.openRequested && cachedBrowserSnapshot.tabs.length > 0);
+  const contextRestoredRef = useRef(initialRestoredBrowser);
   const [requestErrors, setRequestErrors] = useState<Record<string, string>>({});
   /** 只为当前会话主动提交的修改意见保留原计划卡。 */
   const [planRefinement, setPlanRefinement] = useState<{ conversationId: string | null; request: NativePlanImplementationRequest } | null>(null);
@@ -2245,7 +2257,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     setSourceWorkspaceState,
     sideQuestionState,
     setSideQuestionState,
-  } = useSessionContextWorkspace(props.conversation?.projectId, navigationId);
+  } = useSessionContextWorkspace(props.conversation?.projectId, navigationId, initialRestoredBrowser);
   useEffect(() => {
     if (!props.renderSideQuestion || !props.conversation || sideQuestionState) return;
     /** 完整目录保留侧栏身份；新窗口也能恢复已有主子会话，而非新建同名会话。 */
@@ -2279,7 +2291,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const [terminalOpen, setTerminalOpen] = useSessionTerminalVisibility(props.conversation?.projectId, navigationId);
   const [terminalMounted, setTerminalMounted] = useState(false);
   const [terminalFocusRequest, setTerminalFocusRequest] = useState(0);
-  const [browserLayoutWidth, setBrowserLayoutWidth] = useState(0);
+  const [browserLayoutWidth, setBrowserLayoutWidth] = useState(() => lastMeasuredBrowserLayoutWidth);
   const [goalPanelOpen, setGoalPanelOpen] = useState(false);
   const [goalBusy, setGoalBusy] = useState(false);
   const [goalError, setGoalError] = useState<string | null>(null);
@@ -2327,10 +2339,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     },
     [contentProjectId, contentConversationId, contextCoversConversation, effectiveContentVisible, props.onLatestContentVisibilityChange],
   );
-  useLayoutEffect(() => () => reportLatestContentVisibility(false), [reportLatestContentVisibility]);
+  useEffect(() => () => reportLatestContentVisibility(false), [reportLatestContentVisibility]);
   /** 通用文件同属审阅，原生焦点通知继续沿用源码类别。 */
   const contextActivityKind = contextWorkspace.kind === 'file' ? 'source' : contextWorkspace.kind;
   const browserOpen = contextOpen && contextWorkspace.kind === 'browser';
+  if (contextWorkspace.kind !== 'browser' && contextRestoredRef.current) {
+    contextRestoredRef.current = false;
+  }
+  const contextRestored = browserOpen && contextRestoredRef.current;
   const browserPresent = contextPresent && contextWorkspace.kind === 'browser';
   const planWorkspaceItem = contextWorkspace.kind === 'plan' ? contextWorkspace.item : null;
   const sessionReady = props.state != null;
@@ -2589,6 +2605,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       const width = split.getBoundingClientRect().width;
       // 保留槽位在隐藏或退场态可能读取到零宽，维持上次有效宽度避免环境卡误收起。
       if (width < 1) return;
+      lastMeasuredBrowserLayoutWidth = width;
       setBrowserLayoutWidth((current) => (Math.abs(current - width) < 0.5 ? current : width));
     };
     const observer = new ResizeObserver(updateWidth);
@@ -2599,7 +2616,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
 
   useEffect(() => {
     const bridge = window.zeus;
-    if (!bridge?.onBrowserEvent || !props.conversation) return;
+    if (!retainedVisible || !bridge?.onBrowserEvent || !props.conversation) return;
     /** 浏览器归属沿用真实会话，稳定导航别名不参与宿主请求。 */
     const conversationId = props.state?.conversationId ?? props.conversation.id;
     /** 页面隐藏或切换后，不再接入迟到的快照。 */
@@ -2607,9 +2624,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     /** 实时快照优先于订阅时补读的旧状态。 */
     let snapshotReceived = false;
     /** 加载中的网页也会推送快照，打开意图从任一权威快照恢复。 */
-    const restoreSnapshot = (snapshot: ZeusBrowserConversationSnapshot): void => {
+    const restoreSnapshot = (snapshot: ZeusBrowserConversationSnapshot, fromInitialFetch: boolean): void => {
+      rememberBrowserSnapshot(snapshot);
       browserSnapshotRef.current = snapshot;
       if (snapshot.openRequested && snapshot.tabs.length > 0) {
+        // 仅冷切初始补读且尚未交互打开时跳过二次滑入，用户或代理主动触发保留正常入场过渡。
+        if (fromInitialFetch && contextWorkspaceRef.current.kind !== 'browser') {
+          contextRestoredRef.current = true;
+        }
         setContextFullWidth(false);
         setContextWorkspace({ kind: 'browser' });
       }
@@ -2620,8 +2642,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       if (event.type === 'snapshot' && event.snapshot.conversationId === conversationId) {
         // BrowserHost 先发布标签快照，再请求打开工作面；保留这份权威快照，避免子组件挂载后再等一次 IPC。
         snapshotReceived = true;
-        restoreSnapshot(event.snapshot);
+        restoreSnapshot(event.snapshot, false);
       } else if (event.type === 'open_requested' && event.conversationId === conversationId) {
+        contextRestoredRef.current = false;
         setContextFullWidth(false);
         setContextWorkspace({ kind: 'browser' });
       }
@@ -2630,14 +2653,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       .getBrowserSnapshot?.(conversationId)
       .then((snapshot) => {
         if (!active || snapshotReceived) return;
-        restoreSnapshot(snapshot);
+        restoreSnapshot(snapshot, true);
       })
       .catch((error: unknown) => console.warn('Browser open request could not be restored.', error));
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [props.conversation?.id, props.state?.conversationId, setContextFullWidth, setContextWorkspace]);
+  }, [props.conversation?.id, props.state?.conversationId, retainedVisible, setContextFullWidth, setContextWorkspace]);
 
   useEffect(() => {
     if (!retainedVisible) return;
@@ -2647,7 +2670,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       contextReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setContextFullWidth(false);
       if (!projectTools.open && contextWorkspaceRef.current.kind === 'browser' && !contextClosing) closeContextWorkspace();
-      else setContextWorkspace({ kind: 'browser' });
+      else {
+        contextRestoredRef.current = false;
+        setContextWorkspace({ kind: 'browser' });
+      }
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
@@ -3085,6 +3111,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     const startClose = (): void => {
       if (browserClosePendingRef.current === workspace) browserClosePendingRef.current = null;
       if (workspaceIdentityRef.current !== conversationId || contextWorkspaceRef.current !== workspace) return;
+      contextRestoredRef.current = false;
       setClosingContext((current) => (current === workspace ? current : workspace));
       setContextWorkspaceError(null);
       window.zeus?.notifySessionContextActivity?.({ active: false, kind: 'none' });
@@ -3128,6 +3155,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         if (isCurrent()) browserSnapshotRef.current = null;
       }
       if (!isCurrent()) return;
+      if (workspace.kind === 'browser' && conversationId) forgetBrowserSnapshot(conversationId);
       setContextWorkspace({ kind: 'none' });
       setContextFullWidth(false);
       setClosingContext(null);
@@ -3209,6 +3237,132 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     actions.onContextDraftChange({ ...current, codeComments });
   }
 
+  /** 稳定化传给正文、输入区、浏览器与文件评论上下文的回调，避免顶栏或面板按钮点击重渲染整条 4,000+ 行正文。 */
+  const sessionHandlersRef = useRef({
+    actions,
+    owner,
+    conversation: props.conversation,
+    state: props.state,
+    composerRuntimeSettings,
+    contextOpen,
+    contextWorkspace,
+    openSubagentWorkspace,
+    asyncQuestionOpen: asyncQuestionDock.open,
+    closeContextWorkspace,
+    setContextFullWidth,
+    setContextWorkspace,
+    openConversationResource,
+    operateTurnChangeSet,
+    askInSidebar,
+    askAboutFileInSidebar,
+    addResponseAnnotation,
+    updateResponseAnnotation,
+    removeResponseAnnotation,
+    updateComposerRuntimeSettings,
+    runGoalAction,
+  });
+  sessionHandlersRef.current = {
+    actions,
+    owner,
+    conversation: props.conversation,
+    state: props.state,
+    composerRuntimeSettings,
+    contextOpen,
+    contextWorkspace,
+    openSubagentWorkspace,
+    asyncQuestionOpen: asyncQuestionDock.open,
+    closeContextWorkspace,
+    setContextFullWidth,
+    setContextWorkspace,
+    openConversationResource,
+    operateTurnChangeSet,
+    askInSidebar,
+    askAboutFileInSidebar,
+    addResponseAnnotation,
+    updateResponseAnnotation,
+    removeResponseAnnotation,
+    updateComposerRuntimeSettings,
+    runGoalAction,
+  };
+  const stableOpenSubagentWorkspace = useCallback((trigger: HTMLButtonElement, threadId?: string) => sessionHandlersRef.current.openSubagentWorkspace(trigger, threadId), []);
+  const stableEditUserItem = useCallback((item: Parameters<NonNullable<ConversationTranscriptProps['onEditUserItem']>>[0], content: string) => {
+    setLocalSubmissionRevision((revision) => revision + 1);
+    return sessionHandlersRef.current.actions.onEditUserItem?.(item, content);
+  }, []);
+  const stableRetryQueuedSubmission = useCallback(
+    (submissionId: string) => sessionHandlersRef.current.actions.onRetryQueuedSubmission?.(submissionId, sessionHandlersRef.current.composerRuntimeSettings ?? undefined),
+    [],
+  );
+  const stableOpenAsyncQuestion = useCallback((...args: Parameters<typeof asyncQuestionDock.open>) => sessionHandlersRef.current.asyncQuestionOpen(...args), []);
+  const stableSelectPlan = useCallback((item: NativeSessionItemBuffer | null, trigger: HTMLButtonElement | null) => {
+    const current = sessionHandlersRef.current;
+    if (!item) return current.closeContextWorkspace();
+    contextReturnFocusRef.current = trigger;
+    current.setContextFullWidth(false);
+    current.setContextWorkspace({ kind: 'plan', item });
+  }, []);
+  const stableOpenConversationResource = useCallback((...args: Parameters<typeof openConversationResource>) => sessionHandlersRef.current.openConversationResource(...args), []);
+  const stableReviewTurnChanges = useCallback((changeSet: TurnChangeSet, trigger: HTMLButtonElement) => {
+    const current = sessionHandlersRef.current;
+    contextReturnFocusRef.current = trigger;
+    // 首次进入审阅优先保留会话，窄窗口由工作区尺寸自动使用全宽。
+    if (!current.contextOpen || current.contextWorkspace.kind !== 'turn_diff') current.setContextFullWidth(false);
+    current.setContextWorkspace({
+      kind: 'turn_diff',
+      turnId: changeSet.providerTurnId,
+      filesOpen: true,
+    });
+    // 审阅入口也负责重试尚未补齐的正文，不能只打开空白摘要。
+    if (changeSet.contentProjection === 'summary') void current.actions.onLoadTurnArtifacts?.(changeSet.providerTurnId);
+  }, []);
+  const stableOperateTurnChangeSet = useCallback((...args: Parameters<typeof operateTurnChangeSet>) => sessionHandlersRef.current.operateTurnChangeSet(...args), []);
+  const stableAskInSidebar = useCallback((...args: Parameters<typeof askInSidebar>) => sessionHandlersRef.current.askInSidebar(...args), []);
+  const stableAskAboutFileInSidebar = useCallback((...args: Parameters<typeof askAboutFileInSidebar>) => sessionHandlersRef.current.askAboutFileInSidebar(...args), []);
+  const stableAddResponseAnnotation = useCallback((...args: Parameters<typeof addResponseAnnotation>) => sessionHandlersRef.current.addResponseAnnotation(...args), []);
+  const stableUpdateResponseAnnotation = useCallback((...args: Parameters<typeof updateResponseAnnotation>) => sessionHandlersRef.current.updateResponseAnnotation(...args), []);
+  const stableRemoveResponseAnnotation = useCallback((...args: Parameters<typeof removeResponseAnnotation>) => sessionHandlersRef.current.removeResponseAnnotation(...args), []);
+  const stableComposerDraftChange = useCallback((draft: string) => sessionHandlersRef.current.actions.onDraftChange?.(draft), []);
+  const stableComposerSubmit = useCallback(async (delivery: Parameters<NonNullable<SessionWorkspaceActions['onSubmit']>>[0], settings?: Parameters<NonNullable<SessionWorkspaceActions['onSubmit']>>[1]) => {
+    const current = sessionHandlersRef.current;
+    setLocalSubmissionRevision((revision) => revision + 1);
+    if (!current.actions.onSubmit) return;
+    await current.actions.onSubmit(delivery, settings);
+    /** 使用已发送会话的项目身份，避免写入当前导航中的其他项目。 */
+    const projectId = current.state?.projectId ?? current.conversation?.projectId;
+    /** 审查和冲突处理不覆盖普通对话的模型偏好。 */
+    const preferenceKind = conversationRuntimePreferenceKind(current.owner, current.conversation?.title);
+    if (delivery !== 'queue' || !projectId || !settings || (preferenceKind !== 'project' && preferenceKind !== 'task_development')) return;
+    try {
+      writeProjectConversationPreferences(browserConversationStorage(), projectId, settings);
+    } catch (error) {
+      recordSystemMessage(systemMessageScope(projectId, current.conversation?.id ?? null), error, 'message_send', '消息已提交，但配置记忆保存失败。');
+    }
+  }, []);
+  const stableComposerInterrupt = useCallback((turnId?: string | null) => sessionHandlersRef.current.actions.onInterrupt?.(turnId), []);
+  const stableUpdateComposerRuntimeSettings = useCallback((settings: ComposerRuntimeSettings, dirty = true) => sessionHandlersRef.current.updateComposerRuntimeSettings(settings, dirty), []);
+  const stableComposerSetGoal = useCallback((objective: string) => sessionHandlersRef.current.runGoalAction(() => sessionHandlersRef.current.actions.onSetGoal?.(objective)), []);
+  const stableComposerPauseGoal = useCallback(() => sessionHandlersRef.current.runGoalAction(sessionHandlersRef.current.actions.onPauseGoal), []);
+  const stableComposerResumeGoal = useCallback(() => sessionHandlersRef.current.runGoalAction(sessionHandlersRef.current.actions.onResumeGoal), []);
+  const stableComposerOpenGoal = useCallback(() => {
+    setGoalError(null);
+    setGoalPanelOpen(true);
+  }, []);
+  const stableCloseContextWorkspace = useCallback(() => sessionHandlersRef.current.closeContextWorkspace(), []);
+  const stableToggleBrowserExpanded = useCallback(() => {
+    sessionHandlersRef.current.setContextFullWidth((expanded) => !expanded);
+  }, []);
+  const stableResetBrowserSize = useCallback(() => {
+    setBrowserPaneShare(56);
+    sessionHandlersRef.current.setContextFullWidth(false);
+  }, []);
+  const stableStageBrowserComments = useCallback(async (prepared: ZeusBrowserPreparedSubmission) => {
+    const current = sessionHandlersRef.current;
+    // 能力切换期间保留网页与批注，不能把缺少发送回调当成已成功暂存。
+    if (!current.actions.onStageBrowserComments) return;
+    await current.actions.onStageBrowserComments(prepared);
+    return current.closeContextWorkspace({ focusComposer: true });
+  }, []);
+
   function renderConversationComposer(): ReactNode {
     if (!props.state) return null;
     /** 任务内只读会话保留正文；不可编辑的输入控件不作为沟通入口。 */
@@ -3240,23 +3394,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         controller={props.stateController}
         language={props.language}
         capabilities={props.capabilities}
-        onDraftChange={(draft) => actions.onDraftChange?.(draft)}
-        onSubmit={async (delivery, settings) => {
-          setLocalSubmissionRevision((revision) => revision + 1);
-          if (!actions.onSubmit) return;
-          await actions.onSubmit(delivery, settings);
-          /** 使用已发送会话的项目身份，避免写入当前导航中的其他项目。 */
-          const projectId = props.state?.projectId ?? props.conversation?.projectId;
-          /** 审查和冲突处理不覆盖普通对话的模型偏好。 */
-          const preferenceKind = conversationRuntimePreferenceKind(owner, props.conversation?.title);
-          if (delivery !== 'queue' || !projectId || !settings || (preferenceKind !== 'project' && preferenceKind !== 'task_development')) return;
-          try {
-            writeProjectConversationPreferences(browserConversationStorage(), projectId, settings);
-          } catch (error) {
-            recordSystemMessage(systemMessageScope(projectId, props.conversation?.id ?? null), error, 'message_send', '消息已提交，但配置记忆保存失败。');
-          }
-        }}
-        onInterrupt={(turnId) => actions.onInterrupt?.(turnId)}
+        onDraftChange={stableComposerDraftChange}
+        onSubmit={stableComposerSubmit}
+        onInterrupt={stableComposerInterrupt}
         onChooseAttachments={actions.onChooseAttachments}
         onAddAttachments={actions.onAddAttachments}
         onRemoveAttachment={actions.onRemoveAttachment}
@@ -3271,7 +3411,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         readOnly={composerReadOnly || interactionAuthorityMissing || props.state.queue?.submissions.some((submission) => submission.pausedReason === 'recovered_unsent')}
         inputBlocked={recoveredInputBlocked}
         runtimeSettings={composerRuntimeSettings}
-        onRuntimeSettingsChange={updateComposerRuntimeSettings}
+        onRuntimeSettingsChange={stableUpdateComposerRuntimeSettings}
         permissionMode={composerRuntimeSettings?.permissionMode ?? props.state.snapshot?.nextTurnSettings?.permissionMode ?? props.state.snapshot?.permissionMode ?? props.conversation?.permissionMode ?? 'read-only'}
         collaborationMode={composerRuntimeSettings?.collaborationMode ?? props.state.snapshot?.nextTurnSettings?.collaborationMode ?? props.state.snapshot?.collaborationMode ?? props.conversation?.collaborationMode ?? 'default'}
         goalAvailable={goalAvailable}
@@ -3279,13 +3419,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         computerUnavailableReason={computerUnavailableReason}
         goal={goal}
         goalBusy={goalBusy}
-        onSetGoal={actions.onSetGoal ? (objective) => runGoalAction(() => actions.onSetGoal?.(objective)) : undefined}
-        onPauseGoal={actions.onPauseGoal ? () => runGoalAction(actions.onPauseGoal) : undefined}
-        onResumeGoal={actions.onResumeGoal ? () => runGoalAction(actions.onResumeGoal) : undefined}
-        onOpenGoal={() => {
-          setGoalError(null);
-          setGoalPanelOpen(true);
-        }}
+        onSetGoal={actions.onSetGoal ? stableComposerSetGoal : undefined}
+        onPauseGoal={actions.onPauseGoal ? stableComposerPauseGoal : undefined}
+        onResumeGoal={actions.onResumeGoal ? stableComposerResumeGoal : undefined}
+        onOpenGoal={stableComposerOpenGoal}
       />
     );
   }
@@ -3511,6 +3648,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                       void closeContextWorkspace();
                       return;
                     }
+                    contextRestoredRef.current = false;
                     setContextFullWidth(false);
                     setContextWorkspace({ kind: 'browser' });
                   }}
@@ -3577,7 +3715,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                 />
               ) : null}
             </div>
-            <div ref={setContextToolbarHost} className="session-context-toolbar-host" inert={!contextOpen} data-context-open={contextToolbarPresent ? contextOpen : undefined} />
+            <div
+              ref={setContextToolbarHost}
+              className="session-context-toolbar-host"
+              inert={!contextOpen}
+              data-context-open={contextToolbarPresent ? contextOpen : undefined}
+              data-context-restored={contextRestored ? 'true' : undefined}
+            />
           </div>
           {/* 运行详情归左侧正文；旧会话或未就绪会话仅在标题下保留项目名称。 */}
           {(legacy || !props.state) && displayedHeader.contextLabel ? (
@@ -3664,35 +3808,23 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     operationHandoffTurnIds={operationHandoffTurnIds}
                     operationAgentRunning={props.conversation?.operationAgentRunning}
                     selectedSubagentThreadId={contextOpen && contextWorkspace.kind === 'subagents' ? selectedSubagentThreadId : null}
-                    onOpenSubagent={actions.onLoadSubagents && actions.onLoadSubagentThread ? openSubagentWorkspace : undefined}
+                    onOpenSubagent={actions.onLoadSubagents && actions.onLoadSubagentThread ? stableOpenSubagentWorkspace : undefined}
                     onLatestContentVisibilityChange={reportLatestContentVisibility}
                     creationStatus={props.creationStatus}
-                    onEditUserItem={
-                      transcriptInteractionsEnabled && actions.onEditUserItem
-                        ? (item, content) => {
-                            setLocalSubmissionRevision((revision) => revision + 1);
-                            return actions.onEditUserItem?.(item, content);
-                          }
-                        : undefined
-                    }
+                    onEditUserItem={transcriptInteractionsEnabled && actions.onEditUserItem ? stableEditUserItem : undefined}
                     onOpenAiSettings={actions.onOpenAiSettings}
                     onReconnect={transcriptInteractionsEnabled ? actions.onReconnect : undefined}
                     onRetryFailedTurn={transcriptInteractionsEnabled || historyComposerWritable ? actions.onRetryFailedTurn : undefined}
                     onReconnectCodex={transcriptInteractionsEnabled ? actions.onReconnectCodex : undefined}
                     onInterrupt={!props.historyOnly && actions.onInterrupt ? actions.onInterrupt : undefined}
-                    onRetryQueuedSubmission={transcriptInteractionsEnabled && actions.onRetryQueuedSubmission ? (submissionId) => actions.onRetryQueuedSubmission?.(submissionId, composerRuntimeSettings ?? undefined) : undefined}
+                    onRetryQueuedSubmission={transcriptInteractionsEnabled && actions.onRetryQueuedSubmission ? stableRetryQueuedSubmission : undefined}
                     onRetryPendingSend={transcriptInteractionsEnabled ? actions.onRetryPendingSend : undefined}
                     onCancelPendingSend={transcriptInteractionsEnabled ? actions.onCancelPendingSend : undefined}
                     onCancelQueuedSubmission={transcriptInteractionsEnabled ? actions.onDeleteQueuedSubmission : undefined}
-                    onOpenAsyncQuestion={transcriptInteractionsEnabled && !props.suppressComposer && actions.onAnswerAsyncQuestion ? asyncQuestionDock.open : undefined}
+                    onOpenAsyncQuestion={transcriptInteractionsEnabled && !props.suppressComposer && actions.onAnswerAsyncQuestion ? stableOpenAsyncQuestion : undefined}
                     openPlanItem={contextOpen ? planWorkspaceItem : null}
-                    onSelectPlan={(item, trigger) => {
-                      if (!item) return closeContextWorkspace();
-                      contextReturnFocusRef.current = trigger;
-                      setContextFullWidth(false);
-                      setContextWorkspace({ kind: 'plan', item });
-                    }}
-                    onOpenResource={transcriptReadActionsEnabled ? openConversationResource : undefined}
+                    onSelectPlan={stableSelectPlan}
+                    onOpenResource={transcriptReadActionsEnabled ? stableOpenConversationResource : undefined}
                     onLoadResourcePreview={transcriptReadActionsEnabled ? actions.onLoadResourcePreview : undefined}
                     onCallMcpAppTool={transcriptInteractionsEnabled ? actions.onCallMcpAppTool : undefined}
                     onLoadEarlierHistory={transcriptReadActionsEnabled ? actions.onLoadEarlierHistory : undefined}
@@ -3702,27 +3834,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     onLoadV2Content={transcriptReadActionsEnabled ? actions.onLoadV2Content : undefined}
                     onLoadV2ToolResult={transcriptReadActionsEnabled ? actions.onLoadV2ToolResult : undefined}
                     reviewedTurnId={contextOpen && contextWorkspace.kind === 'turn_diff' ? contextWorkspace.turnId : null}
-                    onReviewTurnChanges={
-                      transcriptReadActionsEnabled
-                        ? (changeSet, trigger) => {
-                            contextReturnFocusRef.current = trigger;
-                            // 首次进入审阅优先保留会话，窄窗口由工作区尺寸自动使用全宽。
-                            if (!contextOpen || contextWorkspace.kind !== 'turn_diff') setContextFullWidth(false);
-                            setContextWorkspace({
-                              kind: 'turn_diff',
-                              turnId: changeSet.providerTurnId,
-                              filesOpen: true,
-                            });
-                            // 审阅入口也负责重试尚未补齐的正文，不能只打开空白摘要。
-                            if (changeSet.contentProjection === 'summary') void actions.onLoadTurnArtifacts?.(changeSet.providerTurnId);
-                          }
-                        : undefined
-                    }
-                    onOperateTurnChangeSet={transcriptInteractionsEnabled && actions.onOperateTurnChangeSet ? operateTurnChangeSet : undefined}
-                    onAskInSidebar={props.renderSideQuestion ? askInSidebar : undefined}
-                    onAddResponseAnnotation={contextDraftWritable ? addResponseAnnotation : undefined}
-                    onUpdateResponseAnnotation={contextDraftWritable ? updateResponseAnnotation : undefined}
-                    onRemoveResponseAnnotation={contextDraftWritable ? removeResponseAnnotation : undefined}
+                    onReviewTurnChanges={transcriptReadActionsEnabled ? stableReviewTurnChanges : undefined}
+                    onOperateTurnChangeSet={transcriptInteractionsEnabled && actions.onOperateTurnChangeSet ? stableOperateTurnChangeSet : undefined}
+                    onAskInSidebar={props.renderSideQuestion ? stableAskInSidebar : undefined}
+                    onAddResponseAnnotation={contextDraftWritable ? stableAddResponseAnnotation : undefined}
+                    onUpdateResponseAnnotation={contextDraftWritable ? stableUpdateResponseAnnotation : undefined}
+                    onRemoveResponseAnnotation={contextDraftWritable ? stableRemoveResponseAnnotation : undefined}
                   />
                   {props.suppressComposer || props.historyOnly || !dockedPlan ? null : <SessionPlanProgress plan={dockedPlan} language={props.language} />}
                   <div ref={bottomInputRef} className="session-bottom-input" data-plan-refinement-transition={outgoingPlan ? true : undefined}>
@@ -3776,6 +3893,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     ref={contextMotionRef}
                     className="session-browser-sidecar session-context-sidecar"
                     data-context-open={contextOpen}
+                    data-context-restored={contextRestored ? 'true' : undefined}
                     data-context-owner={props.conversation.id}
                     aria-label={contextWorkspaceLabel(contextWorkspace, props.language)}
                     aria-hidden={!contextOpen}
@@ -3816,18 +3934,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                             expanded={contextFullWidth}
                             canSplit={browserLayoutWidth > 840}
                             prepareCloseRef={browserPrepareCloseRef}
-                            onClose={closeContextWorkspace}
-                            onToggleExpanded={() => setContextFullWidth((expanded) => !expanded)}
-                            onResetSize={() => {
-                              setBrowserPaneShare(56);
-                              setContextFullWidth(false);
-                            }}
-                            onStageComments={async (prepared) => {
-                              // 能力切换期间保留网页与批注，不能把缺少发送回调当成已成功暂存。
-                              if (!actions.onStageBrowserComments) return;
-                              await actions.onStageBrowserComments(prepared);
-                              return closeContextWorkspace({ focusComposer: true });
-                            }}
+                            onClose={stableCloseContextWorkspace}
+                            onToggleExpanded={stableToggleBrowserExpanded}
+                            onResetSize={stableResetBrowserSize}
+                            onStageComments={stableStageBrowserComments}
                           />
                         ) : null}
                         {browserPresent ? <div ref={setBrowserEnvironmentHost} className="session-browser-environment-host" /> : null}
@@ -4025,7 +4135,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   return (
     <ActivitySkillCatalogContext.Provider value={actions.onLoadSkills}>
       <FilePreviewOpenContext.Provider value={props.conversation ? openFilePreview : null}>
-        <FileSelectionQuestionContext.Provider value={props.renderSideQuestion ? askAboutFileInSidebar : null}>{workspace}</FileSelectionQuestionContext.Provider>
+        <FileSelectionQuestionContext.Provider value={props.renderSideQuestion ? stableAskAboutFileInSidebar : null}>{workspace}</FileSelectionQuestionContext.Provider>
       </FilePreviewOpenContext.Provider>
     </ActivitySkillCatalogContext.Provider>
   );
@@ -4200,7 +4310,7 @@ export function NewConversationComposer(props: {
   /** 顶栏承接既有浏览器标签栏。 */
   const [browserToolbarHost, setBrowserToolbarHost] = useState<HTMLDivElement | null>(null);
   /** 由实际容器宽度决定分栏，不使用屏幕宽度估算。 */
-  const [browserLayoutWidth, setBrowserLayoutWidth] = useState(0);
+  const [browserLayoutWidth, setBrowserLayoutWidth] = useState(() => lastMeasuredBrowserLayoutWidth);
   /** 新对话和任务内停靠输入共用此布局容器。 */
   const browserLayoutRef = useRef<HTMLDivElement | null>(null);
   const [tokenDraft] = useState(() => restoredDraft?.tokenDraft ?? { current: [] });

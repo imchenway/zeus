@@ -33,9 +33,9 @@ import { PuzzlePieceIcon } from '@phosphor-icons/react/dist/csr/PuzzlePiece';
 import { TerminalIcon } from '@phosphor-icons/react/dist/csr/Terminal';
 import { ArrowCircleUpIcon } from '@phosphor-icons/react/dist/csr/ArrowCircleUp';
 import { DatabaseIcon } from '@phosphor-icons/react/dist/csr/Database';
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ProjectToolsWorkspace } from './ProjectToolsWorkspace.js';
-import type { ProjectRecord } from '../../apiClient.js';
+import type { ProjectRecord, TaskTableColumnPreferences } from '../../apiClient.js';
 import { openAutomaticUpdateIndicatorInMain } from '../../appShellBridge.js';
 import { conversationDisplayTitle } from '../../session/conversationDisplayTitle.js';
 import { NotificationCenter } from '../notifications/NotificationCenter.js';
@@ -767,23 +767,211 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   const [searchOpen, setSearchOpen] = useState(false);
   /** 搜索提示和读屏名称包含当前平台的快捷键。 */
   const workspaceSearchLabel = platformShortcutLabel(codeWorkspaceZh ? '搜索（⇧⌘F）' : 'Search (⇧⌘F)');
-  /** 经典会话在来源列表顶栏展示搜索，其他页面在右栏展示。 */
-  const workspaceSearchTrigger = (
-    <Button
-      unstyled
-      type="button"
-      className={`project-workspace-search-trigger${searchOpen ? ' is-active' : ''}`}
-      onClick={() => setSearchOpen(true)}
-      aria-label={workspaceSearchLabel}
-      data-icon-tooltip={workspaceSearchLabel}
-      aria-keyshortcuts={`${isMacOSPlatform() ? 'Meta' : 'Control'}+Shift+F`}
-      data-project-tool="search"
-      aria-haspopup="dialog"
-      aria-expanded={searchOpen}
-    >
-      <HugeiconsIcon name="search" />
-    </Button>
+  /** 经典会话在来源列表顶栏展示搜索，其他页面在右栏展示；保持引用稳定以命中 SidebarNav memo。 */
+  const workspaceSearchTrigger = useMemo(
+    () => (
+      <Button
+        unstyled
+        type="button"
+        className={`project-workspace-search-trigger${searchOpen ? ' is-active' : ''}`}
+        onClick={() => setSearchOpen(true)}
+        aria-label={workspaceSearchLabel}
+        data-icon-tooltip={workspaceSearchLabel}
+        aria-keyshortcuts={`${isMacOSPlatform() ? 'Meta' : 'Control'}+Shift+F`}
+        data-project-tool="search"
+        aria-haspopup="dialog"
+        aria-expanded={searchOpen}
+      >
+        <HugeiconsIcon name="search" />
+      </Button>
+    ),
+    [searchOpen, workspaceSearchLabel],
   );
+  const sidebarNotificationCenter = useMemo(
+    () => <NotificationCenter model={notifications} language={appShellSettings.appLanguage} projects={snapshot.projects} />,
+    [appShellSettings.appLanguage, notifications, snapshot.projects],
+  );
+  /** 稳定化传给侧栏、顶栏导航、项目工具与任务工作区的动作回调，隔离按钮点击引发的无谓全树重渲染。 */
+  const workspaceStableActionsRef = useRef({
+    saveSidebarConversationFilters,
+    openProjectCreateDialog,
+    prepareNewConversationDraft,
+    selectNativeConversation,
+    archiveConversation,
+    completeSidebarTask,
+    renameConversation,
+    handleMainNavigate,
+    openProjectSection,
+    openProjectView,
+    activeProjectSection,
+    selectedProject,
+    activeProjectId,
+    taskSearchQuery,
+    taskDeadlineFilter: state.taskDeadlineFilter,
+    togglePinnedProject,
+    toggleCollapsedProject,
+    revealProjectInFinder,
+    renameProjectDisplayName,
+    deleteProject,
+    openTaskDetailPane,
+    openGitEditor,
+    closeProjectGit,
+    loadTaskPage,
+    saveTaskStatusFilter,
+    setTaskTableLayoutDraft,
+    saveTaskTableLayout,
+    openTaskCreateModal,
+    setZentaoImportOpen,
+    openTaskModelPush,
+    openTaskGitDelivery,
+    setTaskDeleteDialogTaskId,
+    openTaskConversationDrawer,
+    saveTaskPageViewMode,
+    loadTaskBoard,
+    updateTaskBoardSettings,
+    moveTaskBoardTask,
+    toggleTaskSelection,
+    toggleAllVisibleTaskSelection,
+    clearTaskSelection,
+    updateTaskManagementStatus,
+    updateTaskContent,
+    runBulkTaskStatusChange,
+    runBulkTaskDelete,
+  });
+  workspaceStableActionsRef.current = {
+    saveSidebarConversationFilters,
+    openProjectCreateDialog,
+    prepareNewConversationDraft,
+    selectNativeConversation,
+    archiveConversation,
+    completeSidebarTask,
+    renameConversation,
+    handleMainNavigate,
+    openProjectSection,
+    openProjectView,
+    activeProjectSection,
+    selectedProject,
+    activeProjectId,
+    taskSearchQuery,
+    taskDeadlineFilter: state.taskDeadlineFilter,
+    togglePinnedProject,
+    toggleCollapsedProject,
+    revealProjectInFinder,
+    renameProjectDisplayName,
+    deleteProject,
+    openTaskDetailPane,
+    openGitEditor,
+    closeProjectGit,
+    loadTaskPage,
+    saveTaskStatusFilter,
+    setTaskTableLayoutDraft,
+    saveTaskTableLayout,
+    openTaskCreateModal,
+    setZentaoImportOpen,
+    openTaskModelPush,
+    openTaskGitDelivery,
+    setTaskDeleteDialogTaskId,
+    openTaskConversationDrawer,
+    saveTaskPageViewMode,
+    loadTaskBoard,
+    updateTaskBoardSettings,
+    moveTaskBoardTask,
+    toggleTaskSelection,
+    toggleAllVisibleTaskSelection,
+    clearTaskSelection,
+    updateTaskManagementStatus,
+    updateTaskContent,
+    runBulkTaskStatusChange,
+    runBulkTaskDelete,
+  };
+  const stableSaveSidebarConversationFilters = useCallback((filters: SidebarConversationFilters) => workspaceStableActionsRef.current.saveSidebarConversationFilters(filters), []);
+  const stableOpenProjectCreateDialog = useCallback(() => workspaceStableActionsRef.current.openProjectCreateDialog(), []);
+  const stableCreateConversation = useCallback(() => {
+    void workspaceStableActionsRef.current.prepareNewConversationDraft();
+  }, []);
+  const stableSelectConversation = useCallback((conversation: Parameters<typeof selectNativeConversation>[0]) => workspaceStableActionsRef.current.selectNativeConversation(conversation), []);
+  const stableArchiveConversation = useCallback((conversation: Parameters<typeof archiveConversation>[0]) => workspaceStableActionsRef.current.archiveConversation(conversation), []);
+  const stableCompleteSidebarTask = useCallback((taskId: string) => workspaceStableActionsRef.current.completeSidebarTask(taskId), []);
+  const stableRenameConversation = useCallback((conversation: Parameters<typeof renameConversation>[0], title: string) => workspaceStableActionsRef.current.renameConversation(conversation, title), []);
+  const stableHandleMainNavigate = useCallback((target: Parameters<typeof handleMainNavigate>[0]) => workspaceStableActionsRef.current.handleMainNavigate(target), []);
+  const stableOpenProjectSection = useCallback((...args: Parameters<typeof openProjectSection>) => workspaceStableActionsRef.current.openProjectSection(...args), []);
+  const stableSelectNavProject = useCallback((project: ProjectRecord) => {
+    const current = workspaceStableActionsRef.current;
+    current.openProjectView(project, project.id === temporaryWorkspaceId ? 'sessions' : current.activeProjectSection, 'source');
+  }, []);
+  const stableOpenNavProjectSection = useCallback((section: Parameters<typeof openProjectView>[1], codeMode?: Parameters<typeof openProjectView>[2]) => {
+    const current = workspaceStableActionsRef.current;
+    if (current.selectedProject) current.openProjectView(current.selectedProject, section, codeMode);
+  }, []);
+  const stableTogglePinnedProject = useCallback((projectId: string) => workspaceStableActionsRef.current.togglePinnedProject(projectId), []);
+  const stableToggleCollapsedProject = useCallback((projectId: string) => {
+    void workspaceStableActionsRef.current.toggleCollapsedProject(projectId);
+  }, []);
+  const stableRevealProjectInFinder = useCallback((projectPath: string) => workspaceStableActionsRef.current.revealProjectInFinder(projectPath), []);
+  const stableRenameProjectDisplayName = useCallback((projectId: string, displayName: string) => workspaceStableActionsRef.current.renameProjectDisplayName(projectId, displayName), []);
+  const stableDeleteProject = useCallback((projectId: string) => {
+    void workspaceStableActionsRef.current.deleteProject(projectId);
+  }, []);
+  const stableOpenGitEditor = useCallback((target: GitSourceEditorTarget) => workspaceStableActionsRef.current.openGitEditor(target), []);
+  const stableOpenCurrentProjectGit = useCallback(() => {
+    const current = workspaceStableActionsRef.current;
+    if (current.selectedProject) current.openProjectSection(current.selectedProject, 'code', 'git');
+  }, []);
+  const stableCloseProjectGit = useCallback(() => workspaceStableActionsRef.current.closeProjectGit(), []);
+  const stableLoadMoreTasks = useCallback(() => {
+    const current = workspaceStableActionsRef.current;
+    if (current.activeProjectId) void current.loadTaskPage(current.activeProjectId, false, current.taskSearchQuery.trim().toLowerCase(), current.taskDeadlineFilter);
+  }, []);
+  const stableRetryTaskList = useCallback(() => {
+    const current = workspaceStableActionsRef.current;
+    if (current.activeProjectId) void current.loadTaskPage(current.activeProjectId, true, current.taskSearchQuery.trim().toLowerCase(), current.taskDeadlineFilter);
+  }, []);
+  const stableSaveTaskStatusFilter = useCallback((filter: Parameters<typeof saveTaskStatusFilter>[0]) => workspaceStableActionsRef.current.saveTaskStatusFilter(filter), []);
+  const stableTaskTableColumnsChange = useCallback((preferences: TaskTableColumnPreferences) => {
+    workspaceStableActionsRef.current.setTaskTableLayoutDraft({ preferences });
+  }, []);
+  const stableSaveTaskTableLayout = useCallback(() => workspaceStableActionsRef.current.saveTaskTableLayout(), []);
+  const stableOpenTaskCreateModal = useCallback(() => workspaceStableActionsRef.current.openTaskCreateModal(), []);
+  const stableOpenZentaoImport = useCallback(() => workspaceStableActionsRef.current.setZentaoImportOpen(true), []);
+  const stableOpenTaskDetail = useCallback((...args: Parameters<typeof openTaskDetailPane>) => workspaceStableActionsRef.current.openTaskDetailPane(...args), []);
+  const stablePushTaskToNewConversation = useCallback((taskId: string) => workspaceStableActionsRef.current.openTaskModelPush(taskId), []);
+  const stableOpenTaskCodeDelivery = useCallback((taskId: string) => workspaceStableActionsRef.current.openTaskGitDelivery(taskId), []);
+  const stableDeleteTask = useCallback((taskId: string) => workspaceStableActionsRef.current.setTaskDeleteDialogTaskId(taskId), []);
+  const stableOpenTaskConversation = useCallback((taskId: string, conversationId?: string) => workspaceStableActionsRef.current.openTaskConversationDrawer(taskId, conversationId), []);
+  const stablePageViewModeChange = useCallback((viewMode: Parameters<typeof saveTaskPageViewMode>[0]) => workspaceStableActionsRef.current.saveTaskPageViewMode(viewMode), []);
+  const stableReloadTaskBoard = useCallback(() => {
+    const current = workspaceStableActionsRef.current;
+    if (current.activeProjectId) void current.loadTaskBoard(current.activeProjectId);
+  }, []);
+  const stableUpdateTaskBoard = useCallback((...args: Parameters<typeof updateTaskBoardSettings>) => workspaceStableActionsRef.current.updateTaskBoardSettings(...args), []);
+  const stableMoveTaskBoardTask = useCallback((...args: Parameters<typeof moveTaskBoardTask>) => workspaceStableActionsRef.current.moveTaskBoardTask(...args), []);
+  const stableToggleTaskSelection = useCallback((taskId: string, selected: boolean) => workspaceStableActionsRef.current.toggleTaskSelection(taskId, selected), []);
+  const stableToggleAllVisibleTaskSelection = useCallback((taskIds: string[], selected: boolean) => workspaceStableActionsRef.current.toggleAllVisibleTaskSelection(taskIds, selected), []);
+  const stableClearTaskSelection = useCallback(() => workspaceStableActionsRef.current.clearTaskSelection(), []);
+  const stableTaskStatusChange = useCallback((taskId: string, targetStatus: Parameters<typeof updateTaskManagementStatus>[1]) => {
+    void workspaceStableActionsRef.current.updateTaskManagementStatus(taskId, targetStatus).catch(() => undefined);
+  }, []);
+  const stableTaskPriorityChange = useCallback((...args: Parameters<typeof updateTaskContent>) => workspaceStableActionsRef.current.updateTaskContent(...args), []);
+  const stableBulkTaskStatusChange = useCallback((targetStatus: Parameters<typeof runBulkTaskStatusChange>[0], taskIds: string[]) => workspaceStableActionsRef.current.runBulkTaskStatusChange(targetStatus, taskIds), []);
+  const stableBulkTaskDelete = useCallback((taskIds: string[]) => workspaceStableActionsRef.current.runBulkTaskDelete(taskIds), []);
+  const stableOpenCurrentProjectCode = useCallback(() => {
+    const current = workspaceStableActionsRef.current;
+    if (current.selectedProject) current.openProjectSection(current.selectedProject, 'code');
+  }, []);
+  const taskWorkspaceModelPushEntry = useMemo(
+    () =>
+      taskModelPushTaskId && (taskModelPushEntry === 'checking' || taskModelPushEntry === 'error')
+        ? { taskId: taskModelPushTaskId, status: taskModelPushEntry, error: taskModelPushEntry === 'error' ? taskModelPushError : null }
+        : undefined,
+    [taskModelPushEntry, taskModelPushError, taskModelPushTaskId],
+  );
+  const stableOpenTaskDetailFromSession = useCallback((taskId: string) => {
+    void workspaceStableActionsRef.current.openTaskDetailPane(taskId);
+  }, []);
+  const stableOpenTaskDetailFromDrawer = useCallback((taskId: string) => {
+    setSessionDrawerTarget(undefined);
+    void workspaceStableActionsRef.current.openTaskDetailPane(taskId);
+  }, [setSessionDrawerTarget]);
   /** 所有项目源码搜索结果共用文件导航与未保存保护。 */
   function openSourceMatch(project: ProjectRecord, match: ProjectSourceContentMatch): void {
     if (activeSourceTarget?.project.id === project.id) {
@@ -1146,17 +1334,17 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
         <ProjectWorkspaceNavigation
           project={selectedProject}
           projects={orderedProjects}
-          onSelectProject={(project) => openProjectView(project, project.id === temporaryWorkspaceId ? 'sessions' : activeProjectSection, 'source')}
+          onSelectProject={stableSelectNavProject}
           canCreateProject={projectCreationReady && !creatingProjectBusy}
           createProjectBusy={creatingProjectBusy}
           activeNavTarget={activeNavTarget}
           section={activeProjectSection}
           codeMode={projectCodeWorkspaceMode}
           language={appShellSettings.appLanguage}
-          onOpen={(section, codeMode) => openProjectView(selectedProject, section, codeMode)}
-          onNavigate={handleMainNavigate}
-          onCreateProject={openProjectCreateDialog}
-          onCreateConversation={() => prepareNewConversationDraft()}
+          onOpen={stableOpenNavProjectSection}
+          onNavigate={stableHandleMainNavigate}
+          onCreateProject={stableOpenProjectCreateDialog}
+          onCreateConversation={stableCreateConversation}
           conversationGroups={nativeConversationGroups}
           conversationStates={nativeConversationRuntimeStates}
         />
@@ -1164,7 +1352,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       {!upstreamMainLayout && projectWorkspaceNavigationVisible ? <div className="project-workspace-status-bar" data-workspace-tool-slot="bottom" aria-hidden="true" /> : null}
       {activeNavTarget !== 'settings' && (upstreamMainLayout || !selectedProject || projectSessionSourceListVisible) ? (
         <SidebarNav
-          notificationCenter={<NotificationCenter model={notifications} language={appShellSettings.appLanguage} projects={snapshot.projects} />}
+          notificationCenter={sidebarNotificationCenter}
           headerSearch={sessionTopbar ? workspaceSearchTrigger : undefined}
           mainLayout={appShellSettings.mainLayout}
           activeNavTarget={activeNavTarget}
@@ -1175,28 +1363,28 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           pinnedProjectIds={appShellSettings.pinnedProjectIds}
           collapsedProjectIds={appShellSettings.collapsedProjectIds}
           conversationFilters={appShellSettings.sidebarConversationFilters}
-          onConversationFiltersChange={saveSidebarConversationFilters}
+          onConversationFiltersChange={stableSaveSidebarConversationFilters}
           conversationGroups={nativeConversationGroups}
           selectedConversationId={selectedNativeConversationId}
           conversationStates={nativeConversationRuntimeStates}
           appLanguage={appShellSettings.appLanguage}
           canCreateProject={projectCreationReady && !creatingProjectBusy}
           createProjectBusy={creatingProjectBusy}
-          onCreateProject={openProjectCreateDialog}
-          onCreateConversation={() => prepareNewConversationDraft()}
-          onSelectConversation={(conversation) => selectNativeConversation(conversation)}
+          onCreateProject={stableOpenProjectCreateDialog}
+          onCreateConversation={stableCreateConversation}
+          onSelectConversation={stableSelectConversation}
           onPrepareConversation={state.prioritizeConversation}
-          onArchiveConversation={props.nativeConversationClient ? archiveConversation : undefined}
-          onCompleteTask={props.onUpdateTaskManagementStatus ? completeSidebarTask : undefined}
-          onRenameConversation={props.nativeConversationClient ? renameConversation : undefined}
-          onNavigate={handleMainNavigate}
-          onOpenProjectSection={openProjectSection}
-          onTogglePinnedProject={togglePinnedProject}
-          onToggleProjectCollapsed={(projectId) => toggleCollapsedProject(projectId)}
-          onRevealProjectInFinder={(projectPath) => revealProjectInFinder(projectPath)}
-          onRenameProject={(projectId, displayName) => renameProjectDisplayName(projectId, displayName)}
+          onArchiveConversation={props.nativeConversationClient ? stableArchiveConversation : undefined}
+          onCompleteTask={props.onUpdateTaskManagementStatus ? stableCompleteSidebarTask : undefined}
+          onRenameConversation={props.nativeConversationClient ? stableRenameConversation : undefined}
+          onNavigate={stableHandleMainNavigate}
+          onOpenProjectSection={stableOpenProjectSection}
+          onTogglePinnedProject={stableTogglePinnedProject}
+          onToggleProjectCollapsed={stableToggleCollapsedProject}
+          onRevealProjectInFinder={stableRevealProjectInFinder}
+          onRenameProject={stableRenameProjectDisplayName}
           onPrepareProjectDelete={setPendingProjectDeleteId}
-          onConfirmProjectDelete={deleteProject}
+          onConfirmProjectDelete={stableDeleteProject}
           pendingProjectDeleteId={pendingProjectDeleteId}
         />
       ) : null}
@@ -1231,11 +1419,9 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           language={appShellSettings.appLanguage}
           onSnapshot={setProjectCodeGitSnapshot}
           comparisonEditors={comparisonEditors}
-          onOpenGitEditor={openGitEditor}
-          onOpenGit={() => {
-            if (selectedProject) openProjectSection(selectedProject, 'code', 'git');
-          }}
-          onClose={closeProjectGit}
+          onOpenGitEditor={stableOpenGitEditor}
+          onOpenGit={stableOpenCurrentProjectGit}
+          onClose={stableCloseProjectGit}
         >
           {sourceVisible && selectedProject ? (
             <section className="workspace-view workspace-view-project-code project-code-workspace" aria-label={codeWorkspaceZh ? '项目源码' : 'Project source'}>
@@ -1416,48 +1602,44 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                           pendingTaskStatuses={pendingTaskStatuses}
                           bulkActionBusy={updatingTaskBusy}
                           bulkActionStatus={taskBulkActionStatus}
-                          modelPushEntry={
-                            taskModelPushTaskId && (taskModelPushEntry === 'checking' || taskModelPushEntry === 'error')
-                              ? { taskId: taskModelPushTaskId, status: taskModelPushEntry, error: taskModelPushEntry === 'error' ? taskModelPushError : null }
-                              : undefined
-                          }
+                          modelPushEntry={taskWorkspaceModelPushEntry}
                           taskActionBusy={updatingTaskBusy}
                           listState={activeProjectId && !taskQuery.pages[activeProjectId]?.loaded ? (taskQuery.pages[activeProjectId]?.state === 'error' ? 'error' : 'loading') : 'ready'}
                           hasMoreTasks={activeProjectId ? taskQuery.pages[activeProjectId]?.hasMore : false}
                           loadingMoreTasks={activeProjectId ? taskQuery.pages[activeProjectId]?.state === 'loading' : false}
                           taskPageError={activeProjectId ? taskQuery.pages[activeProjectId]?.error : null}
-                          onLoadMoreTasks={activeProjectId ? () => void loadTaskPage(activeProjectId, false, taskSearchQuery.trim().toLowerCase(), state.taskDeadlineFilter) : undefined}
+                          onLoadMoreTasks={activeProjectId ? stableLoadMoreTasks : undefined}
                           activeProjectId={activeProjectId}
                           pageViewMode={taskPageViewMode}
                           taskBoardSnapshot={activeProjectId ? (taskBoardSnapshots[activeProjectId] ?? null) : null}
                           taskBoardLoading={activeProjectId ? Boolean(taskBoardLoadState[activeProjectId]?.loading) : false}
                           taskBoardError={activeProjectId ? (taskBoardLoadState[activeProjectId]?.error ?? null) : null}
                           onSearchChange={setTaskSearchQuery}
-                          onStatusFilterChange={(filter) => saveTaskStatusFilter(filter)}
+                          onStatusFilterChange={stableSaveTaskStatusFilter}
                           onTagFilterChange={setTaskTagFilter}
-                          onTaskTableColumnsChange={(preferences) => setTaskTableLayoutDraft({ preferences })}
-                          onSaveTaskTableLayout={() => saveTaskTableLayout()}
-                          onCreateTask={() => openTaskCreateModal()}
-                          onOpenZentaoImport={zentaoInstances.length ? () => setZentaoImportOpen(true) : undefined}
-                          onOpenTaskDetail={(taskId, mode) => openTaskDetailPane(taskId, mode)}
-                          onPushTaskToNewConversation={(taskId) => openTaskModelPush(taskId)}
-                          onOpenTaskCodeDelivery={(taskId) => openTaskGitDelivery(taskId)}
-                          onDeleteTask={(taskId) => setTaskDeleteDialogTaskId(taskId)}
-                          onOpenTaskConversation={(taskId, conversationId) => openTaskConversationDrawer(taskId, conversationId)}
-                          onPageViewModeChange={(viewMode) => saveTaskPageViewMode(viewMode)}
-                          onReloadTaskBoard={activeProjectId ? () => void loadTaskBoard(activeProjectId) : undefined}
-                          onUpdateTaskBoard={updateTaskBoardSettings}
-                          onMoveTaskBoardTask={moveTaskBoardTask}
+                          onTaskTableColumnsChange={stableTaskTableColumnsChange}
+                          onSaveTaskTableLayout={stableSaveTaskTableLayout}
+                          onCreateTask={stableOpenTaskCreateModal}
+                          onOpenZentaoImport={zentaoInstances.length ? stableOpenZentaoImport : undefined}
+                          onOpenTaskDetail={stableOpenTaskDetail}
+                          onPushTaskToNewConversation={stablePushTaskToNewConversation}
+                          onOpenTaskCodeDelivery={stableOpenTaskCodeDelivery}
+                          onDeleteTask={stableDeleteTask}
+                          onOpenTaskConversation={stableOpenTaskConversation}
+                          onPageViewModeChange={stablePageViewModeChange}
+                          onReloadTaskBoard={activeProjectId ? stableReloadTaskBoard : undefined}
+                          onUpdateTaskBoard={stableUpdateTaskBoard}
+                          onMoveTaskBoardTask={stableMoveTaskBoardTask}
                           onLoadTaskAttachmentPreview={props.onLoadTaskAttachmentPreview}
-                          onToggleTaskSelection={toggleTaskSelection}
-                          onToggleAllVisibleTaskSelection={toggleAllVisibleTaskSelection}
-                          onClearTaskSelection={clearTaskSelection}
-                          onTaskStatusChange={(taskId, targetStatus) => updateTaskManagementStatus(taskId, targetStatus).catch(() => undefined)}
-                          onTaskPriorityChange={updateTaskContent}
-                          onBulkTaskStatusChange={(targetStatus, taskIds) => runBulkTaskStatusChange(targetStatus, taskIds)}
-                          onBulkTaskDelete={(taskIds) => runBulkTaskDelete(taskIds)}
-                          onRetryTaskList={activeProjectId ? () => void loadTaskPage(activeProjectId, true, taskSearchQuery.trim().toLowerCase(), state.taskDeadlineFilter) : undefined}
-                          onOpenProjectCode={selectedProject ? () => openProjectSection(selectedProject, 'code') : undefined}
+                          onToggleTaskSelection={stableToggleTaskSelection}
+                          onToggleAllVisibleTaskSelection={stableToggleAllVisibleTaskSelection}
+                          onClearTaskSelection={stableClearTaskSelection}
+                          onTaskStatusChange={stableTaskStatusChange}
+                          onTaskPriorityChange={stableTaskPriorityChange}
+                          onBulkTaskStatusChange={stableBulkTaskStatusChange}
+                          onBulkTaskDelete={stableBulkTaskDelete}
+                          onRetryTaskList={activeProjectId ? stableRetryTaskList : undefined}
+                          onOpenProjectCode={selectedProject ? stableOpenCurrentProjectCode : undefined}
                           controlBusyProps={controlBusyProps}
                         />
                       )}
@@ -1476,7 +1658,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                     </>
                   ) : sessionDrawerTarget ? null : (
                     // 任务详情抽屉打开时保留会话正文和滚动位置，供关闭后继续阅读。
-                    renderNativeConversationWorkspace((taskId) => void openTaskDetailPane(taskId))
+                    renderNativeConversationWorkspace(stableOpenTaskDetailFromSession)
                   )}
 
                   <MotionPresence>
@@ -2003,10 +2185,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                   onClose={() => setSessionDrawerTarget(undefined)}
                 >
                   {sessionDrawerReady ? (
-                    renderNativeConversationWorkspace((taskId) => {
-                      setSessionDrawerTarget(undefined);
-                      void openTaskDetailPane(taskId);
-                    })
+                    renderNativeConversationWorkspace(stableOpenTaskDetailFromDrawer)
                   ) : sessionDrawerTarget.status === 'empty' ? (
                     <section className="task-conversation-drawer-loading" role="status">
                       <p>{appShellSettings.appLanguage === 'zh-CN' ? '此任务尚未创建会话。' : 'This task has no conversation yet.'}</p>
