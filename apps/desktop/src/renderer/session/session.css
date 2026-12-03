@@ -3704,18 +3704,6 @@
   color: var(--session-danger);
 }
 
-/* 终态任务在输入区居中恢复，失败原因紧随操作显示。 */
-.session-codex-parity-v1 .session-composer-stack.session-readonly-actions {
-  justify-items: center;
-  margin-block-start: auto;
-  padding-block: 8px;
-}
-
-.session-readonly-actions > * {
-  max-inline-size: 100%;
-  overflow-wrap: anywhere;
-}
-
 /* 非图片资源需要同时容纳文件名和打开方式；用户消息附件还需覆盖自身的紧凑图片列宽。 */
 .session-codex-parity-v1 .session-resource-card-list[data-layout='files'],
 .session-codex-parity-v1 .session-resource-card-list[data-layout='mixed'],
@@ -15573,4 +15561,92 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
 
 .session-side-question-space {
   flex: 1 1 auto;
+}
+
+/* 已回收目录内来源点击后的非故障提示，保持在来源区内部自然换行。 */
+.session-codex-parity-v1 .session-quick-actions-source-notice {
+  color: var(--session-text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+  margin: 6px 8px 2px;
+  overflow-wrap: anywhere;
+}
+
+/* 终态任务与归档会话的底部重开区：全宽柔雾渐变托底 + 柔白浮岛胶囊主操作（G4-A）。 */
+.session-codex-parity-v1 {
+  --session-readonly-wash:
+    radial-gradient(56% 122% at 50% 108%, color-mix(in srgb, var(--zeus-brand-highlight) 17%, transparent) 0%, color-mix(in srgb, var(--zeus-brand-primary) 6%, transparent) 52%, transparent 78%),
+    linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--zeus-brand-primary) 4%, var(--session-canvas)) 48%, color-mix(in srgb, var(--zeus-brand-primary) 8%, var(--session-canvas)) 100%);
+  --session-readonly-btn-bg: rgb(255 255 255 / 90%);
+  --session-readonly-btn-bg-hover: #ffffff;
+  --session-readonly-btn-border: color-mix(in srgb, var(--zeus-brand-primary) 22%, transparent);
+  --session-readonly-btn-border-hover: color-mix(in srgb, var(--zeus-brand-primary) 38%, transparent);
+  --session-readonly-btn-shadow: 0 2px 10px color-mix(in srgb, var(--zeus-brand-primary) 9%, transparent), 0 1px 2px rgb(15 23 42 / 5%);
+}
+
+.theme-dark.session-codex-parity-v1,
+.theme-dark .session-codex-parity-v1,
+html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
+  --session-readonly-wash:
+    radial-gradient(56% 125% at 50% 108%, color-mix(in srgb, var(--zeus-brand-highlight) 22%, transparent) 0%, color-mix(in srgb, var(--zeus-brand-primary) 8%, transparent) 54%, transparent 78%),
+    linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--zeus-brand-primary) 6%, var(--session-canvas)) 50%, color-mix(in srgb, var(--zeus-brand-primary) 12%, var(--session-canvas)) 100%);
+  --session-readonly-btn-bg: rgb(40 40 48 / 86%);
+  --session-readonly-btn-bg-hover: rgb(48 48 58 / 96%);
+  --session-readonly-btn-border: color-mix(in srgb, var(--zeus-brand-highlight) 34%, transparent);
+  --session-readonly-btn-border-hover: color-mix(in srgb, var(--zeus-brand-highlight) 54%, transparent);
+  --session-readonly-btn-shadow: 0 2px 12px rgb(0 0 0 / 32%), inset 0 1px 0 rgb(255 255 255 / 6%);
+}
+
+@media (prefers-color-scheme: dark) {
+  .theme-system.session-codex-parity-v1,
+  .theme-system .session-codex-parity-v1,
+  html[data-zeus-theme='system'] body > .macos-ai-app .session-codex-parity-v1 {
+    --session-readonly-wash:
+      radial-gradient(56% 125% at 50% 108%, color-mix(in srgb, var(--zeus-brand-highlight) 22%, transparent) 0%, color-mix(in srgb, var(--zeus-brand-primary) 8%, transparent) 54%, transparent 78%),
+      linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--zeus-brand-primary) 6%, var(--session-canvas)) 50%, color-mix(in srgb, var(--zeus-brand-primary) 12%, var(--session-canvas)) 100%);
+    --session-readonly-btn-bg: rgb(40 40 48 / 86%);
+    --session-readonly-btn-bg-hover: rgb(48 48 58 / 96%);
+    --session-readonly-btn-border: color-mix(in srgb, var(--zeus-brand-highlight) 34%, transparent);
+    --session-readonly-btn-border-hover: color-mix(in srgb, var(--zeus-brand-highlight) 54%, transparent);
+    --session-readonly-btn-shadow: 0 2px 12px rgb(0 0 0 / 32%), inset 0 1px 0 rgb(255 255 255 / 6%);
+  }
+}
+
+.session-codex-parity-v1 .session-composer-stack.session-readonly-actions {
+  background: var(--session-readonly-wash);
+  box-sizing: border-box;
+  gap: 8px;
+  inline-size: 100%;
+  justify-items: center;
+  margin: auto 0 0;
+  padding: 28px var(--session-gutter) calc(22px + env(safe-area-inset-bottom, 0px));
+}
+
+.session-readonly-actions > * {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+.macos-ai-app .session-codex-parity-v1 .session-readonly-actions > .zeus-button.session-readonly-reopen-action[data-zeus-primitive='button'] {
+  backdrop-filter: blur(10px);
+  background: var(--session-readonly-btn-bg);
+  border-color: var(--session-readonly-btn-border);
+  border-radius: 999px;
+  box-shadow: var(--session-readonly-btn-shadow);
+  color: var(--session-text);
+  gap: 7px;
+  min-block-size: 34px;
+  padding-inline: 16px;
+}
+
+.macos-ai-app .session-codex-parity-v1 .session-readonly-actions > .zeus-button.session-readonly-reopen-action[data-zeus-primitive='button'] > svg {
+  block-size: 14px;
+  color: var(--zeus-brand-text);
+  flex: 0 0 auto;
+  inline-size: 14px;
+}
+
+.macos-ai-app .session-codex-parity-v1 .session-readonly-actions > .zeus-button.session-readonly-reopen-action[data-zeus-primitive='button']:hover:not(:disabled):not([aria-disabled='true']) {
+  background: var(--session-readonly-btn-bg-hover);
+  border-color: var(--session-readonly-btn-border-hover);
 }

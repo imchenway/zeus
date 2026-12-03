@@ -7,8 +7,8 @@ import { EyeIcon as Eye } from '@phosphor-icons/react/dist/csr/Eye';
 import { FileCodeIcon as FileCode } from '@phosphor-icons/react/dist/csr/FileCode';
 import { CheckIcon as Check } from '@phosphor-icons/react/dist/csr/Check';
 import { ArrowClockwiseIcon as ArrowClockwise } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
-import { OpenWithMenu } from './ConversationResources.js';
-import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
+import { isReclaimedWorktreeError, OpenWithMenu } from './ConversationResources.js';
+import { formatVisibleApplicationError, VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { Button } from '../ui/Button.js';
 import type { ConversationOpenTarget, ConversationResourceOpenTarget, FileReview } from '@zeus/shared';
 import { listConversationResourceOpenTargetsInMain } from '../appShellBridge.js';
@@ -492,14 +492,18 @@ function SourceWorkspaceView(props: {
       <section ref={props.workspaceRef} className="session-context-workspace session-source-workspace" aria-label={zh ? '源码预览' : 'Source preview'}>
         {toolbar}
         {props.refreshError ? (
-          <p role="alert">
-            <VisibleApplicationError error={props.refreshError} language={zh ? 'zh-CN' : 'en'} />
-            {props.onRefresh ? (
-              <Button size="compact" onClick={props.onRefresh}>
-                {zh ? '重试' : 'Retry'}
-              </Button>
-            ) : null}
-          </p>
+          isReclaimedWorktreeError(props.refreshError) ? (
+            <p role="status">{formatVisibleApplicationError(props.refreshError, zh ? 'zh-CN' : 'en')}</p>
+          ) : (
+            <p role="alert">
+              <VisibleApplicationError error={props.refreshError} language={zh ? 'zh-CN' : 'en'} />
+              {props.onRefresh ? (
+                <Button size="compact" onClick={props.onRefresh}>
+                  {zh ? '重试' : 'Retry'}
+                </Button>
+              ) : null}
+            </p>
+          )
         ) : (
           <>
             <FileWorkspaceToolbar path={displayPath} fileNameInTab zh={zh} onRevealDirectory={props.preview.resource.kind === 'file' ? (path) => fileAction('reveal-directory', path) : undefined}>
@@ -533,9 +537,13 @@ function SourceWorkspaceView(props: {
     >
       {toolbar}
       {props.refreshError || openError ? (
-        <p role="alert">
-          <VisibleApplicationError error={props.refreshError ?? openError} language={zh ? 'zh-CN' : 'en'} />
-        </p>
+        isReclaimedWorktreeError(props.refreshError ?? openError) ? (
+          <p role="status">{formatVisibleApplicationError(props.refreshError ?? openError, zh ? 'zh-CN' : 'en')}</p>
+        ) : (
+          <p role="alert">
+            <VisibleApplicationError error={props.refreshError ?? openError} language={zh ? 'zh-CN' : 'en'} />
+          </p>
+        )
       ) : null}
       <FileReviewContent
         onSaved={props.onRefresh}

@@ -294,6 +294,10 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
     ['无法访问这个会话文件。请检查文件和所在工作目录。', 'Cannot access this conversation file. Check the file and its working folder.'],
   ],
   [
+    ['ZEUS_CONVERSATION_WORKTREE_RECLAIMED', '工作目录已回收，重新打开任务后可查看原文件。'],
+    ['工作目录已回收，重新打开任务后可查看原文件。', 'The working directory has been reclaimed. Reopen the task to view the original file.'],
+  ],
+  [
     ['ZEUS_CONVERSATION_RESOURCE_LINK_EXPIRED', 'The local HTML link has expired.'],
     ['文件链接已失效。', 'The file link has expired.'],
   ],

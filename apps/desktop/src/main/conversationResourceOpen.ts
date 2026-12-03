@@ -540,8 +540,12 @@ async function authorizedFile(intent: ConversationResourceOpenIntent): Promise<{
     throw resourceOpenError('ZEUS_CONVERSATION_RESOURCE_PATH_FORBIDDEN', 'Conversation file resource is outside its authorized root.');
   }
   const localHtml = isLocalHtmlPath(absolutePath);
-  const [rootRealPath, fileRealPath] = await Promise.all([realPath(allowedRoot, localHtml), realPath(absolutePath, localHtml)]);
-  if (!rootRealPath || !fileRealPath) throw resourceOpenError('ZEUS_CONVERSATION_RESOURCE_PATH_UNAVAILABLE', 'The conversation file or its folder is unavailable.');
+  const reclaimed = intent.authority.reclaimed === true;
+  const [rootRealPath, fileRealPath] = await Promise.all([realPath(allowedRoot, localHtml && !reclaimed), realPath(absolutePath, localHtml && !reclaimed)]);
+  if (!rootRealPath || !fileRealPath) {
+    if (reclaimed) throw resourceOpenError('ZEUS_CONVERSATION_WORKTREE_RECLAIMED', '工作目录已回收，重新打开任务后可查看原文件。');
+    throw resourceOpenError('ZEUS_CONVERSATION_RESOURCE_PATH_UNAVAILABLE', 'The conversation file or its folder is unavailable.');
+  }
   if (!isInsideRoot(fileRealPath, rootRealPath)) {
     throw resourceOpenError('ZEUS_CONVERSATION_RESOURCE_PATH_FORBIDDEN', 'Conversation file resource resolves outside its authorized root.');
   }

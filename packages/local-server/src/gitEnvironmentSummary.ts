@@ -6,9 +6,9 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { deliveryWorkspacesForConversationBranch, userFacingErrorCause, type GitEnvironmentScope, type GitEnvironmentSummary, type GitEnvironmentStatus } from '@zeus/shared';
-import { buildTaskEnvironmentRootPath, getGitCommonDirectory, getGitWorktreeClean, getTaskWorkspaceReview, type TaskWorkspaceReview } from '@zeus/git-core';
-import type { ProjectRepository, TaskRepository, TaskEnvironmentRepository, TaskWorkspaceRepository, ConversationRepository, ConversationSubmissionRepository, ZeusTaskWorkspaceRecord } from '@zeus/storage';
-import { conversationRepositoryId, discoverGitEnvironmentRepositories, invalidateConversationGitWorkspaceCache, resolveConversationGitWorkspace } from './conversationGitWorkspace.js';
+import { buildTaskEnvironmentRootPath, getGitCommonDirectory, getGitWorktreeClean, getTaskWorkspaceReview, readGitBranchSource, type TaskWorkspaceReview } from '@zeus/git-core';
+import type { ProjectRepository, TaskRepository, TaskEnvironmentRepository, TaskWorkspaceRepository, ConversationRepository, ConversationSubmissionRepository, ConversationWorktreeRecoveryRepository, ZeusTaskWorkspaceRecord } from '@zeus/storage';
+import { conversationRepositoryId, discoverGitEnvironmentRepositories, invalidateConversationGitWorkspaceCache, resolveConversationGitWorkspace, resolveRecoveredConversationGitRepositories } from './conversationGitWorkspace.js';
 import type { ConversationRealtimeSocket } from './conversationSyncRoutes.js';
 
 /** Git 目录由 Git 自身解析，支持普通仓库、独立 worktree 和路径别名。 */
@@ -88,6 +88,8 @@ export class GitEnvironmentSummaryService {
       conversations: ConversationRepository;
       /** 会话首次提交中持久化的目录模式。 */
       submissions: ConversationSubmissionRepository;
+      /** 已回收独立工作树的只读恢复身份，用于区分正常回收与读取失败。 */
+      recovery?: Pick<ConversationWorktreeRecoveryRepository, 'list'>;
       /** 复用任务交付既有的嵌套仓库和共享路径排除规则。 */
       ignoredPaths(workspace: ZeusTaskWorkspaceRecord): string[];
       /** 父仓仅隐去自动发现的子仓目录占位。 */
@@ -172,15 +174,17 @@ export class GitEnvironmentSummaryService {
     /** 项目路径可能被设置页修改，读取前使用最新记录。 */
     const project = this.options.projects.getById(projectId);
     if (!project) throw new Error('项目已不存在。');
-    let sources: SummarySource[];
+    let sources: SummarySource[] = [];
     /** 仅任务工作树带有工作区生命周期。 */
     let workspace: ZeusTaskWorkspaceRecord | undefined;
     /** 任务和独立会话都按各仓持久记录提供来源。 */
     let sourceBranches: NonNullable<GitEnvironmentSummary['sourceBranches']> = [];
     /** 普通仓库复用发现时的 HEAD；任务仓库以工作区身份关联到可读取的工作树。 */
-    let workingBranches: Array<{ repositoryRelativePath: string; branch: string | null; workspaceId?: string }>;
+    let workingBranches: Array<{ repositoryRelativePath: string; branch: string | null; workspaceId?: string }> = [];
     /** 已完成仓库仍属于整次交付范围。 */
     let repositoryCount = 0;
+    /** 正常回收的物理工作树仅保留只读分支与已提交成果，不作为目录故障上报。 */
+    let reclaimed = false;
     /** 目录只来源于项目、工作区或独立会话的持久记录。 */
     let cwd = project.localPath;
     if (scope.taskId) {
@@ -194,41 +198,62 @@ export class GitEnvironmentSummaryService {
       const selected = deliveryWorkspacesForConversationBranch(workspaces, workspace.id);
       if (!selected.length) throw new Error('任务工作区关联已失效，请在代码交付页检查。');
       repositoryCount = selected.length;
+      reclaimed = selected.every((item) => !item.worktreePath && ['merged', 'reclaimed', 'discarded'].includes(item.state));
       sourceBranches = selected.map((item) => ({ repositoryRelativePath: item.repositoryRelativePath, branch: item.sourceBranch || null }));
-      workingBranches = selected.map((item) => ({ repositoryRelativePath: item.repositoryRelativePath, branch: null, workspaceId: item.id }));
+      workingBranches = selected.map((item) => ({ repositoryRelativePath: item.repositoryRelativePath, branch: item.branchName || null, workspaceId: item.id }));
       sources = selected.flatMap((item) => {
         // 正常完成或回收的仓库没有待交付工作树，不应把空 review 当作读取失败。
         if (['merged', 'reclaimed', 'discarded'].includes(item.state)) return [];
         if (!item.worktreePath) throw new Error('任务工作目录丢失，请在代码交付页检查。');
         return [{ id: item.id, path: item.worktreePath, ignoredPaths: this.options.ignoredPaths(item), nestedPaths: this.options.nestedPaths?.(item) }];
       });
-      /** 工作目录沿用执行上下文的环境根；冲突工作区保留自身隔离目录。 */
+      /** 工作目录沿用执行上下文的环境根；冲突工作区保留自身隔离目录；已回收环境不再返回失效路径。 */
       const environment = workspace.environmentId ? this.options.environments.getById(workspace.environmentId) : undefined;
       if (environment && (environment.projectId !== projectId || environment.taskId !== task.id)) throw new Error('任务环境不属于当前任务。');
-      cwd =
-        workspace.kind === 'conflict'
+      cwd = reclaimed
+        ? ''
+        : workspace.kind === 'conflict'
           ? (workspace.worktreePath ?? workspace.repositoryPath ?? project.localPath)
           : resolve(environment?.rootPath || (!environment ? workspace.worktreePath : null) || buildTaskEnvironmentRootPath(project.localPath, project.slug, task.taskCode, environment?.id ?? workspace.id));
     } else {
       if (scope.conversationId) {
-        /** 会话摘要与代码交付使用同一组已核验仓库。 */
-        const repository = await resolveConversationGitWorkspace(project, scope.conversationId, this.options.conversations, this.options.submissions);
-        cwd = repository.localPath;
-        discovered = repository.repositories;
-        sourceBranches = repository.sourceBranches;
+        try {
+          /** 会话摘要与代码交付使用同一组已核验仓库。 */
+          const repository = await resolveConversationGitWorkspace(project, scope.conversationId, this.options.conversations, this.options.submissions);
+          cwd = repository.localPath;
+          discovered = repository.repositories;
+          sourceBranches = repository.sourceBranches;
+        } catch (error) {
+          if ((error as { code?: string } | null)?.code !== 'ZEUS_CONVERSATION_WORKTREE_UNAVAILABLE' || !this.options.recovery) throw error;
+          const recovered = await resolveRecoveredConversationGitRepositories(project, { conversationId: scope.conversationId }, this.options.conversations, this.options.submissions, this.options.recovery);
+          if (!recovered.length) throw error;
+          reclaimed = true;
+          cwd = '';
+          repositoryCount = recovered.length;
+          sourceBranches = await Promise.all(
+            recovered.map(async (repository) => ({
+              repositoryRelativePath: repository.relativePath,
+              branch: repository.branchName ? await readGitBranchSource(repository.localPath, repository.branchName).catch(() => null) : null,
+            })),
+          );
+          workingBranches = recovered.map((repository) => ({ repositoryRelativePath: repository.relativePath, branch: repository.branchName || null }));
+          sources = [];
+        }
       } else discovered ??= await discoverGitEnvironmentRepositories(cwd);
-      repositoryCount = discovered.length;
-      workingBranches = discovered.map((repository) => ({ repositoryRelativePath: repository.relativePath, branch: repository.branch }));
-      sources = discovered.map((repository) => ({
-        id: scope.conversationId ? conversationRepositoryId(scope.conversationId, repository.relativePath) : `project_git_repository_${createHash('sha256').update(`${projectId}\0${repository.relativePath}`).digest('hex').slice(0, 24)}`,
-        path: repository.localPath,
-        ignoredPaths: [],
-        nestedPaths: discovered!
-          .filter((nested) => nested.localPath !== repository.localPath)
-          .map((nested) => relative(repository.localPath, nested.localPath))
-          .filter((path) => path && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path))
-          .map((path) => path.split(sep).join('/')),
-      }));
+      if (!reclaimed) {
+        repositoryCount = discovered!.length;
+        workingBranches = discovered!.map((repository) => ({ repositoryRelativePath: repository.relativePath, branch: repository.branch }));
+        sources = discovered!.map((repository) => ({
+          id: scope.conversationId ? conversationRepositoryId(scope.conversationId, repository.relativePath) : `project_git_repository_${createHash('sha256').update(`${projectId}\0${repository.relativePath}`).digest('hex').slice(0, 24)}`,
+          path: repository.localPath,
+          ignoredPaths: [],
+          nestedPaths: discovered!
+            .filter((nested) => nested.localPath !== repository.localPath)
+            .map((nested) => relative(repository.localPath, nested.localPath))
+            .filter((path) => path && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path))
+            .map((path) => path.split(sep).join('/')),
+        }));
+      }
     }
     const summary: Omit<GitEnvironmentStatus, 'dirty' | 'workingBranches'> = {
       projectId,
@@ -241,6 +266,7 @@ export class GitEnvironmentSummaryService {
         : null,
       repositoryCount,
       repositoryName: discovered?.[0]?.name,
+      ...(reclaimed ? { reclaimed: true } : {}),
     };
     return { sources, summary, discovered, workingBranches };
   }
@@ -345,7 +371,7 @@ export class GitEnvironmentSummaryService {
         const summary: GitEnvironmentSummary = { ...resolved.summary, files: 0, additions: 0, deletions: 0 };
         const cwd = summary.cwd;
         discovered = resolved.discovered;
-        if (!scope.taskId || summary.workspace?.environmentId) {
+        if (!summary.reclaimed && cwd && (!scope.taskId || summary.workspace?.environmentId)) {
           if (!active) return;
           if (!directoryWatcher) {
             /** 监听故障不阻止已有仓库摘要显示，恢复后自动停止兜底发现。 */

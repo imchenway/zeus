@@ -32,6 +32,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { ArrowCounterClockwiseIcon as ArrowCounterClockwise } from '@phosphor-icons/react/dist/csr/ArrowCounterClockwise';
 import { ArrowUpIcon as ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
 import { ModelBrainIcon } from './ModelBrainIcon.js';
 import { GlobeSimpleIcon as GlobeSimple } from '@phosphor-icons/react/dist/csr/GlobeSimple';
@@ -2274,6 +2275,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   });
   const [browserResizing, setBrowserResizing] = useState(false);
   const [quickActionsPopoverOpen, setQuickActionsPopoverOpen] = useState(false);
+  const [worktreeReclaimed, setWorktreeReclaimed] = useState(false);
   const [terminalOpen, setTerminalOpen] = useSessionTerminalVisibility(props.conversation?.projectId, navigationId);
   const [terminalMounted, setTerminalMounted] = useState(false);
   const [terminalFocusRequest, setTerminalFocusRequest] = useState(0);
@@ -2367,8 +2369,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       report(false);
     };
   }, [legacy, legacyMessages.length, props.loadState, props.conversation?.id, props.onLatestContentVisibilityChange, reportLatestContentVisibility]);
-  // 终端只依赖稳定的项目与会话身份；会话快照重水合期间短暂为空不能关闭仍存活的 PTY 面板。
-  const terminalAvailable = Boolean(props.terminalClient && props.conversation && props.projectPath && !legacy);
+  // 终端只依赖稳定的项目与会话身份；已正常回收的工作目录不再暴露终端入口与快捷键。
+  const terminalAvailable = Boolean(props.terminalClient && props.conversation && props.projectPath && !legacy && !worktreeReclaimed);
   /** 工具收起后恢复可见入口；环境卡因布局变化收起时返回其顶部按钮，禁用自动滚屏避免破坏阅读位置。 */
   const restoreToolFocus = useCallback((target: HTMLElement | null): void => {
     requestAnimationFrame(() => {
@@ -3387,12 +3389,18 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         onLoadInformation={actions.onLoadConversationInformation}
       />
     ) : null;
-  /** 恢复入口占用输入区位置；各类历史视图共用同一操作与错误反馈。 */
+  /** 恢复入口占用输入区位置；各类历史视图共用同一柔雾渐变托底与错误反馈。 */
   const taskReadOnlyAction = props.readOnlyGate ? (
     <div className="session-composer-stack session-readonly-actions">
       {legacy ? <LegacyConversationBanner language={props.language} /> : null}
-      <Button size="compact" busy={props.readOnlyGate.busy} onClick={() => props.readOnlyGate?.onAction()}>
-        {props.readOnlyGate.busy ? (props.language === 'zh-CN' ? '正在重新打开…' : 'Reopening…') : props.readOnlyGate.actionLabel}
+      <Button
+        size="regular"
+        className="session-readonly-reopen-action"
+        busy={props.readOnlyGate.busy}
+        onClick={() => props.readOnlyGate?.onAction()}
+      >
+        <ArrowCounterClockwise aria-hidden="true" weight="regular" />
+        <span>{props.readOnlyGate.busy ? (props.language === 'zh-CN' ? '正在重新打开…' : 'Reopening…') : props.readOnlyGate.actionLabel}</span>
       </Button>
       {props.readOnlyGate.error ? (
         <div role="alert">
@@ -3561,10 +3569,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                       ...(selection.skillId ? { skillId: selection.skillId } : {}),
                     });
                   }}
-                  onAddSources={actions.onChooseAttachments}
+                  onAddSources={composerReadOnly || props.suppressComposer ? undefined : actions.onChooseAttachments}
                   onOpenSource={(resource) => openConversationResource(resource, defaultOpenTarget(resource))}
                   onLoadResourcePreview={actions.onLoadResourcePreview}
                   onPopoverOpenChange={setQuickActionsPopoverOpen}
+                  onWorktreeReclaimedChange={setWorktreeReclaimed}
                 />
               ) : null}
             </div>

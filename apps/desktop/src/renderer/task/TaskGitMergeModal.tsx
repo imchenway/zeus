@@ -610,9 +610,11 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
     }
   }, [props.revealSequence, interactionOpen, workspaceIndex !== null, busy, conflictWorkspaceOpen]);
 
+  /** 全仓已回收且无工作树时停止目录监听，避免后台空转。 */
+  const hasLiveWorktree = Boolean(workspaceIndex?.items.some((workspace) => Boolean(workspace.worktreePath) || !['merged', 'reclaimed', 'discarded'].includes(workspace.state)));
   useGitDeliveryRefresh({
     client: props.client,
-    open: live && Boolean(workspaceIndex?.items.length),
+    open: live && hasLiveWorktree,
     blocked: busy || conflictWorkspaceOpen || Object.values(detailStates).includes('loading'),
     projectId: props.task.projectId,
     scope: { taskId: props.task.id, workspaceId: props.currentConversationWorkspaceId || workspaceId || undefined },

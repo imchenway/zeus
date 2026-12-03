@@ -47,6 +47,8 @@ export interface GitEnvironmentSummary {
   repositoryCount: number;
   /** 单仓普通会话在代码审查弹窗中使用的名称。 */
   repositoryName?: string;
+  /** 本范围的工作目录已正常回收，仅保留分支与已提交成果供只读查看。 */
+  reclaimed?: boolean;
   /** 不同仓库内的同名文件分别计数。 */
   files: number;
   /** 已暂存、未暂存和新文件的新增行数。 */

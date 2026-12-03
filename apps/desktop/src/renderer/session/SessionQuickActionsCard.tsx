@@ -11,13 +11,13 @@ import { FileTypeIcon } from '../code/FileTypeIcon.js';
 import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { ShareNetworkIcon as ShareNetwork } from '@phosphor-icons/react/dist/csr/ShareNetwork';
 import { conversationAttachmentIdentity } from './ConversationComposerAttachments.js';
-import { isImageResource, isPendingImageAttachment, ResourceIcon } from './ConversationResources.js';
+import { isImageResource, isPendingImageAttachment, isReclaimedWorktreeError, ResourceIcon } from './ConversationResources.js';
 import { SessionCodeReviewDialog, type SessionCodeReviewSelection } from './SessionCodeReviewDialog.js';
 import { SessionComputerPreview } from './SessionComputerPreview.js';
 import { SessionWorkingDirectoryLauncher } from './SessionWorkingDirectoryLauncher.js';
 import type { CodexConversationCapabilities, ConversationResource, ConversationResourcePreview, NativeConversationAttachment, NativeConversationChoice, NativeSessionState } from './sessionTypes.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
-import { VisibleApplicationError, reportApplicationError } from '../ui/ApplicationErrorDialog.js';
+import { formatVisibleApplicationError, VisibleApplicationError, reportApplicationError } from '../ui/ApplicationErrorDialog.js';
 import type { DashboardClient, ProjectRecord } from '../apiClient.js';
 import type { GitEnvironmentStatus, GitEnvironmentWorkspace } from '@zeus/shared';
 import { platformShortcutLabel } from '../platform.js';
@@ -74,6 +74,8 @@ interface SessionQuickActionsCardProps {
   onOpenSource?: (resource: ConversationResource) => void | Promise<void>;
   onLoadResourcePreview?: (resource: ConversationResource) => Promise<ConversationResourcePreview>;
   onPopoverOpenChange?: (open: boolean) => void;
+  /** 工作目录已正常回收时通知会话收口终端入口与快捷键。 */
+  onWorktreeReclaimedChange?: (reclaimed: boolean) => void;
 }
 
 interface SourceRow {
@@ -90,9 +92,20 @@ const DEFAULT_VISIBLE_SOURCE_COUNT = 3;
 const environmentStatusCache = new WeakMap<DashboardClient, Map<string, GitEnvironmentStatus>>();
 
 /** 分支引用一致时提供单键复制，存在差异时按仓库展示。 */
-function SessionBranchCard(props: { kind: 'source' | 'current'; zh: boolean; branches?: GitEnvironmentStatus['sourceBranches']; branch: string | null; emptyLabel: string; error?: unknown }) {
-  /** 来源是工作树创建时的引用，当前分支是实际签出的引用。 */
-  const label = props.kind === 'source' ? (props.zh ? '来源分支' : 'Source branch') : props.zh ? '当前分支' : 'Current branch';
+function SessionBranchCard(props: { kind: 'source' | 'current'; reclaimed?: boolean; zh: boolean; branches?: GitEnvironmentStatus['sourceBranches']; branch: string | null; emptyLabel: string; error?: unknown }) {
+  /** 来源是工作树创建时的引用；已回收后展示任务分支名，活跃态展示实际签出的当前分支。 */
+  const label =
+    props.kind === 'source'
+      ? props.zh
+        ? '来源分支'
+        : 'Source branch'
+      : props.reclaimed
+        ? props.zh
+          ? '任务分支'
+          : 'Task branch'
+        : props.zh
+          ? '当前分支'
+          : 'Current branch';
   /** 同名判断以首仓真实分支为起点。 */
   const firstBranch = props.branches?.[0]?.branch;
   /** 多仓只有分支全部已知且一致时才复制单个名称。 */
@@ -128,6 +141,8 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   const [open, setOpen] = useState(false);
   const [showAllSources, setShowAllSources] = useState(false);
   const [reviewDialogOpen, setReviewDialogOpen] = useState(false);
+  /** 点击已回收目录内的来源文件时就地展示非故障提示。 */
+  const [sourceNotice, setSourceNotice] = useState<string | null>(null);
   /** 只接收当前范围的共享摘要，后台刷新保留上次显示结果。 */
   const [summary, setSummary] = useState<GitEnvironmentStatus | null>(null);
   const [workspaceState, setWorkspaceState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
@@ -143,10 +158,11 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   const directWorkspace = props.conversation.workspaceMode === 'direct';
   /** 关联任务不等于使用任务工作树，普通目录任务仍读取项目全部仓库。 */
   const useTaskWorkspaces = Boolean(taskId && !directWorkspace && (props.conversation.workspaceId || props.conversation.workspaceMode !== 'worktree'));
-  /** 持久范围身份决定何时重新读取，普通目录与独立工作树保持各自边界。 */
+  /** 持久范围身份决定何时重新读取；归档与重新打开任务切换时立即校准回收状态。 */
   const summaryKey = JSON.stringify([
     props.conversation.projectId,
     props.gitContext?.project.localPath,
+    Boolean(props.conversation.archived),
     useTaskWorkspaces
       ? ['task', taskId, props.conversation.workspaceId, props.conversation.environmentId]
       : directWorkspace
@@ -158,10 +174,12 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   /** 审查入口核对原工作区身份，不借用其他仓库。 */
   const workspace = summary?.workspace ?? props.conversation.workspace ?? null;
   const exactReviewWorkspace = workspace && workspace.id === props.conversation.workspaceId && workspace.environmentId === props.conversation.environmentId ? workspace : null;
+  /** 工作目录已正常回收时收敛为只读归档视图，仅保留分支与已提交成果。 */
+  const reclaimed = Boolean(summary?.reclaimed || (workspaceState !== 'error' && workspace && !workspace.worktreePath && ['merged', 'reclaimed', 'discarded'].includes(workspace.state)));
   /** 首次摘要到达前显示会话根目录；单次命令进入子仓库不改变工作区身份。 */
   const executionContext = props.state.snapshot?.executionContext;
-  /** 执行上下文保留只读审查、冲突处理等精确范围；Git 聚合摘要只补充尚未加载的目录。 */
-  const cwd = executionContext?.cwd ?? summary?.cwd ?? props.conversation.executionPath ?? (directWorkspace ? props.gitContext?.project.localPath : null) ?? null;
+  /** 执行上下文保留只读审查、冲突处理等精确范围；已回收目录不再暴露失效路径。 */
+  const cwd = reclaimed ? null : (executionContext?.cwd ?? summary?.cwd ?? props.conversation.executionPath ?? (directWorkspace ? props.gitContext?.project.localPath : null) ?? null);
   /** 工作目录保持单行，缺少路径时在原位置显示读取状态。 */
   const workingDirectoryLabel = cwd
     ? zh
@@ -175,7 +193,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
         ? '工作目录不可用'
         : 'Working directory unavailable';
   /** 读取失败时不展示缓存中的旧分支；无 Git 客户端时仅使用执行上下文已读取的分支。 */
-  const currentBranch = workspaceState === 'error' ? null : summary?.repositoryCount === 1 ? summary.branch : !gitClient ? (executionContext?.branch ?? null) : null;
+  const currentBranch = workspaceState === 'error' ? null : summary?.repositoryCount === 1 ? summary.branch : !gitClient && !reclaimed ? (executionContext?.branch ?? null) : null;
   /** 独立工作树提前预留来源卡，直接使用目录时只有已记录的来源才显示。 */
   const showSourceBranch = useTaskWorkspaces || props.conversation.workspaceMode === 'worktree' || Boolean(summary?.sourceBranch || summary?.sourceBranches?.length);
   /** 分支读取和补齐期间保留卡片位置。 */
@@ -186,18 +204,22 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
       ? zh
         ? 'Git 状态读取失败'
         : 'Failed to read Git status'
-      : branchLoading
+      : reclaimed
         ? zh
-          ? '正在读取分支…'
-          : 'Loading branch…'
-        : summary?.repositoryCount === 0
+          ? '工作目录已回收'
+          : 'Working directory reclaimed'
+        : branchLoading
           ? zh
-            ? '非 Git 目录'
-            : 'Not a Git repository'
-          : zh
-            ? '分支不可用'
-            : 'Branch unavailable';
-  const conversationReady = !useTaskWorkspaces && (Boolean(summary?.repositoryCount) || executionContext?.isGitRepository === true);
+            ? '正在读取分支…'
+            : 'Loading branch…'
+          : summary?.repositoryCount === 0
+            ? zh
+              ? '非 Git 目录'
+              : 'Not a Git repository'
+            : zh
+              ? '分支不可用'
+              : 'Branch unavailable';
+  const conversationReady = !useTaskWorkspaces && !reclaimed && workspaceState !== 'error' && (Boolean(summary?.repositoryCount) || executionContext?.isGitRepository === true);
   const sources = useMemo(() => collectSources(props.state), [props.state.attachments, props.state.items]);
   const visibleSources = showAllSources ? sources : sources.slice(0, DEFAULT_VISIBLE_SOURCE_COUNT);
   /** 只区分是否有未提交更改，不读取或显示文件数及差异行数。 */
@@ -205,7 +227,11 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   /** 交付行用图形和语义色区分 Git 状态，完整含义供悬停和读屏读取。 */
   const deliveryStatus: { icon: HugeiconsIconName; state: string; label: string } =
     openingDelivery?.conversationId === props.conversation.id
-      ? { icon: 'loading', state: 'loading', label: zh ? '正在打开代码交付…' : 'Opening code delivery…' }
+      ? {
+          icon: 'loading',
+          state: 'loading',
+          label: reclaimed ? (zh ? '正在打开已提交成果…' : 'Opening committed result…') : zh ? '正在打开代码交付…' : 'Opening code delivery…',
+        }
       : !summary && (workspaceState === 'idle' || workspaceState === 'loading')
         ? { icon: 'loading', state: 'loading', label: zh ? '正在读取 Git 状态…' : 'Loading Git status…' }
         : workspaceState === 'error'
@@ -276,7 +302,13 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
     setOpen(false);
     setShowAllSources(false);
     setReviewDialogOpen(false);
+    setSourceNotice(null);
   }, [props.conversation.id]);
+
+  useEffect(() => {
+    props.onWorktreeReclaimedChange?.(reclaimed);
+    if (!reclaimed) setSourceNotice(null);
+  }, [reclaimed, props.onWorktreeReclaimedChange]);
 
   /** 切换范围先清除旧状态，不把上个工作区的更改状态带入当前会话。 */
   const previousSummaryScopeRef = useRef<{ client?: DashboardClient; key: string } | null>(null);
@@ -450,8 +482,8 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
     }
   }
 
-  /** 两种摆放位置共用入口名称、忙碌状态、开窗和预热。 */
-  const deliveryLabel = zh ? '代码交付' : 'Code delivery';
+  /** 两种摆放位置共用入口名称、忙碌状态、开窗和预热；已回收工作区按只读成果命名。 */
+  const deliveryLabel = reclaimed ? (zh ? '已提交成果' : 'Committed result') : zh ? '代码交付' : 'Code delivery';
   const deliveryOpening = openingDelivery?.conversationId === props.conversation.id;
   const deliveryButtonProps = {
     type: 'button' as const,
@@ -544,22 +576,26 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                 </header>
 
                 <div className="session-quick-actions-list">
-                  <div className="session-quick-actions-row is-static" data-icon-tooltip={cwd ?? undefined}>
-                    <HugeiconsIcon name="folder" />
-                    <span className="session-quick-actions-copy">
-                      <strong>{workingDirectoryLabel}</strong>
-                    </span>
-                    {cwd ? <RuntimeCopyButton text={cwd} label={zh ? '复制工作目录' : 'Copy working directory'} copiedLabel={zh ? '工作目录已复制' : 'Working directory copied'} icon={<HugeiconsIcon name="copy" />} /> : null}
-                  </div>
-                  {cwd && window.zeus?.openWorkingDirectory ? (
-                    <SessionWorkingDirectoryLauncher
-                      key={JSON.stringify([props.conversation.projectId, props.conversation.id, cwd])}
-                      projectId={props.conversation.projectId}
-                      conversationId={props.conversation.id}
-                      cwd={cwd}
-                      visible={cardVisible}
-                      zh={zh}
-                    />
+                  {!reclaimed ? (
+                    <>
+                      <div className="session-quick-actions-row is-static" data-icon-tooltip={cwd ?? undefined}>
+                        <HugeiconsIcon name="folder" />
+                        <span className="session-quick-actions-copy">
+                          <strong>{workingDirectoryLabel}</strong>
+                        </span>
+                        {cwd ? <RuntimeCopyButton text={cwd} label={zh ? '复制工作目录' : 'Copy working directory'} copiedLabel={zh ? '工作目录已复制' : 'Working directory copied'} icon={<HugeiconsIcon name="copy" />} /> : null}
+                      </div>
+                      {cwd && window.zeus?.openWorkingDirectory ? (
+                        <SessionWorkingDirectoryLauncher
+                          key={JSON.stringify([props.conversation.projectId, props.conversation.id, cwd])}
+                          projectId={props.conversation.projectId}
+                          conversationId={props.conversation.id}
+                          cwd={cwd}
+                          visible={cardVisible}
+                          zh={zh}
+                        />
+                      ) : null}
+                    </>
                   ) : null}
 
                   {showSourceBranch ? (
@@ -571,7 +607,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                       emptyLabel={branchLoading ? (zh ? '正在读取分支…' : 'Loading branch…') : zh ? '未记录' : 'Not recorded'}
                     />
                   ) : null}
-                  <SessionBranchCard kind="current" zh={zh} branches={workspaceState === 'error' ? undefined : summary?.workingBranches} branch={currentBranch} emptyLabel={missingCurrentBranch} error={workspaceError} />
+                  <SessionBranchCard kind="current" reclaimed={reclaimed} zh={zh} branches={workspaceState === 'error' ? undefined : summary?.workingBranches} branch={currentBranch} emptyLabel={missingCurrentBranch} error={workspaceError} />
 
                   {subagentCount > 0 && props.onOpenSubagents ? (
                     <Button unstyled type="button" className="session-quick-actions-row" onClick={(event) => openSubagents(event.currentTarget)}>
@@ -634,13 +670,15 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                     </Button>
                   ) : null}
 
-                  <Button unstyled type="button" className="session-quick-actions-row" disabled={!canStartCodeReview} data-icon-tooltip={codeReviewUnavailableReason ?? undefined} onClick={openCodeReview}>
-                    <HugeiconsIcon name="review" />
-                    <span className="session-quick-actions-copy">
-                      <strong>{zh ? '代码审查' : 'Code review'}</strong>
-                    </span>
-                    <HugeiconsIcon name="external" />
-                  </Button>
+                  {!reclaimed ? (
+                    <Button unstyled type="button" className="session-quick-actions-row" disabled={!canStartCodeReview} data-icon-tooltip={codeReviewUnavailableReason ?? undefined} onClick={openCodeReview}>
+                      <HugeiconsIcon name="review" />
+                      <span className="session-quick-actions-copy">
+                        <strong>{zh ? '代码审查' : 'Code review'}</strong>
+                      </span>
+                      <HugeiconsIcon name="external" />
+                    </Button>
+                  ) : null}
 
                   {!deliveryActionHost || deliveryRun || deliveryProgressError ? (
                     <div className="session-quick-actions-delivery">
@@ -655,7 +693,9 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                             <strong>{deliveryLabel}</strong>
                             {deliveryProgressError ? <small role="status">{zh ? '交付进度读取失败' : 'Delivery progress unavailable'}</small> : null}
                           </span>
-                          {deliveryRun ? null : (
+                          {deliveryRun ? null : reclaimed && !deliveryOpening ? (
+                            <HugeiconsIcon name="external" />
+                          ) : (
                             <IconTooltip label={deliveryStatus.label}>
                               <HugeiconsIcon
                                 name={deliveryStatus.icon}
@@ -695,7 +735,23 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                       {visibleSources.map((source) => (
                         <li key={source.id}>
                           {source.resource && props.onOpenSource ? (
-                            <Button unstyled type="button" data-icon-tooltip={source.label} onClick={() => props.onOpenSource?.(source.resource as ConversationResource)}>
+                            <Button
+                              unstyled
+                              type="button"
+                              data-icon-tooltip={source.label}
+                              onClick={async () => {
+                                setSourceNotice(null);
+                                try {
+                                  await props.onOpenSource?.(source.resource as ConversationResource);
+                                } catch (error) {
+                                  if (isReclaimedWorktreeError(error)) {
+                                    setSourceNotice(formatVisibleApplicationError(error, zh ? 'zh-CN' : 'en'));
+                                    return;
+                                  }
+                                  reportApplicationError(error, { language: zh ? 'zh-CN' : 'en' });
+                                }
+                              }}
+                            >
                               <SessionQuickActionSourceVisual source={source} onLoadResourcePreview={props.onLoadResourcePreview} />
                               <span className="session-quick-actions-source-label">{source.label}</span>
                             </Button>
@@ -716,6 +772,11 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                       <ShareNetwork aria-hidden="true" weight="regular" />
                       <span>{showAllSources ? (zh ? '收起' : 'Show less') : zh ? '查看全部' : 'View all'}</span>
                     </Button>
+                  ) : null}
+                  {sourceNotice ? (
+                    <p className="session-quick-actions-source-notice" role="status">
+                      {sourceNotice}
+                    </p>
                   ) : null}
                 </section>
               </Collapsible>

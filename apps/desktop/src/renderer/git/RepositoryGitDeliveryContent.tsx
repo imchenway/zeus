@@ -254,14 +254,21 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
 
   useGitDeliveryRefresh({
     client: props.client,
-    /** 首次读取由页面处理；仅正式显示且取得有效快照后再订阅后续变化。 */
-    open: live && snapshot !== null,
+    /** 首次读取由页面处理；仅正式显示且存在活跃工作树后再订阅后续变化，已回收快照不监听。 */
+    open: live && snapshot !== null && !committedOnly,
     blocked: busyAction !== null,
     projectId: props.project.id,
     scope: props.conversation && props.conversationWorkspaceMode !== 'direct' ? { conversationId: props.conversation.id } : {},
     refresh: () => refresh(true),
     onError: setError,
   });
+
+  /** 独立交付窗与页头在已回收只读态同步为「已提交成果」。 */
+  const windowHeading = committedOnly ? (zh ? '已提交成果' : 'Committed result') : zh ? '代码交付' : 'Code Delivery';
+  useEffect(() => {
+    if (!standaloneWindow || !committedOnly) return;
+    document.title = `${windowHeading} · ${props.conversation?.title || props.project.name}`;
+  }, [standaloneWindow, committedOnly, windowHeading, props.conversation?.title, props.project.name]);
 
   /** 同一仓库文件树用于文件选择、计数和差异定位。 */
   const groups = useMemo<DeliveryRepositoryGroup[]>(
@@ -784,7 +791,7 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
       <section className="task-git-merge-modal task-git-delivery-modal" data-modal-surface="dialog">
         <header className="task-git-merge-header">
           <span>
-            <strong id={titleId}>{zh ? '代码交付' : 'Code Delivery'}</strong>
+            <strong id={titleId}>{windowHeading}</strong>
             <small>
               {props.project.name}
               {props.conversation ? ` · ${props.conversation.title}` : ''}

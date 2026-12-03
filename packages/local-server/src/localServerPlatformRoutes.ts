@@ -1762,6 +1762,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       const cwdSource = conversation ? resolveNativeConversationExecutionRoot(conversation) : null;
       if (!cwdSource) return { cwd: null, branch: null, isGitRepository: null };
       const cwd = resolve(cwdSource);
+      if (!existsSync(cwd) || !statSync(cwd).isDirectory()) return { cwd: null, branch: null, isGitRepository: null };
       const git = await getGitWorkingContext(cwd);
       /** 实际命令可以覆盖默认工作目录；仅采用 Provider 记录的绝对路径。 */
       const recentCwd = conversationSnapshotV2.readRecentCommandCwd(conversationId);
@@ -2578,12 +2579,30 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     };
   });
 
+  /** 核对资源授权目录是否属于已正常回收的会话或任务工作树。 */
+  function isReclaimedConversationResource(conversationId: string, projectId: string, intent: ReturnType<typeof toConversationResourceOpenIntent>): boolean {
+    if (intent.kind !== 'file' || intent.authority.systemOpenOnly === true) return false;
+    const allowedRoot = intent.authority.allowedRoot;
+    if (typeof allowedRoot !== 'string' || !allowedRoot || existsSync(allowedRoot)) return false;
+    const conversation = conversations.getRecordById(conversationId);
+    if (!conversation || conversation.projectId !== projectId) return false;
+    if (conversation.workspaceId) {
+      const workspace = taskWorkspaces.getById(conversation.workspaceId);
+      return Boolean(workspace && !workspace.worktreePath && ['merged', 'reclaimed', 'discarded'].includes(workspace.state));
+    }
+    const executionRoot = resolveNativeConversationExecutionRoot(conversation);
+    if (!executionRoot) return false;
+    const root = resolve(executionRoot);
+    return isPathInsideRoot(resolve(allowedRoot), root) && conversationWorktreeRecovery.list(projectId, root).length > 0;
+  }
+
   server.get('/api/projects/:projectId/conversations/:conversationId/resources/:resourceId/open-intent', async (request: FastifyRequest<{ Params: { projectId: string; conversationId: string; resourceId: string } }>, reply) => {
     const record = conversationResources.getById(request.params.resourceId);
     if (!record || record.projectId !== request.params.projectId || record.conversationId !== request.params.conversationId) {
       return reply.code(404).send({ error: 'ZEUS_CONVERSATION_RESOURCE_NOT_FOUND', message: 'Conversation resource not found' });
     }
-    return toConversationResourceOpenIntent(record, conversationAttachmentRoot);
+    const intent = toConversationResourceOpenIntent(record, conversationAttachmentRoot);
+    return isReclaimedConversationResource(record.conversationId, record.projectId, intent) ? { ...intent, authority: { ...intent.authority, reclaimed: true } } : intent;
   });
 
   server.get(
@@ -2600,6 +2619,9 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       try {
         /** 源码与通用文件审阅使用相同的授权和 Git 比较口径。 */
         const intent = toConversationResourceOpenIntent(record, conversationAttachmentRoot);
+        if (isReclaimedConversationResource(record.conversationId, record.projectId, intent)) {
+          return reply.code(409).send({ error: 'ZEUS_CONVERSATION_WORKTREE_RECLAIMED', message: '工作目录已回收，重新打开任务后可查看原文件。' });
+        }
         if (request.query.part === 'review') return (await readConversationFileReview(resource, intent)) ?? null;
         const preview = await readConversationResourcePreview(resource, intent, request.query.part === 'content');
         if (request.query.part === 'content') return preview;
@@ -4051,6 +4073,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     workspaces: taskWorkspaces,
     conversations,
     submissions: conversationSubmissions,
+    recovery: conversationWorktreeRecovery,
     ignoredPaths: taskWorkspaceIgnoredPaths,
     nestedPaths: taskWorkspaceNestedPaths,
     authorized: isAuthorizedRealtimeRequest,

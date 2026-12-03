@@ -117,6 +117,11 @@ export function isPendingImageAttachment(attachment: Pick<NativeConversationAtta
   return attachment.kind === 'image' || ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(attachment.mime.toLowerCase());
 }
 
+/** 工作目录正常回收导致的源码不可读按业务状态提示，不走故障上报链路。 */
+export function isReclaimedWorktreeError(error: unknown): boolean {
+  return userFacingErrorCause(error).code === 'ZEUS_CONVERSATION_WORKTREE_RECLAIMED';
+}
+
 /** 待入库图片沿用本地预览；任务提示词也只显示缩略图。 */
 export function ConversationPendingAttachmentImages(props: {
   attachments: NativeConversationAttachment[];
@@ -327,7 +332,13 @@ export function ConversationInlineResource(
           </>
         ) : null}
       </Button>
-      {error ? <VisibleApplicationError error={error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} /> : null}
+      {error ? (
+        isReclaimedWorktreeError(error) ? (
+          <span role="status">{formatVisibleApplicationError(error, props.language === 'zh-CN' ? 'zh-CN' : 'en')}</span>
+        ) : (
+          <VisibleApplicationError error={error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
+        )
+      ) : null}
     </span>
   );
 }
@@ -696,7 +707,13 @@ export function ConversationResourceCard(
       </Button>
       {/* 附件卡只保留默认预览入口，外部应用操作由文件预览承载。 */}
       {props.resource.kind !== 'attachment' ? <OpenWithMenu resource={props.resource} language={props.language} disabled={busy} onOpen={(target) => open(target)} /> : null}
-      {error ? <VisibleApplicationError error={error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} /> : null}
+      {error ? (
+        isReclaimedWorktreeError(error) ? (
+          <span role="status">{formatVisibleApplicationError(error, props.language === 'zh-CN' ? 'zh-CN' : 'en')}</span>
+        ) : (
+          <VisibleApplicationError error={error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
+        )
+      ) : null}
     </article>
   );
 }
@@ -874,8 +891,8 @@ export function OpenWithMenu(props: {
                 {/* 底部操作先关闭菜单并恢复焦点，随后由各自受控入口执行。 */}
                 {loading ? <span className="session-open-with-status">{props.language === 'zh-CN' ? '正在检测应用…' : 'Detecting apps…'}</span> : null}
                 {error ? (
-                  <span className="session-open-with-status" role="alert">
-                    <VisibleApplicationError error={error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
+                  <span className="session-open-with-status" role={isReclaimedWorktreeError(error) ? 'status' : 'alert'}>
+                    {isReclaimedWorktreeError(error) ? formatVisibleApplicationError(error, props.language === 'zh-CN' ? 'zh-CN' : 'en') : <VisibleApplicationError error={error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />}
                   </span>
                 ) : null}
                 {!loading && !error
