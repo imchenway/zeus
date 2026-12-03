@@ -577,7 +577,33 @@ function handDrawnHighlightCorrections(diagram: SVGSVGElement, context: CanvasRe
   return corrections;
 }
 
-/** 应用流程图预览的对比度修正，并返回原色恢复操作。 */
+/** 深色主题下将过亮的背景色块压暗并保留原色相，保证其上的浅色文字与连线可读。 */
+function darkMermaidBackgroundCorrections(diagram: SVGSVGElement, context: CanvasRenderingContext2D): MermaidPaintCorrection[] {
+  const canvas = readMermaidColor(context, handDrawnMermaidColors.dark.canvas);
+  const text = readMermaidColor(context, handDrawnMermaidColors.dark.text);
+  if (!canvas || !text) return [];
+  const textLevel = mermaidFillLuminance(text) + 0.05;
+  const corrections: MermaidPaintCorrection[] = [];
+  for (const surface of diagram.querySelectorAll<SVGElement>('rect.rect, g.cluster > rect')) {
+    const style = getComputedStyle(surface);
+    const fill = readMermaidColor(context, style.fill === 'currentcolor' ? style.color : style.fill);
+    const alpha = fill ? (fill[3] / 255) * Number.parseFloat(style.opacity) * Number.parseFloat(style.fillOpacity) : 0;
+    if (!fill || !Number.isFinite(alpha) || alpha <= 0) continue;
+    const effective = new Uint8ClampedArray([fill[0], fill[1], fill[2], Math.round(Math.min(1, alpha) * 255)]);
+    const backgroundLevel = mermaidFillLuminance(effective, canvas) + 0.05;
+    if (Math.max(backgroundLevel, textLevel) / Math.min(backgroundLevel, textLevel) >= 4.5) continue;
+    /** 保留作者色相和原有透明度，适度拉升浅粉彩在暗底上的色相辨识度。 */
+    const fillAlpha = fill[3] < 255 ? ` / ${Number((fill[3] / 255).toFixed(2))}` : '';
+    corrections.push({
+      element: surface,
+      property: 'fill',
+      replacement: `oklch(from rgb(${fill[0]} ${fill[1]} ${fill[2]}) 0.26 min(c * 2, 0.065) h${fillAlpha})`,
+    });
+  }
+  return corrections;
+}
+
+/** 应用图表预览的对比度修正，并返回原色恢复操作。 */
 function improveMermaidPreviewContrast(diagram: SVGSVGElement, isDark: boolean, handDrawn: boolean): (() => void) | undefined {
   /** 单像素画布复用浏览器的 CSS 颜色解析，不读取图表内容。 */
   const canvas = diagram.ownerDocument.createElement('canvas');
@@ -586,7 +612,10 @@ function improveMermaidPreviewContrast(diagram: SVGSVGElement, isDark: boolean, 
   const context = canvas.getContext('2d', { willReadFrequently: true });
   if (!context) return undefined;
   /** 先读取所有颜色，再应用修正，避免写样式后重复计算。 */
-  const corrections = handDrawn ? handDrawnHighlightCorrections(diagram, context, isDark) : [];
+  const corrections = [
+    ...(handDrawn ? handDrawnHighlightCorrections(diagram, context, isDark) : []),
+    ...(isDark ? darkMermaidBackgroundCorrections(diagram, context) : []),
+  ];
   for (const node of isDark ? diagram.querySelectorAll('g.node') : []) {
     /** 与会话主题使用相同的 Mermaid 节点填充形状。 */
     const shape = node.querySelector<SVGElement>(':is(rect, path, polygon, circle, ellipse).label-container, .label-container path');
@@ -831,7 +860,7 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
     };
   }, []);
   useLayoutEffect(() => {
-    /** 手绘图按类别补齐绘制效果，常规流程图在深色主题下修正文字。 */
+    /** 手绘图按类别补齐绘制效果，深色主题同时修正亮底色块与节点文字对比度。 */
     const preview = previewRef.current;
     if (!preview || (!isDark && !handDrawn)) return;
     /** 上游异步替换 SVG，已有图形在主题规则变更时重新评估。 */
@@ -854,7 +883,7 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
     /** 只处理新增的图表 SVG，手动缩放不改变流程图布局阈值。 */
     const applyDiagram = () => {
       /** Mermaid 用无障碍描述标识图表类型。 */
-      const next = preview.querySelector<SVGSVGElement>(handDrawn ? 'svg[aria-roledescription]' : 'svg[aria-roledescription^="flowchart"]');
+      const next = preview.querySelector<SVGSVGElement>('svg[aria-roledescription]');
       if (next === diagram) return;
       restore?.();
       diagram = next;

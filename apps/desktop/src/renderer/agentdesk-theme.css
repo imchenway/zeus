@@ -96,7 +96,6 @@
   --zeus-code-editor-bg: rgb(250 251 255 / 0.9);
   --zeus-code-editor-gutter: rgb(238 243 255 / 0.84);
   --zeus-code-editor-active-line: color-mix(in srgb, var(--agentdesk-accent) 7%, transparent);
-  --zeus-code-editor-selection: color-mix(in srgb, var(--agentdesk-accent) 18%, transparent);
   --zeus-scrollbar-thumb: rgb(100 116 139 / 0.24);
   --zeus-scrollbar-thumb-hover: color-mix(in srgb, var(--agentdesk-accent) 38%, transparent);
   --zeus-scrollbar-thumb-active: color-mix(in srgb, var(--agentdesk-accent) 52%, transparent);
@@ -1062,7 +1061,6 @@ body:has(.macos-ai-app.zeus-shell) {
   --zeus-code-editor-bg: var(--zeus-dark-canvas);
   --zeus-code-editor-gutter: var(--zeus-dark-canvas);
   --zeus-code-editor-active-line: rgb(255 255 255 / 4%);
-  --zeus-code-editor-selection: rgb(255 255 255 / 16%);
   --zeus-scrollbar-thumb: rgb(255 255 255 / 18%);
   --zeus-scrollbar-thumb-hover: rgb(255 255 255 / 28%);
   --zeus-scrollbar-thumb-active: rgb(255 255 255 / 38%);
@@ -1129,7 +1127,6 @@ body:has(.macos-ai-app.zeus-shell) {
     --zeus-code-editor-bg: var(--zeus-dark-canvas);
     --zeus-code-editor-gutter: var(--zeus-dark-canvas);
     --zeus-code-editor-active-line: rgb(255 255 255 / 4%);
-    --zeus-code-editor-selection: rgb(255 255 255 / 16%);
     --zeus-scrollbar-thumb: rgb(255 255 255 / 18%);
     --zeus-scrollbar-thumb-hover: rgb(255 255 255 / 28%);
     --zeus-scrollbar-thumb-active: rgb(255 255 255 / 38%);

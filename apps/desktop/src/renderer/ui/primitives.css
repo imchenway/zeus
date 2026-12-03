@@ -20,6 +20,8 @@
   --zeus-scrollbar-thumb: oklch(58% 0.004 255 / 0.2);
   --zeus-scrollbar-thumb-hover: color-mix(in srgb, var(--zeus-product-accent) 38%, transparent);
   --zeus-scrollbar-thumb-active: color-mix(in srgb, var(--zeus-product-accent) 54%, transparent);
+  --zeus-code-editor-selection: color-mix(in srgb, var(--zeus-brand-primary) 18%, transparent);
+  --zeus-code-editor-selection-inactive: rgb(17 24 39 / 10%);
   --zeus-syntax-comment: oklch(50% 0.035 150);
   --zeus-syntax-keyword: oklch(45% 0.16 268);
   --zeus-syntax-literal: oklch(48% 0.14 300);
@@ -39,6 +41,8 @@
 
 .macos-ai-app.zeus-shell.theme-dark,
 html[data-zeus-theme='dark'] body > .macos-ai-app {
+  --zeus-code-editor-selection: rgb(255 255 255 / 16%);
+  --zeus-code-editor-selection-inactive: rgb(255 255 255 / 10%);
   --zeus-syntax-comment: oklch(72% 0.035 150);
   --zeus-syntax-keyword: oklch(77% 0.12 268);
   --zeus-syntax-literal: oklch(77% 0.11 300);
@@ -55,6 +59,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app {
 @media (prefers-color-scheme: dark) {
   .macos-ai-app.zeus-shell.theme-system,
   html[data-zeus-theme='system'] body > .macos-ai-app {
+    --zeus-code-editor-selection: rgb(255 255 255 / 16%);
+    --zeus-code-editor-selection-inactive: rgb(255 255 255 / 10%);
     --zeus-syntax-comment: oklch(72% 0.035 150);
     --zeus-syntax-keyword: oklch(77% 0.12 268);
     --zeus-syntax-literal: oklch(77% 0.11 300);
@@ -125,6 +131,15 @@ html[data-zeus-theme='dark'] body > .macos-ai-app {
 .macos-ai-app :where(.tok-invalid) {
   color: var(--zeus-syntax-invalid) !important;
   text-decoration: underline wavy currentColor;
+}
+
+/* 代码编辑与只读预览共用明暗选区底色，覆盖 drawSelection() 默认浅色选区；输入区保留会话品牌选区。 */
+.macos-ai-app :not(.structured-composer-editor) > .cm-editor > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background: var(--zeus-code-editor-selection-inactive);
+}
+
+.macos-ai-app :not(.structured-composer-editor) > .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background: var(--zeus-code-editor-selection);
 }
 
 /* Zeus 默认使用 App 式界面选择边界；只有真正需要复制的内容显式恢复选文。 */
