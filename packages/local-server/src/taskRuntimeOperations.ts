@@ -18,7 +18,7 @@ import {
   type TaskPushRelatedContextSelection,
   type TaskPushSupplementalAttachment,
 } from '@zeus/shared';
-import { type ConversationExecutionRepository, type ConversationSnapshotV2Repository, type ZeusConversationRecord, type ZeusProjectRecord, type ZeusTaskRecord, type ZeusTaskWorkspaceRecord } from '@zeus/storage';
+import { type ConversationExecutionRepository, type ConversationRepository, type ConversationSnapshotV2Repository, type ZeusConversationRecord, type ZeusProjectRecord, type ZeusTaskRecord, type ZeusTaskWorkspaceRecord } from '@zeus/storage';
 import { getNextTaskStatus, type TaskStatus } from './taskCore.js';
 import { createTelegramBotMessageClient, createTelegramLongPollingClient, createTelegramPollingService, getTelegramConfigurationState, type TelegramPollingService } from './telegramAdapter.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -40,6 +40,7 @@ export type TaskRuntimeOperationDependencies = Record<string, any> & {
   /** 任务推送从 Zeus 已保存的会话历史读取并导出只读 JSONL。 */
   conversationSnapshotV2: Pick<ConversationSnapshotV2Repository, 'hasConfirmedDialogue' | 'readConfirmedDialogue'>;
   conversationExecution?: ConversationExecutionRepository;
+  conversations: ConversationRepository;
   portableContexts?: Pick<ManagedPortableContextStore, 'materializeHistoryJsonl'>;
 };
 
