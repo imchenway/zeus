@@ -124,14 +124,7 @@ export function ConversationWorkspaceCache(props: {
         const visibility: RetainedViewVisibility = key === activeKey ? 'visible' : key === exitingKey ? 'exiting' : 'hidden';
         const stored = views.current.get(key);
         return (
-          <RetainedConversationView
-            key={key}
-            slotKey={key}
-            conversationId={key === activeKey ? props.conversationId : stored?.conversationId}
-            visibility={visibility}
-            switched={transition.switched}
-            onExitEnd={finishExit}
-          >
+          <RetainedConversationView key={key} slotKey={key} conversationId={key === activeKey ? props.conversationId : stored?.conversationId} visibility={visibility} switched={transition.switched} onExitEnd={finishExit}>
             {key === activeKey ? props.children : stored?.content}
           </RetainedConversationView>
         );
