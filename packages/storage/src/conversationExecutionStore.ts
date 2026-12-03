@@ -3252,11 +3252,7 @@ export interface ConversationProcessGroupUsageWindow {
 }
 
 /** 按逐请求账本为已闭合操作组归集阶段 Token 与费用；无逐请求明细的运行时省略拆账。 */
-export function readConversationProcessGroupUsage(
-  db: Pick<ZeusDatabasePort, 'select'>,
-  conversationId: string,
-  windows: readonly ConversationProcessGroupUsageWindow[],
-): Map<string, ConversationTurnUsage> {
+export function readConversationProcessGroupUsage(db: Pick<ZeusDatabasePort, 'select'>, conversationId: string, windows: readonly ConversationProcessGroupUsageWindow[]): Map<string, ConversationTurnUsage> {
   const result = new Map<string, ConversationTurnUsage>();
   if (!windows.length) return result;
   const ledgerByTurn = new Map<string, SessionLedgerTurn[]>();

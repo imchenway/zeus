@@ -1766,12 +1766,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
   const sessionGitContext = useMemo(() => (props.commandClient && selectedProject ? { client: props.commandClient, project: selectedProject } : undefined), [props.commandClient, selectedProject]);
   /** 悬停预挂载槽位复用稳定 Git 上下文引用，跨项目悬停也不击穿 ConnectedSessionWorkspace memo。 */
   const premountGitContext = useMemo(
-    () =>
-      props.commandClient && hoverPremountTarget?.project
-        ? hoverPremountTarget.project.id === selectedProject?.id
-          ? sessionGitContext
-          : { client: props.commandClient, project: hoverPremountTarget.project }
-        : undefined,
+    () => (props.commandClient && hoverPremountTarget?.project ? (hoverPremountTarget.project.id === selectedProject?.id ? sessionGitContext : { client: props.commandClient, project: hoverPremountTarget.project }) : undefined),
     [hoverPremountTarget?.project, props.commandClient, selectedProject?.id, sessionGitContext],
   );
   /** 稳定化模型设置入口回调，避免每次渲染重建引用。 */

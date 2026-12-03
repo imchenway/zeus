@@ -3289,10 +3289,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     setLocalSubmissionRevision((revision) => revision + 1);
     return sessionHandlersRef.current.actions.onEditUserItem?.(item, content);
   }, []);
-  const stableRetryQueuedSubmission = useCallback(
-    (submissionId: string) => sessionHandlersRef.current.actions.onRetryQueuedSubmission?.(submissionId, sessionHandlersRef.current.composerRuntimeSettings ?? undefined),
-    [],
-  );
+  const stableRetryQueuedSubmission = useCallback((submissionId: string) => sessionHandlersRef.current.actions.onRetryQueuedSubmission?.(submissionId, sessionHandlersRef.current.composerRuntimeSettings ?? undefined), []);
   const stableOpenAsyncQuestion = useCallback((...args: Parameters<typeof asyncQuestionDock.open>) => sessionHandlersRef.current.asyncQuestionOpen(...args), []);
   const stableSelectPlan = useCallback((item: NativeSessionItemBuffer | null, trigger: HTMLButtonElement | null) => {
     const current = sessionHandlersRef.current;
@@ -3530,12 +3527,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const taskReadOnlyAction = props.readOnlyGate ? (
     <div className="session-composer-stack session-readonly-actions">
       {legacy ? <LegacyConversationBanner language={props.language} /> : null}
-      <Button
-        size="regular"
-        className="session-readonly-reopen-action"
-        busy={props.readOnlyGate.busy}
-        onClick={() => props.readOnlyGate?.onAction()}
-      >
+      <Button size="regular" className="session-readonly-reopen-action" busy={props.readOnlyGate.busy} onClick={() => props.readOnlyGate?.onAction()}>
         <ArrowCounterClockwise aria-hidden="true" weight="regular" />
         <span>{props.readOnlyGate.busy ? (props.language === 'zh-CN' ? '正在重新打开…' : 'Reopening…') : props.readOnlyGate.actionLabel}</span>
       </Button>
@@ -3715,13 +3707,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                 />
               ) : null}
             </div>
-            <div
-              ref={setContextToolbarHost}
-              className="session-context-toolbar-host"
-              inert={!contextOpen}
-              data-context-open={contextToolbarPresent ? contextOpen : undefined}
-              data-context-restored={contextRestored ? 'true' : undefined}
-            />
+            <div ref={setContextToolbarHost} className="session-context-toolbar-host" inert={!contextOpen} data-context-open={contextToolbarPresent ? contextOpen : undefined} data-context-restored={contextRestored ? 'true' : undefined} />
           </div>
           {/* 运行详情归左侧正文；旧会话或未就绪会话仅在标题下保留项目名称。 */}
           {(legacy || !props.state) && displayedHeader.contextLabel ? (

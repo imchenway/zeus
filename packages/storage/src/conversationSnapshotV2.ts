@@ -1181,9 +1181,7 @@ export class ConversationSnapshotV2Repository {
       ...new Map(
         [
           ...messageBoundaries,
-          ...directory
-            .filter((entry) => entry.requestId && entry.placement)
-            .map((entry) => ({ turnId: entry.turnId, providerTurnId: entry.providerTurnId, occurredAt: entry.occurredAt, placement: entry.placement! })),
+          ...directory.filter((entry) => entry.requestId && entry.placement).map((entry) => ({ turnId: entry.turnId, providerTurnId: entry.providerTurnId, occurredAt: entry.occurredAt, placement: entry.placement! })),
         ].map((row) => [row.placement.entryId, row]),
       ).values(),
     ]
@@ -1243,10 +1241,7 @@ export class ConversationSnapshotV2Repository {
     const usageById = readConversationProcessGroupUsage(this.db, conversationId, usageWindows);
     const waitRequestsByTurn = new Map<string, Array<{ createdAt: string; resolvedAt: string | null }>>();
     if (usageWindows.length > 0) {
-      const waitRows = this.db.select<{ turn_id: string; created_at: string; resolved_at: string | null }>(
-        `SELECT turn_id, created_at, resolved_at FROM conversation_server_requests WHERE conversation_id = ?`,
-        [conversationId],
-      );
+      const waitRows = this.db.select<{ turn_id: string; created_at: string; resolved_at: string | null }>(`SELECT turn_id, created_at, resolved_at FROM conversation_server_requests WHERE conversation_id = ?`, [conversationId]);
       for (const waitRow of waitRows) {
         const list = waitRequestsByTurn.get(waitRow.turn_id);
         const item = { createdAt: waitRow.created_at, resolvedAt: waitRow.resolved_at };

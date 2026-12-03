@@ -230,11 +230,7 @@ export function NewConversationExecutionContext(props: NewConversationExecutionC
       'repositories' in props.worktree &&
       nextRepositories.length === previous.length &&
       nextRepositories.every(
-        (entry, index) =>
-          previous[index]?.repositoryId === entry.repositoryId &&
-          previous[index]?.sourceKind === entry.sourceKind &&
-          previous[index]?.sourceRef === entry.sourceRef &&
-          previous[index]?.branchName === entry.branchName,
+        (entry, index) => previous[index]?.repositoryId === entry.repositoryId && previous[index]?.sourceKind === entry.sourceKind && previous[index]?.sourceRef === entry.sourceRef && previous[index]?.branchName === entry.branchName,
       )
     ) {
       return;
@@ -247,10 +243,7 @@ export function NewConversationExecutionContext(props: NewConversationExecutionC
     if (!props.worktree || !targets.length || targets.some((repository) => !selectionForRepository(repository))) return false;
     const pinnedIds = pinSources ? targets.map((repository) => repository.id) : undefined;
     if ('repositories' in props.worktree) {
-      props.onWorktreeChange(
-        { repositories: props.worktree.repositories.map((entry) => (targets.some((repository) => repository.id === entry.repositoryId) ? { ...entry, ...value } : entry)) },
-        pinnedIds,
-      );
+      props.onWorktreeChange({ repositories: props.worktree.repositories.map((entry) => (targets.some((repository) => repository.id === entry.repositoryId) ? { ...entry, ...value } : entry)) }, pinnedIds);
     } else props.onWorktreeChange({ ...props.worktree, ...value }, pinnedIds);
     return true;
   }

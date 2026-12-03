@@ -123,11 +123,7 @@ export function useConversationNavigation(input: { scopeKey: string | null; refr
                 (group.durationMs !== undefined && group.durationMs !== null && (typeof group.durationMs !== 'number' || !Number.isFinite(group.durationMs) || group.durationMs < 0)) ||
                 (group.usage !== undefined &&
                   group.usage !== null &&
-                  (typeof group.usage !== 'object' ||
-                    typeof group.usage.totalTokens !== 'number' ||
-                    !Number.isFinite(group.usage.totalTokens) ||
-                    group.usage.totalTokens < 0 ||
-                    !Array.isArray(group.usage.costs))) ||
+                  (typeof group.usage !== 'object' || typeof group.usage.totalTokens !== 'number' || !Number.isFinite(group.usage.totalTokens) || group.usage.totalTokens < 0 || !Array.isArray(group.usage.costs))) ||
                 (index > 0 && group.afterOrder <= groups[index - 1]!.afterOrder),
             ) ||
             new Set(groups.map((group) => group.id)).size !== groups.length)

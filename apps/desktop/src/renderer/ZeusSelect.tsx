@@ -133,19 +133,13 @@ function measurePopoverContentWidth(popover: HTMLElement, maxWidth: number): num
     if (searchRow && searchMeasure) {
       const view = popover.ownerDocument.defaultView!;
       const popoverStyle = view.getComputedStyle(popover);
-      const popoverHorizontalInset =
-        parseCssPixel(popoverStyle.paddingInlineStart) + parseCssPixel(popoverStyle.paddingInlineEnd) + parseCssPixel(popoverStyle.borderInlineStartWidth) + parseCssPixel(popoverStyle.borderInlineEndWidth);
+      const popoverHorizontalInset = parseCssPixel(popoverStyle.paddingInlineStart) + parseCssPixel(popoverStyle.paddingInlineEnd) + parseCssPixel(popoverStyle.borderInlineStartWidth) + parseCssPixel(popoverStyle.borderInlineEndWidth);
       const searchRowStyle = view.getComputedStyle(searchRow);
       const searchIcon = searchRow.querySelector<HTMLElement>('.zeus-select-search-icon');
       const firstGridTrack = searchRowStyle.gridTemplateColumns.split(' ')[0];
       const searchIconWidth = Math.max(searchIcon?.getBoundingClientRect().width ?? 0, parseCssPixel(firstGridTrack));
       searchRowWidth =
-        popoverHorizontalInset +
-        parseCssPixel(searchRowStyle.paddingInlineStart) +
-        parseCssPixel(searchRowStyle.paddingInlineEnd) +
-        searchIconWidth +
-        parseCssPixel(searchRowStyle.columnGap) +
-        searchMeasure.getBoundingClientRect().width;
+        popoverHorizontalInset + parseCssPixel(searchRowStyle.paddingInlineStart) + parseCssPixel(searchRowStyle.paddingInlineEnd) + searchIconWidth + parseCssPixel(searchRowStyle.columnGap) + searchMeasure.getBoundingClientRect().width;
     }
     return Math.min(Math.max(measuredWidth, searchRowWidth), maxWidth);
   } finally {

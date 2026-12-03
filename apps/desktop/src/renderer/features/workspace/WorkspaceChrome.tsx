@@ -719,10 +719,7 @@ export const SidebarNav = memo(function SidebarNav(props: {
     (props.activeNavTarget !== 'skills' && props.activeNavTarget !== 'digital-employees' && props.activeNavTarget !== 'digital-teams' && props.activeNavTarget !== 'automations' && props.activeProjectSection === 'sessions');
   const scopeToCurrentProject = showConversationNavigation && props.mainLayout !== 'upstream' && props.activeProjectId;
   /** 会话侧栏严格跟随顶部选中的当前项目，其他项目通过顶部入口切换。 */
-  const scopedProjects = useMemo(
-    () => (scopeToCurrentProject ? props.projects.filter((project) => project.id === props.activeProjectId) : props.projects),
-    [props.activeProjectId, props.projects, scopeToCurrentProject],
-  );
+  const scopedProjects = useMemo(() => (scopeToCurrentProject ? props.projects.filter((project) => project.id === props.activeProjectId) : props.projects), [props.activeProjectId, props.projects, scopeToCurrentProject]);
   const scopedConversationGroups = useMemo(
     () => (scopeToCurrentProject ? props.conversationGroups.filter((group) => group.projectId === props.activeProjectId) : props.conversationGroups),
     [props.activeProjectId, props.conversationGroups, scopeToCurrentProject],
@@ -835,10 +832,7 @@ export const SidebarNav = memo(function SidebarNav(props: {
     ];
   }, [copy.conversationRunStatusGroups, copy.conversationStatusFilterGroup, copy.otherConversationFilterGroup, copy.projectConversationsOnly, copy.taskStatusFilterGroup, scopedConversationGroups]);
   /** 忽略已删除的状态；未选择状态时显示全部会话。 */
-  const activeStatusFilters = useMemo(
-    () => conversationStatusFilters.filter((value) => statusFilterOptions.some((option) => option.value === value)),
-    [conversationStatusFilters, statusFilterOptions],
-  );
+  const activeStatusFilters = useMemo(() => conversationStatusFilters.filter((value) => statusFilterOptions.some((option) => option.value === value)), [conversationStatusFilters, statusFilterOptions]);
   /** 任意维度已选择时，漏斗与清除操作同步显示已筛选。 */
   const hasStatusFilter = activeStatusFilters.length > 0;
   /** 任务状态与直属会话沿用并集，未选择该维度时不限。 */
@@ -857,8 +851,7 @@ export const SidebarNav = memo(function SidebarNav(props: {
   /** 上游已按用户发起时间倒序；先取每个任务首条，再筛选运行状态和分页，并按项目缓存单元素数组供子树 memo 复用。 */
   const filteredGroupEntriesByProjectId = useMemo(() => {
     const matchesRunStatus = (conversation: NativeConversationChoice): boolean =>
-      activeRunStatusFilters.length === 0 ||
-      activeRunStatusFilters.includes(`run:${sidebarConversationRunStatusGroup(taskRunStatusFromConversationTreeState(resolveConversationTreeRuntimeState(conversation, props.conversationStates)))}`);
+      activeRunStatusFilters.length === 0 || activeRunStatusFilters.includes(`run:${sidebarConversationRunStatusGroup(taskRunStatusFromConversationTreeState(resolveConversationTreeRuntimeState(conversation, props.conversationStates)))}`);
     const includeProjectConversations = !hasTaskStatusFilter || activeStatusFilters.includes('project');
     const entries = new Map<string, { group: ProjectConversationGroup; singleton: ProjectConversationGroup[]; hasConversations: boolean }>();
     for (const group of scopedConversationGroups) {

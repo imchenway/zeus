@@ -7,7 +7,16 @@ import { promisify } from 'node:util';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { deliveryWorkspacesForConversationBranch, userFacingErrorCause, type GitEnvironmentScope, type GitEnvironmentSummary, type GitEnvironmentStatus } from '@zeus/shared';
 import { buildTaskEnvironmentRootPath, getGitCommonDirectory, getGitWorktreeClean, getTaskWorkspaceReview, readGitBranchSource, type TaskWorkspaceReview } from '@zeus/git-core';
-import type { ProjectRepository, TaskRepository, TaskEnvironmentRepository, TaskWorkspaceRepository, ConversationRepository, ConversationSubmissionRepository, ConversationWorktreeRecoveryRepository, ZeusTaskWorkspaceRecord } from '@zeus/storage';
+import type {
+  ProjectRepository,
+  TaskRepository,
+  TaskEnvironmentRepository,
+  TaskWorkspaceRepository,
+  ConversationRepository,
+  ConversationSubmissionRepository,
+  ConversationWorktreeRecoveryRepository,
+  ZeusTaskWorkspaceRecord,
+} from '@zeus/storage';
 import { conversationRepositoryId, discoverGitEnvironmentRepositories, invalidateConversationGitWorkspaceCache, resolveConversationGitWorkspace, resolveRecoveredConversationGitRepositories } from './conversationGitWorkspace.js';
 import type { ConversationRealtimeSocket } from './conversationSyncRoutes.js';
 

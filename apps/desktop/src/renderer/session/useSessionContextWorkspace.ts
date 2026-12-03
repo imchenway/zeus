@@ -123,10 +123,7 @@ export function useSessionContextWorkspace(projectId: string | undefined, conver
     defaultStateRef.current = { key, state: initialBrowserOpen ? restoredBrowserState : emptyState };
   }
   /** 同一状态始终返回同一快照，避免订阅产生重复渲染。 */
-  const getSnapshot = useCallback(
-    () => (key === null ? emptyState : (workspaces.get(key) ?? (defaultStateRef.current.key === key ? defaultStateRef.current.state : emptyState))),
-    [key],
-  );
+  const getSnapshot = useCallback(() => (key === null ? emptyState : (workspaces.get(key) ?? (defaultStateRef.current.key === key ? defaultStateRef.current.state : emptyState))), [key]);
   /** 会话切换在首次渲染时就读取目标状态，避免显示前一个会话的内容。 */
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   /** 更新只作用于回调所属会话，迟到结果不会写入新会话。 */

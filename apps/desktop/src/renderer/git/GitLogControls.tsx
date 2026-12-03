@@ -147,13 +147,7 @@ export function GitToolbarMenu(props: { label: string; caption?: string; icon?: 
 }
 
 /** Git Log 顶栏的分支/标签筛选浮层：复用方向 A 分组视觉与共享键盘自动搜索。 */
-function GitLogBranchMenu(props: {
-  repositories: ProjectGitRepositoryWorkbenchItem[];
-  refName: string;
-  caption: string;
-  onSelect: (ref: string, owners?: ProjectGitRepositoryWorkbenchItem[]) => void;
-  onClear?: () => void;
-}) {
+function GitLogBranchMenu(props: { repositories: ProjectGitRepositoryWorkbenchItem[]; refName: string; caption: string; onSelect: (ref: string, owners?: ProjectGitRepositoryWorkbenchItem[]) => void; onClear?: () => void }) {
   const anchor = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -185,8 +179,7 @@ function GitLogBranchMenu(props: {
       const top = rect.bottom + height + 14 <= ownerWindow.innerHeight ? rect.bottom + 4 : rect.top >= height + 14 ? rect.top - height - 4 : ownerWindow.innerHeight - height - 8;
       setPosition({ left: Math.max(8, Math.min(rect.left, ownerWindow.innerWidth - width - 8)), top: Math.max(8, top) });
     };
-    const navigableItems = () =>
-      [...(popoverRef.current?.querySelectorAll<HTMLElement>('.project-git-branch-popover-scroll button:not(:disabled)') ?? [])].filter((item) => item.checkVisibility());
+    const navigableItems = () => [...(popoverRef.current?.querySelectorAll<HTMLElement>('.project-git-branch-popover-scroll button:not(:disabled)') ?? [])].filter((item) => item.checkVisibility());
     const outside = (event: PointerEvent) => {
       if (!popoverRef.current?.contains(event.target as Node) && !anchor.current?.contains(event.target as Node)) closeMenu();
     };

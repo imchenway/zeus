@@ -613,10 +613,7 @@ function improveMermaidPreviewContrast(diagram: SVGSVGElement, isDark: boolean, 
   const context = canvas.getContext('2d', { willReadFrequently: true });
   if (!context) return undefined;
   /** 先读取所有颜色，再应用修正，避免写样式后重复计算。 */
-  const corrections = [
-    ...(handDrawn ? handDrawnHighlightCorrections(diagram, context, isDark) : []),
-    ...(isDark ? darkMermaidBackgroundCorrections(diagram, context) : []),
-  ];
+  const corrections = [...(handDrawn ? handDrawnHighlightCorrections(diagram, context, isDark) : []), ...(isDark ? darkMermaidBackgroundCorrections(diagram, context) : [])];
   for (const node of isDark ? diagram.querySelectorAll('g.node') : []) {
     /** 与会话主题使用相同的 Mermaid 节点填充形状。 */
     const shape = node.querySelector<SVGElement>(':is(rect, path, polygon, circle, ellipse).label-container, .label-container path');

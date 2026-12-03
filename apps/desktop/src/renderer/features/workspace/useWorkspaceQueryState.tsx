@@ -1225,10 +1225,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
       disposeNotification?.();
     };
   }, []);
-  const selectedTaskModelPushOperation = useMemo(
-    () => Object.values(taskModelPushPendingByTask).find((pending) => pending.navigationId === selectedNativeConversationId),
-    [selectedNativeConversationId, taskModelPushPendingByTask],
-  );
+  const selectedTaskModelPushOperation = useMemo(() => Object.values(taskModelPushPendingByTask).find((pending) => pending.navigationId === selectedNativeConversationId), [selectedNativeConversationId, taskModelPushPendingByTask]);
   const selectedTaskModelPushOptimisticState = selectedTaskModelPushOperation?.status === 'accepted' && selectedTaskModelPushOperation.choice.id === selectedNativeConversation?.id ? selectedTaskModelPushOperation.session : undefined;
   useEffect(() => {
     selectedNativeConversationIdRef.current = selectedNativeConversationId;
@@ -1585,10 +1582,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     : conversationDraftOpen && taskDetail && (!activeProjectId || taskDetail.projectId === activeProjectId)
       ? taskDetail
       : undefined;
-  const nativeSessionTaskRecord = useMemo(
-    () => (nativeSessionTaskRecordSource ? projectTaskModelPushManagementStatus(nativeSessionTaskRecordSource) : undefined),
-    [nativeSessionTaskRecordSource, projectTaskModelPushManagementStatus],
-  );
+  const nativeSessionTaskRecord = useMemo(() => (nativeSessionTaskRecordSource ? projectTaskModelPushManagementStatus(nativeSessionTaskRecordSource) : undefined), [nativeSessionTaskRecordSource, projectTaskModelPushManagementStatus]);
   const optimisticNativeSessionTaskStatus = nativeSessionTaskRecord ? optimisticTerminalTaskStatuses[nativeSessionTaskRecord.id] : undefined;
   const effectiveNativeSessionTaskRecord = useMemo(
     () => (nativeSessionTaskRecord && optimisticNativeSessionTaskStatus ? { ...nativeSessionTaskRecord, managementStatus: optimisticNativeSessionTaskStatus } : nativeSessionTaskRecord),
@@ -1642,9 +1636,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     const optimisticStatus = taskRecord ? optimisticTerminalTaskStatuses[taskRecord.id] : undefined;
     const effectiveTaskRecord = taskRecord && optimisticStatus ? { ...taskRecord, managementStatus: optimisticStatus } : taskRecord;
     const task = effectiveTaskRecord ? createSessionWorkspaceTask(effectiveTaskRecord, appShellSettings, appShellSettings.appLanguage) : null;
-    const owner: SessionConversationOwner = task
-      ? { kind: 'task', projectId: task.projectId, projectName: project.name, taskId: task.id, taskTitle: task.title }
-      : { kind: 'project', projectId: project.id, projectName: project.name };
+    const owner: SessionConversationOwner = task ? { kind: 'task', projectId: task.projectId, projectName: project.name, taskId: task.id, taskTitle: task.title } : { kind: 'project', projectId: project.id, projectName: project.name };
     const choices = task ? (projectedTaskConversationChoices[task.id] ?? []) : (nativeConversationChoicesByProject[project.id]?.choices ?? []);
     return {
       key: `${choice.projectId}:${choice.navigationId ?? choice.id}`,
@@ -1676,10 +1668,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     }
     return Object.fromEntries(entries);
   }, [nativeLegacyConversationDetails]);
-  const activeTaskManagementStatusLabels = useMemo(
-    () => buildConfiguredTaskManagementStatusLabels(activeTaskManagementStatusConfig, appShellSettings.appLanguage),
-    [activeTaskManagementStatusConfig, appShellSettings.appLanguage],
-  );
+  const activeTaskManagementStatusLabels = useMemo(() => buildConfiguredTaskManagementStatusLabels(activeTaskManagementStatusConfig, appShellSettings.appLanguage), [activeTaskManagementStatusConfig, appShellSettings.appLanguage]);
   const activeTaskManagementStatusIds = useMemo(() => activeTaskManagementStatusConfig.statuses.map((status) => status.id), [activeTaskManagementStatusConfig.statuses]);
   const taskStatusFilterValues: readonly TaskStatusFilter[] = useMemo(() => ['', 'unfinished', ...activeTaskManagementStatusIds], [activeTaskManagementStatusIds]);
   const selectedTask = conversationDraftOpen ? undefined : taskDetail && (!activeProjectId || taskDetail.projectId === activeProjectId) ? taskDetail : currentProjectTasks[0];

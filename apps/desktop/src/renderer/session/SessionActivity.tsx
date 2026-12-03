@@ -940,9 +940,7 @@ export function SessionProcessStatusHeader(props: {
         )
       ) : props.turn || countLabel || props.usage ? (
         <span className="session-process-meta">
-          {props.turn ? (
-            <SessionTurnDuration turn={props.turn} requests={props.requests ?? []} language={props.language} compact paused={props.paused} wrapMetric prefix={<Clock aria-hidden="true" weight="regular" />} />
-          ) : null}
+          {props.turn ? <SessionTurnDuration turn={props.turn} requests={props.requests ?? []} language={props.language} compact paused={props.paused} wrapMetric prefix={<Clock aria-hidden="true" weight="regular" />} /> : null}
           {countLabel ? (
             <span className="session-process-metric">
               <StackSimple aria-hidden="true" weight="regular" />

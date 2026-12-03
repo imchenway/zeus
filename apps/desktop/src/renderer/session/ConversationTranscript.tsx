@@ -532,7 +532,9 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   /** 新沟通消息形成过程边界；工具增量和旧历史补页不重复读取目录。 */
   const latestNavigationMessage = props.state.itemOrder.map((key) => props.state.items[key]).findLast((item) => item && ['user', 'assistant', 'commentary'].includes(itemRole(item)) && normalizeItemType(item.type) !== 'reasoning');
   /** 只观察最新发言的身份与结束状态，活动轮次同时跟进模型请求计数以补齐阶段账单。 */
-  const navigationRefreshKey = `${props.state.transportState}:${latestNavigationMessage?.clientUserMessageId ?? latestNavigationMessage?.itemId ?? ''}:${latestNavigationMessage?.status ?? ''}:${props.state.activeTurnId ? (props.state.sessionMetrics?.activity.modelRequestCount ?? 0) : ''}:${Object.entries(props.state.terminalTurnIds)
+  const navigationRefreshKey = `${props.state.transportState}:${latestNavigationMessage?.clientUserMessageId ?? latestNavigationMessage?.itemId ?? ''}:${latestNavigationMessage?.status ?? ''}:${props.state.activeTurnId ? (props.state.sessionMetrics?.activity.modelRequestCount ?? 0) : ''}:${Object.entries(
+    props.state.terminalTurnIds,
+  )
     .map(([id, status]) => `${id}:${status}`)
     .join('|')}:${props.state.pendingRequests
     .filter(isAnsweredUserInputRequest)
@@ -1680,7 +1682,18 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     lastMaintainedSignatureRef.current = signature;
     // 原位文字变化由实际行高和 DOM 观察器接管，只有条目增删或重排需要主动贴底。
     maintainLatestPosition();
-  }, [historyHydrated, historyPositioned, maintainLatestPosition, props.creationStatus?.error, props.creationStatus?.state, props.historyLoading, props.state.conversationId, props.state.itemOrder, props.state.transcriptRevision, retainedVisible]);
+  }, [
+    historyHydrated,
+    historyPositioned,
+    maintainLatestPosition,
+    props.creationStatus?.error,
+    props.creationStatus?.state,
+    props.historyLoading,
+    props.state.conversationId,
+    props.state.itemOrder,
+    props.state.transcriptRevision,
+    retainedVisible,
+  ]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -2081,7 +2094,14 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
         {/* 无过程的轮次在可见正文前显示耗时；流式进行中沿用单一活体标题，不提前冒充完成态「用时」。 */}
         {isTurnSummary && !showV2DeferredDetails && (summaryLabel || (!handoff && turn && (replyVisible || !isActiveSessionTurn(turn)))) ? (
           <div className="session-turn-process-control">
-            {summaryLabel ?? (turn ? deferredReplyStillStreaming ? renderStreamingReplyHeader(turn, undefined, turnUsageFor(lastRowItem.turnId, turn)) : <SessionTurnDuration turn={turn} requests={props.state.pendingRequests} language={props.language} replyVisible={replyVisible} /> : null)}
+            {summaryLabel ??
+              (turn ? (
+                deferredReplyStillStreaming ? (
+                  renderStreamingReplyHeader(turn, undefined, turnUsageFor(lastRowItem.turnId, turn))
+                ) : (
+                  <SessionTurnDuration turn={turn} requests={props.state.pendingRequests} language={props.language} replyVisible={replyVisible} />
+                )
+              ) : null)}
           </div>
         ) : null}
         {!showV2DeferredDetails ? agentProgress : null}
@@ -3855,14 +3875,7 @@ export function projectTranscriptTurnRows(
   for (let index = 0; index < displayRows.length; index += 1) {
     const current = displayRows[index]!;
     const next = displayRows[index + 1];
-    if (
-      current.kind === 'turn_work' &&
-      !current.replyVisible &&
-      next?.kind === 'item' &&
-      !next.questionAnswer &&
-      isStageCommentaryItem(next.item) &&
-      next.item.turnId === current.turnId
-    ) {
+    if (current.kind === 'turn_work' && !current.replyVisible && next?.kind === 'item' && !next.questionAnswer && isStageCommentaryItem(next.item) && next.item.turnId === current.turnId) {
       arrangedRows.push(next, { ...current, stageAttached: true });
       index += 1;
       continue;

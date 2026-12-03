@@ -94,18 +94,7 @@ const environmentStatusCache = new WeakMap<DashboardClient, Map<string, GitEnvir
 /** 分支引用一致时提供单键复制，存在差异时按仓库展示。 */
 function SessionBranchCard(props: { kind: 'source' | 'current'; reclaimed?: boolean; zh: boolean; branches?: GitEnvironmentStatus['sourceBranches']; branch: string | null; emptyLabel: string; error?: unknown }) {
   /** 来源是工作树创建时的引用；已回收后展示任务分支名，活跃态展示实际签出的当前分支。 */
-  const label =
-    props.kind === 'source'
-      ? props.zh
-        ? '来源分支'
-        : 'Source branch'
-      : props.reclaimed
-        ? props.zh
-          ? '任务分支'
-          : 'Task branch'
-        : props.zh
-          ? '当前分支'
-          : 'Current branch';
+  const label = props.kind === 'source' ? (props.zh ? '来源分支' : 'Source branch') : props.reclaimed ? (props.zh ? '任务分支' : 'Task branch') : props.zh ? '当前分支' : 'Current branch';
   /** 同名判断以首仓真实分支为起点。 */
   const firstBranch = props.branches?.[0]?.branch;
   /** 多仓只有分支全部已知且一致时才复制单个名称。 */
@@ -607,7 +596,15 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                       emptyLabel={branchLoading ? (zh ? '正在读取分支…' : 'Loading branch…') : zh ? '未记录' : 'Not recorded'}
                     />
                   ) : null}
-                  <SessionBranchCard kind="current" reclaimed={reclaimed} zh={zh} branches={workspaceState === 'error' ? undefined : summary?.workingBranches} branch={currentBranch} emptyLabel={missingCurrentBranch} error={workspaceError} />
+                  <SessionBranchCard
+                    kind="current"
+                    reclaimed={reclaimed}
+                    zh={zh}
+                    branches={workspaceState === 'error' ? undefined : summary?.workingBranches}
+                    branch={currentBranch}
+                    emptyLabel={missingCurrentBranch}
+                    error={workspaceError}
+                  />
 
                   {subagentCount > 0 && props.onOpenSubagents ? (
                     <Button unstyled type="button" className="session-quick-actions-row" onClick={(event) => openSubagents(event.currentTarget)}>

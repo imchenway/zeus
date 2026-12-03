@@ -787,10 +787,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     ),
     [searchOpen, workspaceSearchLabel],
   );
-  const sidebarNotificationCenter = useMemo(
-    () => <NotificationCenter model={notifications} language={appShellSettings.appLanguage} projects={snapshot.projects} />,
-    [appShellSettings.appLanguage, notifications, snapshot.projects],
-  );
+  const sidebarNotificationCenter = useMemo(() => <NotificationCenter model={notifications} language={appShellSettings.appLanguage} projects={snapshot.projects} />, [appShellSettings.appLanguage, notifications, snapshot.projects]);
   /** 稳定化传给侧栏、顶栏导航、项目工具与任务工作区的动作回调，隔离按钮点击引发的无谓全树重渲染。 */
   const workspaceStableActionsRef = useRef({
     saveSidebarConversationFilters,
@@ -960,18 +957,19 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   }, []);
   const taskWorkspaceModelPushEntry = useMemo(
     () =>
-      taskModelPushTaskId && (taskModelPushEntry === 'checking' || taskModelPushEntry === 'error')
-        ? { taskId: taskModelPushTaskId, status: taskModelPushEntry, error: taskModelPushEntry === 'error' ? taskModelPushError : null }
-        : undefined,
+      taskModelPushTaskId && (taskModelPushEntry === 'checking' || taskModelPushEntry === 'error') ? { taskId: taskModelPushTaskId, status: taskModelPushEntry, error: taskModelPushEntry === 'error' ? taskModelPushError : null } : undefined,
     [taskModelPushEntry, taskModelPushError, taskModelPushTaskId],
   );
   const stableOpenTaskDetailFromSession = useCallback((taskId: string) => {
     void workspaceStableActionsRef.current.openTaskDetailPane(taskId);
   }, []);
-  const stableOpenTaskDetailFromDrawer = useCallback((taskId: string) => {
-    setSessionDrawerTarget(undefined);
-    void workspaceStableActionsRef.current.openTaskDetailPane(taskId);
-  }, [setSessionDrawerTarget]);
+  const stableOpenTaskDetailFromDrawer = useCallback(
+    (taskId: string) => {
+      setSessionDrawerTarget(undefined);
+      void workspaceStableActionsRef.current.openTaskDetailPane(taskId);
+    },
+    [setSessionDrawerTarget],
+  );
   /** 所有项目源码搜索结果共用文件导航与未保存保护。 */
   function openSourceMatch(project: ProjectRecord, match: ProjectSourceContentMatch): void {
     if (activeSourceTarget?.project.id === project.id) {
