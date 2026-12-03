@@ -6,6 +6,7 @@ import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/dist/csr/Caret
 import { CheckCircleIcon as CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
 import { CircleIcon as Circle } from '@phosphor-icons/react/dist/csr/Circle';
 import { CircleNotchIcon as CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { ClockIcon as Clock } from '@phosphor-icons/react/dist/csr/Clock';
 import { StackSimpleIcon as StackSimple } from '@phosphor-icons/react/dist/csr/StackSimple';
 import { FileTextIcon as FileText } from '@phosphor-icons/react/dist/csr/FileText';
 import { FolderOpenIcon as FolderOpen } from '@phosphor-icons/react/dist/csr/FolderOpen';
@@ -21,7 +22,7 @@ import { GlobeSimpleIcon as GlobeSimple } from '@phosphor-icons/react/dist/csr/G
 import { DesktopIcon as Desktop } from '@phosphor-icons/react/dist/csr/Desktop';
 import { CubeIcon as Cube } from '@phosphor-icons/react/dist/csr/Cube';
 import { activityOutcome, activityOutcomeLabel, nativeActivityTitle, nativeActivityTool } from './activityPresentation.js';
-import type { ConversationFileLocation, ConversationOpenTarget, ConversationResource, ConversationResourcePreview } from '@zeus/shared';
+import type { ConversationFileLocation, ConversationOpenTarget, ConversationResource, ConversationResourcePreview, ConversationTurnUsage } from '@zeus/shared';
 import { ConversationResourceCards, defaultOpenTarget, isImageResource } from './ConversationResources.js';
 import { isAssistantDeliverableItem, type NativeConversationToolResultPage, type NativePendingRequest, type NativeSessionItemBuffer, type NativeTurnPlanSnapshot, type NativeTurnSnapshot } from './sessionTypes.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
@@ -30,6 +31,8 @@ import type { CodexApiClient } from '../features/codex/codexApiClient.js';
 import { Button } from '../ui/Button.js';
 import { SessionReasoningText, SessionStatusTitle } from './SessionReasoningText.js';
 import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
+import { MessageCostIcon, MessageTokenIcon } from './SessionMessageIcons.js';
+import { describeUsageMetrics } from './tokenUsageFormat.js';
 
 /** 会话及其子线程共用当前连接的技能清单读取入口。 */
 export const ActivitySkillCatalogContext = createContext<CodexApiClient['loadSkills'] | undefined>(undefined);
@@ -144,11 +147,7 @@ export const SessionLiveProcessFeed = memo(function SessionLiveProcessFeed(
           {visible.map((item) =>
             normalizeType(item.type) === 'reasoning' ? (
               <CompletedThoughtRow key={item.key} item={item} language={props.language} renderDetail={props.renderThoughtDetail} />
-            ) : !isOperationalActivityItem(item) ? (
-              <li key={item.key} className="session-live-progress-note">
-                <span>{item.text.trim()}</span>
-              </li>
-            ) : (
+            ) : isOperationalActivityItem(item) ? (
               <ActivityItemRow
                 key={item.key}
                 item={item}
@@ -160,7 +159,7 @@ export const SessionLiveProcessFeed = memo(function SessionLiveProcessFeed(
                 onLoadResourcePreview={props.onLoadResourcePreview}
                 previewImages
               />
-            ),
+            ) : null,
           )}
         </ol>
       ) : null}
@@ -793,10 +792,12 @@ export function SessionTurnDuration(props: {
   compact?: boolean;
   /** 等待与短暂重连期间冻结顶栏时间。 */
   paused?: boolean;
-  /** 时长实际可展示时附带的前置分隔符，避免 duration 缺失时残留孤立分隔点。 */
+  /** 时长实际可展示时附带的前置图标或分隔符，避免 duration 缺失时残留孤立节点。 */
   prefix?: ReactNode;
   /** 时长实际可展示时附带的后置分隔符，避免 duration 缺失时残留孤立分隔点。 */
   suffix?: ReactNode;
+  /** 以统一指标原语包裹图标与时长，避免缺失时间时渲染空壳。 */
+  wrapMetric?: boolean;
 }) {
   /** 隐藏保留页暂停每秒计时器，切回可见时再立即校准。 */
   const retainedVisible = useContext(ConversationVisibilityContext);
@@ -850,7 +851,7 @@ export function SessionTurnDuration(props: {
           : terminalStatus === 'failed'
             ? `Failed after ${value}`
             : `Took ${value}`;
-  return (
+  const content = (
     <>
       {props.prefix}
       <time className="session-turn-duration" dateTime={`PT${totalSeconds}S`} data-active={active || undefined} data-status={active ? 'active' : terminalStatus}>
@@ -859,6 +860,7 @@ export function SessionTurnDuration(props: {
       {props.suffix}
     </>
   );
+  return props.wrapMetric ? <span className="session-process-metric">{content}</span> : content;
 }
 
 function operationCountLabel(count: number | undefined, language: SessionUiLanguage) {
@@ -866,7 +868,52 @@ function operationCountLabel(count: number | undefined, language: SessionUiLangu
   return language === 'zh-CN' ? `${count} 项操作` : `${count} ${count === 1 ? 'operation' : 'operations'}`;
 }
 
-/** 独立运行提示和活动过程共用一行，首条工具到达时保持标题、时长与圆点对齐。 */
+/** 阶段轻槽与活体顶栏共用 Token / 费用图标原语，悬停明细与正文底栏保持同源。 */
+function ProcessUsageAtoms(props: { usage: ConversationTurnUsage; language: SessionUiLanguage; scope: 'turn' | 'stage' }) {
+  const summary = describeUsageMetrics(props.usage, props.language, props.scope);
+  return (
+    <>
+      <span className="session-process-metric" data-icon-tooltip={summary.tokenLabel} aria-label={summary.tokenLabel}>
+        <MessageTokenIcon />
+        <span>{summary.tokenText}</span>
+      </span>
+      {summary.costText ? (
+        <span className="session-process-metric session-process-metric-cost" data-icon-tooltip={summary.costLabel} aria-label={summary.costLabel}>
+          <MessageCostIcon />
+          <span>{summary.costText}</span>
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+/** 阶段轻槽展开后在顶部展示一行紧凑的输入/输出/费用明细。 */
+function StageUsageBreakdownStrip(props: { usage: ConversationTurnUsage; language: SessionUiLanguage }) {
+  const zh = props.language === 'zh-CN';
+  const summary = describeUsageMetrics(props.usage, props.language, 'stage');
+  if (!summary.inputCompact && !summary.outputCompact && !summary.costText) return null;
+  return (
+    <div className="session-process-usage-strip">
+      {summary.inputCompact ? (
+        <span>
+          {zh ? '输入' : 'Input'} <strong>{summary.inputCompact}</strong>
+        </span>
+      ) : null}
+      {summary.outputCompact ? (
+        <span>
+          {zh ? '输出' : 'Output'} <strong>{summary.outputCompact}</strong>
+        </span>
+      ) : null}
+      {summary.costText ? (
+        <span>
+          {zh ? '费用' : 'Cost'} <strong>{summary.costText}</strong>
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/** 独立运行提示和活动过程共用一行，首条工具到达时保持标题、时长、用量与圆点对齐。 */
 export function SessionProcessStatusHeader(props: {
   titleText: string;
   language: SessionUiLanguage;
@@ -878,9 +925,9 @@ export function SessionProcessStatusHeader(props: {
   turn?: NativeTurnSnapshot;
   requests?: NativePendingRequest[];
   itemCount?: number;
+  usage?: ConversationTurnUsage | null;
 }) {
   const countLabel = operationCountLabel(props.itemCount, props.language);
-  const separator = <span aria-hidden="true">·</span>;
   return (
     <span className="session-process-header" data-waiting={props.waiting || undefined}>
       {props.leadingIcon ?? <span aria-hidden="true" className="session-live-beacon" data-state={props.waiting ? 'waiting' : 'running'} data-paused={props.paused || undefined} />}
@@ -891,22 +938,25 @@ export function SessionProcessStatusHeader(props: {
         ) : (
           <span className="session-inline-progress is-indeterminate" aria-hidden="true" />
         )
-      ) : props.turn || countLabel ? (
+      ) : props.turn || countLabel || props.usage ? (
         <span className="session-process-meta">
-          {props.turn ? <SessionTurnDuration turn={props.turn} requests={props.requests ?? []} language={props.language} compact paused={props.paused} prefix={separator} /> : null}
-          {countLabel ? (
-            <>
-              {separator}
-              <span>{countLabel}</span>
-            </>
+          {props.turn ? (
+            <SessionTurnDuration turn={props.turn} requests={props.requests ?? []} language={props.language} compact paused={props.paused} wrapMetric prefix={<Clock aria-hidden="true" weight="regular" />} />
           ) : null}
+          {countLabel ? (
+            <span className="session-process-metric">
+              <StackSimple aria-hidden="true" weight="regular" />
+              <span>{countLabel}</span>
+            </span>
+          ) : null}
+          {props.usage ? <ProcessUsageAtoms usage={props.usage} language={props.language} scope="turn" /> : null}
         </span>
       ) : null}
     </span>
   );
 }
 
-/** 阶段入口显示真实操作数，整轮入口同时展示轮次用时与真实操作数，时间缺失时保留原有文案。 */
+/** 阶段入口以 8px 轻槽展示操作数、耗时与阶段拆账，整轮入口只展示操作数与用时，账单交由正文底栏承接。 */
 export function SessionTurnProcessDisclosure(props: {
   language: SessionUiLanguage;
   children: ReactNode;
@@ -929,6 +979,12 @@ export function SessionTurnProcessDisclosure(props: {
   requests?: NativePendingRequest[];
   /** 阶段与整轮入口共用的真实操作数量。 */
   itemCount?: number;
+  /** 运行中紧跟中途说明下方的已闭合阶段轻槽。 */
+  stageAttached?: boolean;
+  /** 已闭合阶段真实耗时（毫秒）。 */
+  stageDurationMs?: number | null;
+  /** 已闭合阶段按逐请求账本归集的 Token 与费用。 */
+  stageUsage?: ConversationTurnUsage | null;
   /** 最终正文已经显示，用于切换用时文案，真实计时仍随轮次终态停止。 */
   replyVisible?: boolean;
   open?: boolean;
@@ -979,24 +1035,55 @@ export function SessionTurnProcessDisclosure(props: {
           : 'View process';
   /** 阶段入口保持固定数量，整轮入口同时展示真实用时与操作数。 */
   const visibleCountLabel = props.labelKind !== 'details' ? countLabel : null;
+  const stageDurationText = props.stageDurationMs != null && Number.isFinite(props.stageDurationMs) && props.stageDurationMs >= 0 ? formatDuration(Math.max(0, Math.floor(props.stageDurationMs / 1_000))) : null;
+  const terminalAlert = props.turn?.status === 'interrupted' || props.turn?.status === 'failed';
   /** 悬停提示和无障碍名称仍说明查看或收起动作，并保留真实操作数量。 */
   const detailLabel = props.summaryLabel ?? countLabel;
   const accessibleLabel = detailLabel ? `${label}${props.language === 'zh-CN' ? '，' : ', '}${detailLabel}` : label;
-  const separator = <span aria-hidden="true">·</span>;
+  const useSlotSurface = !props.statusHeader && !props.headerOnly && !props.summaryLabel && props.labelKind !== 'details' && (Boolean(props.stageAttached) || Boolean(visibleCountLabel) || Boolean(props.turn));
   const durationNode = props.turn ? (
-    <SessionTurnDuration turn={props.turn} requests={props.requests ?? []} language={props.language} fallback={visibleCountLabel ? undefined : label} replyVisible={props.replyVisible} suffix={visibleCountLabel ? separator : undefined} />
+    <SessionTurnDuration
+      turn={props.turn}
+      requests={props.requests ?? []}
+      language={props.language}
+      compact={Boolean(visibleCountLabel && !terminalAlert && props.replyVisible)}
+      fallback={visibleCountLabel ? undefined : label}
+      replyVisible={props.replyVisible}
+      wrapMetric
+      prefix={<Clock aria-hidden="true" weight="regular" />}
+    />
   ) : null;
   const summaryContent =
     props.summaryLabel ??
-    (durationNode && visibleCountLabel ? (
+    ((props.stageAttached && !terminalAlert) || (!props.turn && visibleCountLabel) ? (
       <span className="session-turn-summary-parts">
+        {visibleCountLabel ? (
+          <span className="session-process-metric is-primary">
+            <StackSimple aria-hidden="true" weight="regular" />
+            <span>{visibleCountLabel}</span>
+          </span>
+        ) : (
+          <span>{label}</span>
+        )}
+        {stageDurationText ? (
+          <span className="session-process-metric">
+            <Clock aria-hidden="true" weight="regular" />
+            <span>{stageDurationText}</span>
+          </span>
+        ) : null}
+        {props.stageUsage ? <ProcessUsageAtoms usage={props.stageUsage} language={props.language} scope="stage" /> : null}
+      </span>
+    ) : durationNode && visibleCountLabel ? (
+      <span className="session-turn-summary-parts">
+        <span className="session-process-metric is-primary">
+          <StackSimple aria-hidden="true" weight="regular" />
+          <span>{visibleCountLabel}</span>
+        </span>
         {durationNode}
-        <span>{visibleCountLabel}</span>
       </span>
     ) : (
       (visibleCountLabel ?? durationNode ?? label)
     ));
-  const terminalAlert = props.turn?.status === 'interrupted' || props.turn?.status === 'failed';
   /** 展开/收起与活体流收口共用单一容器高度过渡，避免双容器互斥造成的 0ms 瞬塌与空白壳。 */
   const liveCollapseTiming = useMemo(() => ({ enterMs: 220, exitMs: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }), []);
   const liveOpen = !open && !props.headerOnly && Boolean(props.renderLiveStream);
@@ -1051,7 +1138,15 @@ export function SessionTurnProcessDisclosure(props: {
     props.onOpenChange?.(next, trigger);
   }
   return (
-    <section className="session-turn-process" data-label-kind={props.labelKind ?? 'process'} data-open={open || undefined} data-active={Boolean(props.statusHeader) || undefined} aria-busy={props.loading || undefined}>
+    <section
+      className="session-turn-process"
+      data-label-kind={props.labelKind ?? 'process'}
+      data-open={open || undefined}
+      data-active={Boolean(props.statusHeader) || undefined}
+      data-slot={useSlotSurface || undefined}
+      data-stage-attached={props.stageAttached || undefined}
+      aria-busy={props.loading || undefined}
+    >
       <div className="session-turn-process-control">
         <Button
           unstyled
@@ -1088,6 +1183,7 @@ export function SessionTurnProcessDisclosure(props: {
                   {props.language === 'zh-CN' ? '正在读取处理过程…' : 'Loading process…'}
                 </p>
               ) : null}
+              {!props.contentPending && props.stageUsage ? <StageUsageBreakdownStrip usage={props.stageUsage} language={props.language} /> : null}
               {props.contentPending ? null : props.children}
               {props.error ? (
                 <p className="session-v2-page-error" role="alert">

@@ -1,5 +1,5 @@
 import type { SessionUiLanguage } from './ThreadItemView.js';
-import type { EstimatedMoney } from '@zeus/shared';
+import type { ConversationTurnUsage, EstimatedMoney } from '@zeus/shared';
 
 const TOKEN_USAGE_UNITS = [
   { suffix: '', divisor: 1 },
@@ -53,4 +53,40 @@ export function formatRuntimeCosts(costs: EstimatedMoney[], language: SessionUiL
 /** 仅有历史美元字段时仍走相同的两位小数与小额规则。 */
 export function formatUsdEstimate(value: number, language: SessionUiLanguage): string {
   return formatRuntimeCosts([{ currency: 'USD', amount: value }], language);
+}
+
+/** 阶段轻槽、活体顶栏与正文底栏共用同一套用量文案与三行悬停明细。 */
+export function describeUsageMetrics(
+  usage: ConversationTurnUsage,
+  language: SessionUiLanguage,
+  scope: 'turn' | 'stage' = 'turn',
+): {
+  tokenText: string;
+  costText: string | null;
+  tokenLabel: string;
+  costLabel: string;
+  inputCompact: string | null;
+  outputCompact: string | null;
+} {
+  const zh = language === 'zh-CN';
+  const tokens = formatTokenCount(usage.totalTokens, language);
+  const partial = zh ? '（部分）' : ' (partial)';
+  const cost = usage.costs.length ? formatRuntimeCosts(usage.costs, language) : null;
+  const hasField = (field: 'inputTokens' | 'outputTokens') => !usage.reportedTokenFields || usage.reportedTokenFields.includes(field);
+  const reportedCount = (field: 'inputTokens' | 'outputTokens') => (!hasField(field) ? (zh ? '未上报' : 'Not reported') : `${formatTokenCount(usage[field], language).exact} Token`);
+  const usagePrefix = scope === 'stage' ? (zh ? '本阶段消耗' : 'Stage usage') : zh ? '本轮消耗' : 'Turn usage';
+  const costPrefix = scope === 'stage' ? (zh ? '本阶段费用' : 'Stage cost') : zh ? '本轮费用' : 'Turn cost';
+  const tokenLabel = `${usagePrefix} ${tokens.exact} Token${usage.usageComplete ? '' : partial}\n${zh ? '输入' : 'Input'} ${reportedCount('inputTokens')}\n${zh ? '输出' : 'Output'} ${reportedCount('outputTokens')}`;
+  const unavailableBreakdown = zh ? '暂无明细' : 'Breakdown unavailable';
+  const inputCost = usage.inputCosts?.length ? `${formatRuntimeCosts(usage.inputCosts, language)}${usage.inputCostComplete ? '' : partial}` : unavailableBreakdown;
+  const outputCost = usage.outputCosts?.length ? `${formatRuntimeCosts(usage.outputCosts, language)}${usage.outputCostComplete ? '' : partial}` : unavailableBreakdown;
+  const costLabel = `${costPrefix} ${cost ? `${cost}${usage.costComplete ? '' : partial}` : zh ? '暂无价格' : 'Price unavailable'}\n${zh ? '输入' : 'Input'} ${inputCost}\n${zh ? '输出' : 'Output'} ${outputCost}`;
+  return {
+    tokenText: `${tokens.compact}${usage.usageComplete ? '' : '*'}`,
+    costText: cost ? `${cost}${usage.costComplete ? '' : '*'}` : null,
+    tokenLabel,
+    costLabel,
+    inputCompact: hasField('inputTokens') ? formatTokenCount(usage.inputTokens, language).compact : null,
+    outputCompact: hasField('outputTokens') ? formatTokenCount(usage.outputTokens, language).compact : null,
+  };
 }

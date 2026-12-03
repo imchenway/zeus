@@ -38,6 +38,7 @@ import {
   conversationSchemaGeneration,
   type ConversationSessionMetricsSnapshot,
   modelHistoryContentWithToolProjectionSql,
+  readConversationProcessGroupUsage,
   readConversationSessionMetrics,
   readConversationUsageInformation,
   readLatestContextCapacityEvidence,
@@ -1160,39 +1161,56 @@ export class ConversationSnapshotV2Repository {
       });
     }
     directory.sort((left, right) => (left.placement?.order ?? Number.MAX_SAFE_INTEGER) - (right.placement?.order ?? Number.MAX_SAFE_INTEGER) || left.id.localeCompare(right.id));
-    /** 沟通边界来自持久消息位置，思考与操作详情不进入目录正文。 */
+    /** 沟通边界来自持久消息位置；操作交接与非正式计划不构成可见边界。 */
     const messageBoundaries = positionedRows
-      .filter((row) => row.preview.trim())
+      .filter((row) => {
+        if (!row.placement) return false;
+        if (row.role !== 'assistant') return true;
+        if (!row.preview.trim()) return false;
+        if (row.assistant_phase === 'plan' && row.formal_plan !== 1) return false;
+        return parseJsonRecordOrNull(row.assistant_metadata_json)?.operationHandoff !== true;
+      })
       .map((row) => ({
         turnId: row.turn_id,
         providerTurnId: row.provider_turn_id,
+        occurredAt: row.role === 'user' ? (row.message_created_at ?? row.confirmed_at) : row.confirmed_at,
         placement: row.placement!,
       }));
     /** 已回答询问也切断过程；同一消息的多个来源只登记一个边界。 */
     const boundaries = [
       ...new Map(
-        [...messageBoundaries, ...directory.filter((entry) => entry.requestId && entry.placement).map((entry) => ({ turnId: entry.turnId, providerTurnId: entry.providerTurnId, placement: entry.placement! }))].map((row) => [
-          row.placement.entryId,
-          row,
-        ]),
+        [
+          ...messageBoundaries,
+          ...directory
+            .filter((entry) => entry.requestId && entry.placement)
+            .map((entry) => ({ turnId: entry.turnId, providerTurnId: entry.providerTurnId, occurredAt: entry.occurredAt, placement: entry.placement! })),
+        ].map((row) => [row.placement.entryId, row]),
       ).values(),
     ]
       .filter((row) => row.placement.order !== null)
       .sort((left, right) => left.placement.order! - right.placement.order!);
     /** 每个区间仅包含身份、位置和总数，长工具输出不会进入首屏。 */
-    const ranges = boundaries.map((row, index) => ({
-      id: `turn-work-group:${row.placement.entryId}`,
-      turnId: row.turnId,
-      providerTurnId: row.providerTurnId,
-      afterEntryId: row.placement.entryId,
-      beforeEntryId: boundaries[index + 1]?.placement.entryId ?? null,
-      afterOrder: row.placement.order!,
-      beforeOrder: boundaries[index + 1]?.placement.order ?? null,
-    }));
+    const ranges = boundaries.map((row, index) => {
+      const next = boundaries[index + 1];
+      /** 仅当结束边界属于同一轮次时，才构成可计时的闭合阶段时间窗。 */
+      const sameTurnBeforeAt = next && next.turnId === row.turnId ? next.occurredAt : null;
+      return {
+        id: `turn-work-group:${row.placement.entryId}`,
+        turnId: row.turnId,
+        providerTurnId: row.providerTurnId,
+        afterEntryId: row.placement.entryId,
+        beforeEntryId: next?.placement.entryId ?? null,
+        afterOrder: row.placement.order!,
+        beforeOrder: next?.placement.order ?? null,
+        afterAt: row.occurredAt,
+        sameTurnBeforeAt,
+      };
+    });
     /** 固定区间、位置、别名的扫描顺序，使每个区间使用轮次位置索引，避免别名反复遍历全部区间。 */
-    const counts = this.db.select<{ id: string; item_count: number }>(
+    const counts = this.db.select<{ id: string; item_count: number; first_started_at: string | null }>(
       `SELECT json_extract(boundary.value, '$.id') AS id,
-              COUNT(DISTINCT CASE WHEN alias.facet = 'tool_activity' THEN entry.id END) AS item_count
+              COUNT(DISTINCT CASE WHEN alias.facet = 'tool_activity' THEN entry.id END) AS item_count,
+              MIN(conversation_process_items.started_at) AS first_started_at
          FROM json_each(?) AS boundary
          CROSS JOIN conversation_transcript_entries AS entry
            ON entry.conversation_id = ? AND entry.turn_id = json_extract(boundary.value, '$.turnId')
@@ -1212,8 +1230,47 @@ export class ConversationSnapshotV2Repository {
       [JSON.stringify(ranges), conversationId],
     );
     /** 空白区间不产生虚假的操作入口。 */
-    const countById = new Map(counts.map((row) => [row.id, row.item_count]));
-    const processGroups: ConversationProcessGroup[] = ranges.flatMap((range) => (countById.has(range.id) ? [{ ...range, itemCount: countById.get(range.id)! }] : []));
+    const countById = new Map(counts.map((row) => [row.id, row]));
+    const activeRanges = ranges.filter((range) => countById.has(range.id));
+    /** 闭合阶段按同轮相邻时间窗归集逐请求账本，并扣除等待用户审批/提问的区间。 */
+    const seenUsageTurns = new Set<string>();
+    const usageWindows = activeRanges.flatMap((range) => {
+      if (!range.sameTurnBeforeAt) return [];
+      const inclusiveStart = !seenUsageTurns.has(range.turnId);
+      seenUsageTurns.add(range.turnId);
+      return [{ id: range.id, turnId: range.turnId, afterAt: range.afterAt ?? countById.get(range.id)?.first_started_at ?? null, beforeAt: range.sameTurnBeforeAt, inclusiveStart }];
+    });
+    const usageById = readConversationProcessGroupUsage(this.db, conversationId, usageWindows);
+    const waitRequestsByTurn = new Map<string, Array<{ createdAt: string; resolvedAt: string | null }>>();
+    if (usageWindows.length > 0) {
+      const waitRows = this.db.select<{ turn_id: string; created_at: string; resolved_at: string | null }>(
+        `SELECT turn_id, created_at, resolved_at FROM conversation_server_requests WHERE conversation_id = ?`,
+        [conversationId],
+      );
+      for (const waitRow of waitRows) {
+        const list = waitRequestsByTurn.get(waitRow.turn_id);
+        const item = { createdAt: waitRow.created_at, resolvedAt: waitRow.resolved_at };
+        if (list) list.push(item);
+        else waitRequestsByTurn.set(waitRow.turn_id, [item]);
+      }
+    }
+    const processGroups: ConversationProcessGroup[] = activeRanges.map((range) => {
+      const stat = countById.get(range.id)!;
+      const durationMs = range.sameTurnBeforeAt ? stageDurationMs(range.afterAt ?? stat.first_started_at, range.sameTurnBeforeAt, waitRequestsByTurn.get(range.turnId) ?? []) : null;
+      const usage = usageById.get(range.id) ?? null;
+      return {
+        id: range.id,
+        turnId: range.turnId,
+        providerTurnId: range.providerTurnId,
+        afterEntryId: range.afterEntryId,
+        beforeEntryId: range.beforeEntryId,
+        afterOrder: range.afterOrder,
+        beforeOrder: range.beforeOrder,
+        itemCount: stat.item_count,
+        ...(durationMs !== null ? { durationMs } : {}),
+        ...(usage ? { usage } : {}),
+      };
+    });
     return { conversationId, throughEventSeq, orderEpoch, entries: directory, processGroups };
   }
 
@@ -3765,6 +3822,43 @@ function restoredAssistantImageAttachmentRef(row: {
     }
   }
   return row.attachment_ref;
+}
+
+/** 计算闭合阶段真实耗时（毫秒），扣除该时间窗内等待用户审批或提问的重叠区间。 */
+function stageDurationMs(startIso: string | null, endIso: string | null, requests: readonly { createdAt: string; resolvedAt: string | null }[]): number | null {
+  if (!startIso || !endIso) return null;
+  const startedAt = Date.parse(startIso);
+  const endedAt = Date.parse(endIso);
+  if (!Number.isFinite(startedAt) || !Number.isFinite(endedAt) || endedAt < startedAt) return null;
+  const intervals = requests
+    .flatMap((request) => {
+      const waitStart = Date.parse(request.createdAt);
+      const waitEnd = request.resolvedAt ? Date.parse(request.resolvedAt) : endedAt;
+      if (!Number.isFinite(waitStart) || !Number.isFinite(waitEnd)) return [];
+      const start = Math.max(startedAt, waitStart);
+      const end = Math.min(endedAt, waitEnd);
+      return end > start ? [{ start, end }] : [];
+    })
+    .sort((left, right) => left.start - right.start || left.end - right.end);
+  let waitingMs = 0;
+  let mergedStart = -1;
+  let mergedEnd = -1;
+  for (const interval of intervals) {
+    if (mergedStart < 0) {
+      mergedStart = interval.start;
+      mergedEnd = interval.end;
+      continue;
+    }
+    if (interval.start <= mergedEnd) {
+      mergedEnd = Math.max(mergedEnd, interval.end);
+      continue;
+    }
+    waitingMs += mergedEnd - mergedStart;
+    mergedStart = interval.start;
+    mergedEnd = interval.end;
+  }
+  if (mergedStart >= 0) waitingMs += mergedEnd - mergedStart;
+  return Math.max(0, endedAt - startedAt - waitingMs);
 }
 
 function parseJsonRecordOrNull(value: string | null): Record<string, unknown> | null {

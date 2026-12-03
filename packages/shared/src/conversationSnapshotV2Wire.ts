@@ -1,4 +1,5 @@
 import { parseCanonicalRequestUserInputQuestions } from './requestUserInput.js';
+import type { ConversationTurnUsage } from './codexUsage.js';
 import type { ConversationTranscriptEnvelope, ConversationTranscriptPlacement } from './conversationTranscriptWire.js';
 
 /** 仅缓存用户可见正文；磁盘读写和界面恢复共用同一格式身份。 */
@@ -91,6 +92,10 @@ export interface ConversationProcessGroup {
   beforeOrder: number | null;
   /** 已落库的操作总数，不使用已加载详情数量冒充总数。 */
   itemCount: number;
+  /** 已闭合阶段的真实耗时（毫秒，扣除等待用户时间）；未闭合或缺少时间时为空。 */
+  durationMs?: number | null;
+  /** 已闭合阶段按逐请求账本归集的 Token 与原币费用；无逐请求明细时为空。 */
+  usage?: ConversationTurnUsage | null;
 }
 
 /** 完整目录同时提供轻量操作组摘要，详情仍按需读取。 */

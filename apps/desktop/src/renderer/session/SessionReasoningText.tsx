@@ -320,6 +320,12 @@ export const SessionStatusTitle = memo(function SessionStatusTitle(props: { text
     const growing = props.text.startsWith(title.current);
     setTitle({ current: props.text, leaving: props.paused ? '' : growing ? title.leaving : title.current, revision: title.revision + (growing ? 0 : 1) });
   }
+  /** 后台切换槽位或减弱动效导致动画事件未触发时，限时清理过渡态以恢复扫光。 */
+  useEffect(() => {
+    if (!title.leaving || props.paused) return;
+    const timer = window.setTimeout(() => setTitle((value) => (value.revision === title.revision ? { ...value, leaving: '' } : value)), 260);
+    return () => window.clearTimeout(timer);
+  }, [title.leaving, title.revision, props.paused]);
   return (
     <span className="session-status-title-stage" title={props.text}>
       {title.leaving && !props.paused ? (

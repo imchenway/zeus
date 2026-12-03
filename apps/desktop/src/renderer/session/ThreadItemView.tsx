@@ -4,7 +4,7 @@ import { BrowserCommentPreview } from './BrowserCommentPreview.js';
 import { isAntigravityReasoningText } from './reasoningSummary.js';
 import { SessionReasoningText } from './SessionReasoningText.js';
 import type { ConversationTurnUsage, ZeusBrowserComment } from '@zeus/shared';
-import { formatRuntimeCosts, formatTokenCount } from './tokenUsageFormat.js';
+import { describeUsageMetrics } from './tokenUsageFormat.js';
 import { AnimatedSize } from '../ui/AnimatedSize.js';
 import { type FormEvent, type KeyboardEvent, memo, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import { useReadingState } from '../ui/readingState.js';
@@ -1329,35 +1329,16 @@ function MessageTimestamp(props: { dateTime: string; value: string }) {
 
 /** 有账本的助手正文显示轮次指标，输入与输出明细放在悬停和无障碍说明中。 */
 function MessageTurnUsage(props: { language: SessionUiLanguage; usage: ConversationTurnUsage }) {
-  /** 展示文案沿用当前会话语言。 */
-  const zh = props.language === 'zh-CN';
-  /** 可见文本保留总量，浮层使用精确数值。 */
-  const tokens = formatTokenCount(props.usage.totalTokens, props.language);
-  /** 用量与价格完整性分别提示，运行中显示当前已记录值。 */
-  const partial = zh ? '（部分）' : ' (partial)';
-  /** 金额复用运行详情的两位小数和原币符号，不引入汇率。 */
-  const cost = props.usage.costs.length ? formatRuntimeCosts(props.usage.costs, props.language) : null;
-  /** 共享提示支持换行，按账本口径分别列出本轮输入与输出。 */
-  const reportedCount = (field: 'inputTokens' | 'outputTokens') =>
-    props.usage.reportedTokenFields && !props.usage.reportedTokenFields.includes(field) ? (zh ? '未上报' : 'Not reported') : `${formatTokenCount(props.usage[field], props.language).exact} Token`;
-  const tokenLabel = `${zh ? '本轮消耗' : 'Turn usage'} ${tokens.exact} Token${props.usage.usageComplete ? '' : partial}\n${zh ? '输入' : 'Input'} ${reportedCount('inputTokens')}\n${zh ? '输出' : 'Output'} ${reportedCount('outputTokens')}`;
-  /** 缺少拆分依据时明确显示暂无明细，与真实零费用区分。 */
-  const unavailableBreakdown = zh ? '暂无明细' : 'Breakdown unavailable';
-  /** 输入费用包含缓存读取与写入，沿用账本逐请求价格快照。 */
-  const inputCost = props.usage.inputCosts?.length ? `${formatRuntimeCosts(props.usage.inputCosts, props.language)}${props.usage.inputCostComplete ? '' : partial}` : unavailableBreakdown;
-  /** 输出费用单独展示，输入侧缺价不影响输出侧的完整性。 */
-  const outputCost = props.usage.outputCosts?.length ? `${formatRuntimeCosts(props.usage.outputCosts, props.language)}${props.usage.outputCostComplete ? '' : partial}` : unavailableBreakdown;
-  /** 费用与 Token 使用同一三行提示结构；总费用继续保留缺价和部分标识。 */
-  const costLabel = `${zh ? '本轮费用' : 'Turn cost'} ${cost ? `${cost}${props.usage.costComplete ? '' : partial}` : zh ? '暂无价格' : 'Price unavailable'}\n${zh ? '输入' : 'Input'} ${inputCost}\n${zh ? '输出' : 'Output'} ${outputCost}`;
+  const summary = describeUsageMetrics(props.usage, props.language, 'turn');
   return (
     <div className="session-message-turn-usage">
-      <span role="group" aria-label={tokenLabel} data-icon-tooltip={tokenLabel} tabIndex={0}>
+      <span role="group" aria-label={summary.tokenLabel} data-icon-tooltip={summary.tokenLabel} tabIndex={0}>
         <MessageTokenIcon />
-        <span>{`${tokens.compact}${props.usage.usageComplete ? '' : '*'}`}</span>
+        <span>{summary.tokenText}</span>
       </span>
-      <span role="group" aria-label={costLabel} data-icon-tooltip={costLabel} tabIndex={0}>
+      <span role="group" aria-label={summary.costLabel} data-icon-tooltip={summary.costLabel} tabIndex={0}>
         <MessageCostIcon />
-        <span>{cost ? `${cost}${props.usage.costComplete ? '' : '*'}` : '—'}</span>
+        <span>{summary.costText ?? '—'}</span>
       </span>
     </div>
   );

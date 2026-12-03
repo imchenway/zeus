@@ -1374,8 +1374,7 @@
 }
 
 .session-codex-parity-v1 .session-streaming-markdown-placeholder span {
-  background: linear-gradient(90deg, var(--session-line-soft) 0%, color-mix(in srgb, var(--session-line-soft) 42%, var(--session-canvas)) 46%, var(--session-line-soft) 72%);
-  background-size: 220% 100%;
+  background: linear-gradient(90deg, var(--session-line-soft) 0%, var(--session-line-soft) 38%, color-mix(in srgb, var(--session-line-soft) 42%, var(--session-canvas)) 50%, var(--session-line-soft) 62%, var(--session-line-soft) 100%) 100% 0 / 280% 100% no-repeat;
   block-size: 9px;
   border-radius: 999px;
   inline-size: 82%;
@@ -2064,10 +2063,10 @@
 
 @keyframes session-streaming-skeleton {
   from {
-    background-position: 120% 0;
+    background-position: 100% 0;
   }
   to {
-    background-position: -120% 0;
+    background-position: 0% 0;
   }
 }
 
@@ -5629,18 +5628,22 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   margin-block-start: 0;
 }
 
-/* 轮次指标始终位于底栏右侧，与操作及时间使用相同行高。 */
+/* 轮次指标与阶段轻槽共用 8px 无边浅底槽语言，位于底栏右侧。 */
 .session-codex-parity-v1 .session-message-turn-usage {
+  align-items: center;
+  background: color-mix(in srgb, var(--session-text) 3.8%, transparent);
+  border-radius: 8px;
   color: var(--session-message-action);
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
-  font-size: 13px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
-  gap: 2px 14px;
+  gap: 2px 10px;
   justify-content: flex-end;
-  line-height: 28px;
+  line-height: 20px;
   margin-inline-start: auto;
   max-inline-size: 100%;
+  padding: 3px 9px;
 }
 
 /* 多币种金额过长时仍允许在列内换行。 */
@@ -5662,9 +5665,9 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 
 /* 轮次消耗与费用采用统一的小号线性图标，不随数值挤压变形。 */
 .session-codex-parity-v1 .session-message-turn-usage svg {
-  block-size: 15px;
+  block-size: 13.5px;
   flex-shrink: 0;
-  inline-size: 15px;
+  inline-size: 13.5px;
 }
 
 .session-codex-parity-v1 .session-item-images {
@@ -6000,7 +6003,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 .session-codex-parity-v1 .session-process-header:not([data-waiting]):not(:has([data-paused])) .session-status-title-current:not([data-swapped]) {
   animation: session-title-shimmer 2.4s ease-in-out infinite;
-  background: linear-gradient(100deg, var(--session-text) 0%, var(--session-text) 38%, var(--session-title-shimmer) 50%, var(--session-text) 62%, var(--session-text) 100%) 0 0 / 240% 100%;
+  background: linear-gradient(100deg, var(--session-text) 0%, var(--session-text) 40%, var(--session-title-shimmer) 50%, var(--session-text) 60%, var(--session-text) 100%) 100% 0 / 280% 100% no-repeat;
   background-clip: text;
   -webkit-background-clip: text;
   color: transparent;
@@ -6017,13 +6020,46 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 .session-codex-parity-v1 .session-process-meta {
   align-items: center;
-  color: var(--session-text-subtle, var(--session-text-muted));
+  color: var(--session-message-action, var(--session-text-subtle));
   display: inline-flex;
   flex: none;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  gap: 6px;
+  gap: 9px;
   white-space: nowrap;
+}
+/* 阶段轻槽、活体顶栏与完成过程入口共用同一套图标+数值原语。 */
+.session-codex-parity-v1 .session-process-metric {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  white-space: nowrap;
+}
+.session-codex-parity-v1 .session-process-metric > svg {
+  block-size: 13.5px;
+  flex-shrink: 0;
+  inline-size: 13.5px;
+}
+.session-codex-parity-v1 .session-process-metric.is-primary {
+  color: var(--session-text-muted);
+}
+/* 阶段轻槽展开后顶部展示一行紧凑的输入/输出/费用拆账条。 */
+.session-codex-parity-v1 .session-process-usage-strip {
+  align-items: center;
+  background: color-mix(in srgb, var(--session-text) 3.8%, transparent);
+  border-radius: 7px;
+  color: var(--session-text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  gap: 4px 12px;
+  padding: 5px 9px;
+}
+.session-codex-parity-v1 .session-process-usage-strip strong {
+  color: var(--session-text);
+  font-weight: 560;
 }
 .session-codex-parity-v1 .session-inline-progress {
   appearance: none;
@@ -6411,32 +6447,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 
 .session-codex-parity-v1 .session-activity-body > ol > li[data-status='running'] .session-activity-verb {
   font-weight: 520;
-}
-
-/* 跨 Provider 阶段进度播报（Codex commentary / AGY 前置说明）：在单块活体轨道内原位渲染，不拆分轮次。 */
-.session-codex-parity-v1 .session-activity-body > ol > li.session-live-progress-note {
-  background: color-mix(in srgb, var(--session-text) 3.5%, transparent);
-  border-radius: 6px;
-  color: var(--session-text);
-  display: block;
-  font-size: 12.5px;
-  line-height: 1.55;
-  margin-block: 2px;
-  margin-inline-start: 0;
-  min-block-size: 0;
-  overflow-wrap: anywhere;
-  padding: 4px 8px;
-}
-
-.session-codex-parity-v1 .session-activity-body > ol > li.session-live-progress-note::before {
-  display: none;
-}
-
-.session-codex-parity-v1 .session-activity-body > ol > li.session-live-progress-note > span {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
 }
 
 .session-codex-parity-v1 .session-activity-body > ol > li[data-kind='edit'][data-status='completed'] > .session-activity-item-icon {
@@ -11939,11 +11949,23 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .session-turn-summary-parts {
-  align-items: baseline;
+  align-items: center;
   display: inline-flex;
   flex-wrap: wrap;
   font-variant-numeric: tabular-nums;
-  gap: 0 6px;
+  gap: 2px 10px;
+}
+
+/* 附着在中途说明下方的阶段轻槽紧贴上文，弱化独立行距割裂感。 */
+.session-codex-parity-v1 .session-transcript-window-row:has(> .session-turn-process[data-stage-attached='true']) {
+  margin-block-start: -8px;
+}
+
+/* 窄窗口下活体顶栏优先保证标题、耗时与 Token 可见，次要费用项自动让位避免溢出。 */
+@container (max-width: 420px) {
+  .session-codex-parity-v1 .session-process-header .session-process-metric-cost {
+    display: none;
+  }
 }
 
 .session-codex-parity-v1 .session-turn-process-control:empty {
@@ -11978,6 +12000,41 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 .session-codex-parity-v1 .session-turn-process-control > button:focus-visible {
   outline: 2px solid var(--session-focus-outline);
   outline-offset: 2px;
+}
+
+/* 阶段入口与完成过程入口统一使用 8px 无边浅底槽，与正文底栏账单同源。 */
+.session-codex-parity-v1 .session-turn-process[data-slot='true'] > .session-turn-process-control > button {
+  background: color-mix(in srgb, var(--session-text) 3.8%, transparent);
+  border-radius: 8px;
+  color: var(--session-message-action, var(--session-text-muted));
+  font-size: 12px;
+  gap: 8px;
+  line-height: 20px;
+  min-block-size: 26px;
+  padding: 3px 9px;
+  transition:
+    background 140ms var(--session-ease-out),
+    color 140ms var(--session-ease-out);
+}
+
+.session-codex-parity-v1 .session-turn-process[data-slot='true'] > .session-turn-process-control > button:hover:not(:disabled):not([aria-disabled='true']) {
+  background: color-mix(in srgb, var(--session-text) 6.8%, transparent);
+  color: var(--session-text);
+}
+
+.session-codex-parity-v1 .session-turn-process[data-slot='true'] > .session-turn-process-control > button:hover:not(:disabled):not([aria-disabled='true']) .session-process-metric.is-primary,
+.session-codex-parity-v1 .session-turn-process[data-slot='true'][data-open='true'] > .session-turn-process-control > button .session-process-metric.is-primary {
+  color: inherit;
+}
+
+.session-codex-parity-v1 .session-turn-process[data-slot='true'][data-open='true'] > .session-turn-process-control > button {
+  background: color-mix(in srgb, var(--zeus-brand-primary, var(--session-accent)) 11%, transparent);
+  color: var(--zeus-brand-primary, var(--session-accent));
+}
+
+.session-codex-parity-v1 .session-turn-process[data-slot='true'][data-open='true'] > .session-turn-process-control > button > .session-turn-process-caret {
+  color: currentColor;
+  opacity: 0.9;
 }
 
 /* 子智能体进度沿用摘要的高度与焦点样式，窄栏只截断名称。 */
@@ -13959,8 +14016,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
 
 .session-codex-parity-v1 .session-loading-line {
   animation: session-working-sweep 1500ms var(--session-ease-out) infinite;
-  background: linear-gradient(90deg, var(--session-working-soft) 0%, color-mix(in oklab, var(--session-working-color) 20%, var(--session-canvas)) 48%, var(--session-working-soft) 76%);
-  background-size: 220% 100%;
+  background: linear-gradient(90deg, var(--session-working-soft) 0%, var(--session-working-soft) 38%, color-mix(in oklab, var(--session-working-color) 20%, var(--session-canvas)) 50%, var(--session-working-soft) 62%, var(--session-working-soft) 100%) 100% 0 / 280% 100% no-repeat;
 }
 
 .session-codex-parity-v1 .session-loading-line:nth-child(2) {
@@ -14110,11 +14166,11 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
 @keyframes session-working-sweep {
   0%,
   18% {
-    background-position: 120% 0;
+    background-position: 100% 0;
   }
   72%,
   100% {
-    background-position: -120% 0;
+    background-position: 0% 0;
   }
 }
 
@@ -14181,7 +14237,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   }
   88%,
   100% {
-    background-position: -100% 0;
+    background-position: 0% 0;
   }
 }
 @keyframes session-row-sweep {

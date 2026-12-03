@@ -2,7 +2,7 @@ import { reasoningTextSource, redactUserFacingErrorDetails } from '@zeus/shared'
 import { markConversationNavigationRenderReady } from '../performanceTraceContext.js';
 import type { ConversationSystemMessage, ConversationSystemMessageInput, ConversationTranscriptEnvelope, PortableContextCompactionProgress } from '@zeus/shared';
 import { systemMessageScope, useConversationSystemMessages, recordSystemMessage, recoverSystemMessage, setSystemMessageAnchor } from './conversationSystemMessages.js';
-import type { ConversationProcessGroup } from '@zeus/shared';
+import type { ConversationProcessGroup, ConversationTurnUsage } from '@zeus/shared';
 import { matchingInlineResource } from './ConversationMarkdown.js';
 import { inlineResourceRequestSignature } from './conversationResourceProjection.js';
 import { createTranscriptProjection, reuseTranscriptRows, reuseTranscriptTurnRows, updateTranscriptProjection, type TranscriptProjection } from './transcriptProjection.js';
@@ -531,8 +531,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   );
   /** 新沟通消息形成过程边界；工具增量和旧历史补页不重复读取目录。 */
   const latestNavigationMessage = props.state.itemOrder.map((key) => props.state.items[key]).findLast((item) => item && ['user', 'assistant', 'commentary'].includes(itemRole(item)) && normalizeItemType(item.type) !== 'reasoning');
-  /** 只观察最新发言的身份与结束状态，不订阅流式正文。 */
-  const navigationRefreshKey = `${props.state.transportState}:${latestNavigationMessage?.clientUserMessageId ?? latestNavigationMessage?.itemId ?? ''}:${latestNavigationMessage?.status ?? ''}:${Object.entries(props.state.terminalTurnIds)
+  /** 只观察最新发言的身份与结束状态，活动轮次同时跟进模型请求计数以补齐阶段账单。 */
+  const navigationRefreshKey = `${props.state.transportState}:${latestNavigationMessage?.clientUserMessageId ?? latestNavigationMessage?.itemId ?? ''}:${latestNavigationMessage?.status ?? ''}:${props.state.activeTurnId ? (props.state.sessionMetrics?.activity.modelRequestCount ?? 0) : ''}:${Object.entries(props.state.terminalTurnIds)
     .map(([id, status]) => `${id}:${status}`)
     .join('|')}:${props.state.pendingRequests
     .filter(isAnsweredUserInputRequest)
@@ -1755,7 +1755,12 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     if (props.state.terminalTurnIds[turnId] || (turn?.id && props.state.terminalTurnIds[turn.id]) || (turn?.providerTurnId && props.state.terminalTurnIds[turn.providerTurnId])) return false;
     return turn ? isActiveSessionTurn(turn) : true;
   };
-  const renderStreamingReplyHeader = (turn: NativeTurnSnapshot | undefined, itemCount?: number): ReactNode => (
+  const turnUsageFor = (turnId: string | null | undefined, turn?: NativeTurnSnapshot): ConversationTurnUsage | null =>
+    (turnId ? props.state.sessionMetrics?.turnUsage?.[turnId] : undefined) ??
+    (turn?.providerTurnId ? props.state.sessionMetrics?.turnUsage?.[turn.providerTurnId] : undefined) ??
+    (turn?.id ? props.state.sessionMetrics?.turnUsage?.[turn.id] : undefined) ??
+    null;
+  const renderStreamingReplyHeader = (turn: NativeTurnSnapshot | undefined, itemCount?: number, usage?: ConversationTurnUsage | null): ReactNode => (
     <SessionProcessStatusHeader
       language={props.language}
       titleText={props.language === 'zh-CN' ? '正在执行' : 'Executing'}
@@ -1766,6 +1771,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       turn={turn}
       requests={props.state.pendingRequests}
       itemCount={itemCount}
+      usage={usage}
     />
   );
 
@@ -1909,7 +1915,14 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       if (tailStatus || replyStillStreaming) liveHeaderSeenTurnsRef.current.add(row.turnId);
       const completedFromLive = !tailStatus && !replyStillStreaming && Boolean(row.replyVisible) && liveHeaderSeenTurnsRef.current.has(row.turnId);
       const closingLiveSnapshot = (completedFromLive || replyStillStreaming) && !completedHandoffConsumedRef.current.has(row.turnId) ? liveHandoffByTurnRef.current.get(row.turnId) : undefined;
-      const activeSummaryHeader = tailStatus ? <SessionProcessStatusHeader {...tailStatus} turn={turn} requests={props.state.pendingRequests} itemCount={count} /> : replyStillStreaming ? renderStreamingReplyHeader(turn, count) : null;
+      const liveTurnUsage = turnUsageFor(row.turnId, turn);
+      const stageDurationMs = row.stageAttached && !row.replyVisible ? (row.processGroup?.durationMs ?? fallbackSegmentDurationMs(row.segments)) : null;
+      const stageUsage = row.stageAttached && !row.replyVisible ? (row.processGroup?.usage ?? null) : null;
+      const activeSummaryHeader = tailStatus ? (
+        <SessionProcessStatusHeader {...tailStatus} turn={turn} requests={props.state.pendingRequests} itemCount={count} usage={liveTurnUsage} />
+      ) : replyStillStreaming ? (
+        renderStreamingReplyHeader(turn, count, liveTurnUsage)
+      ) : null;
       return (
         <>
           {hasProcessDetails ? (
@@ -1917,10 +1930,13 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
               language={props.language}
               afterSummary={agentProgress}
               summaryLabel={summaryLabel}
-              turn={handoff || (turnActive && !row.replyVisible) || !isTurnSummary ? undefined : turn}
+              turn={handoff || (turnActive && !row.replyVisible) || !isTurnSummary || (row.stageAttached && turnActive) ? undefined : turn}
               replyVisible={row.replyVisible}
               requests={props.state.pendingRequests}
               itemCount={count}
+              stageAttached={row.stageAttached}
+              stageDurationMs={stageDurationMs}
+              stageUsage={stageUsage}
               loading={Boolean(row.loadMore && processPaging?.loading)}
               error={row.loadMore ? processPaging?.error : null}
               contentPending={processContentPending}
@@ -2042,7 +2058,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             contentPending={Boolean(turnCompleted && renderProps.onLoadTurnProcess && (!v2ProcessPaging?.loaded || v2ProcessPaging.hasMore))}
             open={expandedRowKeys.has(expansionKey)}
             completedFromLive={deferredCompletedFromLive}
-            statusHeader={deferredReplyStillStreaming ? renderStreamingReplyHeader(turn) : undefined}
+            statusHeader={deferredReplyStillStreaming ? renderStreamingReplyHeader(turn, undefined, turnUsageFor(lastRowItem.turnId, turn)) : undefined}
             onOpenChange={(open, trigger) => setTranscriptRowExpanded(expansionKey, open, trigger)}
             onOpen={async () => {
               if (turnProcessNeedsLoad(v2ProcessPaging, turnCompleted)) await renderProps.onLoadTurnProcess?.(lastRowItem.turnId, turnCompleted);
@@ -2055,7 +2071,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
         {/* 无过程的轮次在可见正文前显示耗时；流式进行中沿用单一活体标题，不提前冒充完成态「用时」。 */}
         {isTurnSummary && !showV2DeferredDetails && (summaryLabel || (!handoff && turn && (replyVisible || !isActiveSessionTurn(turn)))) ? (
           <div className="session-turn-process-control">
-            {summaryLabel ?? (turn ? deferredReplyStillStreaming ? renderStreamingReplyHeader(turn) : <SessionTurnDuration turn={turn} requests={props.state.pendingRequests} language={props.language} replyVisible={replyVisible} /> : null)}
+            {summaryLabel ?? (turn ? deferredReplyStillStreaming ? renderStreamingReplyHeader(turn, undefined, turnUsageFor(lastRowItem.turnId, turn)) : <SessionTurnDuration turn={turn} requests={props.state.pendingRequests} language={props.language} replyVisible={replyVisible} /> : null)}
           </div>
         ) : null}
         {!showV2DeferredDetails ? agentProgress : null}
@@ -2208,6 +2224,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
                 status={status}
                 turn={activeTurnId ? turnByAnyIdentity(props.state.turnsByProviderId, activeTurnId) : undefined}
                 requests={props.state.pendingRequests}
+                usage={turnUsageFor(activeTurnId, activeTurnId ? turnByAnyIdentity(props.state.turnsByProviderId, activeTurnId) : undefined)}
                 onResize={requestLatestPositionAfterGeometryChange}
               />
             </TranscriptV2ContentBoundary>
@@ -2565,6 +2582,8 @@ export interface TranscriptTurnWorkRow {
   systemMessageBoundary?: boolean;
   /** 局部组使用持久边界与权威总数；整轮回看不限定局部边界。 */
   processGroup?: ConversationProcessGroup;
+  /** 运行中紧跟中途说明下方展示的已闭合阶段轻槽，不接管底部活体状态。 */
+  stageAttached?: boolean;
   kind: 'turn_work';
   key: string;
   turnId: string;
@@ -3205,7 +3224,13 @@ function resolveActiveStatusPresentation(
       break;
     }
   }
-  if (latestReplyIndex < 0) return { reasoningItem: rawReasoningItem, reasoningItems: activeItems.filter(isSummaryReasoning), hideStatus: false, backgroundOperationCount: 0 };
+  if (latestReplyIndex < 0) {
+    /** 外置中途说明已经收束前段阶段时，底部活体思考标题仅聚合其后的新思考。 */
+    const latestStageNote = [...activeItems].reverse().find((item) => isStageCommentaryItem(item));
+    const stageReasoning = latestStageNote ? activeItems.filter((item) => isSummaryReasoning(item) && isItemStrictlyAfter(item, latestStageNote, itemOrder)) : activeItems.filter(isSummaryReasoning);
+    const activeReasoning = rawReasoningItem && (!latestStageNote || isItemStrictlyAfter(rawReasoningItem, latestStageNote, itemOrder)) ? rawReasoningItem : null;
+    return { reasoningItem: activeReasoning, reasoningItems: stageReasoning, hideStatus: false, backgroundOperationCount: 0 };
+  }
 
   const latestReply = activeItems[latestReplyIndex]!;
   if ((isFinalAnswerItem(latestReply) || (latestReplyIndex === activeItems.length - 1 && isStreamingSdkReply(latestReply))) && (activeStatusKind === 'executing' || activeStatusKind === 'cached_summary')) {
@@ -3223,22 +3248,13 @@ function resolveActiveStatusPresentation(
   return { reasoningItem, reasoningItems, hideStatus, backgroundOperationCount };
 }
 
-/** 判断条目是否为归入统一实时过程轨的中途进度说明（如 Codex commentary 或 SDK toolUse 前置说明）。 */
-function isLiveProgressNoteItem(item: NativeSessionItemBuffer): boolean {
-  if (isReasoningProcessText(item) || isFinalAnswerItem(item) || isStreamingSdkReply(item)) return false;
-  const type = normalizeItemType(item.type);
-  if (type === 'reasoning' || type === 'contextupdate' || type === 'plan') return false;
-  const role = itemRole(item);
-  return role === 'assistant' || role === 'commentary';
-}
-
-/** 阶段中工具、原文思考与中途说明保持原有顺序，全供应商共用同一实时过程轨。 */
+/** 阶段中工具与原文思考保持原有顺序，全供应商共用同一实时过程轨。 */
 function collectLiveTurnWorkItems(segments?: readonly TranscriptTurnProcessSegment[]) {
   const items: NativeSessionItemBuffer[] = [];
   for (const segment of segments ?? []) {
     for (const row of segment.rows) {
       if (row.kind === 'activity') items.push(...row.items);
-      else if (row.kind === 'item' && (isReasoningProcessText(row.item) || isLiveProgressNoteItem(row.item)) && row.item.text.trim()) items.push(row.item);
+      else if (row.kind === 'item' && isReasoningProcessText(row.item) && row.item.text.trim()) items.push(row.item);
     }
   }
   return items;
@@ -3377,7 +3393,7 @@ function liveRunningPhaseLabel(item: NativeSessionItemBuffer, language: SessionU
 }
 
 /** 尚无活动过程行时也显示同一顶栏；只在实际尺寸变化时通知时间线贴底。 */
-function TranscriptActiveStatus(props: { status: ReturnType<typeof buildLiveProcessDescriptor>; turn?: NativeTurnSnapshot; requests?: NativePendingRequest[]; onResize?: () => void }) {
+function TranscriptActiveStatus(props: { status: ReturnType<typeof buildLiveProcessDescriptor>; turn?: NativeTurnSnapshot; requests?: NativePendingRequest[]; usage?: ConversationTurnUsage | null; onResize?: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!props.onResize || !ref.current) return;
@@ -3388,7 +3404,7 @@ function TranscriptActiveStatus(props: { status: ReturnType<typeof buildLiveProc
   return (
     <div className="session-transcript-thinking" ref={ref}>
       <div role="status" className="session-standalone-status">
-        <SessionProcessStatusHeader {...props.status} turn={props.turn} requests={props.requests} />
+        <SessionProcessStatusHeader {...props.status} turn={props.turn} requests={props.requests} usage={props.usage} />
       </div>
       {props.status.showFeed ? <SessionLiveProcessFeed {...props.status} /> : null}
     </div>
@@ -3824,15 +3840,65 @@ export function projectTranscriptTurnRows(
     return [{ kind: 'turn_work', key, turnId, segments: processRows.length ? [{ key: `${key}:content`, summary: null, rows: processRows }] : [], live: false, loadMore: true, replyVisible: true }, row];
   });
 
-  /** 当前状态只有一处：活动轮次最后一个过程组负责显示当前或最近动作。 */
+  /** B3 阶段配对：运行中紧跟中途说明前方的操作组附着到该说明下方，避免说明上方冒出孤立计数入口。 */
+  const arrangedRows: TranscriptTurnRow[] = [];
+  for (let index = 0; index < displayRows.length; index += 1) {
+    const current = displayRows[index]!;
+    const next = displayRows[index + 1];
+    if (
+      current.kind === 'turn_work' &&
+      !current.replyVisible &&
+      next?.kind === 'item' &&
+      !next.questionAnswer &&
+      isStageCommentaryItem(next.item) &&
+      next.item.turnId === current.turnId
+    ) {
+      arrangedRows.push(next, { ...current, stageAttached: true });
+      index += 1;
+      continue;
+    }
+    arrangedRows.push(current);
+  }
+
+  /** 当前状态只有一处：活动轮次最后一个未附着于中途说明的过程组负责显示当前或最近动作。 */
   let liveProcessIndex = -1;
   if (activeTurnId && !terminalTurnIds[activeTurnId] && !completedReplyKeys.has(activeTurnId)) {
-    for (let index = 0; index < displayRows.length; index += 1) {
-      const candidate = displayRows[index]!;
-      if (candidate.kind === 'turn_work' && candidate.turnId === activeTurnId) liveProcessIndex = index;
+    for (let index = 0; index < arrangedRows.length; index += 1) {
+      const candidate = arrangedRows[index]!;
+      if (candidate.kind === 'turn_work' && !candidate.stageAttached && candidate.turnId === activeTurnId) liveProcessIndex = index;
     }
   }
-  return displayRows.map((row, index) => (row.kind === 'turn_work' && row.live !== (index === liveProcessIndex) ? { ...row, live: index === liveProcessIndex } : row));
+  return arrangedRows.map((row, index) => (row.kind === 'turn_work' && row.live !== (index === liveProcessIndex) ? { ...row, live: index === liveProcessIndex } : row));
+}
+
+/** 运行中尚未收到目录分组耗时时，从本段已加载条目的真实起止时间兜底计算（不虚构耗时）。 */
+function fallbackSegmentDurationMs(segments: readonly TranscriptTurnProcessSegment[]): number | null {
+  let minMs = Infinity;
+  let maxMs = -Infinity;
+  for (const segment of segments) {
+    for (const row of segment.rows) {
+      const entries = row.kind === 'activity' ? row.items : row.kind === 'item' ? [row.item] : [];
+      for (const item of entries) {
+        const start = Date.parse(item.timelineAt ?? item.updatedAt ?? '');
+        const end = Date.parse(item.updatedAt ?? item.timelineAt ?? '');
+        if (Number.isFinite(start) && start < minMs) minMs = start;
+        if (Number.isFinite(end) && end > maxMs) maxMs = end;
+      }
+    }
+  }
+  return Number.isFinite(minMs) && Number.isFinite(maxMs) && maxMs >= minMs ? maxMs - minMs : null;
+}
+
+/** 识别运行中外置展示的中途进度说明（排除最终回答、提问、交接、计划和未定型 SDK 流式回复）。 */
+function isStageCommentaryItem(item: NativeSessionItemBuffer): boolean {
+  if (item.payload.operationHandoff === true || isRecoveredRequestUserInputItem(item)) return false;
+  if (item.type === 'plan' || isAssistantDeliverableItem(item)) return false;
+  const type = normalizeItemType(item.type);
+  if (type === 'reasoning' || type === 'contextupdate') return false;
+  const role = itemRole(item);
+  if (role !== 'assistant' && role !== 'commentary') return false;
+  if (role === 'assistant' && classifyAssistantMessage(item.payload, item.phase) !== 'progress') return false;
+  return !isFinalAnswerItem(item) && !isStreamingSdkReply(item) && Boolean(transcriptItemText(item).trim());
 }
 
 /** 操作数按原生条目计数，不用命令文本去重。 */
@@ -3933,9 +3999,9 @@ function isTurnProcessRow(row: TranscriptRow, collapseAssistantMessages = false)
   if (row.item.type === 'plan' || isAssistantDeliverableItem(row.item)) return false;
   // 思考与规则更新都归入处理过程，实际类型分别保留。
   if (normalizeItemType(row.item.type) === 'reasoning' || normalizeItemType(row.item.type) === 'contextupdate') return true;
-  // 除最终回答与尚未定型的 SDK 流式回复外，中途助手说明在运行中与完成后均统一归入当前过程块。
+  // 运行中保留中途助手说明外置可见；最终正文出现后统一收进整轮过程回看。
   if (itemRole(row.item) === 'assistant' || itemRole(row.item) === 'commentary') {
-    return !isFinalAnswerItem(row.item) && (collapseAssistantMessages || !isStreamingSdkReply(row.item));
+    return collapseAssistantMessages && !isFinalAnswerItem(row.item);
   }
   // 明确失败需要直接可见，不能因为没有最终答复而藏进过程入口。
   if (itemRole(row.item) === 'error') return false;

@@ -3193,6 +3193,38 @@ export function readConversationUsageInformation(db: ZeusDatabasePort, conversat
   return { cost, modelUsage: { models, total: sessionUsageFigures(ledger, requestOnly, samples, readSessionCost(db, conversationId, ledger, requestOnly)) } };
 }
 
+/** 按既有账本口径合并单笔或整轮用量，供轮次总账与阶段拆账共用。 */
+function mergeConversationTurnUsage(previous: ConversationTurnUsage | undefined, tokens: TokenUsageBreakdown, estimate: CodexUsageEstimate, complete: boolean): ConversationTurnUsage {
+  /** 已有美元账本沿用原金额，不从当前价格反推历史费用。 */
+  const costs = sumEstimatedCosts([estimate]);
+  /** 新账本逐请求拆分，汇总结果保留各侧缺价状态。 */
+  const breakdown = splitEstimatedUsageCosts(tokens, estimate);
+  return {
+    ...(estimate.reportedTokenFields || previous?.reportedTokenFields
+      ? { reportedTokenFields: [...new Set([...(previous ? (previous.reportedTokenFields ?? tokenUsageFields) : []), ...(estimate.reportedTokenFields ?? tokenUsageFields)])] }
+      : {}),
+    totalTokens: (previous?.totalTokens ?? 0) + tokens.totalTokens,
+    inputTokens: (previous?.inputTokens ?? 0) + tokens.inputTokens,
+    outputTokens: (previous?.outputTokens ?? 0) + tokens.outputTokens,
+    usageComplete: (previous?.usageComplete ?? true) && complete,
+    costs: sumEstimatedCosts([
+      { costs: previous?.costs ?? [], apiEquivalentUsd: null },
+      { costs, apiEquivalentUsd: null },
+    ]),
+    costComplete: (previous?.costComplete ?? true) && complete && estimate.coverage === 1 && costs.length > 0,
+    inputCosts: sumEstimatedCosts([
+      { costs: previous?.inputCosts ?? [], apiEquivalentUsd: null },
+      { costs: breakdown.inputCosts, apiEquivalentUsd: null },
+    ]),
+    outputCosts: sumEstimatedCosts([
+      { costs: previous?.outputCosts ?? [], apiEquivalentUsd: null },
+      { costs: breakdown.outputCosts, apiEquivalentUsd: null },
+    ]),
+    inputCostComplete: (previous?.inputCostComplete ?? true) && complete && breakdown.inputCostComplete,
+    outputCostComplete: (previous?.outputCostComplete ?? true) && complete && breakdown.outputCostComplete,
+  };
+}
+
 /** 历史轮次和正在显示的供应商轮次共用一份用量摘要。 */
 function groupConversationTurnUsage(rows: readonly SessionLedgerTurn[]): Record<string, ConversationTurnUsage> {
   /** 同一轮可能包含多个供应源账本，按币种合并后供两种身份复用。 */
@@ -3201,43 +3233,63 @@ function groupConversationTurnUsage(rows: readonly SessionLedgerTurn[]): Record<
     /** 金额与费率来自同一条已校验账本，不读取当前模型价格。 */
     const { estimate, usage: tokens } = row;
     if (!row.turn_id || estimate.reportedTokenFields?.length === 0) continue;
-    /** 已有美元账本沿用原金额，不从当前价格反推历史费用。 */
-    const costs = sumEstimatedCosts([estimate]);
-    /** 新账本逐请求拆分，汇总结果保留各侧缺价状态。 */
-    const breakdown = splitEstimatedUsageCosts(tokens, estimate);
-    /** 每个账本的覆盖状态独立保留，不能用已定价部分冒充全部。 */
-    const complete = row.usage_complete === 1;
     /** 持久轮次是汇总身份，实时身份只作为同一摘要的读取别名。 */
-    const previous = usageByTurn[row.turn_id];
-    /** 金额为零仍是有效记录；缺价则保留空数组。 */
-    const usage: ConversationTurnUsage = {
-      ...(estimate.reportedTokenFields || previous?.reportedTokenFields
-        ? { reportedTokenFields: [...new Set([...(previous ? (previous.reportedTokenFields ?? tokenUsageFields) : []), ...(estimate.reportedTokenFields ?? tokenUsageFields)])] }
-        : {}),
-      totalTokens: (previous?.totalTokens ?? 0) + tokens.totalTokens,
-      inputTokens: (previous?.inputTokens ?? 0) + tokens.inputTokens,
-      outputTokens: (previous?.outputTokens ?? 0) + tokens.outputTokens,
-      usageComplete: (previous?.usageComplete ?? true) && complete,
-      costs: sumEstimatedCosts([
-        { costs: previous?.costs ?? [], apiEquivalentUsd: null },
-        { costs, apiEquivalentUsd: null },
-      ]),
-      costComplete: (previous?.costComplete ?? true) && complete && estimate.coverage === 1 && costs.length > 0,
-      inputCosts: sumEstimatedCosts([
-        { costs: previous?.inputCosts ?? [], apiEquivalentUsd: null },
-        { costs: breakdown.inputCosts, apiEquivalentUsd: null },
-      ]),
-      outputCosts: sumEstimatedCosts([
-        { costs: previous?.outputCosts ?? [], apiEquivalentUsd: null },
-        { costs: breakdown.outputCosts, apiEquivalentUsd: null },
-      ]),
-      inputCostComplete: (previous?.inputCostComplete ?? true) && complete && breakdown.inputCostComplete,
-      outputCostComplete: (previous?.outputCostComplete ?? true) && complete && breakdown.outputCostComplete,
-    };
+    const usage = mergeConversationTurnUsage(usageByTurn[row.turn_id], tokens, estimate, row.usage_complete === 1);
     usageByTurn[row.turn_id] = usage;
     usageByTurn[row.provider_turn_id] = usage;
   }
   return usageByTurn;
+}
+
+/** 已闭合阶段的时间窗边界；同一轮次相邻窗口互斥，避免单笔请求被重复计入。 */
+export interface ConversationProcessGroupUsageWindow {
+  id: string;
+  turnId: string;
+  afterAt: string | null;
+  beforeAt: string;
+  /** 轮次首段包含起点时刻，后续段使用半开区间 (afterAt, beforeAt]。 */
+  inclusiveStart: boolean;
+}
+
+/** 按逐请求账本为已闭合操作组归集阶段 Token 与费用；无逐请求明细的运行时省略拆账。 */
+export function readConversationProcessGroupUsage(
+  db: Pick<ZeusDatabasePort, 'select'>,
+  conversationId: string,
+  windows: readonly ConversationProcessGroupUsageWindow[],
+): Map<string, ConversationTurnUsage> {
+  const result = new Map<string, ConversationTurnUsage>();
+  if (!windows.length) return result;
+  const ledgerByTurn = new Map<string, SessionLedgerTurn[]>();
+  for (const row of readSessionLedger(db, conversationId, true)) {
+    if (!row.turn_id || !row.estimate.requests?.length) continue;
+    const list = ledgerByTurn.get(row.turn_id);
+    if (list) list.push(row);
+    else ledgerByTurn.set(row.turn_id, [row]);
+  }
+  if (!ledgerByTurn.size) return result;
+  // ponytail: 按逐请求 occurredAt 时间窗归集阶段账本；无逐请求快照的运行时不拆账，若需严格归属需持久化 groupId。
+  for (const window of windows) {
+    const rows = ledgerByTurn.get(window.turnId);
+    const beforeMs = Date.parse(window.beforeAt);
+    if (!rows?.length || !Number.isFinite(beforeMs)) continue;
+    const afterMs = window.afterAt ? Date.parse(window.afterAt) : null;
+    if (window.afterAt && !Number.isFinite(afterMs)) continue;
+    let current: ConversationTurnUsage | undefined;
+    for (const row of rows) {
+      const complete = row.usage_complete === 1;
+      for (const request of row.estimate.requests ?? []) {
+        const occurredMs = Date.parse(request.occurredAt);
+        if (!Number.isFinite(occurredMs) || occurredMs > beforeMs) continue;
+        if (afterMs !== null && (window.inclusiveStart ? occurredMs < afterMs : occurredMs <= afterMs)) continue;
+        const reportedFields = request.estimate.reportedTokenFields ?? row.estimate.reportedTokenFields;
+        if (reportedFields?.length === 0 || request.usage.totalTokens <= 0) continue;
+        const requestEstimate: CodexUsageEstimate = { ...request.estimate, ...(reportedFields ? { reportedTokenFields: reportedFields } : {}), requests: [request] };
+        current = mergeConversationTurnUsage(current, request.usage, requestEstimate, complete);
+      }
+    }
+    if (current) result.set(window.id, current);
+  }
+  return result;
 }
 
 /** 把完整文本请求转换为行业通用的 TPOT 倒数计算依据，首个 Token 不属于后续生成间隔。 */
