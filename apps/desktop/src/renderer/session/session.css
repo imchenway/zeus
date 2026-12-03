@@ -3696,6 +3696,15 @@
   font-size: 11px;
 }
 
+/* 历史会话 JSONL 未就绪或缓存已清理时保持同尺寸紧凑行，不出现点击态误导。 */
+.session-codex-parity-v1 .session-task-push-history-static .session-resource-card-main {
+  cursor: default;
+}
+
+.session-codex-parity-v1 .session-task-push-history-static[data-missing='true'] .session-resource-card-copy small {
+  color: var(--session-danger);
+}
+
 /* 终态任务在输入区居中恢复，失败原因紧随操作显示。 */
 .session-codex-parity-v1 .session-composer-stack.session-readonly-actions {
   justify-items: center;

@@ -3912,10 +3912,10 @@ export function createConversationApplicationOperations(dependencies: Conversati
         const taskPushAttachmentKeys = new Set([...taskPushLayout.blocks.flatMap((block) => block.attachments.map((attachment) => attachment.key)), ...(taskPushLayout.supplementalAttachments ?? []).map((attachment) => attachment.key)]);
         const taskPushAttachments = attachmentInput.attachments.filter((attachment) => attachment.taskPushAttachmentKey && taskPushAttachmentKeys.has(attachment.taskPushAttachmentKey));
         const taskPushPrompt = renderTaskPushLayoutText(taskPushLayout);
-        /** 旧会话中的内容只作为引用，不能触发当前任务的 Plugin 或 Skill。 */
+        /** 旧会话引用不参与当前任务的 Plugin 或 Skill 匹配。 */
         const taskPushDisplayText = renderTaskPushLayoutText(taskPushLayout, false);
-        /** 显示正文与完整任务输入分开保存，内部上下文仍交给 Provider。 */
-        const displayText = body.displayText === undefined && taskPushPrompt === taskPushDisplayText ? undefined : normalizeComposerDisplayText(body.displayText, taskPushDisplayText);
+        /** 仅在调用方显式指定展示短文案（如自动化任务）时覆盖结构化任务卡片。 */
+        const displayText = body.displayText === undefined ? undefined : normalizeComposerDisplayText(body.displayText, taskPushDisplayText);
         if (displayText) taskPushLayout.displayText = displayText;
         const goalObjective = parseGoalObjective((body as Record<string, unknown>).goalObjective);
         if (goalObjective && (selectedModel.agentKind !== 'codex' || capabilities.goals?.enabled !== true)) throw nativeApiError('ZEUS_CODEX_GOALS_UNAVAILABLE', '当前 Agent 或 app-server 不支持原生目标。');

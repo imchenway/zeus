@@ -21,6 +21,7 @@ import {
 import type { TaskRecord } from '../apiClient.js';
 import { ConversationComposerAttachments } from '../session/ConversationComposerAttachments.js';
 import { ConversationMarkdown } from '../session/ConversationMarkdown.js';
+import { FileTypeIcon } from '../code/FileTypeIcon.js';
 import { pendingResourceDisplayName } from '../ui/pendingResourcePolicy.js';
 import type {
   CodexConversationCapabilities,
@@ -521,9 +522,17 @@ export function TaskPushLayoutPreview(props: { layout: TaskPushMessageLayout; la
           ))}
           {block.conversationHistory?.length || block.conversationPaths.length > 0 ? (
             <section className="task-push-layout-field">
-              <strong>{props.language === 'zh-CN' ? '历史会话' : 'Conversation history'}</strong>
+              <strong>{props.language === 'zh-CN' ? '历史会话：' : 'Conversation history:'}</strong>
               {block.conversationHistory?.map((conversation) => (
-                <p key={conversation.id}>{conversation.title}</p>
+                <div key={conversation.id} className="task-push-history-card">
+                  <span className="task-push-history-card-icon">
+                    <FileTypeIcon path={`${conversation.title}.jsonl`} size={22} />
+                  </span>
+                  <span className="task-push-history-card-copy">
+                    <strong>{conversation.title}</strong>
+                    <small>{props.language === 'zh-CN' ? 'JSONL · 推送时导出' : 'JSONL · Exported on push'}</small>
+                  </span>
+                </div>
               ))}
               {block.conversationPaths.map((path) => (
                 <code key={path}>{path}</code>

@@ -3128,7 +3128,25 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
             })),
           };
         } else {
-          intent = { sides: [{ name: basename(path), label: '会话文件', root, path, review, edit: { root, path }, git: { root, path: relative(root, path).split(sep).join('/') } }] };
+          /** 历史会话 JSONL 属于只读托管产物，预览不授予编辑或 Git 写回能力。 */
+          let readOnlyPortableHistory = false;
+          try {
+            readOnlyPortableHistory = isPathInsideRoot(realpathSync(root), realpathSync(dataLayout.portableHistory));
+          } catch {
+            readOnlyPortableHistory = isPathInsideRoot(resolve(root), resolve(dataLayout.portableHistory));
+          }
+          intent = {
+            sides: [
+              {
+                name: basename(path),
+                label: readOnlyPortableHistory ? '历史会话' : '会话文件',
+                root,
+                path,
+                review,
+                ...(readOnlyPortableHistory ? {} : { edit: { root, path }, git: { root, path: relative(root, path).split(sep).join('/') } }),
+              },
+            ],
+          };
         }
       } else if (input.kind === 'turn') {
         const { conversation, changeSet, file } = resolveTurnChangeFileRecord(input);

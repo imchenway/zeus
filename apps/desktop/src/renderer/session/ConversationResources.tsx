@@ -655,11 +655,19 @@ export function ConversationResourceCard(
     language: SessionUiLanguage;
     /** 紧凑附件行使用小缩略图和收窄的操作按钮。 */
     compact?: boolean;
+    /** 覆盖卡片主标题（如历史会话标题），图标与打开目标仍沿用受控资源。 */
+    displayTitle?: string;
+    /** 覆盖卡片副标题（如历史条目数与文件体积）。 */
+    subtitle?: string;
+    /** 覆盖悬停完整说明（如导出只读 JSONL 路径）。 */
+    tooltip?: string;
   },
 ) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const subtitle = resourceSubtitle(props.resource, props.language);
+  const subtitle = props.subtitle ?? resourceSubtitle(props.resource, props.language);
+  const displayTitle = props.displayTitle ?? pendingResourceDisplayName(props.resource.displayName, props.language);
+  const tooltip = props.tooltip ?? props.resource.displayName;
   /** 网页卡片的排版与本地浏览器图标使用同一分类。 */
   const webPage = isWebPageResource(props.resource);
 
@@ -679,10 +687,10 @@ export function ConversationResourceCard(
 
   return (
     <article className="session-resource-card" data-resource-kind={props.resource.kind} data-web-page={webPage || undefined} data-compact={props.compact || undefined} data-error={Boolean(error) || undefined}>
-      <Button unstyled type="button" className="session-resource-card-main" data-file-name={props.resource.displayName} data-icon-tooltip={props.resource.displayName} aria-busy={busy || undefined} onClick={() => open()}>
+      <Button unstyled type="button" className="session-resource-card-main" data-file-name={props.resource.displayName} data-icon-tooltip={tooltip} aria-busy={busy || undefined} onClick={() => open()}>
         <span className="session-resource-card-icon">{webPage && props.resource.kind === 'file' ? <HugeiconsIcon name="browser" /> : <ResourceIcon resource={props.resource} />}</span>
         <span className="session-resource-card-copy">
-          <strong>{pendingResourceDisplayName(props.resource.displayName, props.language)}</strong>
+          <strong>{displayTitle}</strong>
           <small>{subtitle}</small>
         </span>
       </Button>

@@ -2,7 +2,8 @@ import { type AiRuntimeLogEntry, type AiRuntimeSession, type CodexTransportState
 import {
   buildTaskPushLayout,
   isTaskAttachmentField,
-  redactTaskPushConversationHistory,
+  redactTaskPushHistoryText,
+  type PortableConversationContext,
   type TaskPushContextConversationOption,
   type TaskPushConversationHistory,
   type TaskPushMessageLayout,
@@ -17,14 +18,16 @@ import {
   type TaskPushRelatedContextSelection,
   type TaskPushSupplementalAttachment,
 } from '@zeus/shared';
-import { type ConversationSnapshotV2Repository, type ZeusConversationRecord, type ZeusProjectRecord, type ZeusTaskRecord, type ZeusTaskWorkspaceRecord } from '@zeus/storage';
+import { type ConversationExecutionRepository, type ConversationSnapshotV2Repository, type ZeusConversationRecord, type ZeusProjectRecord, type ZeusTaskRecord, type ZeusTaskWorkspaceRecord } from '@zeus/storage';
 import { getNextTaskStatus, type TaskStatus } from './taskCore.js';
 import { createTelegramBotMessageClient, createTelegramLongPollingClient, createTelegramPollingService, getTelegramConfigurationState, type TelegramPollingService } from './telegramAdapter.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, parse, relative, sep } from 'node:path';
 import { isNativeApiRecord, nativeApiError } from './conversationApplicationOperations.js';
+import { PortableConversationContextBuilder } from './conversationPortableContext.js';
 import type { NativeConversationAttachment } from './index.js';
+import type { ManagedPortableContextStore } from './managedPortableContextStore.js';
 import { sanitizeRuntimeFileName } from './runtimeLogRetention.js';
 import { compactUtf8Tail, toAiRuntimeLogEntry, toAiRuntimeSession } from './runtimeQueryApplication.js';
 import { hasTaskImageSignature, historicalTaskAttachmentField, resolveCurrentManagedTaskAttachmentPath } from './taskAttachmentLifecycle.js';
@@ -34,8 +37,10 @@ export { inspectReadOnlyValidationManifest, verifyReadOnlyValidationDescriptor, 
 // 拆分期间保留结构化工厂依赖，后续按领域端口继续收窄。
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type TaskRuntimeOperationDependencies = Record<string, any> & {
-  /** 任务推送从 Zeus 已保存的可见对话读取历史。 */
+  /** 任务推送从 Zeus 已保存的会话历史读取并导出只读 JSONL。 */
   conversationSnapshotV2: Pick<ConversationSnapshotV2Repository, 'hasConfirmedDialogue' | 'readConfirmedDialogue'>;
+  conversationExecution?: ConversationExecutionRepository;
+  portableContexts?: Pick<ManagedPortableContextStore, 'materializeHistoryJsonl'>;
 };
 
 export interface InspectedTaskPushAttachment {
@@ -75,6 +80,7 @@ export interface TaskPushContextState {
 
 export function createTaskRuntimeOperations(dependencies: TaskRuntimeOperationDependencies) {
   const {
+    conversationExecution,
     conversationSnapshotV2,
     aiRuntimeManager,
     appendAuditLog,
@@ -97,6 +103,7 @@ export function createTaskRuntimeOperations(dependencies: TaskRuntimeOperationDe
     normalizeNativeConversationAttachments,
     now,
     platformMutableState,
+    portableContexts,
     projects,
     publishRealtimeEvent,
     readGitDiff,
@@ -114,6 +121,17 @@ export function createTaskRuntimeOperations(dependencies: TaskRuntimeOperationDe
     toConversationHistoryItem,
     trustedConversationAttachmentRoots,
   } = dependencies;
+  const portableContextBuilder = conversationExecution ? new PortableConversationContextBuilder(conversationExecution) : null;
+
+  /** 导出历史 JSONL 前递归遮蔽嵌套对象与数组中的字符串凭据。 */
+  function redactPortableHistoryValue(value: unknown): unknown {
+    if (typeof value === 'string') return redactTaskPushHistoryText(value);
+    if (Array.isArray(value)) return value.map(redactPortableHistoryValue);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, redactPortableHistoryValue(item)]));
+    }
+    return value;
+  }
   function positiveIntegerOrNull(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : null;
   }
@@ -584,20 +602,56 @@ export function createTaskRuntimeOperations(dependencies: TaskRuntimeOperationDe
 
     const selectedAttachments: NativeConversationAttachment[] = [];
     const allowedRoots = new Set<string>();
-    /** 服务端重验所选会话归属，再为本次推送固定可见对话。 */
+    /** 服务端重验所选会话归属，导出脱敏后的只读完整历史 JSONL。 */
     const resolveHistory = (taskId: string, options: TaskPushContextConversationOption[], ids: string[]): TaskPushConversationHistory[] => {
       const availableIds = new Set(options.filter((option) => option.available).map((option) => option.id));
       return ids.map((id) => {
-        /** 先核验主记录，再读取该会话选中的正文。 */
+        /** 先核验主记录，再读取完整确认历史并按需导出。 */
         const conversation: ZeusConversationRecord | undefined = availableIds.has(id) ? conversations.getRecordById(id) : undefined;
         if (!conversation || conversation.projectId !== project.id || conversation.taskId !== taskId) {
           throw nativeApiError('ZEUS_TASK_PUSH_CONTEXT_CHANGED', '所选历史会话已变化，请刷新后重试。');
         }
-        const confirmedDialogue = conversationSnapshotV2.readConfirmedDialogue(id);
-        /** 仅在已确认对话为空时读取旧消息，兼容升级前保留的会话。 */
-        const dialogue: NonNullable<TaskPushConversationHistory['dialogue']> = confirmedDialogue.length ? confirmedDialogue : conversations.readLegacyDialogue(id);
-        if (!dialogue.length) throw nativeApiError('ZEUS_TASK_PUSH_CONTEXT_CHANGED', '所选会话没有可发送的已保存对话，请刷新后重试。');
-        return redactTaskPushConversationHistory({ id, title: conversation.title, dialogue });
+        const built = portableContextBuilder?.build(id, {
+          readableReasoningSummary: true,
+          media: false,
+          contextWindow: null,
+          currentInputUtf8Bytes: 0,
+        });
+        let context: PortableConversationContext;
+        if (built && built.entries.length > 0) {
+          context = built;
+        } else {
+          /** 无 model_history 的旧会话回退读取已保存对话，导出为同结构 JSONL。 */
+          const confirmedDialogue = conversationSnapshotV2.readConfirmedDialogue(id);
+          const fallbackDialogue = confirmedDialogue.length ? confirmedDialogue : conversations.readLegacyDialogue(id);
+          if (!fallbackDialogue.length) throw nativeApiError('ZEUS_TASK_PUSH_CONTEXT_CHANGED', '所选会话没有可发送的已保存对话，请刷新后重试。');
+          context = {
+            conversationId: id,
+            throughModelHistorySequence: fallbackDialogue.length,
+            entries: fallbackDialogue.map((entry, index) => ({
+              sequence: index + 1,
+              role: entry.role,
+              content: { text: entry.text },
+              sourceSegmentId: 'legacy',
+              sourceRuntime: 'codex',
+            })),
+            capabilityLosses: [],
+          };
+        }
+        const exported = portableContexts?.materializeHistoryJsonl({
+          ...context,
+          entries: context.entries.map((entry) => ({ ...entry, content: redactPortableHistoryValue(entry.content) })),
+        });
+        if (!exported) {
+          throw nativeApiError('ZEUS_TASK_PUSH_HISTORY_UNAVAILABLE', '历史会话只读目录未就绪，无法导出所选历史会话。');
+        }
+        return {
+          id,
+          title: redactTaskPushHistoryText(conversation.title),
+          filePath: exported.path,
+          entryCount: exported.totalEntries,
+          fileBytes: exported.totalBytes,
+        };
       });
     };
     const currentConversationHistory = resolveHistory(task.id, state.current.options, currentConversationIds);

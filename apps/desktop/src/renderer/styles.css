@@ -15378,6 +15378,54 @@ html[data-zeus-theme='dark'] body > .macos-ai-app {
   font-size: 11px;
 }
 
+/* 推送预览中的历史会话沿用会话紧凑资源卡布局，窄屏单行省略不撑高弹窗。 */
+.macos-ai-app .task-push-history-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  max-inline-size: 420px;
+  padding: 6px 9px;
+  border: 1px solid var(--zeus-product-line-soft);
+  border-radius: 10px;
+  background: var(--zeus-product-panel);
+}
+
+.macos-ai-app .task-push-history-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 28px;
+  block-size: 28px;
+}
+
+.macos-ai-app .task-push-history-card-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+
+.macos-ai-app .task-push-history-card-copy > strong,
+.macos-ai-app .task-push-history-card-copy > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.macos-ai-app .task-push-history-card-copy > strong {
+  color: var(--zeus-product-text);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 19px;
+}
+
+.macos-ai-app .task-push-history-card-copy > small {
+  color: var(--zeus-product-muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+
 .macos-ai-app .task-model-push-attachments > span {
   display: flex;
   justify-content: space-between;

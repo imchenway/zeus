@@ -3580,6 +3580,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   // eslint-disable-next-line prefer-const
   let conversationCapabilityQueries!: ConversationCapabilityQueryApplication;
   const taskRuntimeOperations = createTaskRuntimeOperations({
+    conversationExecution,
     conversationSnapshotV2,
     aiRuntimeManager,
     appendAuditLog,
@@ -3605,6 +3606,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     normalizeNativeConversationAttachments: (value: unknown, projectLocalPath: string) => conversationOperations.normalizeNativeConversationAttachments(value, projectLocalPath),
     now,
     platformMutableState,
+    portableContexts,
     projects,
     publishRealtimeEvent,
     readGitDiff,

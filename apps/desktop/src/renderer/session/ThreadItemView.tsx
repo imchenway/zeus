@@ -25,9 +25,12 @@ import {
   type ConversationResponseTextAnchor,
   parseCanonicalRequestUserInputQuestions,
   parseTaskPushMessageLayout,
+  taskPushHistoryResourceKey,
+  type TaskPushConversationHistory,
   type TaskPushMessageLayout,
 } from '@zeus/shared';
-import { ConversationGeneratedImage, ConversationPendingAttachmentImages, ConversationResourceCards, isImageResource, isPendingImageAttachment } from './ConversationResources.js';
+import { FileTypeIcon } from '../code/FileTypeIcon.js';
+import { ConversationGeneratedImage, ConversationPendingAttachmentImages, ConversationResourceCard, ConversationResourceCards, isImageResource, isPendingImageAttachment } from './ConversationResources.js';
 import { ResponseSelectionActions } from './ResponseSelectionActions.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { ConversationMarkdown, ConversationImageResourcesContext, conversationMarkdownPhaseForStatus, type StructuredMessageToken } from './ConversationMarkdown.js';
@@ -188,6 +191,32 @@ function resourceTaskPushAttachmentKey(resource: ConversationResource): string |
   return 'taskPushAttachmentKey' in resource && typeof resource.taskPushAttachmentKey === 'string' ? resource.taskPushAttachmentKey : null;
 }
 
+/** 格式化历史 JSONL 文件体积，单位为 B / KB / MB。 */
+function formatTaskPushHistoryBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** 生成历史会话资源卡的副标题，覆盖已导出、导出中、缓存清理与旧内联快照。 */
+function taskPushHistorySubtitle(conversation: TaskPushConversationHistory, language: SessionUiLanguage, state: 'ready' | 'exporting' | 'missing'): string {
+  const zh = language === 'zh-CN';
+  if (state === 'exporting') return zh ? 'JSONL · 正在导出…' : 'JSONL · Exporting…';
+  if (!conversation.filePath && conversation.dialogue?.length) {
+    return zh ? `已内联 ${conversation.dialogue.length} 条对话` : `${conversation.dialogue.length} messages inlined`;
+  }
+  const parts = ['JSONL'];
+  if (typeof conversation.entryCount === 'number' && conversation.entryCount > 0) {
+    parts.push(zh ? `${conversation.entryCount} 条记录` : `${conversation.entryCount} entries`);
+  }
+  if (state === 'missing') {
+    parts.push(zh ? '本地文件已清理' : 'Local file unavailable');
+  } else if (typeof conversation.fileBytes === 'number' && conversation.fileBytes > 0) {
+    parts.push(formatTaskPushHistoryBytes(conversation.fileBytes));
+  }
+  return parts.join(' · ');
+}
+
 /** 任务正文按字段左对齐，附件紧跟对应正文并复用统一资源操作。 */
 function TaskPushMessageContent(
   props: Pick<ThreadItemViewProps, 'language' | 'onOpenResource' | 'onLoadResourcePreview' | 'onVisibleContentChange'> & {
@@ -195,6 +224,8 @@ function TaskPushMessageContent(
     streamIdPrefix: string;
     resources: ConversationResource[];
     pendingAttachments: NativeConversationAttachment[];
+    optimistic?: boolean;
+    historyResourcesSettled?: boolean;
   },
 ) {
   const resourcesByKey = new Map(
@@ -270,10 +301,44 @@ function TaskPushMessageContent(
           })}
           {block.conversationHistory?.length || block.conversationPaths.length > 0 ? (
             <section className="session-task-push-field">
-              <strong>{props.language === 'zh-CN' ? '历史会话' : 'Conversation history'}</strong>
-              {block.conversationHistory?.map((conversation) => (
-                <p key={conversation.id}>{conversation.title}</p>
-              ))}
+              <strong>{props.language === 'zh-CN' ? '历史会话：' : 'Conversation history:'}</strong>
+              {block.conversationHistory?.length ? (
+                <section className="session-resource-card-list" data-layout="files" data-compact="true" aria-label={props.language === 'zh-CN' ? '历史会话' : 'Conversation history'}>
+                  {block.conversationHistory.map((conversation) => {
+                    const resource = resourcesByKey.get(taskPushHistoryResourceKey(block.contextKind, block.taskId, conversation.id));
+                    if (resource) {
+                      return (
+                        <ConversationResourceCard
+                          key={conversation.id}
+                          resource={resource}
+                          language={props.language}
+                          compact
+                          displayTitle={conversation.title}
+                          subtitle={taskPushHistorySubtitle(conversation, props.language, 'ready')}
+                          tooltip={conversation.filePath ?? conversation.title}
+                          onOpenResource={props.onOpenResource}
+                          onLoadResourcePreview={props.onLoadResourcePreview}
+                        />
+                      );
+                    }
+                    const missing = Boolean(conversation.filePath && !props.optimistic && props.historyResourcesSettled);
+                    const state = props.optimistic && !conversation.filePath ? 'exporting' : missing ? 'missing' : 'ready';
+                    return (
+                      <article key={conversation.id} className="session-resource-card session-task-push-history-static" data-compact="true" data-missing={missing || undefined}>
+                        <div className="session-resource-card-main" aria-disabled="true" data-icon-tooltip={conversation.filePath ?? conversation.title}>
+                          <span className="session-resource-card-icon">
+                            <FileTypeIcon path={`${conversation.title}.jsonl`} />
+                          </span>
+                          <span className="session-resource-card-copy">
+                            <strong>{conversation.title}</strong>
+                            <small>{taskPushHistorySubtitle(conversation, props.language, state)}</small>
+                          </span>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </section>
+              ) : null}
               {block.conversationPaths.map((path) => (
                 <code key={path}>{path}</code>
               ))}
@@ -497,11 +562,11 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
           ),
       )
     : [];
-  /** 文本与普通文件也需要补载权威资源，不能只为图片恢复可点击入口。 */
+  /** 文本、普通文件与导出的历史会话 JSONL 都需要补载权威资源，恢复可点击预览入口。 */
   const needsAuthoritativeAttachmentResources =
     role === 'user' &&
     !props.item.optimistic &&
-    (Array.isArray(props.item.payload.attachments) ? props.item.payload.attachments : []).some(
+    ((Array.isArray(props.item.payload.attachments) ? props.item.payload.attachments : []).some(
       (attachment) =>
         isRecord(attachment) &&
         !browserScreenshotNames.has(primitiveText(attachment.name) ?? undefined) &&
@@ -510,7 +575,15 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
             resource.kind === 'attachment' &&
             ((attachment.taskPushAttachmentKey && resource.taskPushAttachmentKey === attachment.taskPushAttachmentKey) || resource.attachmentRef === attachment.uploadRef || resource.displayName === attachment.name),
         ),
-    );
+    ) ||
+      Boolean(
+        taskPushLayout?.blocks.some((block) =>
+          (block.conversationHistory ?? []).some(
+            (history) => Boolean(history.filePath) && !props.item.resources.some((resource) => resourceTaskPushAttachmentKey(resource) === taskPushHistoryResourceKey(block.contextKind, block.taskId, history.id)),
+          ),
+        ),
+      ));
+  const [historyResourcesSettledKey, setHistoryResourcesSettledKey] = useState<string | null>(null);
   const showUserMessageAttachmentGroup = role === 'user' && !taskPushLayout;
   const itemResources = props.item.resources.filter((resource) => !browserScreenshotNames.has(resource.displayName));
   const unplacedResources = isAssistantDeliverableItem(props.item) ? itemResources.filter((resource) => resource.delivery === 'assistant') : itemResources;
@@ -576,8 +649,16 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
 
   useEffect(() => {
     if (!needsAuthoritativeAttachmentResources || !props.onLoadResources) return;
-    void Promise.resolve(props.onLoadResources(props.item.turnId)).catch(() => undefined);
-  }, [needsAuthoritativeAttachmentResources, props.item.turnId, props.onLoadResources]);
+    let cancelled = false;
+    void Promise.resolve(props.onLoadResources(props.item.turnId))
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setHistoryResourcesSettledKey(props.item.key);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsAuthoritativeAttachmentResources, props.item.key, props.item.turnId, props.onLoadResources]);
 
   async function submitEditedMessage(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -721,6 +802,8 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
           streamIdPrefix={`task-push:${props.item.key}`}
           resources={props.item.resources}
           pendingAttachments={pendingAttachments}
+          optimistic={props.item.optimistic}
+          historyResourcesSettled={!needsAuthoritativeAttachmentResources || historyResourcesSettledKey === props.item.key}
           language={props.language}
           onOpenResource={props.onOpenResource}
           onLoadResourcePreview={props.onLoadResourcePreview}

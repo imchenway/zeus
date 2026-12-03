@@ -1,4 +1,4 @@
-import { classifyAssistantMessage, conversationFileLocationFromReference, conversationMarkdownReferences, filePreviewKind, filePreviewMime, parseTaskPushMessageLayout, renderTaskPushLayoutText } from '@zeus/shared';
+import { classifyAssistantMessage, conversationFileLocationFromReference, conversationMarkdownReferences, filePreviewKind, filePreviewMime, parseTaskPushMessageLayout, renderTaskPushLayoutText, taskPushHistoryResourceKey } from '@zeus/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, constants as fsConstants, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -245,6 +245,29 @@ export function normalizeConversationResources(input: NormalizeConversationResou
         trustedAttachmentRoots: input.trustedAttachmentRoots,
       });
       if (candidate) candidates.push(candidate);
+      if (candidates.length >= maximumResourcesPerItem) break;
+    }
+  }
+
+  /** 任务推送导出的历史会话 JSONL 单独登记为受控资源，不混入普通附件输入列表。 */
+  if (taskPush && candidates.length < maximumResourcesPerItem) {
+    for (const block of taskPush.blocks) {
+      for (const history of block.conversationHistory ?? []) {
+        if (!history.filePath) continue;
+        const candidate = normalizeAttachmentResource({
+          sourceIndex: sourceIndex++,
+          value: {
+            name: `${history.title}.jsonl`,
+            localPath: history.filePath,
+            mime: 'application/x-ndjson',
+            taskPushAttachmentKey: taskPushHistoryResourceKey(block.contextKind, block.taskId, history.id),
+          },
+          projectRoot: input.projectRoot,
+          trustedAttachmentRoots: input.trustedAttachmentRoots,
+        });
+        if (candidate) candidates.push(candidate);
+        if (candidates.length >= maximumResourcesPerItem) break;
+      }
       if (candidates.length >= maximumResourcesPerItem) break;
     }
   }
