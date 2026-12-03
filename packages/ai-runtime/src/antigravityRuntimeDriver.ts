@@ -18,6 +18,7 @@ import { acpError as agyError, type AcpConnection } from './acpConnection.js';
 import { acpRecord as record } from './acpInteractions.js';
 import { acpNoticeOffset, antigravityDiagnosticOffset, antigravityPromptFailure, antigravityVerificationError, couldBeAcpNotice, openAntigravityConnection, readAntigravityVerification } from './antigravityAcpConnection.js';
 import { installManagedAntigravity, readManagedAntigravity, type AntigravityInstallProgress } from './antigravityInstallation.js';
+import { modelResponseRetryPolicy } from './modelResponseRetry.js';
 import type { PiSdkRuntimeDriver, PiZeusToolRequest } from './piSdkRuntimeDriver.js';
 
 /** 浏览器授权和模型目录的公开状态，凭据始终留在 agy。 */
@@ -113,12 +114,13 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
       {
         offset: antigravityDiagnosticOffset,
         couldBeNotice: couldBeAcpNotice,
-        failure: async (connection, text, since) => {
-          const failure = await antigravityPromptFailure(connection, text, since);
+        failure: async (connection, text, since, stopReason) => {
+          const failure = await antigravityPromptFailure(connection, text, since, stopReason);
           if (!failure) return null;
           const verification = failure.verification;
-          return { error: failure.error, ...(verification ? { apply: () => this.requireVerification(this.catalog.models, verification.url) } : {}) };
+          return { error: failure.error, ...(failure.retryKind ? { retryKind: failure.retryKind } : {}), ...(verification ? { apply: () => this.requireVerification(this.catalog.models, verification.url) } : {}) };
         },
+        retry: { maxConsecutiveTransient: modelResponseRetryPolicy.maxRetries, maxConsecutiveNotFound: 2, maxTotalRetries: 10 },
       },
       { toolBroker: options.toolBroker, nativeTools: options.nativeTools },
     );

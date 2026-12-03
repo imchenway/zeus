@@ -24,7 +24,24 @@ import { acpPermissionOptions, acpQuestionContent, acpQuestions, acpRecord as re
 import { AcpNativeMcpBridge, toAcpMcpTools, type AcpMcpHttpServerSpec, type AcpMcpSessionLease } from './acpNativeMcpBridge.js';
 import { acpHistoryWindow, acpHistoryBatches, acpMaxPromptUtf8Bytes, estimateAcpTextTokens } from './acpPortableHistory.js';
 import type { CodexWireId as RpcId, CodexWireMessage as RpcMessage } from './codexAppServerProtocol.js';
+import { modelResponseRetryDelay } from './modelResponseRetry.js';
 import type { PiDynamicToolSpec, PiPortableHistoryImportInput, PiPortableHistoryImportResult, PiZeusToolBroker, PiZeusToolDefinitionSpec, PiZeusToolRequest } from './piSdkRuntimeDriver.js';
+
+/** 同轮自动续跑时发送的简短继续指令，复用原生会话上下文而不重发原消息或附件。 */
+const ACP_AUTO_RETRY_CONTINUATION_PROMPT = '请从上次失败的中断处继续完成我的请求。先检查已经完成的操作，避免重复执行。';
+
+/** 允许同轮自动续跑的 ACP 故障类别。 */
+export type AcpPromptRetryKind = 'transient' | 'not_found';
+
+/** 同轮瞬时错误自动续跑预算配置。 */
+export interface AcpPromptRetryPolicy {
+  /** 单次常规瞬时故障的最大连续续跑次数。 */
+  maxConsecutiveTransient: number;
+  /** 本轮已有进展后突发 404 的最大连续续跑次数。 */
+  maxConsecutiveNotFound: number;
+  /** 单轮允许的自动续跑总上限，防止长轮次异常循环消耗额度。 */
+  maxTotalRetries: number;
+}
 
 export type { AcpInteraction } from './acpInteractions.js';
 
@@ -63,8 +80,9 @@ export interface AcpQuestionExtension {
 /** 仅原生错误另走诊断日志的运行时需要校对文本警告。 */
 interface AcpPromptDiagnostics {
   offset(connection: AcpConnection): Promise<number | null>;
-  failure(connection: AcpConnection, text: string, since: number | null): Promise<{ error: Error; apply?(): void } | null>;
+  failure(connection: AcpConnection, text: string, since: number | null, stopReason?: string): Promise<{ error: Error; apply?(): void; retryKind?: AcpPromptRetryKind } | null>;
   couldBeNotice(text: string): boolean;
+  retry?: AcpPromptRetryPolicy;
 }
 
 /** ACP 返回的模型身份，Zeus 使用该身份发送模型选择。 */
@@ -114,6 +132,10 @@ interface SessionBinding {
     thought?: { id: string; text: string };
     /** 本轮是否至少输出过一段可见正文，避免工具全部失败后静默结束。 */
     emittedText: boolean;
+    /** 真实正文、思考或工具进展计数，用于判断本轮及单次续跑是否产生新进展。 */
+    progressVersion: number;
+    /** 当前进行中的同轮自动续跑周期，用于对齐界面重连进度与过程条收口。 */
+    activeRetry?: { id: string; attempt: number; maxAttempts: number; dispatched: boolean };
     /** 本轮是否存在未获批准的交互请求，用于区分权限拒绝导致的空终态。 */
     deniedInteraction: boolean;
     /** 请求处理失败须与用户选择拒绝区分。 */
@@ -410,6 +432,7 @@ export abstract class AcpRuntimeDriver {
       tools: new Map(),
       planTools: new Map(),
       emittedText: false,
+      progressVersion: 0,
       deniedInteraction: false,
       contextSize: contextWindow ?? undefined,
     };
@@ -429,38 +452,101 @@ export abstract class AcpRuntimeDriver {
         return;
       }
       void (async () => {
-        try {
-          const since = (await this.diagnostics?.offset(connection)) ?? null;
-          if (session.run !== run) return;
-          if (run.abort.signal.aborted) return this.finish(session, true, null);
-          input.providerWriteMayStart?.();
-          const result = record(await connection.request('session/prompt', { sessionId, prompt }, null));
-          run.usage = this.readTurnUsage(result, session.modelId);
-          if (typeof result.stopReason === 'string') run.stopReason = result.stopReason;
-          const cancelled = result.stopReason === 'cancelled';
-          const failure = !cancelled && run.pendingNotice ? await this.diagnostics?.failure(connection, run.pendingNotice, since) : null;
-          if (session.run !== run) return;
-          if (failure) {
-            run.pendingNotice = '';
+        const retryPolicy = this.diagnostics?.retry;
+        let currentPrompt: typeof prompt = prompt;
+        let totalRetries = 0;
+        let consecutiveRetries = 0;
+        let consecutiveNotFoundRetries = 0;
+        let retryEpisode = 0;
+        let firstAttempt = true;
+        while (session.run === run) {
+          const progressBefore = run.progressVersion;
+          let attemptError: { error: Error; apply?(): void; retryKind?: AcpPromptRetryKind } | null = null;
+          try {
+            const since = (await this.diagnostics?.offset(connection)) ?? null;
+            if (session.run !== run) return;
             if (run.abort.signal.aborted) return this.finish(session, true, null);
-            failure.apply?.();
-            this.finish(session, false, failure.error);
+            if (firstAttempt) {
+              firstAttempt = false;
+              input.providerWriteMayStart?.();
+            } else if (run.activeRetry) {
+              run.activeRetry.dispatched = true;
+            }
+            const result = record(await connection.request('session/prompt', { sessionId, prompt: currentPrompt }, null));
+            run.usage = mergeTurnUsage(run.usage, this.readTurnUsage(result, session.modelId), run.progressVersion > progressBefore);
+            const stopReason = typeof result.stopReason === 'string' ? result.stopReason : undefined;
+            if (stopReason) run.stopReason = stopReason;
+            const cancelled = stopReason === 'cancelled';
+            const failure = !cancelled && (run.pendingNotice || stopReason === 'error') ? await this.diagnostics?.failure(connection, run.pendingNotice, since, stopReason) : null;
+            if (session.run !== run) return;
+            if (failure) {
+              run.pendingNotice = '';
+              if (run.abort.signal.aborted) return this.finish(session, true, null);
+              attemptError = failure;
+            } else {
+              const stopFailure = run.interactionError ?? this.stopError(result.stopReason);
+              // 所有工具均失败且模型未输出任何可见正文时，不能把空终态伪装成正常完成。
+              const emptyToolFailure =
+                !cancelled && !stopFailure && result.stopReason === 'end_turn' && !run.emittedText && !run.pendingNotice.trim() && run.tools.size > 0 && [...run.tools.values()].every((call) => call.status === 'failed')
+                  ? run.deniedInteraction
+                    ? this.error('PERMISSION_DENIED', `${this.name} 的操作权限未获批准，本轮未继续生成回复。`)
+                    : this.error('RUN_FAILED', `${this.name} 所有工具调用均失败且未返回回复。`)
+                  : null;
+              this.finish(session, cancelled, cancelled ? null : (stopFailure ?? emptyToolFailure));
+              return;
+            }
+          } catch (error) {
+            if (session.run !== run) return;
+            run.usage = mergeTurnUsage(run.usage, this.readTurnUsage(record(error), session.modelId), run.progressVersion > progressBefore);
+            const normalized = error instanceof Error ? error : this.error('RUN_FAILED', `${this.name} 请求失败。`);
+            const retryKind: AcpPromptRetryKind | undefined = record(normalized).code === this.code('TRANSIENT') ? 'transient' : undefined;
+            attemptError = { error: normalized, ...(retryKind ? { retryKind } : {}) };
+          }
+
+          if (run.progressVersion > progressBefore) {
+            consecutiveRetries = 0;
+            consecutiveNotFoundRetries = 0;
+          }
+          const retryKind = attemptError.retryKind;
+          const canRetryError =
+            Boolean(retryPolicy && retryKind) &&
+            !run.interactionError &&
+            !run.abort.signal.aborted &&
+            !connection.isClosed &&
+            this.processes.has(connection) &&
+            !this.runBlocked() &&
+            (retryKind !== 'not_found' || run.progressVersion > 0);
+          if (!canRetryError || !retryPolicy || !retryKind) {
+            attemptError.apply?.();
+            this.finish(session, false, attemptError.error);
             return;
           }
-          const stopFailure = run.interactionError ?? this.stopError(result.stopReason);
-          // 所有工具均失败且模型未输出任何可见正文时，不能把空终态伪装成正常完成。
-          const emptyToolFailure =
-            !cancelled && !stopFailure && result.stopReason === 'end_turn' && !run.emittedText && !run.pendingNotice.trim() && run.tools.size > 0 && [...run.tools.values()].every((call) => call.status === 'failed')
-              ? run.deniedInteraction
-                ? this.error('PERMISSION_DENIED', `${this.name} 的操作权限未获批准，本轮未继续生成回复。`)
-                : this.error('RUN_FAILED', `${this.name} 所有工具调用均失败且未返回回复。`)
-              : null;
-          this.finish(session, cancelled, cancelled ? null : (stopFailure ?? emptyToolFailure));
-        } catch (error) {
-          if (session.run === run) {
-            run.usage = this.readTurnUsage(record(error), session.modelId);
-            this.finish(session, false, error instanceof Error ? error : this.error('RUN_FAILED', `${this.name} 请求失败。`));
+          const consecutiveExhausted = consecutiveRetries + 1 > retryPolicy.maxConsecutiveTransient || (retryKind === 'not_found' && consecutiveNotFoundRetries + 1 > retryPolicy.maxConsecutiveNotFound);
+          const totalExhausted = totalRetries + 1 > retryPolicy.maxTotalRetries;
+          if (consecutiveExhausted || totalExhausted) {
+            const tried = run.activeRetry?.attempt ?? totalRetries;
+            const exhaustedMessage = consecutiveExhausted && tried > 0 ? `自动续跑 ${tried} 次均失败，本轮已停止。${attemptError.error.message}` : `本轮自动续跑已达上限（${totalRetries} 次），已停止继续。${attemptError.error.message}`;
+            this.finish(session, false, acpError('ZEUS_SESSION_CONNECTION_RETRIES_EXHAUSTED', exhaustedMessage));
+            return;
           }
+          totalRetries += 1;
+          consecutiveRetries += 1;
+          if (retryKind === 'not_found') consecutiveNotFoundRetries += 1;
+          const attempt = retryKind === 'not_found' ? consecutiveNotFoundRetries : consecutiveRetries;
+          const maxAttempts = retryKind === 'not_found' ? retryPolicy.maxConsecutiveNotFound : retryPolicy.maxConsecutiveTransient;
+          const delayMs = modelResponseRetryDelay(consecutiveRetries);
+          run.pendingNotice = '';
+          this.endThought(session, run);
+          this.endMessage(session, 'prework');
+          run.activeRetry = run.activeRetry ? { ...run.activeRetry, attempt, maxAttempts, dispatched: false } : { id: `${run.id}:${++retryEpisode}`, attempt, maxAttempts, dispatched: false };
+          this.emit(session, 'auto_retry_start', { retryId: run.activeRetry.id, attempt, maxAttempts, delayMs, reason: attemptError.error.message });
+          const waited = await waitRetryDelay(delayMs, run.abort.signal);
+          if (session.run !== run) return;
+          if (!waited || run.abort.signal.aborted) return this.finish(session, true, null);
+          const blockedAfterWait = this.runBlocked();
+          if (blockedAfterWait) return this.finish(session, false, blockedAfterWait);
+          if (connection.isClosed || !this.processes.has(connection)) return;
+          currentPrompt = [{ type: 'text', text: ACP_AUTO_RETRY_CONTINUATION_PROMPT }];
         }
       })();
     });
@@ -735,6 +821,7 @@ export abstract class AcpRuntimeDriver {
     } else if (update.sessionUpdate === 'agent_thought_chunk') {
       const part = record(update.content);
       if (part.type !== 'text' || typeof part.text !== 'string' || !part.text) return;
+      if (part.text.trim()) this.recordProgress(session, run);
       if (!run.thought) {
         // 已完成用量结算的纯文本正文属于独立回复，被后台任务唤醒开启新思考时不能降级为 prework。
         this.endMessage(session, run.messageUsageSettled ? undefined : 'prework');
@@ -760,7 +847,10 @@ export abstract class AcpRuntimeDriver {
       }
     } else if (update.sessionUpdate === 'plan') {
       const plan = acpTurnPlan(update);
-      if (plan) this.emit(session, 'turn_plan', { plan });
+      if (plan) {
+        this.recordProgress(session, run);
+        this.emit(session, 'turn_plan', { plan });
+      }
     } else if (typeof update.toolCallId === 'string' && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')) {
       this.projectTool(session, run, update.toolCallId, update);
     }
@@ -772,6 +862,8 @@ export abstract class AcpRuntimeDriver {
     const previous = run.tools.get(id);
     if (previous?.status === 'completed' || previous?.status === 'failed') return previous;
     const call = mergeAcpTool(previous, update);
+    const terminal = call.status === 'completed' || call.status === 'failed';
+    if (!previous || terminal) this.recordProgress(session, run);
     if (!previous) {
       this.endThought(session, run);
       this.endMessage(session, 'toolUse');
@@ -800,9 +892,17 @@ export abstract class AcpRuntimeDriver {
       if (run.planTools.get(id)) return call;
       run.planTools.delete(id);
     }
-    const terminal = call.status === 'completed' || call.status === 'failed';
     this.emit(session, terminal ? 'tool_execution_end' : previous ? 'tool_execution_update' : 'tool_execution_start', { ...acpToolProgress(call, this.name), ...(terminal ? { isError: call.status === 'failed' } : {}) });
     return call;
+  }
+
+  /** 记录真实输出进展，续跑收到新输出时立即结束重连状态。 */
+  private recordProgress(session: SessionBinding, run: NonNullable<SessionBinding['run']>): void {
+    run.progressVersion += 1;
+    if (!run.activeRetry?.dispatched) return;
+    const retry = run.activeRetry;
+    run.activeRetry = undefined;
+    this.emit(session, 'auto_retry_end', { retryId: retry.id, attempt: retry.attempt, maxAttempts: retry.maxAttempts, success: true });
   }
 
   /** 思考过程使用同一条目收口，正文继续进入回复区。 */
@@ -815,8 +915,11 @@ export abstract class AcpRuntimeDriver {
   /** 保留原生回复文本及首次输出事件。 */
   private appendMessage(session: SessionBinding, run: NonNullable<SessionBinding['run']>, delta: string): void {
     if (!delta) return;
+    if (delta.trim()) {
+      run.emittedText = true;
+      this.recordProgress(session, run);
+    }
     if (!run.text) this.emit(session, 'message_start', { message: { id: run.messageId, role: 'assistant' } });
-    if (delta.trim()) run.emittedText = true;
     run.text += delta;
     this.emit(session, 'message_update', { message: { id: run.messageId, role: 'assistant' }, assistantMessageEvent: { type: 'text_delta', delta } });
   }
@@ -915,6 +1018,17 @@ export abstract class AcpRuntimeDriver {
     if (!session.run) return;
     const run = session.run;
     run.abort.abort();
+    if (run.activeRetry) {
+      const retry = run.activeRetry;
+      run.activeRetry = undefined;
+      this.emit(session, 'auto_retry_end', {
+        retryId: retry.id,
+        attempt: retry.attempt,
+        maxAttempts: retry.maxAttempts,
+        success: !cancelled && !error,
+        ...(cancelled ? { finalError: 'Retry cancelled' } : error ? { finalError: error.message, isError: true } : {}),
+      });
+    }
     this.endThought(session, run);
     for (const [id, tool] of run.tools) {
       if (tool.status === 'completed' || tool.status === 'failed' || run.planTools.has(id)) continue;
@@ -971,6 +1085,40 @@ export abstract class AcpRuntimeDriver {
         createdAt: this.now(),
       });
   }
+}
+
+/** 退避等待期间监听取消信号，停止轮次时立即释放计时器。 */
+function waitRetryDelay(delayMs: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, delayMs);
+    timer.unref();
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** 合并同轮多次原生提示词回执的用量，使轮次总计与原生轨迹求和保持一致。 */
+function mergeTurnUsage(previous: AgentTurnUsage | undefined, next: AgentTurnUsage | undefined, progressed: boolean): AgentTurnUsage | undefined {
+  if (!previous) return next;
+  if (!next) return progressed ? { ...previous, complete: false } : previous;
+  const fields = previous.fields.filter((field) => next.fields.includes(field));
+  const usage = {
+    totalTokens: previous.usage.totalTokens + next.usage.totalTokens,
+    inputTokens: previous.usage.inputTokens + next.usage.inputTokens,
+    outputTokens: previous.usage.outputTokens + next.usage.outputTokens,
+    cachedInputTokens: previous.usage.cachedInputTokens + next.usage.cachedInputTokens,
+    cacheWriteInputTokens: previous.usage.cacheWriteInputTokens + next.usage.cacheWriteInputTokens,
+    reasoningOutputTokens: previous.usage.reasoningOutputTokens + next.usage.reasoningOutputTokens,
+  };
+  if (!Object.values(usage).every((value) => Number.isSafeInteger(value) && value >= 0)) return undefined;
+  return { usage, fields, complete: previous.complete && next.complete };
 }
 
 /** 仅当警告符号位于文本开头或换行后的行首空白处时，才视为可能的 CLI 警告起点。 */

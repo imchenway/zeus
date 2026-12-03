@@ -2532,13 +2532,14 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       return;
     }
     if (event.type === 'auto_retry_start' || event.type === 'auto_retry_end') {
+      const maxAttempts = typeof payload.maxAttempts === 'number' && Number.isSafeInteger(payload.maxAttempts) && payload.maxAttempts > 0 ? payload.maxAttempts : modelResponseRetryPolicy.maxRetries;
       options.publish('conversation.transport.changed', {
         conversationId: run.conversationId,
         providerThreadId: run.providerThreadId,
         providerTurnId: run.providerTurnId,
         recoveryState: event.type === 'auto_retry_start' ? 'reconnecting' : 'idle',
         reconnectAttempt: event.type === 'auto_retry_start' ? payload.attempt : 0,
-        reconnectAttempts: modelResponseRetryPolicy.maxRetries,
+        reconnectAttempts: event.type === 'auto_retry_start' ? maxAttempts : 0,
       });
     }
 

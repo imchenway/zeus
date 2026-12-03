@@ -6,6 +6,20 @@ import { launchAcpConnection, type AcpConnection, type AcpConnectionCallbacks, a
 import { readManagedAntigravity } from './antigravityInstallation.js';
 import { resolveCliSearchPath } from './cliSearchPath.js';
 import { businessProcessEnvironment } from './commandExecution.js';
+import { isRetryableModelResponseFailure } from './modelResponseRetry.js';
+
+/** 允许同轮自动续跑的 Antigravity 故障类别：瞬时网络/服务故障与中途 404。 */
+export type AntigravityRetryKind = 'transient' | 'not_found';
+
+/** 与全局重试策略对齐的标准瞬时 HTTP 状态码（不含 429）。 */
+const transientHttpCodes = new Set([408, 500, 502, 503, 504]);
+
+/** 仅识别非限流、非鉴权的瞬时网络或后端错误，429 与配额一律不重试。 */
+function isAntigravityTransientText(text: string): boolean {
+  if (/unauthorized|forbidden|authentication|unauthenticated|permission[\s._-]*denied|invalid[\s._-]*argument|quota|rate[\s._-]*limit|too[\s._-]*many[\s._-]*requests|resource[\s._-]*exhausted|\b(400|401|403|422|429)\b/iu.test(text))
+    return false;
+  return isRetryableModelResponseFailure(text) || /\b(?:UNAVAILABLE|DEADLINE_EXCEEDED|INTERNAL|BAD_GATEWAY|GATEWAY_TIMEOUT|EOF)\b|i\/o timeout|tls handshake/iu.test(text);
+}
 
 /** 记录即将发送的请求在私有诊断日志中的起始字节。 */
 export async function antigravityDiagnosticOffset(connection: AcpConnection): Promise<number | null> {
@@ -22,10 +36,26 @@ export async function readAntigravityVerification(connection: AcpConnection, sin
 }
 
 /** 普通警告文本只有与本轮执行器的错误同时出现时才改变终态。 */
-export async function antigravityPromptFailure(connection: AcpConnection, text: string, since: number | null): Promise<{ error: Error; verification?: { url: string | null } } | null> {
-  const notice = text.trim().replace(/^⚠\uFE0F?\s*/u, '');
-  if (!text.trimStart().startsWith('⚠')) return null;
+export async function antigravityPromptFailure(
+  connection: AcpConnection,
+  text: string,
+  since: number | null,
+  stopReason?: string,
+): Promise<{ error: Error; verification?: { url: string | null }; retryKind?: AntigravityRetryKind } | null> {
+  const hasNotice = text.trimStart().startsWith('⚠');
+  if (!hasNotice && stopReason !== 'error') return null;
   const diagnostics = await diagnosticTail(connection, since);
+  const reports = diagnostics.split(/\r?\n/u).flatMap((line) => {
+    const report = /^E\d{4} [^\r\n]*? errorreport\.go:\d+\] (.*)$/u.exec(line)?.[1];
+    return report ? [report] : [];
+  });
+  if (!hasNotice) {
+    const verification = verificationFromDiagnostics(diagnostics);
+    if (verification) return { error: antigravityVerificationError(), verification };
+    const transient = reports.some((report) => report.startsWith('agent executor error:') && isAntigravityTransientText(report));
+    return transient ? { error: agyError('ZEUS_AGY_TRANSIENT', 'Google 请求遇到临时网络或服务异常。'), retryKind: 'transient' } : null;
+  }
+  const notice = text.trim().replace(/^⚠\uFE0F?\s*/u, '');
   if (notice === 'Verification Required' || /^PERMISSION_DENIED \(code 403\): Verify your account to continue\./u.test(notice)) {
     const verification = verificationFromDiagnostics(diagnostics);
     if (verification) return { error: antigravityVerificationError(), verification };
@@ -34,16 +64,15 @@ export async function antigravityPromptFailure(connection: AcpConnection, text: 
   const quota = /^(?:Individual|Third-party) quota reached\b/iu.test(notice);
   if (!status && !quota) return null;
   const code = Number(status?.[2] ?? 429);
-  const matched = diagnostics.split(/\r?\n/u).some((line) => {
-    const report = /^E\d{4} [^\r\n]*? errorreport\.go:\d+\] (.*)$/u.exec(line)?.[1];
-    if (!report) return false;
+  const matched = reports.some((report) => {
     if (quota && /^(?:(?:Individual|Third-party) quota reached\b|RESOURCE_EXHAUSTED \(code 429\))/iu.test(report)) return true;
     if (!report.startsWith('agent executor error:')) return false;
     return status ? report.includes(status[0]) || new RegExp(`\\bHTTP ${code}\\b`, 'u').test(report) : /(?:Individual|Third-party) quota reached|RESOURCE_EXHAUSTED|HTTP 429|quota exceeded/iu.test(report);
   });
   if (!matched) return null;
   if (code === 429) return { error: agyError('ZEUS_AGY_QUOTA', 'Antigravity 额度已用尽或已达到 Google 限流，请稍后重试。') };
-  return { error: agyError(`ZEUS_AGY_HTTP_${code}`, `Google 未能完成本轮请求（HTTP ${code} ${status![1]}）。`) };
+  const retryKind: AntigravityRetryKind | undefined = code === 404 ? 'not_found' : transientHttpCodes.has(code) ? 'transient' : undefined;
+  return { error: agyError(`ZEUS_AGY_HTTP_${code}`, `Google 未能完成本轮请求（HTTP ${code} ${status![1]}）。`), ...(retryKind ? { retryKind } : {}) };
 }
 
 /** 最多读取请求开始后新增的最后 128 KiB，日志正文不离开驱动。 */
@@ -203,5 +232,6 @@ export function antigravityVerificationError(): Error & { code: string } {
 function agyRpcError(error: { code: number; message: string }): Error {
   if (/quota|rate limit|resource.exhausted|429/i.test(error.message)) return agyError('ZEUS_AGY_QUOTA', 'Antigravity 额度已用尽或已达到 Google 限流，请稍后重试。');
   if (error.code === -32000 || /authentication required|unauthenticated/i.test(error.message)) return agyError('ZEUS_AGY_AUTH_REQUIRED', '请重新登录 Google 账号。');
+  if (isAntigravityTransientText(error.message)) return agyError('ZEUS_AGY_TRANSIENT', 'Google 请求遇到临时网络或服务异常。');
   return agyError('ZEUS_AGY_RPC', 'Antigravity CLI 拒绝了请求。');
 }

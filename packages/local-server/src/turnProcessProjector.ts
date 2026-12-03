@@ -140,14 +140,17 @@ export class TurnProcessProjector {
     const mapped = piEventKind(event.type);
     if (!mapped) return [];
     const thoughtId = isAcpAgentKind(event.agentKind) && mapped === 'reasoning' && typeof payload.reasoningId === 'string' ? payload.reasoningId : null;
+    const retryId = mapped === 'retry' ? (typeof payload.retryId === 'string' && payload.retryId ? payload.retryId : `${identity.turnId}:${typeof payload.attempt === 'number' ? payload.attempt : event.sequence}`) : null;
     const sourceId = typeof payload.toolCallId === 'string' ? payload.toolCallId : typeof payload.attempt === 'number' ? String(payload.attempt) : String(event.sequence);
-    /** ACP 摘要与工具的分段都更新同一条记录。 */
+    /** ACP 摘要、工具与同周期重试的分段都更新同一条记录。 */
     const sourceEventId = thoughtId
       ? `${event.agentKind}:reasoning:${thoughtId}`
-      : mapped === 'tool'
-        ? `${event.agentKind}:tool_execution:${sourceId}`
-        : `${event.agentKind}:${event.type.replace(/_(start|end|complete|completed)$/, '')}:${sourceId}`;
-    const previous = mapped === 'tool' || thoughtId ? this.execution.processItemBySourceEventId(identity.segment.id, sourceEventId) : undefined;
+      : retryId
+        ? `${event.agentKind}:auto_retry:${retryId}`
+        : mapped === 'tool'
+          ? `${event.agentKind}:tool_execution:${sourceId}`
+          : `${event.agentKind}:${event.type.replace(/_(start|end|complete|completed)$/, '')}:${sourceId}`;
+    const previous = mapped === 'tool' || thoughtId || mapped === 'retry' ? this.execution.processItemBySourceEventId(identity.segment.id, sourceEventId) : undefined;
     /** 已确认的终态不回退；同一 ACP 调用的真实结果可补齐原先的未知结果。 */
     /** 只合并同一调用的事件内容，不读取其他轮次。 */
     const previousDetail = previous ? asRecord(JSON.parse(previous.detailJson)) : {};
