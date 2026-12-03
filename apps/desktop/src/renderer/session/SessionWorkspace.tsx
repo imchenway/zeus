@@ -3335,7 +3335,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       recordSystemMessage(systemMessageScope(projectId, current.conversation?.id ?? null), error, 'message_send', '消息已提交，但配置记忆保存失败。');
     }
   }, []);
-  const stableComposerInterrupt = useCallback((turnId?: string | null) => sessionHandlersRef.current.actions.onInterrupt?.(turnId), []);
+  const stableComposerInterrupt = useCallback((turnId: string) => sessionHandlersRef.current.actions.onInterrupt?.(turnId), []);
   const stableUpdateComposerRuntimeSettings = useCallback((settings: ComposerRuntimeSettings, dirty = true) => sessionHandlersRef.current.updateComposerRuntimeSettings(settings, dirty), []);
   const stableComposerSetGoal = useCallback((objective: string) => sessionHandlersRef.current.runGoalAction(() => sessionHandlersRef.current.actions.onSetGoal?.(objective)), []);
   const stableComposerPauseGoal = useCallback(() => sessionHandlersRef.current.runGoalAction(sessionHandlersRef.current.actions.onPauseGoal), []);
