@@ -243,28 +243,78 @@
 .git-branch-repositories {
   display: flex;
   flex-direction: column;
-  border-block: 1px solid var(--zeus-product-line);
-  padding: 4px 0;
+  gap: 1px;
+  padding: 2px 0 4px;
 }
-/* 下拉分支和仓库行采用紧凑行高，图标与正文仍保留完整点击范围。 */
+.git-branch-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 4px;
+  color: var(--zeus-product-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+.git-branch-section-head small {
+  color: var(--zeus-product-subtle, var(--zeus-product-muted));
+  font-size: inherit;
+  font-weight: 500;
+}
+.git-branch-scope-reset {
+  border: 0;
+  background: transparent;
+  color: var(--zeus-product-accent);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.git-branch-scope-reset:hover:not(:disabled) {
+  background: var(--zeus-product-accent-soft);
+}
+.git-branch-common-section {
+  border-top: 1px solid var(--zeus-product-line);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+.git-branch-flat-group + .git-branch-flat-group {
+  margin-top: 4px;
+}
+.git-branch-subgroup-label {
+  padding: 5px 8px 2px;
+  color: var(--zeus-product-subtle, var(--zeus-product-muted));
+  font-size: 11px;
+  font-weight: 500;
+  user-select: none;
+}
+/* 下拉分支和仓库行采用精致紧凑行高，图标与正文保留完整点击范围。 */
 .git-branch-repositories > button,
 .git-reference-tree button {
   box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 24px;
-  padding: 2px 9px;
+  min-height: 29px;
+  padding: 4px 8px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 7px;
   color: inherit;
   background: transparent;
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
   line-height: 20px;
   text-align: left;
   width: 100%;
   cursor: pointer;
+  transition: background 100ms ease;
+}
+.git-branch-repositories > button > span:not(.git-repository-dot) {
+  font-weight: 500;
 }
 .git-branch-repositories > button > span:not(.git-repository-dot),
 .git-reference-tree button > span {
@@ -283,10 +333,43 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 仓库行右侧分支名使用等宽字体，手选覆盖项通过轻量主题色胶囊与自动 HEAD 区分。 */
+.git-branch-repositories > button > small.git-branch-row-ref {
+  font-family: ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+.git-branch-repositories > button > small.git-branch-row-ref.is-pinned {
+  background: var(--zeus-product-accent-soft);
+  color: var(--zeus-product-accent);
+  font-weight: 500;
+}
+.git-reference-tree button > small.git-branch-hover-hint {
+  color: var(--zeus-product-subtle, var(--zeus-product-muted));
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+.git-reference-tree button:is(:hover, :focus-visible) > small.git-branch-hover-hint {
+  opacity: 1;
+}
+.git-reference-tree button > small.git-branch-head-tag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, #10b981 14%, transparent);
+  color: light-dark(#047857, #6ee7b7);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+.git-reference-tree button > svg.git-branch-check {
+  color: var(--zeus-product-accent);
+}
 .git-repository-dot {
-  height: 10px;
-  width: 10px;
-  border-radius: 3px;
+  height: 8px;
+  width: 8px;
+  border-radius: 2.5px;
   background: #547fc0;
   flex-shrink: 0;
 }
@@ -298,10 +381,17 @@
 }
 .git-branch-repositories button > svg,
 .git-reference-tree svg {
-  width: 14px;
-  height: 14px;
+  width: 13.5px;
+  height: 13.5px;
   flex-shrink: 0;
+  color: var(--zeus-product-subtle, var(--zeus-product-muted));
+}
+.git-branch-repositories > button > svg:last-child {
+  transition: transform 120ms ease, color 120ms ease;
+}
+.git-branch-repositories > button:is(:hover, .is-submenu-open) > svg:last-child {
   color: var(--zeus-product-muted);
+  transform: translateX(1px);
 }
 .git-reference-tree button > svg:last-child {
   margin-left: auto;
@@ -310,6 +400,7 @@
   margin-left: 0;
 }
 .git-branch-repositories button:hover,
+.git-branch-repositories button.is-submenu-open,
 .git-reference-tree button:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--zeus-interaction-hover);
 }
@@ -330,9 +421,9 @@
 
 /* 分支选择保留父层，操作菜单按内容收紧，并在窗口边缘翻转方向。 */
 .macos-ai-app .project-git-branch-popover {
-  width: min(420px, calc(100vw - 16px));
-  border-radius: 9px;
-  box-shadow: 0 8px 26px rgb(0 0 0 / 16%);
+  width: min(384px, calc(100vw - 16px));
+  border-radius: 12px;
+  box-shadow: 0 14px 36px -10px rgb(15 23 42 / 22%), 0 2px 8px -2px rgb(15 23 42 / 10%);
 }
 /* 窄工具栏先收缩分支名，保留本地或远程类型。 */
 .git-branch-kind {
@@ -480,7 +571,8 @@
   color: var(--zeus-product-muted);
   font-weight: 400;
 }
-.project-git-branch-directory-tree mark {
+.project-git-branch-directory-tree mark,
+.project-git-branch-popover mark {
   background: color-mix(in oklab, var(--zeus-warning, #f2b705) 30%, var(--zeus-warning-bg));
   color: var(--zeus-product-text);
   border-radius: 2px;
@@ -644,22 +736,22 @@
 
 /* 源码分支菜单按仓库、分支、操作保留三级上下文。 */
 .macos-ai-app .git-repository-branch-submenu {
-  width: min(340px, calc(100vw - 16px));
+  width: min(304px, calc(100vw - 16px));
   z-index: 121;
 }
 /* 类型、远程名和分支前缀共用行高，子级缩进留出完整的点击区域。 */
 .git-branch-collapsible-group > :is(.git-reference-tree, .git-branch-collapsible-group) {
-  margin-inline-start: 16px;
+  margin-inline-start: 14px;
 }
 .git-branch-collapsible-group > summary {
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   color: var(--zeus-product-muted);
-  min-height: 24px;
-  padding: 2px 9px;
-  border-radius: 5px;
+  min-height: 28px;
+  padding: 3px 8px;
+  border-radius: 7px;
   list-style: none;
   font-size: 12px;
   line-height: 20px;
@@ -765,7 +857,7 @@
   flex: none;
 }
 /* 长名称只截断文字，箭头与清除按钮保留完整点击区域。 */
-.git-log-menu-anchor > button[aria-haspopup='menu'] {
+.git-log-menu-anchor > button:is([aria-haspopup='menu'], [aria-haspopup='dialog']) {
   flex-shrink: 1;
 }
 .git-log-menu-anchor > button > span {
@@ -776,6 +868,10 @@
 .git-log-toolbar-menu {
   max-height: min(420px, calc(100vh - 24px));
   overflow: auto;
+}
+.macos-ai-app .git-log-branch-popover {
+  width: min(352px, calc(100vw - 16px));
+  max-height: min(440px, calc(100vh - 24px));
 }
 .git-log-root-color {
   display: inline-grid;

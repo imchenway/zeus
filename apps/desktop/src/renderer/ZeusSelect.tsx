@@ -1,4 +1,5 @@
 import { useWindowDocument } from './ui/windowDocument.js';
+import { matchesSearchTokens, routeTypeToSearch, triggerTypeToSearchChar } from './ui/typeToSearch.js';
 import { createPortal } from 'react-dom';
 import { PushPinIcon } from '@phosphor-icons/react/dist/csr/PushPin';
 import { useMotionPresence } from './ui/useMotionPresence.js';
@@ -104,9 +105,8 @@ function readPinnedValues(storageKey: string): string[] {
 }
 
 function filterSelectOptions<T extends string>(options: readonly ZeusSelectOption<T>[], query: string): readonly ZeusSelectOption<T>[] {
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  if (!normalizedQuery) return options;
-  return options.filter((option) => `${option.group ?? ''} ${option.label} ${option.searchText ?? ''} ${option.value}`.toLocaleLowerCase().includes(normalizedQuery));
+  if (!query.trim()) return options;
+  return options.filter((option) => matchesSearchTokens(`${option.group ?? ''} ${option.label} ${option.searchText ?? ''} ${option.value}`, query));
 }
 
 function parseCssPixel(value: string): number {
@@ -293,11 +293,12 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
     props.onOpenChange?.(false);
   };
 
-  const openListbox = (nextActiveValue = props.value) => {
+  const openListbox = (nextActiveValue = props.value, initialQuery = '') => {
     if (props.disabled || enabledOptions.length === 0) return;
-    const resolvedActiveValue = enabledOptions.some((option) => option.value === nextActiveValue) ? nextActiveValue : enabledOptions[0]?.value;
+    const filtered = initialQuery && searchable ? filterSelectOptions(orderedOptions, initialQuery).filter((option) => !option.disabled) : enabledOptions;
+    const resolvedActiveValue = filtered.some((option) => option.value === nextActiveValue) ? nextActiveValue : (filtered[0]?.value ?? enabledOptions[0]?.value);
     if (resolvedActiveValue === undefined) return;
-    setQuery('');
+    setQuery(initialQuery);
     if (props.pinning) setPinnedValues(readPinnedValues(props.pinning.storageKey));
     setPinSaveFailed(false);
     setActiveValue(resolvedActiveValue);
@@ -342,14 +343,26 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
     }
   };
 
-  /** 顶部操作、选项、置顶与底部开关共用 Tab 顺序；离开边界时回到原页面。 */
-  const handlePopoverKeyDown = (event: ReactKeyboardEvent<HTMLSpanElement>) => {
-    if ((!props.pinning && !props.header && !props.footer) || event.defaultPrevented) return;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
+  /** 两段式 Escape：有检索词先清空并留焦搜索框，空词再关闭浮层。 */
+  const handleEscape = (event: ReactKeyboardEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (searchable && query) {
+      handleSearchChange('');
+      focusElement(searchRef.current ?? undefined);
+    } else {
       closeListbox();
-    } else if (event.key === 'Tab') {
+    }
+  };
+
+  /** 顶部操作、选项、置顶与底部开关共用 Tab 顺序，并支持任意非输入焦点键入自动回流搜索框。 */
+  const handlePopoverKeyDown = (event: ReactKeyboardEvent<HTMLSpanElement>) => {
+    if (event.defaultPrevented) return;
+    if ((props.pinning || props.header || props.footer) && event.key === 'Escape') {
+      handleEscape(event);
+      return;
+    }
+    if ((props.pinning || props.header || props.footer) && event.key === 'Tab') {
       event.preventDefault();
       /** 普通列表保留单焦点导航，置顶对话框保留每个可用按钮的停靠点。 */
       const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(tabbableSelector)).filter((element) => element.tabIndex >= 0 && !element.matches(':disabled, [aria-disabled="true"]') && element.checkVisibility());
@@ -364,6 +377,15 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
         closeListbox(false);
         if (!focusAdjacentTabStop(direction)) focusElement(triggerRef.current ?? undefined);
       }
+      return;
+    }
+    if (searchable) {
+      routeTypeToSearch(event, {
+        container: popoverRef.current,
+        input: searchRef.current,
+        query,
+        onQueryChange: handleSearchChange,
+      });
     }
   };
 
@@ -379,9 +401,7 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
 
   const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (open && event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      closeListbox();
+      handleEscape(event);
     } else if (open && event.key === 'Tab') {
       event.preventDefault();
       closeListbox(false);
@@ -392,14 +412,19 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       openListbox(enabledOptions.at(-1)?.value ?? props.value);
+    } else if (!open && searchable) {
+      const char = triggerTypeToSearchChar(event);
+      if (char) {
+        event.preventDefault();
+        event.stopPropagation();
+        openListbox(props.value, char);
+      }
     }
   };
 
   const handleOptionKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, option: ZeusSelectOption<T>) => {
     if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      closeListbox();
+      handleEscape(event);
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       moveActiveOption(1);
@@ -431,9 +456,7 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      closeListbox();
+      handleEscape(event);
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       const nextValue = enabledVisibleOptions.find((option) => option.value === activeValue)?.value ?? enabledVisibleOptions[0]?.value;
@@ -448,7 +471,7 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
         setActiveValue(nextValue);
         focusOption(nextValue);
       }
-    } else if (event.key === 'Enter') {
+    } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
       const activeOption = enabledVisibleOptions.find((option) => option.value === activeValue);
       if (activeOption && query.trim()) {
         event.preventDefault();

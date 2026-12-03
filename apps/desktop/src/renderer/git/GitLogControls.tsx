@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { ProjectGitComparisonPageQuery, ProjectGitLogInfo, ProjectGitLogRead } from '@zeus/git-core';
 import { ArrowsClockwiseIcon as Refresh } from '@phosphor-icons/react/dist/csr/ArrowsClockwise';
 import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CheckIcon as Check } from '@phosphor-icons/react/dist/csr/Check';
 import { EyeIcon as Eye } from '@phosphor-icons/react/dist/csr/Eye';
+import { GitBranchIcon as GitBranch } from '@phosphor-icons/react/dist/csr/GitBranch';
 import { MagnifyingGlassIcon as Search } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { SortDescendingIcon as SortDescending } from '@phosphor-icons/react/dist/csr/SortDescending';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
@@ -13,6 +14,7 @@ import { FileTypeIcon } from '../code/FileTypeIcon.js';
 import { Button } from '../ui/Button.js';
 import { MenuSurface } from '../ui/MenuSurface.js';
 import { ModalPortal } from '../ui/ModalPortal.js';
+import { highlightSearchText, matchesSearchTokens, routeTypeToSearch, triggerTypeToSearchChar } from '../ui/typeToSearch.js';
 import { repositoryColor } from './repositoryColor.js';
 import { collectBranchOwners } from './repositoryBranchGroups.js';
 
@@ -137,7 +139,263 @@ export function GitToolbarMenu(props: { label: string; caption?: string; icon?: 
                 ),
               )}
             </MenuSurface>,
-            document.querySelector('.macos-ai-app') ?? document.body,
+            anchor.current?.closest('.macos-ai-app') ?? anchor.current?.ownerDocument.body ?? document.body,
+          )
+        : null}
+    </div>
+  );
+}
+
+/** Git Log 顶栏的分支/标签筛选浮层：复用方向 A 分组视觉与共享键盘自动搜索。 */
+function GitLogBranchMenu(props: {
+  repositories: ProjectGitRepositoryWorkbenchItem[];
+  refName: string;
+  caption: string;
+  onSelect: (ref: string, owners?: ProjectGitRepositoryWorkbenchItem[]) => void;
+  onClear?: () => void;
+}) {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const [position, setPosition] = useState({ left: 0, top: 0 });
+
+  const openMenu = (initialQuery = '') => {
+    setQuery(initialQuery);
+    setOpen(true);
+  };
+
+  const closeMenu = (restoreFocus = false) => {
+    setOpen(false);
+    if (restoreFocus) anchor.current?.focus({ preventScroll: true });
+  };
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const ownerDocument = anchor.current?.ownerDocument ?? document;
+    const ownerWindow = ownerDocument.defaultView ?? window;
+    const updatePosition = () => {
+      const rect = anchor.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = popoverRef.current?.offsetWidth ?? 340;
+      const height = popoverRef.current?.offsetHeight ?? 420;
+      const top = rect.bottom + height + 14 <= ownerWindow.innerHeight ? rect.bottom + 4 : rect.top >= height + 14 ? rect.top - height - 4 : ownerWindow.innerHeight - height - 8;
+      setPosition({ left: Math.max(8, Math.min(rect.left, ownerWindow.innerWidth - width - 8)), top: Math.max(8, top) });
+    };
+    const navigableItems = () =>
+      [...(popoverRef.current?.querySelectorAll<HTMLElement>('.project-git-branch-popover-scroll button:not(:disabled)') ?? [])].filter((item) => item.checkVisibility());
+    const outside = (event: PointerEvent) => {
+      if (!popoverRef.current?.contains(event.target as Node) && !anchor.current?.contains(event.target as Node)) closeMenu();
+    };
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        if (queryRef.current) {
+          setQuery('');
+          searchRef.current?.focus({ preventScroll: true });
+        } else {
+          closeMenu(true);
+        }
+        return;
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const items = navigableItems();
+        if (items.length) {
+          event.preventDefault();
+          event.stopPropagation();
+          const active = ownerDocument.activeElement as HTMLElement | null;
+          const index = active ? items.indexOf(active) : -1;
+          if (index < 0) (event.key === 'ArrowDown' ? items[0] : items.at(-1))?.focus({ preventScroll: true });
+          else {
+            const nextIndex = event.key === 'ArrowDown' ? (index + 1) % items.length : index === 0 ? -1 : index - 1;
+            (nextIndex < 0 ? searchRef.current : items[nextIndex])?.focus({ preventScroll: true });
+          }
+          return;
+        }
+      }
+      if (event.key === 'Enter' && !event.isComposing && ownerDocument.activeElement === searchRef.current && queryRef.current.trim()) {
+        const target = navigableItems()[0];
+        if (target) {
+          event.preventDefault();
+          event.stopPropagation();
+          target.click();
+          return;
+        }
+      }
+      routeTypeToSearch(event, {
+        container: popoverRef.current,
+        input: searchRef.current,
+        query: queryRef.current,
+        onQueryChange: setQuery,
+      });
+    };
+    updatePosition();
+    const observer = new ResizeObserver(updatePosition);
+    if (popoverRef.current) observer.observe(popoverRef.current);
+    ownerWindow.addEventListener('resize', updatePosition);
+    ownerWindow.addEventListener('scroll', updatePosition, true);
+    ownerDocument.addEventListener('pointerdown', outside, true);
+    ownerDocument.addEventListener('keydown', keydown, true);
+    searchRef.current?.focus({ preventScroll: true });
+    return () => {
+      observer.disconnect();
+      ownerWindow.removeEventListener('resize', updatePosition);
+      ownerWindow.removeEventListener('scroll', updatePosition, true);
+      ownerDocument.removeEventListener('pointerdown', outside, true);
+      ownerDocument.removeEventListener('keydown', keydown, true);
+    };
+  }, [open]);
+
+  const groups = useMemo(() => {
+    if (!open) return [];
+    return (
+      [
+        { id: 'local', kind: 'localBranches', prefix: 'refs/heads/', label: 'Local' },
+        { id: 'remote', kind: 'remoteBranches', prefix: 'refs/remotes/', label: 'Remote' },
+        { id: 'tags', kind: 'tags', prefix: 'refs/tags/', label: 'Tags' },
+      ] as const
+    ).map((group) => {
+      const entries = [...collectBranchOwners(props.repositories, (item) => item.snapshot[group.kind]).entries()]
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([name, { owners, isPartial }]) => ({
+          name,
+          ref: group.prefix + name,
+          owners,
+          ownersText: isPartial ? owners.map((item) => item.name).join(', ') : '',
+        }));
+      /** 单远端（如 origin）直接展平为 Remote · origin，列表显示短分支名。 */
+      const remoteNames =
+        group.id === 'remote'
+          ? [
+              ...new Set(
+                entries
+                  .map((entry) => {
+                    const slash = entry.name.indexOf('/');
+                    return slash > 0 ? entry.name.slice(0, slash) : '';
+                  })
+                  .filter(Boolean),
+              ),
+            ]
+          : [];
+      const singleRemote = remoteNames.length === 1 ? remoteNames[0] : undefined;
+      return {
+        id: group.id,
+        label: singleRemote ? `${group.label} · ${singleRemote}` : group.label,
+        stripPrefix: singleRemote ? `${singleRemote}/` : '',
+        entries,
+      };
+    });
+  }, [open, props.repositories]);
+
+  const quickEntries = [
+    { ref: '', label: 'All', checked: !props.refName },
+    { ref: 'HEAD', label: 'HEAD', checked: props.refName === 'HEAD' },
+  ].filter((entry) => matchesSearchTokens(entry.label, query));
+
+  const filteredGroups = groups
+    .map((group) => ({
+      ...group,
+      entries: group.entries.filter((entry) => matchesSearchTokens(`${entry.name} ${entry.ownersText}`, query)),
+    }))
+    .filter((group) => group.entries.length > 0);
+
+  return (
+    <div className="git-log-menu-anchor git-toolbar-controls">
+      <Button
+        unstyled
+        ref={anchor}
+        type="button"
+        aria-label="Branch"
+        data-icon-tooltip={props.caption}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onKeyDown={(event) => {
+          if (open) return;
+          const char = triggerTypeToSearchChar(event);
+          if (!char) return;
+          event.preventDefault();
+          event.stopPropagation();
+          openMenu(char);
+        }}
+        onClick={() => (open ? closeMenu() : openMenu())}
+      >
+        <span>{props.caption}</span>
+        <CaretDown aria-hidden="true" />
+      </Button>
+      {props.onClear ? (
+        <Button unstyled type="button" aria-label="Clear Branch" onClick={props.onClear}>
+          <X aria-hidden="true" />
+        </Button>
+      ) : null}
+      {open
+        ? createPortal(
+            <div ref={popoverRef} role="dialog" aria-label="Branch" className="project-git-branch-popover git-log-branch-popover" style={position}>
+              <div className="project-git-branch-search-row">
+                <label className="project-git-branch-search">
+                  <Search aria-hidden="true" />
+                  <input ref={searchRef} type="search" aria-label="Search branches or tags" placeholder="Search branches or tags" value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
+                </label>
+              </div>
+              <div className="project-git-branch-popover-scroll">
+                {quickEntries.length ? (
+                  <div className="git-reference-tree">
+                    {quickEntries.map((entry) => (
+                      <Button
+                        unstyled
+                        type="button"
+                        key={entry.label}
+                        className={entry.checked ? 'is-current' : ''}
+                        aria-current={entry.checked ? 'true' : undefined}
+                        onClick={() => {
+                          closeMenu(true);
+                          props.onSelect(entry.ref);
+                        }}
+                      >
+                        <span>{highlightSearchText(entry.label, query)}</span>
+                        {entry.checked ? <Check className="git-branch-check" aria-hidden="true" /> : null}
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
+                {filteredGroups.map((group) => (
+                  <div key={group.id} className="git-branch-flat-group">
+                    <div className="git-branch-subgroup-label">{group.label}</div>
+                    <div className="git-reference-tree">
+                      {group.entries.map((entry) => {
+                        const displayName = group.stripPrefix && entry.name.startsWith(group.stripPrefix) ? entry.name.slice(group.stripPrefix.length) : entry.name;
+                        const checked = props.refName === entry.ref;
+                        return (
+                          <Button
+                            unstyled
+                            type="button"
+                            key={entry.ref}
+                            className={checked ? 'is-current' : ''}
+                            aria-current={checked ? 'true' : undefined}
+                            data-icon-tooltip={entry.ownersText ? `${entry.name} (${entry.ownersText})` : entry.name}
+                            onClick={() => {
+                              closeMenu(true);
+                              props.onSelect(entry.ref, entry.owners);
+                            }}
+                          >
+                            <GitBranch aria-hidden="true" />
+                            <span>{highlightSearchText(displayName, query)}</span>
+                            {entry.ownersText ? <small>{highlightSearchText(entry.ownersText, query)}</small> : null}
+                            {checked ? <Check className="git-branch-check" aria-hidden="true" /> : null}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                {quickEntries.length === 0 && filteredGroups.length === 0 ? <p className="project-git-branch-empty">No matching branches or tags.</p> : null}
+              </div>
+            </div>,
+            anchor.current?.closest('.macos-ai-app') ?? anchor.current?.ownerDocument.body ?? document.body,
           )
         : null}
     </div>
@@ -230,26 +488,6 @@ export function GitLogControls(props: {
   }
   /** 多仓项目聚合全部仓库的去重分支，部分仓库存在时标出所属仓。 */
   const branchRepositories = props.repositories.length ? props.repositories : repository ? [repository] : [];
-  const branchItems: GitToolbarItem[] = [
-    { label: 'All', checked: !props.refName, run: () => props.onRef?.('') },
-    { label: 'HEAD', checked: props.refName === 'HEAD', run: () => props.onRef?.('HEAD') },
-    ...(['localBranches', 'remoteBranches', 'tags'] as const).flatMap((kind) =>
-      [...collectBranchOwners(branchRepositories, (item) => item.snapshot[kind]).entries()]
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([name, { owners, isPartial }]) => {
-          const ref = 'refs/' + (kind === 'localBranches' ? 'heads' : kind === 'remoteBranches' ? 'remotes' : 'tags') + '/' + name;
-          const label = isPartial ? `${name} (${owners.map((item) => item.name).join(', ')})` : name;
-          return {
-            label,
-            checked: props.refName === ref,
-            run: () => {
-              if (scope.roots && !owners.some((item) => scope.roots!.includes(item.id))) props.onScope({ ...scope, roots: null });
-              props.onRef?.(ref);
-            },
-          };
-        }),
-    ),
-  ];
   const pathCount = Object.values(scope.paths).reduce((count, paths) => count + paths.length, 0);
   return (
     <div className="git-log-toolbar git-toolbar-controls">
@@ -273,7 +511,18 @@ export function GitLogControls(props: {
       <Button unstyled type="button" aria-label="Match Case" data-icon-tooltip="Match Case" aria-pressed={Boolean(filter.matchCase)} onClick={() => setFilter({ matchCase: !filter.matchCase })}>
         Cc
       </Button>
-      {!props.fixedRange ? <GitToolbarMenu label="Branch" caption={props.refName ? 'Branch: ' + gitLogRefName(props.refName) : 'Branch'} items={branchItems} onClear={props.refName ? () => props.onRef?.('') : undefined} /> : null}
+      {!props.fixedRange ? (
+        <GitLogBranchMenu
+          repositories={branchRepositories}
+          refName={props.refName}
+          caption={props.refName ? 'Branch: ' + gitLogRefName(props.refName) : 'Branch'}
+          onClear={props.refName ? () => props.onRef?.('') : undefined}
+          onSelect={(ref, owners) => {
+            if (owners && scope.roots && !owners.some((item) => scope.roots!.includes(item.id))) props.onScope({ ...scope, roots: null });
+            props.onRef?.(ref);
+          }}
+        />
+      ) : null}
       <GitToolbarMenu
         label="User"
         caption={filter.me ? 'User: me' : filter.authors?.length ? 'User (' + filter.authors.length + ')' : 'User'}

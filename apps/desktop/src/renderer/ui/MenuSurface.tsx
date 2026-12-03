@@ -16,8 +16,9 @@ export function MenuSurface({
   ref: forwardedRef,
   submenuAnchor,
   toggleAnchor,
+  autoFocus = true,
   ...props
-}: HTMLAttributes<HTMLDivElement> & { onClose: () => void; ref?: RefObject<HTMLDivElement | null>; submenuAnchor?: MenuSubmenuAnchor; toggleAnchor?: HTMLElement | null }) {
+}: HTMLAttributes<HTMLDivElement> & { onClose: () => void; ref?: RefObject<HTMLDivElement | null>; submenuAnchor?: MenuSubmenuAnchor; toggleAnchor?: HTMLElement | null; autoFocus?: boolean }) {
   /** 定位、焦点与动画共用真实表面。 */
   const localRef = useRef<HTMLDivElement>(null);
   const ref = forwardedRef ?? localRef;
@@ -55,9 +56,9 @@ export function MenuSurface({
     observer.observe(element);
     const previous = submenuAnchor?.row ?? (ownerDocument.activeElement as HTMLElement | null);
     activeMenus.push(element);
-    /** 禁用项不可被方向键或首次聚焦选中。 */
+    /** 禁用项不可被方向键或首次聚焦选中；悬停展开的子菜单不抢占已有输入焦点。 */
     const items = () => [...element.querySelectorAll<HTMLElement>(':is([role="menuitem"], button, summary):not(:disabled):not([aria-disabled="true"])')].filter((item) => item.checkVisibility() && !item.closest('[inert]'));
-    items()[0]?.focus({ preventScroll: true });
+    if (autoFocus) items()[0]?.focus({ preventScroll: true });
     /** 点在菜单外即关闭，保留该次点击原本要执行的动作。 */
     const outside = (event: Event) => {
       // 开关按钮自行处理再次点击，避免先在 pointerdown 收起、后在 click 重新展开。
@@ -108,6 +109,6 @@ export function MenuSurface({
       if (index >= 0) activeMenus.splice(index, 1);
       if (element.contains(ownerDocument.activeElement) && previous?.isConnected && !previous.closest('[inert]')) previous.focus({ preventScroll: true });
     };
-  }, [open, ref, props.style?.left, props.style?.top, submenuAnchor?.row, submenuAnchor?.parent, toggleAnchor]);
+  }, [open, ref, props.style?.left, props.style?.top, submenuAnchor?.row, submenuAnchor?.parent, toggleAnchor, autoFocus]);
   return <PopoverSurface {...props} ref={ref} role="menu" data-zeus-primitive="menu" />;
 }

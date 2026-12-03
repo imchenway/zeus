@@ -1403,6 +1403,7 @@ export function TaskModelPushModal(props: {
                     includeLocalChanges: false,
                   };
                   const selectedSource = repository.sourceRefs.find((source) => source.ref === selection.sourceRef);
+                  const currentLocalSource = repository.sourceRefs.find((source) => source.kind === 'local' && source.current);
                   /** 选中态使用原引用对应的短名称和分支类型。 */
                   const selectedBranch = selectedSource ? { ref: taskPushBranchRef(selectedSource), kind: selectedSource.kind } : undefined;
                   /** unborn 来源的项目文件就是初始代码，不作为可选的“未提交修改”。 */
@@ -1432,6 +1433,7 @@ export function TaskModelPushModal(props: {
                             ariaLabel={`${repository.name} ${zh ? '来源分支' : 'source branch'}`}
                             triggerLabel={selectedBranch?.ref ?? (zh ? '选择来源分支' : 'Select source branch')}
                             value={selectedBranch}
+                            currentBranch={currentLocalSource ? taskPushBranchRef(currentLocalSource) : undefined}
                             localBranches={repository.sourceRefs.filter((source) => source.kind === 'local').map(taskPushBranchRef)}
                             remoteBranches={repository.sourceRefs.filter((source) => source.kind === 'remote').map(taskPushBranchRef)}
                             onChange={(ref, kind) => {

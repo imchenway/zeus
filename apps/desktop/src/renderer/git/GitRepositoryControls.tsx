@@ -1,4 +1,5 @@
 import { useWindowDocument } from '../ui/windowDocument.js';
+import { highlightSearchText, matchesSearchTokens, routeTypeToSearch, triggerTypeToSearchChar } from '../ui/typeToSearch.js';
 import { branchSwitchRepositories, executeRepositoryBatch, intersectRepositoryValues, repositoryLocalBranches } from './repositoryBranchGroups.js';
 import './gitWorkspace.css';
 import { createProjectGitMergeAction } from './projectGitMergeAction.js';
@@ -23,7 +24,6 @@ import { GitBranchIcon as GitBranch } from '@phosphor-icons/react/dist/csr/GitBr
 import { GitDiffIcon as GitDiff } from '@phosphor-icons/react/dist/csr/GitDiff';
 import { GitMergeIcon as GitMerge } from '@phosphor-icons/react/dist/csr/GitMerge';
 import { MagnifyingGlassIcon as MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
-import { StackIcon as Stack } from '@phosphor-icons/react/dist/csr/Stack';
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { Form } from '../ui/Form.js';
 
@@ -60,12 +60,16 @@ interface BranchDisclosureState {
 /** Git 工作区与会话入口共用仓库、分支和动作的级联菜单。 */
 export function BranchSwitcher(props: {
   zh: boolean;
+  /** 鼠标悬停触发按钮时自动展开浮层，移出延迟收起；点击或输入后转为锁定态。 */
+  openOnHover?: boolean;
   /** 按仓库、分支、操作逐级展开，供源码与 Git 工作区共用。 */
   cascadeRepositories?: boolean;
   /** 会话只提供签出或来源选择，不显示工作区的提交、合并等动作。 */
   referenceSelection?: {
     mode: BranchSelectionMode;
     selectedSource?: (repository: ProjectGitBranchRepository) => SelectedBranchSource | undefined;
+    /** 标出用户在当前草稿中显式手选覆盖过的仓库，区分自动跟随 HEAD。 */
+    isSourcePinned?: (repository: ProjectGitBranchRepository) => boolean;
     onSelect: (repositories: ProjectGitBranchRepository[], ref: string, kind: BranchKind) => Promise<boolean>;
   };
   /** 展开时由会话按需读取分支清单。 */
@@ -117,8 +121,14 @@ export function BranchSwitcher(props: {
   const window = document.defaultView!;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  /** 记录本次展开由悬停还是点击触发；悬停展开不抢焦点且允许移出后延迟收起。 */
+  const openModeRef = useRef<'hover' | 'click'>('click');
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const submenuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [position, setPosition] = useState({ left: 0, top: 0 });
-  const [repositoryMenu, setRepositoryMenu] = useState<{ anchor: HTMLButtonElement; repository: ProjectGitBranchRepository } | null>(null);
+  const [repositoryMenu, setRepositoryMenu] = useState<{ anchor: HTMLButtonElement; repository: ProjectGitBranchRepository; openedBy: 'hover' | 'click' } | null>(null);
   const repositoryMenuRef = useRef(repositoryMenu);
   repositoryMenuRef.current = repositoryMenu;
   const repositoryPopoverRef = useRef<HTMLDivElement>(null);
@@ -139,6 +149,13 @@ export function BranchSwitcher(props: {
   const { ref: popoverRef, present: popoverPresent } = useMotionPresence<HTMLDivElement>(open);
   const searchRef = useRef<HTMLInputElement>(null);
   const normalizedQuery = query.trim().toLocaleLowerCase();
+  useEffect(
+    () => () => {
+      clearTimeout(closeTimerRef.current);
+      clearTimeout(submenuCloseTimerRef.current);
+    },
+    [],
+  );
   /** 收起分组时关闭依附在其内部引用上的操作菜单。 */
   const disclosure: BranchDisclosureState = {
     expanded: normalizedQuery ? searchExpandedGroups : expandedGroups,
@@ -157,12 +174,20 @@ export function BranchSwitcher(props: {
   const menuHasStatus = Boolean(props.menuStatus);
   /** 工作树在主菜单内切换来源范围。 */
   const sourceMode = props.referenceSelection?.mode === 'source';
-  /** 仓库列表、搜索结果和空状态共用同一个匹配规则。 */
+  /** 仓库列表、搜索结果和空状态共用同一个分词匹配规则。 */
   const matchingRepositories = normalizedQuery
-    ? props.repositories.filter((repository) => `${repository.name}/${repository.relativePath}`.toLocaleLowerCase().includes(normalizedQuery) || repositoryHasMatchingReference(repository, normalizedQuery))
+    ? props.repositories.filter((repository) => matchesSearchTokens(`${repository.name} ${repository.relativePath}`, normalizedQuery) || repositoryHasMatchingReference(repository, normalizedQuery))
     : props.repositories;
-  /** 全部仓库范围显示共同分支，选定单仓后显示该仓引用。 */
-  const visibleRepositories = normalizedQuery ? matchingRepositories : props.selectedRepository ? [props.selectedRepository] : sourceMode ? [] : props.repositories.slice(0, 1);
+  /** 多仓级联主面板由仓库列表与共同分支构成，单仓或搜索时直接内联展示分支。 */
+  const visibleRepositories = normalizedQuery
+    ? matchingRepositories
+    : props.cascadeRepositories && props.repositories.length > 1
+      ? []
+      : props.selectedRepository
+        ? [props.selectedRepository]
+        : sourceMode
+          ? []
+          : props.repositories.slice(0, 1);
   /** Git 的签出范围区分登记的子模块与普通嵌套仓库。 */
   const checkoutRepositories = useMemo(() => branchSwitchRepositories(props.repositories), [props.repositories]);
   /** 批量签出按父子关系收敛范围；工作树来源仍保留逐仓选择。 */
@@ -178,17 +203,66 @@ export function BranchSwitcher(props: {
     ];
   }, [popoverPresent, props.repositories, sourceMode, branchRepositories]);
 
-  /** 来源模式下，共同分支只用于全部仓库或搜索结果。 */
-  const showCommonBranches = !sourceMode || !props.selectedRepository || Boolean(normalizedQuery);
+  /** 多仓级联主面板始终显示共同分支，搜索时同步保留。 */
+  const showCommonBranches = !sourceMode || props.cascadeRepositories || !props.selectedRepository || Boolean(normalizedQuery);
   /** 范围或分支刷新后，关闭已从列表消失的共同分支菜单。 */
   if (referenceMenu?.repository === null && (!showCommonBranches || !commonBranches.some(({ ref, kind }) => ref === referenceMenu.reference && kind === referenceMenu.kind))) {
     setReferenceMenu(null);
   }
 
+  const cancelClose = () => clearTimeout(closeTimerRef.current);
+  const cancelSubmenuClose = () => clearTimeout(submenuCloseTimerRef.current);
+
   const closeMenus = () => {
+    cancelClose();
+    cancelSubmenuClose();
     setReferenceMenu(null);
     setRepositoryMenu(null);
     setOpen(false);
+  };
+
+  /** 悬停触发对齐组合交付按钮：移入立即展开、移出留出 120ms 跨间隙容错；支持聚焦直打带入首字。 */
+  const openPopover = (mode: 'hover' | 'click', initialQuery = '') => {
+    cancelClose();
+    cancelSubmenuClose();
+    const wasOpen = open;
+    openModeRef.current = mode === 'click' || !wasOpen ? mode : openModeRef.current;
+    if (!wasOpen) {
+      setQuery(initialQuery);
+      setExpandedGroups(new Map());
+      setSearchExpandedGroups(new Map());
+      setReferenceMenu(null);
+      setRepositoryMenu(null);
+      props.onOpen?.();
+      setOpen(true);
+    } else if (mode === 'click') {
+      (menuHasStatus ? popoverRef.current : (searchRef.current ?? popoverRef.current))?.focus({ preventScroll: true });
+    }
+  };
+
+  /** 悬停态离开触发器与全部浮层后收起，点击锁定或弹框内聚焦时不误关。 */
+  const scheduleClose = () => {
+    if (!props.openOnHover) return;
+    cancelClose();
+    closeTimerRef.current = setTimeout(() => {
+      if (openModeRef.current === 'click') return;
+      if (triggerRef.current?.matches(':hover, :focus-visible') || menuTreeRef.current?.matches(':hover, :focus-within')) return;
+      closeMenus();
+    }, 120);
+  };
+
+  /** 移出仓库行后留出跨间隙时间进入右侧子级菜单，离开则收起子菜单。 */
+  const scheduleSubmenuClose = () => {
+    if (!props.cascadeRepositories) return;
+    cancelSubmenuClose();
+    submenuCloseTimerRef.current = setTimeout(() => {
+      const current = repositoryMenuRef.current;
+      if (!current || current.openedBy !== 'hover') return;
+      const hoveredRepoRow = popoverRef.current?.querySelector('.git-branch-repositories > button[data-repository-row]:hover');
+      const referenceChildOpen = Boolean(referenceMenuRef.current && referenceMenuRef.current.parent === repositoryPopoverRef.current);
+      if (hoveredRepoRow || repositoryPopoverRef.current?.matches(':hover, :focus-within') || referenceChildOpen) return;
+      setRepositoryMenu(null);
+    }, 120);
   };
 
   // 定位与首帧一起完成，展开过程中只改变视觉状态。
@@ -202,7 +276,7 @@ export function BranchSwitcher(props: {
     const updatePosition = () => {
       const rect = triggerRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const width = popoverRef.current?.offsetWidth ?? 420;
+      const width = popoverRef.current?.offsetWidth ?? 384;
       const height = popoverRef.current?.offsetHeight ?? 600;
       const top = rect.bottom + height + 14 <= window.innerHeight ? rect.bottom + 6 : rect.top >= height + 14 ? rect.top - height - 6 : window.innerHeight - height - 8;
       setPosition({ left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)), top: Math.max(8, top) });
@@ -211,14 +285,76 @@ export function BranchSwitcher(props: {
       if (menuTreeRef.current?.closest('[inert]')) return;
       if (!menuTreeRef.current?.contains(event.target as Node) && !triggerRef.current?.contains(event.target as Node)) closeMenus();
     };
-    const escape = (event: KeyboardEvent) => {
-      if (referenceMenuRef.current || repositoryMenuRef.current || menuTreeRef.current?.closest('[inert]')) return;
-      if (event.key === 'Escape' && !event.defaultPrevented) {
+    const navigableItems = () =>
+      [...(popoverRef.current?.querySelectorAll<HTMLElement>('.project-git-branch-popover-scroll button:not(:disabled):not([aria-disabled="true"]), .project-git-branch-popover-scroll summary') ?? [])].filter(
+        (item) => item.checkVisibility() && !item.closest('[inert]'),
+      );
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || menuTreeRef.current?.closest('[inert]')) return;
+      if (event.key === 'Escape') {
+        if (referenceMenuRef.current || repositoryMenuRef.current) return;
         event.preventDefault();
         event.stopPropagation();
-        closeMenus();
-        triggerRef.current?.focus();
+        if (queryRef.current) {
+          setQuery('');
+          setSearchExpandedGroups(new Map());
+          searchRef.current?.focus({ preventScroll: true });
+        } else {
+          closeMenus();
+          triggerRef.current?.focus();
+        }
+        return;
       }
+      if (!menuHasStatus && !referenceMenuRef.current && !repositoryMenuRef.current) {
+        const active = document.activeElement as HTMLElement | null;
+        const inOtherInput = Boolean(active && active !== searchRef.current && menuTreeRef.current?.contains(active) && active.matches('input, textarea, select, [contenteditable="true"]'));
+        if (!inOtherInput && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+          const items = navigableItems();
+          if (items.length) {
+            event.preventDefault();
+            event.stopPropagation();
+            openModeRef.current = 'click';
+            const currentIndex = active ? items.indexOf(active) : -1;
+            if (currentIndex < 0) {
+              const preferred =
+                event.key === 'ArrowDown' && queryRef.current.trim()
+                  ? (items.find((item) => Boolean(item.closest('.git-reference-tree'))) ?? items[0])
+                  : event.key === 'ArrowDown'
+                    ? items[0]
+                    : items.at(-1);
+              preferred?.focus({ preventScroll: true });
+            } else {
+              const nextIndex = event.key === 'ArrowDown' ? (currentIndex + 1) % items.length : currentIndex === 0 && searchRef.current && !searchRef.current.disabled ? -1 : (currentIndex - 1 + items.length) % items.length;
+              (nextIndex < 0 ? searchRef.current : items[nextIndex])?.focus({ preventScroll: true });
+            }
+            return;
+          }
+        }
+        if (event.key === 'Enter' && !event.isComposing && active === searchRef.current && queryRef.current.trim()) {
+          const items = navigableItems();
+          const target = items.find((item) => Boolean(item.closest('.git-reference-tree'))) ?? items.find((item) => Boolean(item.closest('.project-git-branch-actions'))) ?? items[0];
+          if (target) {
+            event.preventDefault();
+            event.stopPropagation();
+            target.click();
+            return;
+          }
+        }
+      }
+      /** 含冷加载阶段字符预缓冲：清单就绪后立即按已输入关键词过滤。 */
+      routeTypeToSearch(event, {
+        container: menuTreeRef.current,
+        input: searchRef.current,
+        query: queryRef.current,
+        allowBuffered: true,
+        onActivate: () => {
+          openModeRef.current = 'click';
+          setReferenceMenu(null);
+          setRepositoryMenu(null);
+          setSearchExpandedGroups(new Map());
+        },
+        onQueryChange: setQuery,
+      });
     };
     updatePosition();
     const observer = new ResizeObserver(updatePosition);
@@ -226,9 +362,9 @@ export function BranchSwitcher(props: {
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
     document.addEventListener('pointerdown', close, true);
-    document.addEventListener('keydown', escape, true);
-    /** 重新读取保留仍在菜单内的焦点，例如正在刷新的按钮。 */
-    if (!menuTreeRef.current?.contains(document.activeElement) || document.activeElement === popoverRef.current) {
+    document.addEventListener('keydown', keydown, true);
+    /** 仅点击或键盘打开时主动聚焦搜索框；悬停展开保持原焦点，键入时自动转入搜索框。 */
+    if (openModeRef.current === 'click' && (!menuTreeRef.current?.contains(document.activeElement) || document.activeElement === popoverRef.current)) {
       (menuHasStatus ? popoverRef.current : (searchRef.current ?? popoverRef.current))?.focus({ preventScroll: true });
     }
     return () => {
@@ -236,11 +372,11 @@ export function BranchSwitcher(props: {
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
       document.removeEventListener('pointerdown', close, true);
-      document.removeEventListener('keydown', escape, true);
+      document.removeEventListener('keydown', keydown, true);
     };
   }, [open, menuHasStatus]);
 
-  const matches = (value: string): boolean => !normalizedQuery || value.toLocaleLowerCase().includes(normalizedQuery);
+  const matches = (value: string): boolean => matchesSearchTokens(value, normalizedQuery);
   const runAction = (action: () => void) => () => {
     closeMenus();
     action();
@@ -270,7 +406,7 @@ export function BranchSwitcher(props: {
     { id: 'revision', label: props.zh ? '切换到标签或提交…' : 'Switch to a tag or commit…', run: props.onOpenRevision },
   ].filter((action) => action.run && matches(action.label));
 
-  /** 共同分支行只打开或关闭操作菜单，具体操作由用户在菜单里选择。 */
+  /** 来源模式下共同分支一步应用到全部仓库，其余模式保留操作子菜单。 */
   function renderCommonBranch({ ref: branch, kind }: { ref: string; kind: BranchKind }, label: string, anchorId: string) {
     /** 高亮当前菜单的触发行，完整引用用于区分同名的本地和远程分支。 */
     const active = referenceMenu?.repository === null && referenceMenu.reference === branch && referenceMenu.kind === kind;
@@ -279,17 +415,28 @@ export function BranchSwitcher(props: {
         unstyled
         id={anchorId}
         type="button"
-        aria-haspopup="menu"
-        aria-expanded={active}
-        aria-controls={active ? submenuId : undefined}
+        disabled={sourceMode && (props.disabled || props.busy !== null)}
+        aria-haspopup={sourceMode ? undefined : 'menu'}
+        aria-expanded={sourceMode ? undefined : active}
+        aria-controls={!sourceMode && active ? submenuId : undefined}
         data-icon-tooltip={branch}
         aria-label={branch}
         onKeyDown={(event) => {
-          if (event.key !== 'ArrowRight' || active) return;
+          if (sourceMode || event.key !== 'ArrowRight' || active) return;
           event.preventDefault();
           event.currentTarget.click();
         }}
         onClick={(event) => {
+          if (sourceMode && props.referenceSelection) {
+            if (props.disabled || props.busy) return;
+            void props.referenceSelection.onSelect(props.repositories, branch, kind).then((selected) => {
+              if (selected) {
+                closeMenus();
+                triggerRef.current?.focus();
+              }
+            });
+            return;
+          }
           const parent = popoverRef.current;
           if (!parent) return;
           setRepositoryMenu(null);
@@ -297,8 +444,8 @@ export function BranchSwitcher(props: {
         }}
       >
         <GitBranch aria-hidden="true" />
-        <span>{label}</span>
-        <CaretRight aria-hidden="true" />
+        <span>{highlightSearchText(label, normalizedQuery)}</span>
+        {sourceMode ? <small className="git-branch-hover-hint">{props.zh ? '应用全部' : 'Apply all'}</small> : <CaretRight aria-hidden="true" />}
       </Button>
     );
   }
@@ -373,6 +520,11 @@ export function BranchSwitcher(props: {
     );
   }
 
+  /** 菜单刷新时始终读取最新仓库快照，避免已打开的子菜单展示旧 HEAD。 */
+  const activeRepositoryMenu = repositoryMenu
+    ? { ...repositoryMenu, repository: props.repositories.find((candidate) => candidate.id === repositoryMenu.repository.id) ?? repositoryMenu.repository }
+    : null;
+
   const popover = popoverPresent ? (
     <div ref={menuTreeRef} className="git-branch-menu-tree">
       <div
@@ -386,6 +538,8 @@ export function BranchSwitcher(props: {
         tabIndex={-1}
         aria-label={props.zh ? '分支与 Git 操作' : 'Branches and Git actions'}
         style={position}
+        onPointerEnter={props.openOnHover ? cancelClose : undefined}
+        onPointerLeave={props.openOnHover ? scheduleClose : undefined}
       >
         {!menuHasStatus || props.searchAction ? (
           <div className="project-git-branch-search-row" data-with-action={props.searchAction ? 'true' : undefined}>
@@ -396,7 +550,12 @@ export function BranchSwitcher(props: {
                 type="search"
                 disabled={menuHasStatus}
                 value={query}
+                onFocus={() => {
+                  openModeRef.current = 'click';
+                  cancelClose();
+                }}
                 onChange={(event) => {
+                  openModeRef.current = 'click';
                   setReferenceMenu(null);
                   setRepositoryMenu(null);
                   setSearchExpandedGroups(new Map());
@@ -411,190 +570,224 @@ export function BranchSwitcher(props: {
         ) : null}
         {props.menuStatus}
         {!menuHasStatus ? (
-          <div className="project-git-branch-popover-scroll">
-            {quickActions.length > 0 ? (
-              <section className="project-git-branch-actions" aria-label={props.zh ? 'Git 操作' : 'Git actions'}>
-                {quickActions.map((action) => (
-                  <Button unstyled key={action.id} type="button" onClick={runAction(() => action.run?.())} disabled={props.disabled || props.busy !== null}>
-                    {action.label}
-                  </Button>
-                ))}
-              </section>
-            ) : null}
-            {props.repositories.length > 0 && (props.cascadeRepositories || props.repositories.length > 1) ? (
-              <section className="git-branch-repositories" aria-label={props.zh ? '仓库' : 'Repositories'}>
-                {props.onSelectAllRepositories && !normalizedQuery ? (
-                  <Button
-                    unstyled
-                    type="button"
-                    className={props.selectedRepository ? '' : 'is-current'}
-                    aria-pressed={!props.selectedRepository}
-                    disabled={props.disabled || props.busy !== null}
-                    onClick={() => {
-                      setReferenceMenu(null);
-                      props.onSelectAllRepositories?.();
-                    }}
-                  >
-                    <Stack aria-hidden="true" />
-                    <span>{props.zh ? '全部仓库' : 'All repositories'}</span>
-                    <small>{props.zh ? `${props.repositories.length} 个仓库` : `${props.repositories.length} repositories`}</small>
-                    <CaretRight aria-hidden="true" />
-                  </Button>
-                ) : null}
-                {matchingRepositories.map((repository) => {
-                  /** 来源行显示草稿分支，实际 HEAD 由仓库详情说明。 */
-                  const rowReference = sourceMode
-                    ? (props.referenceSelection?.selectedSource?.(repository)?.sourceRef ?? (repository.snapshot.detached ? (props.zh ? '选择来源' : 'Choose source') : repository.snapshot.branch))
-                    : currentRepositoryRefLabel(repository, props.zh);
-                  return (
-                    <Button
-                      unstyled
-                      type="button"
-                      key={repository.id}
-                      id={`${repositoryRowId}-${repository.id}`}
-                      className={(props.cascadeRepositories ? repositoryMenu?.repository.id === repository.id : repository.id === props.selectedRepository?.id) ? 'is-current' : ''}
-                      aria-pressed={sourceMode ? repository.id === props.selectedRepository?.id : undefined}
-                      disabled={sourceMode && (props.disabled || props.busy !== null)}
-                      aria-haspopup={props.cascadeRepositories ? 'menu' : undefined}
-                      aria-expanded={props.cascadeRepositories ? repositoryMenu?.repository.id === repository.id : undefined}
-                      aria-controls={repositoryMenu?.repository.id === repository.id ? repositorySubmenuId : undefined}
-                      onKeyDown={(event) => {
-                        if (!props.cascadeRepositories || event.key !== 'ArrowRight') return;
-                        event.preventDefault();
-                        event.currentTarget.click();
-                      }}
-                      onClick={(event) => {
-                        setReferenceMenu(null);
-                        if (props.cascadeRepositories) {
-                          setRepositoryMenu({ anchor: event.currentTarget, repository });
-                          if (props.referenceSelection) return props.onSelectRepository(repository.id);
-                        } else {
-                          props.onSelectRepository(repository.id);
-                          setQuery('');
-                        }
-                      }}
-                      data-icon-tooltip={sourceMode ? `${repository.relativePath} · ${rowReference}` : repository.relativePath}
-                    >
-                      <span className="git-repository-dot" style={{ backgroundColor: repositoryColor(repository.id) }} />
-                      <span>{repository.name}</span>
-                      <small>{rowReference}</small>
-                      <CaretRight aria-hidden="true" />
+          <>
+            <div className="project-git-branch-popover-scroll">
+              {quickActions.length > 0 ? (
+                <section className="project-git-branch-actions" aria-label={props.zh ? 'Git 操作' : 'Git actions'}>
+                  {quickActions.map((action) => (
+                    <Button unstyled key={action.id} type="button" onClick={runAction(() => action.run?.())} disabled={props.disabled || props.busy !== null}>
+                      {action.label}
                     </Button>
-                  );
-                })}
-              </section>
-            ) : null}
-            {visibleRepositories.map((repository) => (
-              <RepositoryBranchGroups
-                key={repository.id}
-                zh={props.zh}
-                repository={repository}
-                selectionMode={props.referenceSelection?.mode}
-                selectedSource={props.referenceSelection?.selectedSource?.(repository)}
-                showRepository={props.cascadeRepositories || (sourceMode && (props.repositories.length > 1 || repository.snapshot.detached))}
-                submodule={sourceMode && !checkoutRepositories.includes(repository)}
-                scope={`main:${repository.id}`}
-                disclosure={disclosure}
-                query={`${repository.name}/${repository.relativePath}`.toLocaleLowerCase().includes(normalizedQuery) ? '' : normalizedQuery}
-                onOpenReferenceMenu={openReferenceMenu}
-                activeAnchorId={referenceMenu?.row.id}
-                submenuId={submenuId}
-              />
-            ))}
-            {showCommonBranches && commonBranches.some((branch) => matches(branch.ref)) ? (
-              <BranchDisclosure
-                id="common"
-                label={sourceMode ? (props.zh ? '共同来源分支' : 'Common source branches') : props.zh ? '共同本地分支' : 'Common local branches'}
-                defaultOpen={sourceMode || Boolean(normalizedQuery)}
-                disclosure={disclosure}
-              >
-                <ReferenceGroups
-                  groups={(['local', 'remote'] as const).map((kind) => ({
-                    id: kind,
-                    label: branchKindLabel(kind, props.zh),
-                    values: commonBranches.filter((branch) => branch.kind === kind && matches(branch.ref)),
-                  }))}
-                  scope="common"
+                  ))}
+                </section>
+              ) : null}
+              {props.repositories.length > 0 && (props.cascadeRepositories || props.repositories.length > 1) ? (
+                <section className="git-branch-repositories" aria-label={props.zh ? '仓库' : 'Repositories'}>
+                  <div className="git-branch-section-head">
+                    <span>
+                      {props.zh ? '仓库' : 'Repositories'}
+                      <small> · {props.repositories.length}</small>
+                    </span>
+                    {props.onSelectAllRepositories && props.selectedRepository && !normalizedQuery ? (
+                      <Button
+                        unstyled
+                        type="button"
+                        className="git-branch-scope-reset"
+                        disabled={props.disabled || props.busy !== null}
+                        onClick={() => {
+                          setReferenceMenu(null);
+                          setRepositoryMenu(null);
+                          props.onSelectAllRepositories?.();
+                        }}
+                      >
+                        {props.zh ? '切回全部仓库' : 'All repositories'}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {matchingRepositories.map((repository) => {
+                    /** 来源行显示草稿分支，实际 HEAD 由子级仓库头说明。 */
+                    const rowReference = sourceMode
+                      ? (props.referenceSelection?.selectedSource?.(repository)?.sourceRef ?? (repository.snapshot.detached ? (props.zh ? '选择来源' : 'Choose source') : repository.snapshot.branch))
+                      : currentRepositoryRefLabel(repository, props.zh);
+                    const pinned = Boolean(sourceMode && props.referenceSelection?.isSourcePinned?.(repository));
+                    const submenuOpen = repositoryMenu?.repository.id === repository.id;
+                    return (
+                      <Button
+                        unstyled
+                        type="button"
+                        key={repository.id}
+                        id={`${repositoryRowId}-${repository.id}`}
+                        data-repository-row="true"
+                        className={[submenuOpen ? 'is-submenu-open' : '', repository.id === props.selectedRepository?.id && (!props.cascadeRepositories || sourceMode) ? 'is-current' : ''].filter(Boolean).join(' ')}
+                        aria-pressed={sourceMode ? repository.id === props.selectedRepository?.id : undefined}
+                        disabled={sourceMode && (props.disabled || props.busy !== null)}
+                        aria-haspopup={props.cascadeRepositories ? 'menu' : undefined}
+                        aria-expanded={props.cascadeRepositories ? submenuOpen : undefined}
+                        aria-controls={submenuOpen ? repositorySubmenuId : undefined}
+                        onPointerEnter={
+                          props.cascadeRepositories
+                            ? (event) => {
+                                if (event.pointerType === 'touch' || event.buttons !== 0 || (sourceMode && (props.disabled || props.busy !== null))) return;
+                                cancelClose();
+                                cancelSubmenuClose();
+                                setReferenceMenu(null);
+                                if (repositoryMenuRef.current?.repository.id !== repository.id) {
+                                  setRepositoryMenu({ anchor: event.currentTarget, repository, openedBy: 'hover' });
+                                }
+                              }
+                            : undefined
+                        }
+                        onPointerLeave={props.cascadeRepositories ? scheduleSubmenuClose : undefined}
+                        onKeyDown={(event) => {
+                          if (!props.cascadeRepositories || event.key !== 'ArrowRight') return;
+                          event.preventDefault();
+                          setReferenceMenu(null);
+                          setRepositoryMenu({ anchor: event.currentTarget, repository, openedBy: 'click' });
+                        }}
+                        onClick={(event) => {
+                          setReferenceMenu(null);
+                          if (props.cascadeRepositories) {
+                            setRepositoryMenu({ anchor: event.currentTarget, repository, openedBy: 'click' });
+                            if (props.referenceSelection) return props.onSelectRepository(repository.id);
+                          } else {
+                            props.onSelectRepository(repository.id);
+                            setQuery('');
+                          }
+                        }}
+                        data-icon-tooltip={sourceMode ? `${repository.relativePath} · ${rowReference}` : repository.relativePath}
+                      >
+                        <span className="git-repository-dot" style={{ backgroundColor: repositoryColor(repository.id) }} />
+                        <span>{highlightSearchText(repository.name, normalizedQuery)}</span>
+                        <small className={pinned ? 'git-branch-row-ref is-pinned' : 'git-branch-row-ref'}>{rowReference}</small>
+                        <CaretRight aria-hidden="true" />
+                      </Button>
+                    );
+                  })}
+                </section>
+              ) : null}
+              {visibleRepositories.map((repository) => (
+                <RepositoryBranchGroups
+                  key={repository.id}
+                  zh={props.zh}
+                  repository={repository}
+                  selectionMode={props.referenceSelection?.mode}
+                  selectedSource={props.referenceSelection?.selectedSource?.(repository)}
+                  showRepository={props.cascadeRepositories || (sourceMode && (props.repositories.length > 1 || repository.snapshot.detached))}
+                  submodule={sourceMode && !checkoutRepositories.includes(repository)}
+                  scope={`main:${repository.id}`}
                   disclosure={disclosure}
-                  searching={Boolean(normalizedQuery)}
-                  expandRemotes={sourceMode}
-                  renderItem={renderCommonBranch}
+                  query={normalizedQuery}
+                  onOpenReferenceMenu={openReferenceMenu}
+                  activeAnchorId={referenceMenu?.row.id}
+                  submenuId={submenuId}
                 />
-              </BranchDisclosure>
-            ) : null}
-            {quickActions.length === 0 && matchingRepositories.length === 0 ? (
-              <p className="project-git-branch-empty">
-                {!props.repositories.length && props.referenceSelection
-                  ? props.zh
-                    ? '项目中没有 Git 仓库。'
-                    : 'This project has no Git repositories.'
-                  : props.referenceSelection
+              ))}
+              {showCommonBranches && commonBranches.some((branch) => matches(branch.ref)) ? (
+                <section className="git-branch-common-section" onPointerEnter={props.cascadeRepositories ? scheduleSubmenuClose : undefined}>
+                  <div className="git-branch-section-head">
+                    <span>{sourceMode ? (props.zh ? '共同来源分支' : 'Common source branches') : props.zh ? '共同本地分支' : 'Common local branches'}</span>
+                  </div>
+                  <ReferenceGroups
+                    flat
+                    groups={(['local', 'remote'] as const).map((kind) => ({
+                      id: kind,
+                      label: branchKindLabel(kind, props.zh),
+                      values: commonBranches.filter((branch) => branch.kind === kind && matches(branch.ref)),
+                    }))}
+                    scope="common"
+                    disclosure={disclosure}
+                    searching={Boolean(normalizedQuery)}
+                    expandRemotes={sourceMode}
+                    renderItem={renderCommonBranch}
+                  />
+                </section>
+              ) : null}
+              {quickActions.length === 0 && matchingRepositories.length === 0 ? (
+                <p className="project-git-branch-empty">
+                  {!props.repositories.length && props.referenceSelection
                     ? props.zh
-                      ? '没有匹配的分支或仓库。'
-                      : 'No matching branches or repositories.'
-                    : props.zh
-                      ? '没有匹配的分支、标签或操作。可使用“签出标签或 Revision”解析完整引用。'
-                      : 'No matching branch, tag, or action. Use Checkout Tag or Revision to resolve an exact ref.'}
-              </p>
-            ) : null}
-            {props.footer}
-          </div>
+                      ? '项目中没有 Git 仓库。'
+                      : 'This project has no Git repositories.'
+                    : props.referenceSelection
+                      ? props.zh
+                        ? '没有匹配的分支或仓库。'
+                        : 'No matching branches or repositories.'
+                      : props.zh
+                        ? '没有匹配的分支、标签或操作。可使用“签出标签或 Revision”解析完整引用。'
+                        : 'No matching branch, tag, or action. Use Checkout Tag or Revision to resolve an exact ref.'}
+                </p>
+              ) : null}
+            </div>
+            {props.footer ? <div className="project-git-branch-popover-footer">{props.footer}</div> : null}
+          </>
         ) : null}
       </div>
       <MotionPresence>
-        {open && !menuHasStatus && repositoryMenu && popoverRef.current ? (
+        {open && !menuHasStatus && activeRepositoryMenu && popoverRef.current ? (
           <MenuSurface
-            key={repositoryMenu.repository.id}
+            key={activeRepositoryMenu.repository.id}
             ref={repositoryPopoverRef}
             id={repositorySubmenuId}
+            autoFocus={activeRepositoryMenu.openedBy !== 'hover'}
             className="project-git-branch-popover git-repository-branch-submenu"
-            aria-label={props.zh ? `仓库分支：${repositoryMenu.repository.name}` : `Repository branches: ${repositoryMenu.repository.name}`}
-            submenuAnchor={{ row: repositoryMenu.anchor, parent: popoverRef.current }}
+            aria-label={props.zh ? `仓库分支：${activeRepositoryMenu.repository.name}` : `Repository branches: ${activeRepositoryMenu.repository.name}`}
+            submenuAnchor={{ row: activeRepositoryMenu.anchor, parent: popoverRef.current }}
+            onPointerEnter={() => {
+              cancelClose();
+              cancelSubmenuClose();
+            }}
+            onPointerLeave={() => {
+              scheduleSubmenuClose();
+              scheduleClose();
+            }}
             onClose={() => {
               setReferenceMenu(null);
               setRepositoryMenu(null);
             }}
           >
             <div className="project-git-branch-popover-scroll">
-              <section className="project-git-branch-actions">
-                {props.onOpenNewBranch ? (
-                  <Button
-                    unstyled
-                    type="button"
-                    role="menuitem"
-                    disabled={props.disabled || props.busy !== null}
-                    onClick={runAction(() => {
-                      props.onSelectRepository(repositoryMenu.repository.id);
-                      props.onOpenNewBranch?.(undefined, repositoryMenu.repository.id);
-                    })}
-                  >
-                    {props.zh ? '新建分支…' : 'New Branch…'}
-                  </Button>
-                ) : null}
-                {props.onOpenRevision ? (
-                  <Button
-                    unstyled
-                    type="button"
-                    role="menuitem"
-                    disabled={props.disabled || props.busy !== null}
-                    onClick={runAction(() => {
-                      props.onSelectRepository(repositoryMenu.repository.id);
-                      props.onOpenRevision?.();
-                    })}
-                  >
-                    {props.zh ? '切换到标签或提交…' : 'Switch to a tag or commit…'}
-                  </Button>
-                ) : null}
-              </section>
+              {props.onOpenNewBranch || props.onOpenRevision ? (
+                <section className="project-git-branch-actions">
+                  {props.onOpenNewBranch ? (
+                    <Button
+                      unstyled
+                      type="button"
+                      role="menuitem"
+                      disabled={props.disabled || props.busy !== null}
+                      onClick={runAction(() => {
+                        props.onSelectRepository(activeRepositoryMenu.repository.id);
+                        props.onOpenNewBranch?.(undefined, activeRepositoryMenu.repository.id);
+                      })}
+                    >
+                      {props.zh ? '新建分支…' : 'New Branch…'}
+                    </Button>
+                  ) : null}
+                  {props.onOpenRevision ? (
+                    <Button
+                      unstyled
+                      type="button"
+                      role="menuitem"
+                      disabled={props.disabled || props.busy !== null}
+                      onClick={runAction(() => {
+                        props.onSelectRepository(activeRepositoryMenu.repository.id);
+                        props.onOpenRevision?.();
+                      })}
+                    >
+                      {props.zh ? '切换到标签或提交…' : 'Switch to a tag or commit…'}
+                    </Button>
+                  ) : null}
+                </section>
+              ) : null}
               <RepositoryBranchGroups
                 zh={props.zh}
-                repository={repositoryMenu.repository}
+                repository={activeRepositoryMenu.repository}
                 selectionMode={props.referenceSelection?.mode}
-                selectedSource={props.referenceSelection?.selectedSource?.(repositoryMenu.repository)}
+                selectedSource={props.referenceSelection?.selectedSource?.(activeRepositoryMenu.repository)}
                 showRepository
-                scope={`submenu:${repositoryMenu.repository.id}`}
+                submodule={sourceMode && !checkoutRepositories.includes(activeRepositoryMenu.repository)}
+                scope={`submenu:${activeRepositoryMenu.repository.id}`}
                 disclosure={disclosure}
-                query={`${repositoryMenu.repository.name}/${repositoryMenu.repository.relativePath}`.toLocaleLowerCase().includes(normalizedQuery) ? '' : normalizedQuery}
+                query={normalizedQuery}
                 onOpenReferenceMenu={openReferenceMenu}
                 activeAnchorId={referenceMenu?.row.id}
                 submenuId={submenuId}
@@ -612,6 +805,8 @@ export function BranchSwitcher(props: {
               className="project-git-branch-context-menu"
               submenuAnchor={referenceMenu}
               toggleAnchor={referenceMenu.repository === null ? referenceMenu.row : undefined}
+              onPointerEnter={props.openOnHover ? () => { cancelClose(); cancelSubmenuClose(); } : undefined}
+              onPointerLeave={props.openOnHover ? () => { scheduleSubmenuClose(); scheduleClose(); } : undefined}
               onClose={() => setReferenceMenu(null)}
               aria-label={props.zh ? `分支操作：${referenceMenu.reference}` : `Branch actions: ${referenceMenu.reference}`}
             >
@@ -704,14 +899,30 @@ export function BranchSwitcher(props: {
         data-icon-tooltip={!props.triggerLabel && props.selectedRepository ? `${props.selectedRepository.name} · ${triggerLabel}` : triggerLabel}
         disabled={props.disabled || (!props.repositories.length && !props.onOpen)}
         autoFocus={props.autoFocus}
+        onPointerEnter={
+          props.openOnHover
+            ? (event) => {
+                if (props.disabled || (!props.repositories.length && !props.onOpen)) return;
+                cancelClose();
+                if (!open && event.pointerType !== 'touch' && event.buttons === 0) openPopover('hover');
+              }
+            : undefined
+        }
+        onPointerLeave={props.openOnHover ? scheduleClose : undefined}
+        onKeyDown={(event) => {
+          if (open || props.disabled || (!props.repositories.length && !props.onOpen)) return;
+          const char = triggerTypeToSearchChar(event);
+          if (!char) return;
+          event.preventDefault();
+          event.stopPropagation();
+          openPopover('click', char);
+        }}
         onClick={() => {
-          setQuery('');
-          setExpandedGroups(new Map());
-          setSearchExpandedGroups(new Map());
-          setReferenceMenu(null);
-          setRepositoryMenu(null);
-          if (!open) props.onOpen?.();
-          setOpen(!open);
+          if (open && (!props.openOnHover || openModeRef.current === 'click')) {
+            closeMenus();
+          } else {
+            openPopover('click');
+          }
         }}
       >
         <GitBranch aria-hidden="true" />
@@ -748,6 +959,8 @@ export function BranchPicker(props: {
   ariaDescribedBy?: string;
   triggerLabel: string;
   value?: { ref: string; kind: BranchKind };
+  /** 仓库当前 HEAD 分支，传入后在对应本地分支旁标出 HEAD 标签。 */
+  currentBranch?: string;
   localBranches?: string[];
   remoteBranches?: string[];
   disabled?: boolean;
@@ -762,7 +975,7 @@ export function BranchPicker(props: {
     id: repositoryId,
     name: props.ariaLabel ?? props.triggerLabel,
     relativePath: '.',
-    snapshot: { branch: '', detached: false, headSha: '', submodules: [], localBranches: props.localBranches, remoteBranches: props.remoteBranches },
+    snapshot: { branch: props.currentBranch ?? '', detached: false, headSha: '', submodules: [], localBranches: props.localBranches, remoteBranches: props.remoteBranches },
   };
   return (
     <BranchSwitcher
@@ -840,10 +1053,11 @@ export function RepositoryBranchGroups(props: {
     { id: 'remote', label: branchKindLabel('remote', props.zh), values: (repository.snapshot.remoteBranches ?? []).map((ref) => ({ ref, kind: 'remote' })) },
     { id: 'tags', label: props.zh ? '标签' : 'Tags', values: (repository.snapshot.tags ?? []).map((ref) => ({ ref, kind: 'tag' })) },
   ];
+  const scopeText = `${repository.name} ${repository.relativePath}`;
   for (const group of groups) {
     group.values = group.values.filter(
       (item) =>
-        (!props.query || item.ref.toLocaleLowerCase().includes(props.query)) &&
+        (!props.query || matchesSearchTokens(`${scopeText} ${item.ref}`, props.query)) &&
         (!selectionMode || item.kind === 'local' || (item.kind === 'remote' && (selectionMode === 'pick' || (selectionMode === 'source' && item.ref.includes('/') && !item.ref.endsWith('/HEAD'))))),
     );
   }
@@ -860,11 +1074,13 @@ export function RepositoryBranchGroups(props: {
     <section className="project-git-branch-repository">
       {!directSelection || props.showRepository ? (
         <header className={directSelection ? 'project-git-source-repository-head' : undefined}>
-          <strong data-icon-tooltip={directSelection ? repository.relativePath : undefined}>{repository.name}</strong>
-          <small>{directSelection ? `${props.submodule ? (props.zh ? '子模块 · ' : 'Submodule · ') : ''}${currentRef}` : repository.relativePath === '.' ? currentRef : `${repository.relativePath} · ${currentRef}`}</small>
+          <span className="git-repository-dot" style={{ backgroundColor: repositoryColor(repository.id) }} />
+          <strong data-icon-tooltip={directSelection ? repository.relativePath : undefined}>{highlightSearchText(repository.name, props.query)}</strong>
+          <small className="git-branch-head-badge">{directSelection ? `${props.submodule ? (props.zh ? '子模块 · ' : 'Submodule · ') : ''}${currentRef}` : repository.relativePath === '.' ? currentRef : `${repository.relativePath} · ${currentRef}`}</small>
         </header>
       ) : null}
       <ReferenceGroups
+        flat
         groups={groups}
         scope={props.scope}
         disclosure={props.disclosure}
@@ -873,6 +1089,7 @@ export function RepositoryBranchGroups(props: {
         renderItem={(item, label, anchorId) => {
           const selected = isSelected(item);
           const active = props.activeAnchorId === anchorId;
+          const isCurrentHead = directSelection && item.kind === 'local' && !repository.snapshot.detached && Boolean(repository.snapshot.branch) && item.ref === repository.snapshot.branch;
           return (
             <Button
               unstyled
@@ -893,14 +1110,15 @@ export function RepositoryBranchGroups(props: {
               onClick={(event) => props.onOpenReferenceMenu(event, repository, item.ref, item.kind)}
             >
               <GitBranch aria-hidden="true" />
-              <span>{label}</span>
+              <span>{highlightSearchText(label, props.query)}</span>
               {directSelection ? (
-                selected ? (
-                  <Check aria-hidden="true" />
-                ) : null
+                <>
+                  {isCurrentHead ? <small className="git-branch-head-tag">HEAD</small> : null}
+                  {selected ? <Check className="git-branch-check" aria-hidden="true" /> : null}
+                </>
               ) : (
                 <>
-                  {selected ? <small>{props.zh ? '当前' : 'Current'}</small> : null}
+                  {selected ? <small className="git-branch-head-tag">{props.zh ? '当前' : 'Current'}</small> : null}
                   <CaretRight aria-hidden="true" />
                 </>
               )}
@@ -912,12 +1130,14 @@ export function RepositoryBranchGroups(props: {
   );
 }
 
-/** 类型层根据入口和引用状态决定默认开合。 */
+/** 类型层根据入口和引用状态决定默认开合；单远端直接展平为「远程 · remote」，减少冗余缩进。 */
 function ReferenceGroups<Item extends BranchReference>(props: {
   groups: BranchReferenceGroup<Item>[];
   scope: string;
   disclosure: BranchDisclosureState;
   searching: boolean;
+  /** 方向 A 平铺分组头，分支前缀文件夹仍保持可折叠。 */
+  flat?: boolean;
   /** 共同来源默认展开远程类型和下一层远程名。 */
   expandRemotes?: boolean;
   isSelected?: (item: Item) => boolean;
@@ -927,17 +1147,42 @@ function ReferenceGroups<Item extends BranchReference>(props: {
     .filter((group) => group.values.length)
     .map((group) => {
       const scope = `${props.scope}:${group.id}`;
-      /** 远程名的展开规则只用于远程引用组。 */
-      const expandRemotes = group.id === 'remote' && props.expandRemotes === true;
+      /** 单远端（常见为 origin）直接提升到分组标题，省去多余一层目录折叠。 */
+      const remoteNames =
+        group.id === 'remote'
+          ? [
+              ...new Set(
+                group.values
+                  .map((item) => {
+                    const slash = item.ref.indexOf('/');
+                    return slash > 0 ? item.ref.slice(0, slash) : '';
+                  })
+                  .filter(Boolean),
+              ),
+            ]
+          : [];
+      const singleRemote = remoteNames.length === 1 ? remoteNames[0] : undefined;
+      const groupLabel = singleRemote ? `${group.label} · ${singleRemote}` : group.label;
+      const initialPrefix = singleRemote ? `${singleRemote}/` : undefined;
+      /** 远程名的展开规则只用于多远端场景。 */
+      const expandRemotes = group.id === 'remote' && !singleRemote && props.expandRemotes === true;
+      if (props.flat) {
+        return (
+          <div key={scope} className="git-branch-flat-group">
+            <div className="git-branch-subgroup-label">{groupLabel}</div>
+            <ReferenceTree scope={scope} items={group.values} prefix={initialPrefix} disclosure={props.disclosure} searching={props.searching} expandRootFolders={expandRemotes} isSelected={props.isSelected} renderItem={props.renderItem} />
+          </div>
+        );
+      }
       return (
         <BranchDisclosure
           key={scope}
           id={scope}
-          label={group.label}
+          label={groupLabel}
           defaultOpen={props.searching || group.id === 'local' || group.id === 'recent' || expandRemotes || Boolean(props.isSelected && group.values.some(props.isSelected))}
           disclosure={props.disclosure}
         >
-          <ReferenceTree scope={scope} items={group.values} disclosure={props.disclosure} searching={props.searching} expandRootFolders={expandRemotes} isSelected={props.isSelected} renderItem={props.renderItem} />
+          <ReferenceTree scope={scope} items={group.values} prefix={initialPrefix} disclosure={props.disclosure} searching={props.searching} expandRootFolders={expandRemotes} isSelected={props.isSelected} renderItem={props.renderItem} />
         </BranchDisclosure>
       );
     });
@@ -1390,7 +1635,7 @@ export function CheckoutRevisionDialog(props: {
 
 /** 当前引用在完整快照和只读 HEAD 快照中均可显示。 */
 export function currentRepositoryRefLabel(repository: ProjectGitBranchRepository, zh: boolean, showHead = false): string {
-  if (!repository.snapshot.detached) return showHead ? `${zh ? '当前 HEAD' : 'Current HEAD'} · ${repository.snapshot.branch}` : repository.snapshot.branch;
+  if (!repository.snapshot.detached) return showHead ? `HEAD · ${repository.snapshot.branch}` : repository.snapshot.branch;
   return `${zh ? '游离' : 'Detached'}${showHead ? ' HEAD' : ''} · ${repository.snapshot.headTags?.[0] ?? repository.snapshot.headSha.slice(0, 8)}`;
 }
 
@@ -1398,11 +1643,15 @@ export function shortRef(ref: string): string {
   return /^[0-9a-f]{40}$/iu.test(ref) ? ref.slice(0, 8) : ref;
 }
 
-/** 搜索只查当前快照中已读取的引用。 */
+/** 搜索查当前快照中的仓库与引用，支持“仓名 + 分支片段”空格分词匹配。 */
 export function repositoryHasMatchingReference(repository: ProjectGitBranchRepository, query: string): boolean {
-  return [...repositoryLocalBranches(repository), ...(repository.snapshot.remoteBranches ?? []), ...(repository.snapshot.tags ?? []), ...(repository.snapshot.recentRefs ?? []).map((item) => item.ref)].some((value) =>
-    value.toLocaleLowerCase().includes(query),
-  );
+  const scope = `${repository.name} ${repository.relativePath}`;
+  return [
+    ...repositoryLocalBranches(repository),
+    ...(repository.snapshot.remoteBranches ?? []),
+    ...(repository.snapshot.tags ?? []),
+    ...(repository.snapshot.recentRefs ?? []).map((item) => item.ref),
+  ].some((value) => matchesSearchTokens(`${scope} ${value}`, query));
 }
 
 /** 工作台专属动作要求仓库拥有文件状态快照。 */
@@ -1455,17 +1704,9 @@ export function BranchDirectoryTree(props: {
   );
 }
 
-/** 按原分支名显示匹配文字，保留大小写。 */
+/** 按原分支名高亮全部匹配分词，保留大小写。 */
 export function branchSearchLabel(name: string, query?: string) {
-  const match = query ? name.toLocaleLowerCase().indexOf(query) : -1;
-  if (!query || match < 0) return name;
-  return (
-    <>
-      {name.slice(0, match)}
-      <mark>{name.slice(match, match + query.length)}</mark>
-      {name.slice(match + query.length)}
-    </>
-  );
+  return highlightSearchText(name, query);
 }
 
 export function BranchTreeEntry(props: Parameters<typeof BranchDirectoryTree>[0] & { node: BranchTreeNode; depth: number }) {

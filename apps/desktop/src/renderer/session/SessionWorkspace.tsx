@@ -1911,6 +1911,8 @@ export interface NewConversationDraft {
   /** 返回创建界面时恢复浏览器工作面。 */
   browserOpen?: boolean;
   worktreeDrafts?: Record<string, ConversationWorktreeOptions>;
+  /** 用户在当前草稿中显式手选过来源分支的仓库，其余仓库跟随实时 HEAD。 */
+  worktreeSourceOverrides?: Record<string, string[]>;
   /** 草稿中的模型配置所属项目，切换项目时不能沿用。 */
   runtimeProjectId?: string;
   /** 上下文容量以 Token 为单位，空值使用模型默认。 */
@@ -4194,11 +4196,8 @@ export function NewConversationComposer(props: {
   const browserLayoutRef = useRef<HTMLDivElement | null>(null);
   const [tokenDraft] = useState(() => restoredDraft?.tokenDraft ?? { current: [] });
   /** 有未发送内容时保留草稿设置；空草稿重新读取最近使用的配置。 */
-  const [runtimeProjectId, setRuntimeProjectId] = useState<string | null>(() =>
-    restoredDraft?.runtimeProjectId === props.owner?.projectId && (restoredDraft?.content.trim() || restoredDraft?.attachments.length || restoredDraft?.browserDraft?.submission || restoredDraft?.goalInputOpen)
-      ? (restoredDraft.runtimeProjectId ?? null)
-      : null,
-  );
+  const hasRestoredDraftContent = Boolean(restoredDraft?.content.trim() || restoredDraft?.attachments.length || restoredDraft?.browserDraft?.submission || restoredDraft?.goalInputOpen);
+  const [runtimeProjectId, setRuntimeProjectId] = useState<string | null>(() => (restoredDraft?.runtimeProjectId === props.owner?.projectId && hasRestoredDraftContent ? (restoredDraft.runtimeProjectId ?? null) : null));
   const structuredSelectionRef = useRef<StructuredComposerSelection>({
     displayText: props.initialContent ?? '',
     promptText: props.initialContent ?? '',
@@ -4239,12 +4238,30 @@ export function NewConversationComposer(props: {
   useLayoutEffect(() => {
     setCreationPreferences(readProjectConversationCreationPreferences(browserConversationStorage(), props.owner?.projectId ?? ''));
   }, [props.owner?.projectId]);
-  const [worktreeDrafts, setWorktreeDrafts] = useState<Record<string, ConversationWorktreeOptions>>(() => restoredDraft?.worktreeDrafts ?? {});
+  const [worktreeDrafts, setWorktreeDrafts] = useState<Record<string, ConversationWorktreeOptions>>(() => (hasRestoredDraftContent ? (restoredDraft?.worktreeDrafts ?? {}) : {}));
+  const [worktreeSourceOverrides, setWorktreeSourceOverrides] = useState<Record<string, string[]>>(() => (hasRestoredDraftContent ? (restoredDraft?.worktreeSourceOverrides ?? {}) : {}));
   const worktreeProjectId = props.owner?.kind === 'project' ? props.owner.projectId : undefined;
   const worktree = worktreeProjectId ? worktreeDrafts[worktreeProjectId] : undefined;
+  const pinnedWorktreeSources = worktreeProjectId ? worktreeSourceOverrides[worktreeProjectId] : undefined;
   const updateWorktree = useCallback(
-    (options: ConversationWorktreeOptions) => {
-      if (worktreeProjectId) setWorktreeDrafts((current) => ({ ...current, [worktreeProjectId]: options }));
+    (options: ConversationWorktreeOptions | undefined, pinnedRepositoryIds?: readonly string[]) => {
+      if (!worktreeProjectId) return;
+      setWorktreeDrafts((current) => {
+        if (!options) {
+          if (!(worktreeProjectId in current)) return current;
+          const next = { ...current };
+          delete next[worktreeProjectId];
+          return next;
+        }
+        return { ...current, [worktreeProjectId]: options };
+      });
+      if (pinnedRepositoryIds?.length) {
+        setWorktreeSourceOverrides((current) => {
+          const existing = current[worktreeProjectId] ?? [];
+          const merged = [...new Set([...existing, ...pinnedRepositoryIds])];
+          return merged.length === existing.length ? current : { ...current, [worktreeProjectId]: merged };
+        });
+      }
     },
     [worktreeProjectId],
   );
@@ -4304,6 +4321,7 @@ export function NewConversationComposer(props: {
       browserOpen,
       runtimeProjectId: runtimeProjectId ?? undefined,
       worktreeDrafts,
+      worktreeSourceOverrides,
       content,
       attachments,
       permissionMode,
@@ -4325,6 +4343,7 @@ export function NewConversationComposer(props: {
     browserOpen,
     runtimeProjectId,
     worktreeDrafts,
+    worktreeSourceOverrides,
     content,
     attachments,
     permissionMode,
@@ -4772,6 +4791,8 @@ export function NewConversationComposer(props: {
         setBrowserDraft({ conversationId: `browser-draft-${crypto.randomUUID()}`, submission: null });
         setFirstSubmission(undefined);
         setGoalInputOpen(false);
+        setWorktreeDrafts({});
+        setWorktreeSourceOverrides({});
         tokenDraft.current = [];
       }
       await props.onAccepted?.();
@@ -4849,6 +4870,7 @@ export function NewConversationComposer(props: {
             onCreateTaskChange={(enabled) => changeCreationPreferences({ createTask: enabled })}
             workspaceMode={workspaceMode}
             worktree={worktree}
+            pinnedSourceRepositoryIds={pinnedWorktreeSources}
             onWorktreeChange={updateWorktree}
             onWorkspaceModeChange={(mode) => changeCreationPreferences({ workspaceMode: mode })}
             disabled={submitting}

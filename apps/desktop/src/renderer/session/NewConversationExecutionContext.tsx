@@ -3,7 +3,7 @@ import type { ProjectGitBranchRepository, ProjectGitBranchSelection, ProjectGitB
 import { temporaryWorkspaceId, type ConversationWorktreeBranchOptions, type ConversationWorktreeOptions } from '@zeus/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CachedQuery } from '../cachedQuery.js';
-import { projectGitQueryEntries, type ProjectGitQueryClient } from '../git/projectGitWorkbenchState.js';
+import { projectGitQueryEntries, subscribeProjectGitRefresh, type ProjectGitQueryClient } from '../git/projectGitWorkbenchState.js';
 import { ArrowsClockwiseIcon as ArrowsClockwise } from '@phosphor-icons/react/dist/csr/ArrowsClockwise';
 import { CircleNotchIcon as CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
 import { FolderIcon as Folder } from '@phosphor-icons/react/dist/csr/Folder';
@@ -30,7 +30,9 @@ export interface NewConversationExecutionContextProps {
   /** 新工作树分支必须使用的当前全局前缀。 */
   taskBranchPrefix: string;
   worktree?: ConversationWorktreeOptions;
-  onWorktreeChange: (options: ConversationWorktreeOptions) => void;
+  /** 用户在当前草稿中显式手选过来源分支的仓库，其余仓库跟随实时 HEAD。 */
+  pinnedSourceRepositoryIds?: readonly string[];
+  onWorktreeChange: (options: ConversationWorktreeOptions | undefined, pinnedRepositoryIds?: readonly string[]) => void;
   onWorkspaceModeChange: (mode: 'direct' | 'worktree') => void;
   disabled?: boolean;
   onSelectProject?: (projectId: string) => void | Promise<void>;
@@ -159,8 +161,10 @@ export function NewConversationExecutionContext(props: NewConversationExecutionC
     [props.projects, zh],
   );
 
+  const pinnedSources = useMemo(() => new Set(props.pinnedSourceRepositoryIds), [props.pinnedSourceRepositoryIds]);
+
   useEffect(() => {
-    /** 项目切换后，迟到读取只更新其原项目缓存。 */
+    /** 项目切换后，迟到读取只更新其原项目缓存；回到窗口或外部 Git 变更时轻读 HEAD。 */
     const version = ++loadVersionRef.current;
     setScopeIds([]);
     setError(null);
@@ -171,16 +175,26 @@ export function NewConversationExecutionContext(props: NewConversationExecutionC
     setCreateBranchName('');
     setConfirmedHeads(null);
     const query = gitQueries?.heads;
-    if (query) {
+    if (!query) {
+      return () => {
+        loadVersionRef.current += 1;
+      };
+    }
+    const refreshHeads = (force = false) => {
+      if (branchBusyRef.current) return;
+      if (force) query.invalidate();
       void query
         .load(true)
         .then(() => {
           if (version === loadVersionRef.current) setConfirmedHeads(query);
         })
         .catch(() => undefined);
-    }
+    };
+    refreshHeads(false);
+    const unsubscribe = subscribeProjectGitRefresh(props.projectId, refreshHeads);
     return () => {
       loadVersionRef.current += 1;
+      unsubscribe();
     };
   }, [gitQueries, props.projectId]);
 
@@ -188,31 +202,56 @@ export function NewConversationExecutionContext(props: NewConversationExecutionC
     if (temporary || props.workspaceMode !== 'worktree' || !worktreeAvailable || !headsReady) return;
     /** 同一轮默认命名用于全部独立仓库；用户可以逐仓修改。 */
     const branchName = `${props.taskBranchPrefix}/conversation-${crypto.randomUUID().slice(0, 8)}`;
-    if (!projectWorktree && !(props.worktree && 'repositories' in props.worktree)) {
-      if (!props.worktree) {
-        const source = defaultWorktreeSource(repositories[0]!.snapshot);
-        if (source) props.onWorktreeChange({ sourceKind: source.kind, sourceRef: source.ref, branchName });
+    if (!projectWorktree) {
+      const repository = repositories[0]!;
+      const saved = props.worktree && !('repositories' in props.worktree) ? props.worktree : undefined;
+      if (saved && pinnedSources.has(repository.id)) return;
+      const source = defaultWorktreeSource(repository.snapshot);
+      if (!source) {
+        if (props.worktree !== undefined) props.onWorktreeChange(undefined);
+        return;
+      }
+      const next = { sourceKind: source.kind, sourceRef: source.ref, branchName: saved?.branchName ?? branchName };
+      if (!saved || saved.sourceKind !== next.sourceKind || saved.sourceRef !== next.sourceRef || saved.branchName !== next.branchName) {
+        props.onWorktreeChange(next);
       }
       return;
     }
-    /** 仓库登记变化时保留仍在项目中的选择，为新增仓库填入当前分支。 */
+    /** 未手选的仓库始终跟随实时 HEAD，已手选仓库保留原来源，各仓已编辑分支名均保留。 */
     const previous = props.worktree && 'repositories' in props.worktree ? props.worktree.repositories : [];
-    if (previous.length === repositories.length && repositories.every((repository) => previous.some((entry) => entry.repositoryId === repository.id))) return;
-    const defaults = repositories.flatMap((repository) => {
+    const nextRepositories = repositories.flatMap((repository) => {
       const saved = previous.find((entry) => entry.repositoryId === repository.id);
-      if (saved) return [saved];
+      if (saved && pinnedSources.has(repository.id)) return [saved];
       const source = defaultWorktreeSource(repository.snapshot);
-      return source ? [{ repositoryId: repository.id, sourceKind: source.kind, sourceRef: source.ref, branchName }] : [];
+      return source ? [{ repositoryId: repository.id, sourceKind: source.kind, sourceRef: source.ref, branchName: saved?.branchName ?? branchName }] : [];
     });
-    if (defaults.length === repositories.length) props.onWorktreeChange({ repositories: defaults });
-  }, [temporary, props.workspaceMode, props.worktree, props.onWorktreeChange, props.taskBranchPrefix, worktreeAvailable, projectWorktree, repositories, headsReady]);
+    if (
+      props.worktree &&
+      'repositories' in props.worktree &&
+      nextRepositories.length === previous.length &&
+      nextRepositories.every(
+        (entry, index) =>
+          previous[index]?.repositoryId === entry.repositoryId &&
+          previous[index]?.sourceKind === entry.sourceKind &&
+          previous[index]?.sourceRef === entry.sourceRef &&
+          previous[index]?.branchName === entry.branchName,
+      )
+    ) {
+      return;
+    }
+    props.onWorktreeChange(nextRepositories.length ? { repositories: nextRepositories } : undefined);
+  }, [temporary, props.workspaceMode, props.worktree, props.onWorktreeChange, props.taskBranchPrefix, worktreeAvailable, projectWorktree, repositories, headsReady, pinnedSources]);
 
   /** 批量修改只覆盖用户编辑的字段，其余来源和分支名各自保留。 */
-  function updateSelection(value: Partial<ConversationWorktreeBranchOptions>, targets = scopedRepositories): boolean {
+  function updateSelection(value: Partial<ConversationWorktreeBranchOptions>, targets = scopedRepositories, pinSources = false): boolean {
     if (!props.worktree || !targets.length || targets.some((repository) => !selectionForRepository(repository))) return false;
+    const pinnedIds = pinSources ? targets.map((repository) => repository.id) : undefined;
     if ('repositories' in props.worktree) {
-      props.onWorktreeChange({ repositories: props.worktree.repositories.map((entry) => (targets.some((repository) => repository.id === entry.repositoryId) ? { ...entry, ...value } : entry)) });
-    } else props.onWorktreeChange({ ...props.worktree, ...value });
+      props.onWorktreeChange(
+        { repositories: props.worktree.repositories.map((entry) => (targets.some((repository) => repository.id === entry.repositoryId) ? { ...entry, ...value } : entry)) },
+        pinnedIds,
+      );
+    } else props.onWorktreeChange({ ...props.worktree, ...value }, pinnedIds);
     return true;
   }
 
@@ -377,7 +416,8 @@ export function NewConversationExecutionContext(props: NewConversationExecutionC
           <span className="session-new-conversation-context-control session-new-conversation-context-branch">
             <BranchSwitcher
               key={`${props.projectId}:${props.workspaceMode}`}
-              cascadeRepositories={!sourceMode}
+              openOnHover
+              cascadeRepositories={repositories.length > 1}
               zh={zh}
               repositories={branchList?.repositories ?? []}
               selectedRepository={sourceMode && scopeIsAll && repositories.length > 1 ? null : (branchList?.repositories.find((repository) => repository.id === selectedRepository?.id) ?? null)}
@@ -426,16 +466,20 @@ export function NewConversationExecutionContext(props: NewConversationExecutionC
                 ) : undefined
               }
               busy={branchBusy ? { repositoryId: selectedRepository?.id ?? '', action: refreshing ? 'fetch' : 'checkout' } : null}
-              onSelectRepository={(repositoryId) => setScopeIds([repositoryId])}
-              onSelectAllRepositories={sourceMode ? () => setScopeIds([]) : undefined}
+              onSelectRepository={(repositoryId) => {
+                /** 自动创建任务开启时无需缩小底部编辑范围，点击仓库行只展开其分支子菜单。 */
+                if (!sourceMode || !props.createTask) setScopeIds([repositoryId]);
+              }}
+              onSelectAllRepositories={sourceMode && !props.createTask ? () => setScopeIds([]) : undefined}
               referenceSelection={{
                 mode: sourceMode ? 'source' : 'checkout',
                 selectedSource: selectionForRepository,
+                isSourcePinned: sourceMode ? (repository) => pinnedSources.has(repository.id) : undefined,
                 onSelect: async (targets, ref, kind) => {
                   if (props.disabled || projectBusy || branchBusyRef.current) return false;
-                  if (sourceMode && !updateSelection({ sourceKind: kind, sourceRef: ref }, targets)) return false;
+                  if (sourceMode) return updateSelection({ sourceKind: kind, sourceRef: ref }, targets, true);
                   setScopeIds(targets.length === repositories.length ? [] : targets.map((repository) => repository.id));
-                  return sourceMode ? true : executeBranchAction({ type: 'checkout', branchName: ref }, targets);
+                  return executeBranchAction({ type: 'checkout', branchName: ref }, targets);
                 },
               }}
               onOpenNewBranch={
@@ -452,8 +496,9 @@ export function NewConversationExecutionContext(props: NewConversationExecutionC
                     {!props.createTask ? (
                       <>
                         <label>
-                          <span>
-                            {zh ? '工作树分支名' : 'Worktree branch name'} · {scopeLabel}
+                          <span className="session-new-worktree-field-head">
+                            <span>{zh ? '工作树分支名' : 'Worktree branch name'}</span>
+                            <small>{scopeLabel}</small>
                           </span>
                           <input
                             aria-label={zh ? '工作树分支名' : 'Worktree branch name'}
@@ -466,15 +511,11 @@ export function NewConversationExecutionContext(props: NewConversationExecutionC
                             }}
                           />
                         </label>
-                        <small>
-                          {scopedRepositories.some((repository, index) => !repository.snapshot.headSha && selections[index]?.sourceKind === 'local' && selections[index]?.sourceRef === repository.snapshot.branch)
-                            ? zh
-                              ? `空仓库会把当前项目文件带入工作树；分支名须以 ${branchNamespace} 开头。`
-                              : `The current project files will seed this empty repository worktree. The new name must start with ${branchNamespace}.`
-                            : zh
-                              ? `从所选分支创建，分支名须以 ${branchNamespace} 开头。`
-                              : `Create from the selected branch. The new name must start with ${branchNamespace}.`}
-                        </small>
+                        {commonBranchName.trim() && (!commonBranchName.trim().startsWith(branchNamespace) || commonBranchName.trim().length <= branchNamespace.length) ? (
+                          <span role="alert">{zh ? `分支名须以 ${branchNamespace} 开头。` : `Branch name must start with ${branchNamespace}.`}</span>
+                        ) : scopedRepositories.some((repository, index) => !repository.snapshot.headSha && selections[index]?.sourceKind === 'local' && selections[index]?.sourceRef === repository.snapshot.branch) ? (
+                          <small>{zh ? '空仓库会把当前项目文件带入工作树。' : 'Current project files will seed this empty repository worktree.'}</small>
+                        ) : null}
                       </>
                     ) : null}
                     {selection && !sourceAvailable && loadState === 'ready' ? <span role="alert">{zh ? '来源分支已不可用，请重新选择。' : 'The source branch is no longer available. Choose another branch.'}</span> : null}
