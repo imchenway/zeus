@@ -463,6 +463,8 @@ export async function fetchDesktopReleaseManifest(url: string, init: RequestInit
     });
     pending.once('response', (response) => {
       try {
+        /** 迟到的响应沿用超时处理，避免给正文流绑定已取消的信号。 */
+        init.signal?.throwIfAborted();
         /** 保留真实 HTTP 状态及正文，网络错误、HTTP 错误和无效 JSON 由共享规则区分。 */
         const body = response as unknown as Readable;
         body.once('close', () => pending.abort());
