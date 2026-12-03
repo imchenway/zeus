@@ -81,6 +81,8 @@ const labels = {
     mcpUrlOpenFailed: '无法打开 MCP 请求页面，请重试。',
     incompleteApproval: '审批详情不完整',
     incompleteApprovalHelp: 'Zeus 无法确认命令或文件目标，因此只提供拒绝或取消操作。',
+    approvalUnavailable: '当前请求无法允许',
+    approvalUnavailableHelp: '运行时未提供可验证的允许选项，因此只提供拒绝或取消操作。',
     fileTargetUnavailable: '文件目标尚未同步',
     fileTargetUnavailableHelp: 'Zeus 暂时无法确认本次修改的文件目标，因此只提供拒绝或取消操作。',
     fileTargetOutsideProject: '文件不在当前项目内',
@@ -129,6 +131,8 @@ const labels = {
     mcpUrlOpenFailed: 'Could not open the MCP request page. Please try again.',
     incompleteApproval: 'Incomplete approval details',
     incompleteApprovalHelp: 'Zeus cannot verify the command or file target, so only decline or cancel actions are available.',
+    approvalUnavailable: 'Approval unavailable',
+    approvalUnavailableHelp: 'The runtime did not provide a verifiable allow option for this request, so only decline or cancel actions are available.',
     fileTargetUnavailable: 'File target not yet available',
     fileTargetUnavailableHelp: 'Zeus cannot yet verify the file target for this change. Only decline or cancel actions are available.',
     fileTargetOutsideProject: 'File is outside the current project',
@@ -198,7 +202,7 @@ export function PendingRequestSurface(props: PendingRequestSurfaceProps) {
   if (!isRui) {
     if (kind === 'command' || kind === 'file') {
       const filePaths = kind === 'file' ? approvalFilePaths(props.request, props.filePaths) : [];
-      const approvalIssue = approvalIssueFor(props.request, props.language, filePaths);
+      const approvalIssue = approvalIssueFor(props.request, props.language, filePaths, decisions);
       const compactDecisions = approvalIssue ? decisions.filter(isFailClosedDecision) : decisions;
       return (
         <CompactApprovalPanel
@@ -617,16 +621,18 @@ function approvalFilePaths(request: NativePendingRequest, linkedPaths: readonly 
   return [...new Set(candidates.flatMap((value) => (typeof value === 'string' && value.trim() ? [value.trim()] : [])))];
 }
 
-function approvalIssueFor(request: NativePendingRequest, language: SessionUiLanguage, filePaths: readonly string[]): { title: string; help: string } | null {
+function approvalIssueFor(request: NativePendingRequest, language: SessionUiLanguage, filePaths: readonly string[], decisions: readonly SupportedRequestDecision[]): { title: string; help: string } | null {
   const copy = labels[language];
+  /** 运行时未提供任何允许决定时显式说明，避免界面只剩拒绝/取消却无原因。 */
+  const noGrantIssue = decisions.every(isFailClosedDecision) ? { title: copy.approvalUnavailable, help: copy.approvalUnavailableHelp } : null;
   if (requestKind(request) === 'command') {
-    return hasCompleteApprovalDetails(request) ? null : { title: copy.incompleteApproval, help: copy.incompleteApprovalHelp };
+    return hasCompleteApprovalDetails(request) ? noGrantIssue : { title: copy.incompleteApproval, help: copy.incompleteApprovalHelp };
   }
   const audit = fileApprovalAudit(request);
   if (!audit) {
-    return hasCompleteApprovalDetails(request) && filePaths.length > 0 ? null : { title: copy.incompleteApproval, help: copy.incompleteApprovalHelp };
+    return hasCompleteApprovalDetails(request) && filePaths.length > 0 ? noGrantIssue : { title: copy.incompleteApproval, help: copy.incompleteApprovalHelp };
   }
-  if (audit.status === 'auditable' && filePaths.length > 0) return null;
+  if (audit.status === 'auditable' && filePaths.length > 0) return noGrantIssue;
   if (audit.status === 'outside_project') return { title: copy.fileTargetOutsideProject, help: copy.fileTargetOutsideProjectHelp };
   if (audit.status === 'provider_root_scope') return { title: copy.fileTargetProviderScope, help: copy.fileTargetProviderScopeHelp };
   return { title: copy.fileTargetUnavailable, help: copy.fileTargetUnavailableHelp };

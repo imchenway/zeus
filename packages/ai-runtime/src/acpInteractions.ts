@@ -3,7 +3,8 @@ import { validateCanonicalRequestUserInputAnswers } from '@zeus/shared';
 import { zeusAcpMcpServerName } from './acpNativeMcpBridge.js';
 
 const zeusNativeBridgedToolPattern = /^(zeus_(?:browser|computer|work|conversation|automation))_([a-z0-9_]+)$/u;
-const zeusNativeTitlePattern = new RegExp(`^(?:mcp_)?${zeusAcpMcpServerName}(?:__|[:/.]\\s*|_)(zeus_[a-z0-9_]+|read_conversation_tool_(?:result|image))$`, 'iu');
+// 兼容 Antigravity 为非文件工具标题添加的 "Run " 前缀，确保桥接识别与过程还原一致。
+const zeusNativeTitlePattern = new RegExp(`^(?:run\\s+)?(?:mcp_)?${zeusAcpMcpServerName}(?:__|[:/.]\\s*|_)(zeus_[a-z0-9_]+|read_conversation_tool_(?:result|image))$`, 'iu');
 
 /** 单次 ACP 决定。原生永久授权没有 Zeus 会话内授权的作用域。 */
 export type AcpDecision = 'accept' | 'decline' | 'cancel';
@@ -66,7 +67,7 @@ export function readAcpTool(call: Record<string, unknown>, defaultName = 'Antigr
       : xaiServer && xaiTool && /^[a-z0-9_-]+$/iu.test(xaiServer) && /^[a-z0-9_-]+$/iu.test(xaiTool)
         ? { ...raw, ServerName: xaiServer, ToolName: xaiTool }
         : titleBridgeMatch
-          ? { ...raw, ServerName: zeusAcpMcpServerName, ToolName: titleBridgeMatch[1]! }
+          ? { ...raw, ServerName: zeusAcpMcpServerName, ToolName: titleBridgeMatch[1]!.toLowerCase() }
           : raw;
   const paths = new Set<string>();
   const targets = [
