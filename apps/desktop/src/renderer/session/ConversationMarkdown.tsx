@@ -182,6 +182,7 @@ interface MarkstreamNode {
   content?: string;
   text?: string;
   code?: string;
+  diff?: boolean;
   href?: string;
   src?: string;
   alt?: string;
@@ -474,13 +475,19 @@ function SourcePreviewImage(props: { url: string; label: string; language: Sessi
   );
 }
 
-/** 普通代码块复用共享高亮组件，支持 36 语言语法着色、换行与长度保护。 */
-function SecureCodeBlockNode(props: NodeComponentProps<MarkstreamNode>) {
+/** diff 围栏使用原文显示和复制，保留增删标记、补丁头和缩进。 */
+function SecureCodeBlockNode({ node }: NodeComponentProps<MarkstreamNode>) {
   const runtime = useContext(MarkdownRuntimeContext);
-  const sourceCode = typeof props.node.code === 'string' ? props.node.code : '';
-  const codeLanguage = typeof props.node.language === 'string' ? props.node.language : '';
+  const code = node.diff ? node.raw : node.code;
+  const language = node.diff ? 'diff' : node.language;
   return (
-    <SessionCodeBlock code={sourceCode} language={codeLanguage} uiLanguage={runtime?.language ?? 'en-US'} loading={Boolean(props.node.loading)} maxCharacters={runtime?.documentMode ? undefined : MAX_CONVERSATION_MARKDOWN_CODE_CHARACTERS} />
+    <SessionCodeBlock
+      code={typeof code === 'string' ? code : ''}
+      language={typeof language === 'string' ? language : ''}
+      uiLanguage={runtime?.language ?? 'en-US'}
+      loading={Boolean(node.loading)}
+      maxCharacters={runtime?.documentMode ? undefined : MAX_CONVERSATION_MARKDOWN_CODE_CHARACTERS}
+    />
   );
 }
 
