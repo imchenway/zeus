@@ -1,4 +1,4 @@
-import { redactConversationPreviewText } from '@zeus/shared/dist/credentialTextRedaction.js';
+import { redactConversationPreviewText } from '@zeus/shared';
 import { modelHistoryDialogueTextSql, modelHistorySearchProviderItemSql, modelHistoryVisibleInTranscriptSql } from './conversationDialogueTextSql.js';
 import type { ZeusDatabasePort } from './databasePort.js';
 

@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
-import { conversationSearchIndexTerms, prepareConversationSearch, type ConversationSearchIndexHit } from '@zeus/shared/dist/conversationSearch.js';
+import { conversationSearchIndexTerms, prepareConversationSearch, type ConversationSearchIndexHit } from '@zeus/shared';
 import type { ConversationSearchSource } from './conversationSearchDocuments.js';
 import { conversationSearchBlockSize } from './conversationSearchSchema.js';
 import { conversationSearchTables as tables, searchDocuments, scanSearchDocuments, searchHits, type SearchSourceRow as SourceRow, type SearchRowRange as Range } from './conversationSearchPages.js';

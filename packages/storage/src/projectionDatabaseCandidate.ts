@@ -1,4 +1,3 @@
-import { conversationSearchProjectionSchema } from './conversationSearchSchema.js';
 import { ensurePrivatePathSync, publishFileSync } from './platformSecurity.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, unlink } from 'node:fs/promises';
@@ -284,7 +283,12 @@ function createIndexCandidateSchema(db: DatabaseSync): void {
     CREATE INDEX idx_projection_conversations_project ON conversation_search_documents(project_id, archived, updated_at DESC, conversation_id);
     CREATE INDEX idx_projection_conversations_task ON conversation_search_documents(task_id, updated_at DESC, conversation_id) WHERE task_id IS NOT NULL;
     CREATE VIRTUAL TABLE conversation_search_fts USING fts5(conversation_id UNINDEXED, project_id UNINDEXED, title, tokenize = 'unicode61');
-    ${conversationSearchProjectionSchema}
+    CREATE TABLE conversation_message_search_owners (fts_rowid INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL);
+    CREATE VIRTUAL TABLE conversation_message_search_fts USING fts5(terms, tokenize='ascii', content='', contentless_delete=1, detail=none);
+    CREATE TABLE conversation_message_search_progress (
+      source TEXT PRIMARY KEY, through_rowid INTEGER NOT NULL, revision INTEGER NOT NULL
+    );
+    INSERT INTO conversation_message_search_progress VALUES ('history', 0, 0), ('legacy', 0, 0);
     CREATE TABLE conversation_turn_documents (
       turn_id TEXT PRIMARY KEY,
       conversation_id TEXT NOT NULL,

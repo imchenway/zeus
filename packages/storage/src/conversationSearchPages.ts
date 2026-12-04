@@ -1,4 +1,4 @@
-import { prepareConversationSearch, matchConversationSearch, conversationSearchSnippet, type ConversationSearchIndexHit } from '@zeus/shared/dist/conversationSearch.js';
+import { prepareConversationSearch, matchConversationSearch, conversationSearchSnippet, type ConversationSearchIndexHit } from '@zeus/shared';
 import { searchDocuments, type ConversationSearchDocument, type SearchSourceRow, type ConversationSearchSource } from './conversationSearchDocuments.js';
 import { conversationSearchBlockSize } from './conversationSearchSchema.js';
 import type { ZeusDatabasePort } from './databasePort.js';

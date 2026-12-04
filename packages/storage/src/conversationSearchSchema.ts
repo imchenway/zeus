@@ -67,13 +67,3 @@ export function migrateConversationSearchChanges(db: ZeusDatabasePort): void {
     mark('legacy', `SELECT rowid AS r FROM conversation_messages WHERE provider_thread_id = ${row}.provider_thread_id AND provider_turn_id = ${row}.provider_turn_id`),
   );
 }
-
-/** 可重建索引只保存去重的字词、消息归属和已处理的来源位置。 */
-export const conversationSearchProjectionSchema = `
-  CREATE TABLE conversation_message_search_owners (fts_rowid INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL);
-  CREATE VIRTUAL TABLE conversation_message_search_fts USING fts5(terms, tokenize='ascii', content='', contentless_delete=1, detail=none);
-  CREATE TABLE conversation_message_search_progress (
-    source TEXT PRIMARY KEY, through_rowid INTEGER NOT NULL, revision INTEGER NOT NULL
-  );
-  INSERT INTO conversation_message_search_progress VALUES ('history', 0, 0), ('legacy', 0, 0);
-`;
