@@ -64,7 +64,7 @@ import { BrowserPasswordStore, browserPasswordOrigin } from './browserPasswords.
 import { BrowserCuaHost } from './browserCuaHost.js';
 import type { BrowserCuaSurface } from './browserCuaBridge.js';
 import type { ComputerHost } from './computerHost.js';
-import type { BrowserPasswordAnchor, BrowserPasswordFrameProbe, BrowserPasswordFrameRequest } from '../preload/browserPasswordFrame.js';
+import type { BrowserFrameCaptureVisibility, BrowserPasswordAnchor, BrowserPasswordFrameProbe, BrowserPasswordFrameRequest } from '../preload/browserPasswordFrame.js';
 
 /** 保存浏览器偏好、书签和近期下载；标签随本次应用运行结束。 */
 interface PersistedBrowserState {
@@ -792,7 +792,7 @@ export class BrowserHost implements BrowserAutomationPort {
         await command.markWriteStarted();
         const current = annotationFrameState(tab, frame);
         if (!current || !sameAnnotationFrame(current, context)) throw new Error('The browser document changed.');
-        const comment = await this.savePageComment(tab, input, frame, current);
+        const comment = await this.savePageComment(tab, input, frame, current, command.envelope.commandId);
         await this.flushPersistence();
         // 评论落盘后才加入会话输入框；消息仍由用户在会话中发送。
         this.emit({ type: 'comments_saved', conversationId: tab.snapshot.conversationId, prepared: await this.prepareComments(tab.snapshot.conversationId, tab.snapshot.id, [comment.id]) });
@@ -1788,9 +1788,9 @@ export class BrowserHost implements BrowserAutomationPort {
       captures.set(frame, { token, frameUrl: context.frameUrl });
     }
     try {
-      const result = await captureBrowserAnnotation(tab.view, frame, rect, { x: point.x, y: point.y }, mode, (owner, bounds) => browserFrameViewportRect(owner, bounds, true));
+      const result = await captureBrowserAnnotation(tab.view, frame, rect, { x: point.x, y: point.y }, mode, (owner, bounds) => browserFrameViewportRect(owner, bounds, mode === 'matches' ? 'complete' : 'partial'));
       const current = annotationFrameState(tab, frame);
-      if (!result || !current || !sameAnnotationFrame(current, context)) return mode === 'matches' ? false : null;
+      if (!result || !current || !sameAnnotationFrame(current, context)) return null;
       if (mode === 'detect') return current.annotationMode && 'x' in result ? result : null;
       const image = 'image' in result ? result.image : 'toPNG' in result ? result : null;
       if (!image) return null;
@@ -1799,7 +1799,11 @@ export class BrowserHost implements BrowserAutomationPort {
         if (input.masks !== undefined && (!Array.isArray(input.masks) || input.masks.length > 12)) return null;
         const masks = Array.isArray(input.masks) ? input.masks.map(normalizeAnchorRect) : [];
         if (masks.some((mask) => mask.x < 0 || mask.y < 0 || mask.x + mask.width > 1.000001 || mask.y + mask.height > 1.000001)) return null;
-        return matchesBrowserAnnotation(image, await readFile(comment.screenshotPath), masks);
+        const reference = await readFile(comment.screenshotPath).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        });
+        return reference === null ? false : matchesBrowserAnnotation(image, reference, masks);
       }
       const pending = tab.annotationCaptures?.get(frame);
       if (pending?.token !== token || !current.annotationMode) return null;
@@ -1808,14 +1812,14 @@ export class BrowserHost implements BrowserAutomationPort {
       pending.image = png;
       return 'rect' in result ? { rect: result.rect, token } : token;
     } catch {
-      return mode === 'matches' ? false : null;
+      return null;
     } finally {
       const pending = tab.annotationCaptures?.get(frame);
       if (pending?.token === token && !pending.image) tab.annotationCaptures?.delete(frame);
     }
   }
 
-  private async savePageComment(tab: LiveBrowserTab, input: BrowserPageCommentInput, frame: WebFrameMain, context: AnnotationFrameState): Promise<ZeusBrowserComment> {
+  private async savePageComment(tab: LiveBrowserTab, input: BrowserPageCommentInput, frame: WebFrameMain, context: AnnotationFrameState, commandId: string): Promise<ZeusBrowserComment> {
     this.assertWritableBrowserCapability();
     /** 只允许来源文档更新它自己的草稿。 */
     const existing = typeof input.commentId === 'string' ? context.comments.find((comment) => comment.id === input.commentId) : undefined;
@@ -1862,10 +1866,10 @@ export class BrowserHost implements BrowserAutomationPort {
     tab.snapshot = { ...tab.snapshot, comments: existing ? tab.snapshot.comments.map((candidate) => (candidate.id === existing.id ? comment : candidate)) : [...tab.snapshot.comments, comment], updatedAt: timestamp };
     this.syncPageComments(tab);
     const shouldCapture = !existing && !comment.screenshotPath && (this.settings.screenshotMode === 'always' || anchor.kind === 'region' || designChanges.length > 0);
-    if (shouldCapture && tab.view && !tab.view.webContents.isDestroyed()) {
+    if (shouldCapture) {
       try {
-        await new Promise((resolveDelay) => setTimeout(resolveDelay, 40));
-        const path = await this.publishCommentScreenshot(comment.id, (await tab.view.webContents.capturePage()).toPNG());
+        const image = await captureCommentPage(tab, frame, comment.id, commandId);
+        const path = await this.publishCommentScreenshot(comment.id, image.toPNG());
         const latest = tab.snapshot.comments.find((candidate) => candidate.id === comment.id);
         if (latest) {
           comment.screenshotPath = path;
@@ -3781,7 +3785,7 @@ function browserPasswordFrameOrigin(contents: WebContents, frame: WebFrameMain |
 }
 
 /** 将登录框或批注选区的坐标逐层换算到网页顶层。 */
-async function browserFrameViewportRect(frame: WebFrameMain, anchor: BrowserPasswordAnchor, visibleForCapture?: true): Promise<BrowserPasswordAnchor | undefined> {
+async function browserFrameViewportRect(frame: WebFrameMain, anchor: BrowserPasswordAnchor, visibleForCapture?: BrowserFrameCaptureVisibility): Promise<BrowserPasswordAnchor | undefined> {
   for (let parent = frame.parent; parent; parent = frame.parent) {
     /** 主进程和 window.frames 按同一子树顺序定位嵌入元素，避免按 URL 猜测重复的 iframe。 */
     const children = parent.frames;
@@ -3796,11 +3800,42 @@ async function browserFrameViewportRect(frame: WebFrameMain, anchor: BrowserPass
   return anchor;
 }
 
-/** 单次消息端口把命令定位到目标 preload，并在 frame 离开或失去响应时结束等待。 */
 function requestBrowserPasswordFrame(frame: WebFrameMain, request: BrowserPasswordFrameRequest): Promise<unknown> {
+  return requestBrowserFrame(frame, 'zeus:browser-page:password-frame', request);
+}
+
+/** 来源文档绘制新编号后截取可见网页；截图期间的导航不能把新画面附到旧批注。 */
+async function captureCommentPage(tab: LiveBrowserTab, frame: WebFrameMain, commentId: string, commandId: string): Promise<NativeImage> {
+  const contents = tab.view?.webContents;
+  if (!contents || contents.isDestroyed()) throw new Error('The browser tab was closed.');
+  let navigated = false;
+  const onNavigation = ({ frame: owner, isMainFrame }: Electron.WebContentsDidStartNavigationEventParams) => {
+    if (isMainFrame || (owner && !owner.isDestroyed() && owner.framesInSubtree.includes(frame))) navigated = true;
+  };
+  const currentDocument = () => {
+    const state = annotationFrameState(tab, frame);
+    if (navigated || !state?.comments.some((item) => item.id === commentId)) throw new Error('The original comment or document is no longer available.');
+    return state;
+  };
+  contents.on('did-start-navigation', onNavigation);
+  try {
+    const { comments } = currentDocument();
+    const ready = await requestBrowserFrame(frame, 'zeus:browser-page:prepare-comment-screenshot', { commandId, commentId, comments });
+    if (ready !== true) throw new Error('The comment marker could not be prepared for capture.');
+    currentDocument();
+    const image = await contents.capturePage();
+    currentDocument();
+    if (image.isEmpty()) throw new Error('The captured image is empty.');
+    return image;
+  } finally {
+    contents.off('did-start-navigation', onNavigation);
+  }
+}
+
+/** 单次消息端口把请求定位到目标 preload，断开或超过五秒时结束等待。 */
+function requestBrowserFrame(frame: WebFrameMain, channel: string, request: unknown): Promise<unknown> {
   return new Promise((resolve) => {
     const { port1, port2 } = new MessageChannelMain();
-    /** 只等待 frame 探测或填充回执，用户选择账号的时间不在此限制内。 */
     const timeout = setTimeout(() => finish('unavailable'), 5000);
     /** 回复、断开及超时共用清理。 */
     const finish = (result: unknown): void => {
@@ -3813,7 +3848,7 @@ function requestBrowserPasswordFrame(frame: WebFrameMain, request: BrowserPasswo
     port1.once('close', () => finish('unavailable'));
     port1.start();
     try {
-      frame.postMessage('zeus:browser-page:password-frame', request, [port2]);
+      frame.postMessage(channel, request, [port2]);
     } catch {
       port2.close();
       finish('unavailable');

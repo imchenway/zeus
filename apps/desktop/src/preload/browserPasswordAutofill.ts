@@ -262,8 +262,13 @@ async function projectPasswordAnchor({ childIndex, childCount, anchor, visibleFo
   const contentHeight = owner.clientHeight - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom);
   const x = Math.max(0, left, visible ? Math.max(visible.left, contentLeft) : 0);
   const y = Math.max(0, top, visible ? Math.max(visible.top, contentTop) : 0);
-  const width = Math.min(innerWidth, rect.right, visible ? Math.min(visible.right, contentLeft + contentWidth * scaleX) : rect.right, left + anchor.width * scaleX) - x;
-  const height = Math.min(innerHeight, rect.bottom, visible ? Math.min(visible.bottom, contentTop + contentHeight * scaleY) : rect.bottom, top + anchor.height * scaleY) - y;
+  const right = left + anchor.width * scaleX;
+  const bottom = top + anchor.height * scaleY;
+  const visibleRight = Math.min(innerWidth, rect.right, visible ? Math.min(visible.right, contentLeft + contentWidth * scaleX) : rect.right, right);
+  const visibleBottom = Math.min(innerHeight, rect.bottom, visible ? Math.min(visible.bottom, contentTop + contentHeight * scaleY) : rect.bottom, bottom);
+  if (visibleForCapture === 'complete' && (x > left || y > top || visibleRight < right || visibleBottom < bottom)) return undefined;
+  const width = visibleRight - x;
+  const height = visibleBottom - y;
   return width > 0 && height > 0 ? { x, y, width, height } : undefined;
 }
 

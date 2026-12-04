@@ -5,6 +5,11 @@ type Point = Pick<Rect, 'x' | 'y'>;
 type CaptureMode = 'detect' | 'capture' | 'matches' | 'pick';
 const channel = 'zeus:browser-page:canvas-capture';
 
+/** 两次动画帧之间让浏览器绘制更新后的批注浮层。 */
+export function waitForAnnotationPaint(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+}
+
 /** 把批注浮层与选区的交集映射到单位矩形，留出 3 像素的描边与阴影。 */
 function overlayMasks(rect: Rect, elements: Element[]): Rect[] | null {
   const masks: Rect[] = [];
@@ -52,7 +57,7 @@ export function createCanvasCapture(root: () => HTMLElement | null, isCurrent: (
     captureVersion++;
     host.style.opacity = '0';
     try {
-      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      await waitForAnnotationPaint();
       if (document.hidden || (mode !== 'matches' && (!enabled() || revision !== isCurrent()))) return null;
       return (await ipcRenderer.invoke(channel, { mode, rect, point, commentId })) as T | null;
     } catch {

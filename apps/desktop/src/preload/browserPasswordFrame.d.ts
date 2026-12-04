@@ -24,5 +24,8 @@ export interface BrowserPasswordFrameProbe {
 /** anchor 只在父 frame 换算几何，fill 只接受 probe 确认的文档。 */
 export type BrowserPasswordFrameRequest =
   | { action: 'probe'; origin: string }
-  | { action: 'anchor'; childIndex: number; childCount: number; anchor: BrowserPasswordAnchor; visibleForCapture?: true }
+  | { action: 'anchor'; childIndex: number; childCount: number; anchor: BrowserPasswordAnchor; visibleForCapture?: BrowserFrameCaptureVisibility }
   | { action: 'fill'; origin: string; documentId: string; selection: BrowserPasswordSelection };
+
+/** 点选可截取可见部分，复核旧快照需要完整选区。 */
+export type BrowserFrameCaptureVisibility = 'partial' | 'complete';

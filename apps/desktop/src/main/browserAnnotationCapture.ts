@@ -5,7 +5,7 @@ type Point = { x: number; y: number };
 type ViewportProjection = (frame: WebFrameMain, rect: Rectangle) => Promise<Rectangle | undefined>;
 
 /** 把页面 CSS 矩形裁到当前可见区域，截图参数使用视图 DIP。 */
-async function captureViewport(view: WebContentsView, frame: WebFrameMain, rect: Rectangle, project: ViewportProjection) {
+async function captureViewport(view: WebContentsView, frame: WebFrameMain, rect: Rectangle, project: ViewportProjection, complete = false) {
   const projected = await project(frame, rect);
   if (!projected || frame.isDestroyed() || frame.detached || view.webContents.isDestroyed()) return;
   const zoom = view.webContents.getZoomFactor();
@@ -13,12 +13,21 @@ async function captureViewport(view: WebContentsView, frame: WebFrameMain, rect:
   const embedded = Boolean(frame.parent);
   const start = embedded ? Math.ceil : Math.floor;
   const end = embedded ? Math.floor : Math.ceil;
-  const x = Math.max(0, start(projected.x * zoom));
-  const y = Math.max(0, start(projected.y * zoom));
-  const width = Math.min(bounds.width, end((projected.x + projected.width) * zoom)) - x;
-  const height = Math.min(bounds.height, end((projected.y + projected.height) * zoom)) - y;
+  const left = start(projected.x * zoom);
+  const top = start(projected.y * zoom);
+  const right = end((projected.x + projected.width) * zoom);
+  const bottom = end((projected.y + projected.height) * zoom);
+  if (complete && (left < 0 || top < 0 || right > bounds.width || bottom > bounds.height)) return;
+  const x = Math.max(0, left);
+  const y = Math.max(0, top);
+  const width = Math.min(bounds.width, right) - x;
+  const height = Math.min(bounds.height, bottom) - y;
   if (width <= 0 || height <= 0) return;
   const image = await view.webContents.capturePage({ x, y, width, height });
+  if (complete) {
+    const latest = view.getBounds();
+    if (right > latest.width || bottom > latest.height || view.webContents.getZoomFactor() !== zoom) return;
+  }
   if (embedded) {
     const after = await project(frame, rect);
     if (!after || after.x !== projected.x || after.y !== projected.y || after.width !== projected.width || after.height !== projected.height || view.webContents.getZoomFactor() !== zoom) return;
@@ -40,10 +49,10 @@ export function matchesBrowserAnnotation(current: NativeImage, previous: Buffer,
   if (reference.isEmpty()) return false;
   const oldSize = reference.getSize();
   const newSize = current.getSize();
-  if (Math.abs((oldSize.width * newSize.height) / (oldSize.height * newSize.width) - 1) > 0.02) return false;
+  if (Math.abs((oldSize.width * newSize.height) / (oldSize.height * newSize.width) - 1) > 0.02) return null;
   const before = sample(reference, 16, 16);
   const after = sample(current, 16, 16);
-  if (before.length !== 16 * 16 * 4 || before.length !== after.length) return false;
+  if (before.length !== 16 * 16 * 4 || before.length !== after.length) return null;
   let total = 0;
   let changed = 0;
   let features = 0;
@@ -78,7 +87,7 @@ export async function captureBrowserAnnotation(
   project: ViewportProjection,
 ): Promise<NativeImage | Rectangle | { rect: Rectangle; image: NativeImage } | null> {
   if (![rect.x, rect.y, rect.width, rect.height, point.x, point.y].every(Number.isFinite) || rect.width <= 0 || rect.height <= 0) return null;
-  if (mode === 'capture' || mode === 'matches') return (await captureViewport(view, frame, rect, project))?.image ?? null;
+  if (mode === 'capture' || mode === 'matches') return (await captureViewport(view, frame, rect, project, mode === 'matches'))?.image ?? null;
   if (point.x < rect.x || point.y < rect.y || point.x >= rect.x + rect.width || point.y >= rect.y + rect.height) return null;
   const x = Math.max(rect.x, point.x - 512);
   const y = Math.max(rect.y, point.y - 512);
