@@ -1,6 +1,6 @@
 import { ProjectSourceWorktreeSelect } from '../../code/ProjectSourceWorktreeSelect.js';
 import { ProjectTerminalPanel } from '../runtime/ProjectTerminalPanel.js';
-import { WorkspaceSearch } from '../../code/WorkspaceSearch.js';
+import { WorkspaceSearch, type WorkspaceSearchOrigin } from '../../code/WorkspaceSearch.js';
 import { HugeiconsIcon } from '../../ui/HugeiconsIcon.js';
 import type { ProjectGitWorkbenchSnapshot } from '../git/gitContracts.js';
 import type { ProjectSourceWorkspaceHandle } from '../../code/ProjectSourceWorkspace.js';
@@ -32,6 +32,7 @@ import { ChatCircleDotsIcon } from '@phosphor-icons/react/dist/csr/ChatCircleDot
 import { PuzzlePieceIcon } from '@phosphor-icons/react/dist/csr/PuzzlePiece';
 import { TerminalIcon } from '@phosphor-icons/react/dist/csr/Terminal';
 import { ArrowCircleUpIcon } from '@phosphor-icons/react/dist/csr/ArrowCircleUp';
+import { ArrowUUpLeftIcon } from '@phosphor-icons/react/dist/csr/ArrowUUpLeft';
 import { DatabaseIcon } from '@phosphor-icons/react/dist/csr/Database';
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ProjectToolsWorkspace } from './ProjectToolsWorkspace.js';
@@ -161,7 +162,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     language: state.appShellSettings.appLanguage,
     visibleConversations: state.latestContentVisibleConversations,
     contentVisible: state.zeusWindowForeground && state.nativeConversationStatusSyncState === 'connected',
-    onOpenConversation: domainActions.openConversationNotification,
+    onOpenConversation: domainActions.openConversationById,
     visibleTaskId: state.taskDetail && state.taskDetail.id === state.taskDetailPaneTaskId ? state.taskDetail.id : null,
     visibleTaskProjectId: state.taskDetail?.projectId ?? null,
     taskContentVisible: state.zeusWindowForeground && state.activeNavTarget === 'projects' && state.activeProjectSection === 'tasks' && state.activeProjectId === state.taskDetail?.projectId,
@@ -558,11 +559,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     [projectSourceWorkspaceRef],
   );
   useEffect(() => {
-    if (!sourceReady || !pendingGlobalSource || pendingGlobalSource.projectId !== activeProjectId || activeProjectSection !== 'code' || !projectSourceWorkspaceRef.current) return;
-    setPendingGlobalSource(null);
-    void projectSourceWorkspaceRef.current.openFile(pendingGlobalSource.relativePath, pendingGlobalSource.line, pendingGlobalSource.column);
-  }, [sourceReady, activeProjectId, activeProjectSection, pendingGlobalSource, projectSourceWorkspaceRef]);
-  useEffect(() => {
     if (!pendingGitEditor) return;
     if (pendingGitEditor.projectId !== activeProjectId) {
       setPendingGitEditor(null);
@@ -763,29 +759,68 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   const activeSourceTarget = sourceWorkspaceTarget?.ownerProjectId === selectedProject?.id && activeProjectSection === 'code' && (activeNavTarget === 'projects' || activeNavTarget === 'conversations') ? sourceWorkspaceTarget : null;
   /** 工具只绑定当前选中的真实项目，临时会话不提供项目操作。 */
   const projectToolsVisible = Boolean(selectedProject && selectedProject.id !== temporaryWorkspaceId);
-  /** 搜索入口和平台快捷键共用弹窗状态，项目范围在弹窗内选择。 */
+  /** 打开时固定搜索来源，异步跳转后能返回原来的结果列表。 */
+  const sourceVisible = (activeNavTarget === 'projects' || activeNavTarget === 'conversations') && activeProjectSection === 'code';
+  const searchOrigin: WorkspaceSearchOrigin = sessionDrawerTarget ? 'conversation' : sourceVisible ? 'source' : sessionCodexParityVisible ? 'conversation' : 'workspace';
+  const sourceProject = sourceVisible ? (activeSourceTarget?.project ?? selectedProject) : null;
+  useEffect(() => {
+    if (!pendingGlobalSource) return;
+    if (sourceProject?.id !== pendingGlobalSource.projectId) {
+      setPendingGlobalSource(null);
+      return;
+    }
+    if (!sourceReady || !projectSourceWorkspaceRef.current) return;
+    setPendingGlobalSource(null);
+    void projectSourceWorkspaceRef.current.openFile(pendingGlobalSource.relativePath, pendingGlobalSource.line, pendingGlobalSource.column);
+  }, [sourceReady, sourceProject?.id, pendingGlobalSource, projectSourceWorkspaceRef]);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchContext, setSearchContext] = useState<{ origin: WorkspaceSearchOrigin; projectId?: string; sourceId?: string }>({ origin: 'workspace' });
+  const [returnToSearch, setReturnToSearch] = useState(false);
+  const openCurrentSearch = useCallback(
+    (insideTaskConversation = false) => {
+      const origin = insideTaskConversation ? 'conversation' : searchOrigin;
+      const projectId = insideTaskConversation ? (state.taskDetail?.projectId ?? selectedProject?.id) : (sessionDrawerTarget?.projectId ?? selectedProject?.id);
+      setSearchContext({ origin, projectId: origin === 'conversation' ? projectId : undefined, sourceId: origin === 'source' ? sourceProject?.id : undefined });
+      setReturnToSearch(false);
+      setSearchOpen(true);
+    },
+    [searchOrigin, selectedProject?.id, sessionDrawerTarget?.projectId, sourceProject?.id, state.taskDetail?.projectId],
+  );
   /** 搜索提示和读屏名称包含当前平台的快捷键。 */
   const workspaceSearchLabel = platformShortcutLabel(codeWorkspaceZh ? '搜索（⇧⌘F）' : 'Search (⇧⌘F)');
   /** 经典会话在来源列表顶栏展示搜索，其他页面在右栏展示；保持引用稳定以命中 SidebarNav memo。 */
   const workspaceSearchTrigger = useMemo(
     () => (
-      <Button
-        unstyled
-        type="button"
-        className={`project-workspace-search-trigger${searchOpen ? ' is-active' : ''}`}
-        onClick={() => setSearchOpen(true)}
-        aria-label={workspaceSearchLabel}
-        data-icon-tooltip={workspaceSearchLabel}
-        aria-keyshortcuts={`${isMacOSPlatform() ? 'Meta' : 'Control'}+Shift+F`}
-        data-project-tool="search"
-        aria-haspopup="dialog"
-        aria-expanded={searchOpen}
-      >
-        <HugeiconsIcon name="search" />
-      </Button>
+      <>
+        {returnToSearch && !searchOpen && (searchContext.origin !== 'source' || (searchOrigin === 'source' && searchContext.sourceId === sourceProject?.id)) && (
+          <Button
+            unstyled
+            type="button"
+            className="project-workspace-search-trigger"
+            aria-label={codeWorkspaceZh ? '返回搜索结果' : 'Back to search results'}
+            data-icon-tooltip={codeWorkspaceZh ? '返回搜索结果' : 'Back to search results'}
+            onClick={() => setSearchOpen(true)}
+          >
+            <ArrowUUpLeftIcon aria-hidden="true" />
+          </Button>
+        )}
+        <Button
+          unstyled
+          type="button"
+          className={`project-workspace-search-trigger${searchOpen ? ' is-active' : ''}`}
+          onClick={() => openCurrentSearch()}
+          aria-label={workspaceSearchLabel}
+          data-icon-tooltip={workspaceSearchLabel}
+          aria-keyshortcuts={`${isMacOSPlatform() ? 'Meta' : 'Control'}+Shift+F`}
+          data-project-tool="search"
+          aria-haspopup="dialog"
+          aria-expanded={searchOpen}
+        >
+          <HugeiconsIcon name="search" />
+        </Button>
+      </>
     ),
-    [searchOpen, workspaceSearchLabel],
+    [searchOpen, workspaceSearchLabel, returnToSearch, searchContext, searchOrigin, sourceProject?.id, codeWorkspaceZh, openCurrentSearch],
   );
   const sidebarNotificationCenter = useMemo(() => <NotificationCenter model={notifications} language={appShellSettings.appLanguage} projects={snapshot.projects} />, [appShellSettings.appLanguage, notifications, snapshot.projects]);
   /** 稳定化传给侧栏、顶栏导航、项目工具与任务工作区的动作回调，隔离按钮点击引发的无谓全树重渲染。 */
@@ -970,30 +1005,31 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     },
     [setSessionDrawerTarget],
   );
-  /** 所有项目源码搜索结果共用文件导航与未保存保护。 */
+  /** 源码命中只在仍然打开的授权目录内定位，懒加载编辑器挂载后再消费。 */
   function openSourceMatch(project: ProjectRecord, match: ProjectSourceContentMatch): void {
-    if (activeSourceTarget?.project.id === project.id) {
-      void projectSourceWorkspaceRef.current?.openFile(match.relativePath, match.line, match.column);
+    if (sourceProject?.id !== project.id) return;
+    if (projectSourceWorkspaceRef.current) {
+      void projectSourceWorkspaceRef.current.openFile(match.relativePath, match.line, match.column);
       return;
     }
     setPendingGlobalSource({ projectId: project.id, relativePath: match.relativePath, line: match.line, column: match.column });
-    openProjectSection(project, 'code', 'source');
   }
   useEffect(() => {
     /** 使用平台常见的项目内容查找快捷键，不覆盖输入框的普通查找。 */
     function openWorkspaceSearch(event: KeyboardEvent): void {
       if (event.defaultPrevented || event.isComposing || event.repeat || !event.shiftKey || event.altKey || event.key.toLowerCase() !== 'f') return;
       if (!(isMacOSPlatform() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
-      // 已有弹窗保持其键盘边界，避免跨模态层启动新的搜索。
-      if (document.querySelector('[aria-modal="true"]:not([aria-hidden="true"])')) return;
+      // 任务内嵌会话和会话抽屉按实际焦点决定范围，其余模态保留自己的快捷键。
+      const target = event.target instanceof Element ? event.target : null;
+      const insideTaskConversation = Boolean(target?.closest('.task-conversation-pane'));
+      const dialog = document.querySelector('[aria-modal="true"]:not([aria-hidden="true"])');
+      if (dialog && !(target && dialog.contains(target) && (insideTaskConversation || target.closest('.task-conversation-drawer')))) return;
       event.preventDefault();
-      setSearchOpen(true);
+      openCurrentSearch(insideTaskConversation);
     }
     window.addEventListener('keydown', openWorkspaceSearch);
     return () => window.removeEventListener('keydown', openWorkspaceSearch);
-  }, []);
-  /** 源码继续占用主页面；Git 打开不影响此页面的挂载状态。 */
-  const sourceVisible = (activeNavTarget === 'projects' || activeNavTarget === 'conversations') && activeProjectSection === 'code';
+  }, [openCurrentSearch]);
   /** Git 菜单直接选中现有编辑区，其他项目页面先经过原导航保护。 */
   function openGitEditor(target: GitSourceEditorTarget): void {
     if (selectedProject?.id !== target.projectId) return;
@@ -1132,20 +1168,30 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       onPointerDown={handleWindowDragPointerDown}
     >
       <WorkspaceSearch
-        sourceWorkspace={activeSourceTarget}
+        key={JSON.stringify(searchContext)}
+        origin={searchContext.origin}
+        initialProjectId={searchContext.projectId}
+        sourceProject={sourceProject?.id === searchContext.sourceId ? sourceProject : null}
         projects={orderedProjects}
         tasks={snapshot.tasks}
         conversationGroups={nativeConversationGroups}
         loadTaskSearchPage={props.nativeConversationClient?.tasks.loadTaskSummaries}
-        searchConversationContent={props.nativeConversationClient?.conversations.searchConversationContent}
-        loadConversationGroups={props.nativeConversationClient?.conversations.loadProjectConversationChoiceGroups}
+        searchConversationPage={props.nativeConversationClient?.conversations.searchConversationPage}
+        releaseConversationSearch={props.nativeConversationClient?.conversations.releaseConversationSearch}
         gitSnapshot={projectCodeGitSnapshot}
         open={searchOpen}
         language={appShellSettings.appLanguage}
-        onClose={() => setSearchOpen(false)}
+        onClose={(openedResult) => {
+          setReturnToSearch(Boolean(openedResult));
+          setSearchOpen(false);
+        }}
         onOpenProject={(project) => openProjectSection(project, project.id === temporaryWorkspaceId ? 'sessions' : 'tasks')}
         onOpenTask={openSearchedTask}
-        onOpenConversation={(conversation) => selectNativeConversation(conversation)}
+        onOpenConversation={async (conversation, turnId) => {
+          if (props.nativeConversationClient) return domainActions.openConversationById({ source: 'search', projectId: conversation.projectId, conversationId: conversation.id, turnId });
+          const choice = state.nativeConversationChoices.find((candidate) => candidate.projectId === conversation.projectId && candidate.id === conversation.id);
+          return choice ? selectNativeConversation(choice) : false;
+        }}
         onOpenSourceMatch={openSourceMatch}
       />
       <MotionPresence>
@@ -1408,7 +1454,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           project={projectToolsVisible ? selectedProject : undefined}
           open={projectGitOpen}
           sourceVisible={sourceVisible}
-          fileSearchOpen={searchOpen}
+          fileSearchOpen={searchOpen && searchContext.origin === 'source'}
           terminalOpen={terminalProjectId === selectedProject?.id}
           terminalHostRef={setTerminalHost}
           onRevealSessionContext={revealSessionContext}
@@ -2167,16 +2213,21 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                   backdropLabel={taskWorkspaceCopy.taskConversationDrawerBackdrop}
                   closeLabel={taskWorkspaceCopy.taskConversationDrawerClose}
                   headerAction={
-                    <Button
-                      variant="secondary"
-                      size="compact"
-                      disabled={!sessionDrawerReady}
-                      onClick={() => {
-                        if (sessionDrawerReady && selectedNativeConversation) return openNativeConversationPage(selectedNativeConversation);
-                      }}
-                    >
-                      {appShellSettings.appLanguage === 'zh-CN' ? '进入会话页' : 'Open conversation page'}
-                    </Button>
+                    <>
+                      <Button variant="secondary" size="compact" onClick={() => openCurrentSearch()}>
+                        {codeWorkspaceZh ? '搜索会话' : 'Search conversations'}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="compact"
+                        disabled={!sessionDrawerReady}
+                        onClick={() => {
+                          if (sessionDrawerReady && selectedNativeConversation) return openNativeConversationPage(selectedNativeConversation);
+                        }}
+                      >
+                        {appShellSettings.appLanguage === 'zh-CN' ? '进入会话页' : 'Open conversation page'}
+                      </Button>
+                    </>
                   }
                   className={`task-conversation-drawer session-codex-parity-v1 theme-${appShellSettings.appearance}`}
                   portalStyle={workspaceDrawerPortalStyle}

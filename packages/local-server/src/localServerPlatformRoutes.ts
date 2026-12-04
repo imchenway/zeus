@@ -2477,13 +2477,14 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     async (
       request: FastifyRequest<{
         Params: { projectId: string; conversationId: string };
+        Querystring: { from?: string };
       }>,
       reply,
     ) => {
       const project = projects.getById(request.params.projectId);
       if (!project) return reply.code(404).send({ error: 'ZEUS_PROJECT_NOT_FOUND', message: 'Project not found' });
       const conversation = conversations.getRecordById(request.params.conversationId);
-      if (!conversation || conversation.projectId !== project.id) {
+      if (!conversation || conversation.projectId !== project.id || (request.query.from === 'search' && !conversationChoiceQueries.searchConversationVisible(project.id, conversation.id))) {
         return reply.code(404).send({ error: 'ZEUS_CONVERSATION_NOT_FOUND', message: 'Conversation not found' });
       }
       return conversationChoiceQueries.toChoice(conversation, conversationChoiceQueries.buildContext(project.id));
@@ -5525,6 +5526,11 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     }
     try {
       await taskEventFileProjection.close();
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+    try {
+      await conversationChoiceQueries.search.close();
     } catch (error) {
       cleanupErrors.push(error);
     }

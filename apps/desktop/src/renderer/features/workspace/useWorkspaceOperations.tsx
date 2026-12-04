@@ -1,4 +1,4 @@
-import type { AsyncQuestionNotification, FilePreviewSourceWorkspace } from '@zeus/shared';
+import type { FilePreviewSourceWorkspace } from '@zeus/shared';
 import { formatVisibleApplicationError, modelSetupRequestedEvent } from '../../ui/ApplicationErrorDialog.js';
 import { useCallback, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { temporaryWorkspaceId, cloneTaskManagementStatusConfig, type TaskManagementStatusConfig } from '@zeus/shared';
@@ -126,8 +126,8 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     runtimeTaskIdentityRef,
     saveTaskTableLayoutThenLeaveRef,
     selectedNativeConversation,
-    pendingAsyncQuestion,
-    setPendingAsyncQuestion,
+    pendingConversationDestination,
+    setPendingConversationDestination,
     selectedNativeConversationPresentation,
     selectedProject,
     selectedTaskModelPushOperation,
@@ -1868,13 +1868,13 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     );
   }
 
-  /** 只释放本次已定位的问题，后来的导航意图仍由当前工作区处理。 */
-  const completeAsyncQuestionNavigation = useCallback(
-    (question: AsyncQuestionNotification, error?: unknown) => {
-      setPendingAsyncQuestion((current) => (current === question ? null : current));
+  /** 只释放本次已定位的结果或问题，后来的请求仍由当前工作区处理。 */
+  const completeConversationNavigation = useCallback(
+    (target: NonNullable<typeof pendingConversationDestination>, error?: unknown) => {
+      setPendingConversationDestination((current) => (current === target ? null : current));
       if (error) recordLocalError('conversation-notification-question', error);
     },
-    [recordLocalError, setPendingAsyncQuestion],
+    [recordLocalError, setPendingConversationDestination],
   );
 
   /** 保留既有会话控制器与新建、重试、归档阅读的实际入口。 */
@@ -1955,7 +1955,8 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           localState={selectedTaskModelPushOperation?.session}
           localActions={selectedTaskModelPushOperation ? taskModelPushWorkspaceActions(selectedTaskModelPushOperation, onOpenTaskDetail) : undefined}
           conversation={selectedNativeConversation}
-          asyncQuestionNavigation={pendingAsyncQuestion ? { target: pendingAsyncQuestion, onSettled: completeAsyncQuestionNavigation } : undefined}
+          asyncQuestionNavigation={pendingConversationDestination?.source === 'question' ? { target: pendingConversationDestination, onSettled: completeConversationNavigation } : undefined}
+          searchTurnNavigation={pendingConversationDestination?.source === 'search' ? { target: pendingConversationDestination, onSettled: completeConversationNavigation } : undefined}
           historyOnly={selectedNativeConversationPresentation === 'history'}
           task={nativeSessionTask}
           owner={nativeSessionOwner}

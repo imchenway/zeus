@@ -1,3 +1,4 @@
+import { conversationSearchProjectionSchema } from './conversationSearchSchema.js';
 import { ensurePrivatePathSync, publishFileSync } from './platformSecurity.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, unlink } from 'node:fs/promises';
@@ -6,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { ZeusDatabasePort } from './databasePort.js';
 
 /** 会话索引结构代次；旧派生库会由现有候选切换机制重建。 */
-export const projectionIndexCandidateGeneration = '2026-09-08-conversation-index';
+export const projectionIndexCandidateGeneration = '2026-12-04-conversation-message-search';
 export const projectionCacheCandidateGeneration = '2026-08-21-projection-cache-runtime-v2';
 
 export type ProjectionDatabaseCandidateErrorCode =
@@ -259,6 +260,7 @@ function createIndexCandidateSchema(db: DatabaseSync): void {
       structure_generation TEXT NOT NULL,
       generation_id TEXT NOT NULL,
       source_database_identity TEXT NOT NULL,
+      message_search_source_file TEXT,
       rebuildable INTEGER NOT NULL CHECK (rebuildable = 1),
       publication_state TEXT NOT NULL CHECK (publication_state IN ('candidate_only', 'active')),
       event_waterline INTEGER NOT NULL DEFAULT 0 CHECK (event_waterline >= 0),
@@ -282,6 +284,7 @@ function createIndexCandidateSchema(db: DatabaseSync): void {
     CREATE INDEX idx_projection_conversations_project ON conversation_search_documents(project_id, archived, updated_at DESC, conversation_id);
     CREATE INDEX idx_projection_conversations_task ON conversation_search_documents(task_id, updated_at DESC, conversation_id) WHERE task_id IS NOT NULL;
     CREATE VIRTUAL TABLE conversation_search_fts USING fts5(conversation_id UNINDEXED, project_id UNINDEXED, title, tokenize = 'unicode61');
+    ${conversationSearchProjectionSchema}
     CREATE TABLE conversation_turn_documents (
       turn_id TEXT PRIMARY KEY,
       conversation_id TEXT NOT NULL,

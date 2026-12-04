@@ -1,6 +1,6 @@
 import type { ConversationSystemMessage, ConversationSystemMessageInput, ConversationSystemMessagePage, FileReview } from '@zeus/shared';
 import type { SendConversationMessageResult } from './conversationContracts.js';
-import type { ConversationNavigationSnapshot } from '@zeus/shared';
+import type { ConversationNavigationSnapshot, ConversationSearchChoice, ConversationSearchPage } from '@zeus/shared';
 import type { ConversationHistoryItem } from '../conversations/conversationContracts.js';
 import type {
   ArchivedConversationChoicesSnapshot,
@@ -71,8 +71,12 @@ export interface ConversationApiClient {
   loadArchivedConversations: () => Promise<ArchivedConversationChoicesSnapshot>;
   loadProjectConversationChoices: (projectId: string) => Promise<NativeProjectConversationChoicesSnapshot>;
   loadProjectConversationChoiceGroups: (projectId: string, options?: { includeArchived?: boolean }) => Promise<NativeProjectConversationChoiceGroupsSnapshot>;
-  /** 搜索持久正文，只返回会话身份；较大历史明确告知回退。 */
+  /** 按旧调用契约返回持久正文命中的会话身份。 */
   searchConversationContent: (projectId: string, query: string, options?: { signal?: AbortSignal }) => Promise<{ conversationIds: string[]; skipped: boolean }>;
+  /** 分页搜索会话或单个会话内的消息，扫描未完成时使用同一接口续读。 */
+  searchConversationPage: (projectId: string, query: string, options: { view: 'groups' | 'messages'; conversationId?: string; cursor?: string; signal: AbortSignal }) => Promise<ConversationSearchPage<ConversationSearchChoice>>;
+  /** 关闭或替换查询时释放 Core 暂存的匹配结果。 */
+  releaseConversationSearch: (projectId: string, cursor: string) => Promise<void>;
   startProjectConversation: (projectId: string, input: StartProjectConversationRequest) => Promise<NativeConversationStartDispatchResult>;
   loadTaskConversationChoices: (taskId: string) => Promise<NativeConversationChoicesSnapshot>;
   loadCodexConversationCapabilities: (projectId: string) => Promise<CodexConversationCapabilities>;
@@ -124,7 +128,7 @@ export interface ConversationApiClient {
   loadNativePendingRequests: (projectId: string, conversationId: string) => Promise<NativePendingInteractionsSnapshot>;
   loadNativeSubagents: (projectId: string, conversationId: string) => Promise<NativeSubagentListSnapshot>;
   loadNativeSubagentThread: (projectId: string, conversationId: string, threadId: string) => Promise<NativeSubagentThreadSnapshot>;
-  loadNativeConversationChoice: (projectId: string, conversationId: string) => Promise<NativeConversationChoice>;
+  loadNativeConversationChoice: (projectId: string, conversationId: string, from?: 'search') => Promise<NativeConversationChoice>;
   archiveNativeConversation: (projectId: string, conversationId: string, options?: { confirmWorktreeCleanup?: boolean }) => Promise<ConversationHistoryItem>;
   restoreConversationArchive: (projectId: string, conversationId: string) => Promise<ConversationHistoryItem>;
   loadConversationResourcePreview: (projectId: string, conversationId: string, resourceId: string, part?: 'content') => Promise<ConversationResourcePreview>;
@@ -193,6 +197,13 @@ export function createConversationApiClient(transport: LocalApiTransport): Conve
     loadProjectConversationChoices: (projectId) => transport.request(`/api/projects/${encodeURIComponent(projectId)}/conversation-choices`),
     loadProjectConversationChoiceGroups: (projectId, options) => transport.request(`/api/projects/${encodeURIComponent(projectId)}/conversation-choice-groups${options?.includeArchived === false ? '?includeArchived=false' : ''}`),
     searchConversationContent: (projectId, query, options) => transport.request(`/api/projects/${encodeURIComponent(projectId)}/conversation-content-search?${new URLSearchParams({ query })}`, { signal: options?.signal }),
+    searchConversationPage: (projectId, query, { view, conversationId, cursor, signal }) => {
+      const params = new URLSearchParams({ query, view });
+      if (conversationId) params.set('conversationId', conversationId);
+      if (cursor) params.set('cursor', cursor);
+      return transport.request(`/api/projects/${encodeURIComponent(projectId)}/conversation-content-search?${params}`, { signal });
+    },
+    releaseConversationSearch: (projectId, cursor) => transport.request(`/api/projects/${encodeURIComponent(projectId)}/conversation-content-search?${new URLSearchParams({ cursor })}`, { method: 'DELETE' }),
     startProjectConversation: async (projectId, input) => {
       const { idempotencyKey, ...body } = input;
       const commandBody = await buildConversationStartCommandRequest({
@@ -281,7 +292,7 @@ export function createConversationApiClient(transport: LocalApiTransport): Conve
     loadNativePendingRequests: (projectId, conversationId) => transport.request<NativePendingInteractionsSnapshot>(`${conversationPath(projectId, conversationId)}/pending-requests`),
     loadNativeSubagents: (projectId, conversationId) => transport.request<NativeSubagentListSnapshot>(`${conversationPath(projectId, conversationId)}/subagents`),
     loadNativeSubagentThread: (projectId, conversationId, threadId) => transport.request<NativeSubagentThreadSnapshot>(`${conversationPath(projectId, conversationId)}/subagents/${encodeURIComponent(threadId)}`),
-    loadNativeConversationChoice: (projectId, conversationId) => transport.request(`${conversationPath(projectId, conversationId)}/choice`),
+    loadNativeConversationChoice: (projectId, conversationId, from) => transport.request(`${conversationPath(projectId, conversationId)}/choice${from ? '?from=search' : ''}`),
     archiveNativeConversation: async (projectId, conversationId, options) => {
       const body = await buildConversationCommandRequest({ commandType: conversationClientCommandTypes.archive, conversationId, value: options?.confirmWorktreeCleanup === true ? { confirmWorktreeCleanup: true } : {} });
       return transport.request<ConversationHistoryItem>(`${conversationPath(projectId, conversationId)}/archive`, jsonRequest('POST', body));

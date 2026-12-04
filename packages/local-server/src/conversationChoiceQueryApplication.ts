@@ -1,3 +1,4 @@
+import { ConversationSearchApplication } from './conversationSearchApplication.js';
 import { isAcpAgentKind } from '@zeus/ai-runtime';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { compareConversationWorkStartedDesc } from '@zeus/shared';
@@ -5,6 +6,7 @@ import { parseModelRef } from '@zeus/ai-runtime';
 import {
   isInFlightSubmission,
   type ConversationAttentionKind,
+  type ConversationMessageSearchIndex,
   type ConversationRepository,
   type ConversationRuntimeRepository,
   type ConversationSnapshotV2Repository,
@@ -45,12 +47,13 @@ export interface NativeConversationChoiceProjectionContext {
 
 interface ConversationChoiceQueryPorts {
   /** 正文和异步问题状态复用持久历史 Repository，目录层只读取投影。 */
-  snapshots: Pick<ConversationSnapshotV2Repository, 'searchContent' | 'pendingAsyncQuestionConversationIds'>;
+  snapshots: Pick<ConversationSnapshotV2Repository, 'pendingAsyncQuestionConversationIds'>;
+  messageIndex: ConversationMessageSearchIndex;
   projects: Pick<ProjectRepository, 'list' | 'listArchived' | 'getById'>;
   tasks: Pick<TaskRepository, 'getById' | 'listByProject' | 'summariesByIds'>;
   conversations: Pick<
     ConversationRepository,
-    'getById' | 'getDeliveryConflictOrigin' | 'hasMessages' | 'listDeliveryConflictOriginsByProject' | 'listRecordsByProject' | 'listRecordsByTask' | 'listUnarchivedRecords' | 'meaningfulActivityAt' | 'workStartedAt'
+    'getById' | 'listSearchChoices' | 'getDeliveryConflictOrigin' | 'hasMessages' | 'listDeliveryConflictOriginsByProject' | 'listRecordsByProject' | 'listRecordsByTask' | 'listUnarchivedRecords' | 'meaningfulActivityAt' | 'workStartedAt'
   > &
     Partial<Pick<ConversationRepository, 'listActivityMetadataByIds'>>;
   requests: Pick<ConversationServerRequestRepository, 'listPending' | 'listPendingByConversation'>;
@@ -68,7 +71,10 @@ interface ConversationChoiceQueryPorts {
  * HTTP、Dashboard 和 Command response 只消费结果，不能分别猜测 Provider 运行态。
  */
 export class ConversationChoiceQueryApplication {
-  constructor(private readonly ports: ConversationChoiceQueryPorts) {}
+  readonly search: ConversationSearchApplication;
+  constructor(private readonly ports: ConversationChoiceQueryPorts) {
+    this.search = new ConversationSearchApplication(this, ports.messageIndex);
+  }
 
   project(projectId: string) {
     return this.ports.projects.getById(projectId);
@@ -295,14 +301,20 @@ export class ConversationChoiceQueryApplication {
       .sort(compareConversationStageUpdatedDesc);
   }
 
-  /** 正文搜索沿用目录的可见性与归档边界，不暴露内部协作会话。 */
-  searchContent(projectId: string, query: string): { conversationIds: string[]; skipped: boolean } {
-    /** 所有命中身份都来自当前项目可见且未归档的会话。 */
-    const ids = this.ports.conversations
-      .listRecordsByProject(projectId)
-      .filter((conversation) => (conversation.taskId === null ? this.isVisibleProjectConversation(conversation) : this.isMeaningfulTaskHistoryItem(conversation)))
-      .map((conversation) => conversation.id);
-    return this.ports.snapshots.searchContent(ids, query);
+  /** 只投影可见目录字段，回送一页结果时也复用相同查询复核其归属。 */
+  searchChoices(projectId: string, ids?: readonly string[]) {
+    return new Map(this.ports.conversations.listSearchChoices(projectId, ids).map(({ taskTitle, ...conversation }) => [conversation.id, { conversation, taskTitle }]));
+  }
+
+  /** 会话活动时间只为元数据命中的条目读取，正文命中由消息自身的时间排序。 */
+  searchActivityTimes(ids: string[]) {
+    const metadata = this.ports.conversations.listActivityMetadataByIds?.(ids);
+    if (metadata) return new Map(Array.from(metadata, ([id, value]) => [id, value.activityAt]));
+    return new Map(ids.map((id) => [id, this.ports.conversations.meaningfulActivityAt(id)]));
+  }
+
+  searchConversationVisible(projectId: string, conversationId: string): boolean {
+    return this.searchChoices(projectId, [conversationId]).has(conversationId);
   }
 
   private isVisibleProjectConversation(conversation: ZeusConversationRecord, context?: NativeConversationChoiceProjectionContext): boolean {

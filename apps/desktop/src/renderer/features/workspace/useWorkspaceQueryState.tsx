@@ -1,6 +1,7 @@
 import type { AsyncQuestionNotification, FilePreviewSourceWorkspace, WorktreeCleanupConfirmation } from '@zeus/shared';
 import { mergeTaskProjection } from '../tasks/taskQueryStore.js';
 import { compareConversationWorkStartedDesc, cloneTaskManagementStatusConfig, defaultTaskManagementStatusConfig, matchesTaskDeadline, projectTerminalOutput, type TaskDeadlineFilter, temporaryWorkspaceId } from '@zeus/shared';
+import type { ConversationSearchTarget } from '../../session/ConversationNavigation.js';
 import type { DigitalTeamEntrySelection } from '../digital-teams/DigitalTeamWorkspace.js';
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { reuseConversationQueryValue } from '../conversations/conversationQueryReuse.js';
@@ -257,8 +258,8 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     updateNativeConversationChoiceProjectStates((current) => reuseConversationQueryValue(current, typeof update === 'function' ? update(current) : update));
   }, []);
   const [selectedNativeConversationId, setSelectedNativeConversationId] = useState<string | null>(() => props.initialSelectedNativeConversationId ?? null);
-  /** 原问题表单完成定位前保留通知的准确身份。 */
-  const [pendingAsyncQuestion, setPendingAsyncQuestion] = useState<AsyncQuestionNotification | null>(null);
+  /** 会话接管前保留目标问题或搜索结果的身份。 */
+  const [pendingConversationDestination, setPendingConversationDestination] = useState<AsyncQuestionNotification | ConversationSearchTarget | null>(null);
   const selectedNativeConversationIdRef = useRef<string | null>(props.initialSelectedNativeConversationId ?? null);
   const [selectedNativeConversationPresentation, setSelectedNativeConversationPresentation] = useState<'history' | 'interactive'>(() => (props.initialSelectedNativeConversationId ? 'history' : 'interactive'));
   /** 同一工作面的主栏和侧栏各自记录阅读事实，切换后不继承旧工作面的状态。 */
@@ -1695,7 +1696,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     gitTargetRef,
     latestConversationContentVisible,
     latestContentVisibleConversations,
-    pendingAsyncQuestion,
+    pendingConversationDestination,
     loadTaskBoard,
     loadingDiffBusy,
     loadingRuntimeBusy,
@@ -1915,7 +1916,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     setSecurityAuditLogs,
     setSecuritySecrets,
     setSelectedNativeConversationId,
-    setPendingAsyncQuestion,
+    setPendingConversationDestination,
     setSelectedNativeConversationPresentation,
     setSelectedTaskIds,
     setSettingsCategory,

@@ -74,7 +74,7 @@ import { ConversationImageResourcesContext } from './ConversationMarkdown.js';
 import { composerQueuedSubmissions, isHistoricalFailedTranscriptMessage, isPreDispatchFailedPausedReason, isUnacceptedTranscriptMessage, orderTranscriptItemsWithQueue, visibleQueuedSubmissions } from './conversationQueuePresentation.js';
 import { selectHasActiveProviderTurn, selectPendingExecutionMessage } from './sessionSelectors.js';
 import type { McpAppToolCall, McpAppToolResult } from './McpAppFrame.js';
-import { ConversationNavigation, mergeNavigationEntries, navigationRowKey, useConversationNavigation, type TranscriptNavigationEntry } from './ConversationNavigation.js';
+import { ConversationNavigation, mergeNavigationEntries, navigationRowKey, useConversationNavigation, type ConversationSearchTarget, type TranscriptNavigationEntry } from './ConversationNavigation.js';
 import { ReadingStateScope, useReadingSnapshot, useReadingState } from '../ui/readingState.js';
 import { Button } from '../ui/Button.js';
 
@@ -85,6 +85,8 @@ export interface ConversationTranscriptProps {
   draftFirstSubmittedAt?: string;
   /** 系统消息保存只写会话历史，不触发模型请求。 */
   onSaveSystemMessage?: (message: ConversationSystemMessageInput) => Promise<ConversationSystemMessage>;
+  /** 搜索定位请求仅由当前显示的目标会话消费。 */
+  searchTurnNavigation?: { target: ConversationSearchTarget; onSettled(target: ConversationSearchTarget): void };
   /** 主会话读取完整目录，独立子线程不传此入口。 */
   onLoadNavigation?: () => Promise<ConversationNavigationSnapshot>;
   /** 按需读取选中轮次的正文，不展开工具过程。 */
@@ -845,7 +847,14 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   const loadReadingTurn = useStableOptionalCallback(props.onLoadNavigationTurn);
   /** 只为静态历史阅读补回缺失锚点；跟随最新消息时无需恢复旧位置。 */
   const readingTurnMissing = Boolean(
-    historyHydrated && initialReading?.turnId && initialReading.latestItem === latestReadingSignature && initialReading.anchor.rowKey && !turnRowsByKey.has(initialReading.anchor.rowKey) && !readingTurnLoaded,
+    historyHydrated &&
+    !positionedConversationIdRef.current &&
+    !props.searchTurnNavigation?.target.turnId &&
+    initialReading?.turnId &&
+    initialReading.latestItem === latestReadingSignature &&
+    initialReading.anchor.rowKey &&
+    !turnRowsByKey.has(initialReading.anchor.rowKey) &&
+    !readingTurnLoaded,
   );
   // 原锚点补读完成前不展示错误的默认位置。
   if (readingTurnMissing && loadReadingTurn) canRevealHistoryRef.current = false;
@@ -1349,21 +1358,26 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     });
   }, []);
 
-  /** 导航显式进入历史阅读，先挂载目标行，再由布局阶段定位。 */
-  const navigateToEntry = useCallback(
-    (entry: TranscriptNavigationEntry) => {
+  /** 搜索和目录都先退出贴底模式，再把目标行钉入虚拟列表。 */
+  const revealHistoryRow = useCallback(
+    (rowKey: string) => {
       scrollController.onExplicitHistoryRequest();
-      // 目录可先于首屏正文返回；显式跳转接管首次定位，后到的正文不得拉回最新。
       positionedConversationIdRef.current = props.state.conversationId;
       clearUserScrollIntent();
       cancelScrollSpring();
+      setNavigationTargetKey(rowKey);
+      setReturnToLatestVisible(true);
+    },
+    [cancelScrollSpring, clearUserScrollIntent, props.state.conversationId, scrollController],
+  );
 
-      setNavigationTargetKey(entry.rowKey);
+  const navigateToEntry = useCallback(
+    (entry: TranscriptNavigationEntry) => {
+      revealHistoryRow(entry.rowKey);
       /** 历史卡片仍留在处理过程里；明确导航时才展开所属过程。 */
       const processKey = turnProcessExpansionKey(entry.parentRowKey ?? `turn-work:${encodeURIComponent(entry.providerTurnId ?? entry.turnId)}`);
       setRowExpansionOverrides((previous) => new Map(previous).set(processKey, true));
       setActiveNavigationKey(entry.rowKey);
-      setReturnToLatestVisible(true);
       /** 请求只服务当前跳转，旧回执不影响后来的点击。 */
       const request = ++navigationRequestRef.current;
       // 显式跳转立即读取目标轮次，不等待虚拟占位进入观察区域；控制器会合并并发请求。
@@ -1377,7 +1391,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             if (request === navigationRequestRef.current) recordSystemMessage(systemScope, error, 'navigation_body', '会话正文读取失败。', { entryId: entry.placement?.entryId ?? null, turnId: entry.turnId });
           });
     },
-    [cancelScrollSpring, scrollController, clearUserScrollIntent, props.onLoadNavigationTurn, props.state.conversationId, systemScope, systemMessages],
+    [revealHistoryRow, props.onLoadNavigationTurn, systemScope, systemMessages],
   );
 
   useLayoutEffect(() => {
@@ -1390,7 +1404,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     const parentKey = entry?.parentRowKey ?? navigationTargetKey;
     const parent = viewportVirtualizer.rowElement(parentKey);
     const target = entry?.parentRowKey ? parent?.querySelector<HTMLElement>(`[data-navigation-row-key="${CSS.escape(navigationTargetKey)}"]`) : parent;
-    if (!target || !parent || !entry?.loaded) return;
+    if (!target || !parent || (entry && !entry.loaded)) return;
     container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - 24;
     setReadingRowKey(parentKey);
     setNavigationTargetKey(null);
@@ -1427,6 +1441,53 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       navigationRequestRef.current += 1;
     };
   }, [cancelScrollSpring, props.state.conversationId]);
+
+  const searchTurn = props.searchTurnNavigation?.target;
+  const finishSearchNavigation = props.searchTurnNavigation?.onSettled;
+  const searchReady = Boolean(searchTurn && retainedVisible && historyHydrated && historyPositioned && props.state.snapshot?.id === searchTurn.conversationId);
+  /** 用户或助手的命中都先定位到该轮开头。 */
+  const searchEntry = useMemo(() => searchTurn?.turnId && navigationEntries.find((entry) => entry.turnId === searchTurn.turnId || entry.providerTurnId === searchTurn.turnId), [navigationEntries, searchTurn]);
+  const needsSearchTurn = searchReady && !searchEntry;
+  const [loadedSearchTurn, setLoadedSearchTurn] = useState<ConversationSearchTarget | null>(null);
+  useEffect(() => {
+    if (!needsSearchTurn || !searchTurn?.turnId || !loadReadingTurn || !finishSearchNavigation) return;
+    let current = true;
+    void loadReadingTurn(searchTurn.turnId).then(
+      () => {
+        if (current) setLoadedSearchTurn(searchTurn);
+      },
+      (error: unknown) => {
+        if (!current) return;
+        recordSystemMessage(systemScope, error, 'navigation_body', '会话正文读取失败。', { turnId: searchTurn.turnId });
+        finishSearchNavigation(searchTurn);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [needsSearchTurn, searchTurn, loadReadingTurn, finishSearchNavigation, systemScope]);
+
+  useEffect(() => {
+    if (!searchReady || !searchTurn || !finishSearchNavigation) return;
+    if (!searchTurn.turnId) {
+      finishSearchNavigation(searchTurn);
+      return;
+    }
+    if (searchEntry) {
+      navigateToEntry(searchEntry);
+    } else if (loadedSearchTurn === searchTurn) {
+      /** 没有开场发言的轮次可直接落在实际正文行上。 */
+      const providerId = props.state.snapshot?.turns.find((turn) => turn.id === searchTurn.turnId)?.providerTurnId;
+      const row = turnRows.find((candidate) => {
+        const turnId = transcriptTurnRowTurnId(candidate);
+        return candidate.kind !== 'navigation_placeholder' && candidate.kind !== 'system_message' && (turnId === searchTurn.turnId || Boolean(providerId && turnId === providerId));
+      });
+      if (row) revealHistoryRow(row.key);
+    } else {
+      return;
+    }
+    finishSearchNavigation(searchTurn);
+  }, [searchReady, searchTurn, searchEntry, loadedSearchTurn, props.state.snapshot?.turns, turnRows, navigateToEntry, revealHistoryRow, finishSearchNavigation]);
 
   const maintainLatestPosition = useCallback(() => {
     /** 高度变化和贴底在绘制前同时生效，不能先显示新布局、下一帧再把整段正文拉回底部。 */
@@ -1576,7 +1637,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     const conversationId = props.state.conversationId;
     if (!container || !historyHydrated || !conversationId || positionedConversationIdRef.current === conversationId) return;
     /** 没有新消息时恢复阅读点；首次打开和新消息仍沿用最新内容入口。 */
-    const restore = initialReading && initialReading.latestItem === latestReadingSignature;
+    const restore = !props.searchTurnNavigation?.target.turnId && initialReading && initialReading.latestItem === latestReadingSignature;
     if (restore && initialReading.anchor.rowKey && !turnRowsByKey.has(initialReading.anchor.rowKey) && initialReading.turnId && props.onLoadNavigationTurn && !readingTurnLoaded) return;
     positionedConversationIdRef.current = conversationId;
     clearUserScrollIntent();
@@ -1606,6 +1667,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     props.onLoadNavigationTurn,
     props.state.conversationId,
     props.state.transcriptRevision,
+    props.searchTurnNavigation?.target.turnId,
     readingTurnLoaded,
     scrollController,
     synchronizeTranscriptViewport,

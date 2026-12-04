@@ -935,3 +935,4 @@ export type { GitEnvironmentScope, GitEnvironmentWorkspace, GitEnvironmentSummar
 
 export * from './workflowPrimitives.js';
 export * from './mobile.js';
+export * from './conversationSearch.js';

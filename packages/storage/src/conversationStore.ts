@@ -1,4 +1,4 @@
-import { assertContextCapacity } from '@zeus/shared';
+import { assertContextCapacity, type ConversationSearchChoice } from '@zeus/shared';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { SQLInputValue } from 'node:sqlite';
@@ -1585,6 +1585,27 @@ export class ConversationRepository {
         options.archived === true ? 1 : 0,
       ])
       .map(mapConversationRow);
+  }
+
+  /** 搜索直接读取目录可见的会话及其任务标题，避免在每次输入时构造会话运行态或读取消息正文。 */
+  listSearchChoices(projectId: string, ids?: readonly string[]): Array<ConversationSearchChoice & { taskTitle: string }> {
+    if (ids?.length === 0) return [];
+    return this.db.select(
+      `SELECT c.id, c.project_id AS projectId, c.task_id AS taskId, c.title, c.summary, c.updated_at AS updatedAt,
+              COALESCE(t.title, '') AS taskTitle
+         FROM conversations c
+         LEFT JOIN tasks t ON t.id = c.task_id AND t.project_id = c.project_id AND t.deleted_at IS NULL
+         LEFT JOIN conversation_submissions first_submission ON first_submission.id = (
+           SELECT s.id FROM conversation_submissions s WHERE s.conversation_id = c.id ORDER BY s.created_at, s.id LIMIT 1)
+        WHERE c.project_id = ? AND c.archived = 0 AND c.listing_scope = 'ordinary'
+          ${ids ? 'AND c.id IN (SELECT value FROM json_each(?))' : ''}
+          AND CASE WHEN c.task_id IS NULL THEN
+                COALESCE(json_type(CASE WHEN json_valid(first_submission.input_json) THEN first_submission.input_json END, '$.context.ephemeral'), '') <> 'true'
+              WHEN c.transport_kind = 'codex_native' AND trim(COALESCE(c.provider_thread_id, '')) = '' THEN
+                first_submission.status NOT IN ('cancelled', 'deleted') OR EXISTS (SELECT 1 FROM conversation_messages m WHERE m.conversation_id = c.id)
+              ELSE 1 END`,
+      ids ? [projectId, JSON.stringify(ids)] : [projectId],
+    );
   }
 
   /** 精准任务刷新沿用同一元数据投影，不再扫描项目会话或消息。 */

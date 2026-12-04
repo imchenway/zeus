@@ -415,6 +415,8 @@ export async function loadLegacyConversationDetail<T>(conversation: NativeConver
 export interface ConnectedSessionWorkspaceProps {
   /** 通知定位可交给主会话或实际显示的侧边会话。 */
   asyncQuestionNavigation?: AsyncQuestionNavigation;
+  /** 搜索结果定位真实会话中命中消息的所属轮次。 */
+  searchTurnNavigation?: ConversationTranscriptProps['searchTurnNavigation'];
   /** 嵌入侧栏的会话不再递归创建另一层侧栏。 */
   sideQuestionDisabled?: boolean;
   /** 从主会话交付的原文评论，只加入本会话待发送区。 */
@@ -1108,6 +1110,7 @@ export const ConnectedSessionWorkspace = memo(function ConnectedSessionWorkspace
           : undefined
       }
       focusComposerRequest={props.sideQuestionDisabled ? (props.pendingCodeComments?.at(-1)?.id ?? props.pendingResponseAnnotations?.at(-1)?.id ?? props.conversation.id) : undefined}
+      searchTurnNavigation={effectiveContentVisible && props.searchTurnNavigation?.target.projectId === props.conversation.projectId ? props.searchTurnNavigation : undefined}
       asyncQuestionNavigation={
         effectiveContentVisible && props.asyncQuestionNavigation?.target.projectId === props.conversation.projectId && props.asyncQuestionNavigation.target.conversationId === props.conversation.id ? props.asyncQuestionNavigation : undefined
       }
@@ -1941,6 +1944,8 @@ export interface NewConversationDraftStore {
 export interface SessionWorkspaceProps {
   /** 控制器接管后在同一会话的底部打开原答复表单。 */
   asyncQuestionNavigation?: AsyncQuestionNavigation;
+  /** 搜索结果定位真实会话中命中消息的所属轮次。 */
+  searchTurnNavigation?: ConversationTranscriptProps['searchTurnNavigation'];
   /** 外部选区进入侧栏后聚焦该会话输入框，不影响主会话。 */
   focusComposerRequest?: string;
   /** 右侧会话复用上层客户端与会话创建能力。 */
@@ -2311,8 +2316,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const browserClosePendingRef = useRef<SessionContextWorkspace | null>(null);
   const contextExit = closingContext === contextWorkspace ? closingContext : null;
   const contextClosing = contextExit !== null;
+  /** 窄窗搜索临时让出被覆盖的正文，保留右侧草稿、文件与浏览器标签。 */
+  const [hiddenSearchPanel, setHiddenSearchPanel] = useState<SessionContextWorkspace | null>(null);
+  const hiddenSearchPanelRef = useRef(hiddenSearchPanel);
+  hiddenSearchPanelRef.current = hiddenSearchPanel;
   /** 交互在收拢开始时关闭，画面在收拢结束时移除。 */
-  const contextOpen = contextWorkspace.kind !== 'none' && !contextClosing;
+  const contextOpen = hiddenSearchPanel !== contextWorkspace && contextWorkspace.kind !== 'none' && !contextClosing;
   /** 加号菜单可以晚一帧填充，点击文件无需先遍历整段会话。 */
   const showSourceMenu = useDeferredValue(contextWorkspace.kind === 'source', false);
   const sourceItems = showSourceMenu && contextWorkspace.kind === 'source' ? props.state?.items : undefined;
@@ -2327,6 +2336,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const { ref: contextMotionRef, present: contextPresent } = useMotionPresence<HTMLElement>(contextOpen);
   /** 关闭全宽面板时立即恢复正文的交互。 */
   const contextCoversConversation = contextOpen && (contextFullWidth || browserLayoutWidth <= 840);
+  const searchNavigation = props.searchTurnNavigation;
+  const mainSearchNavigation = searchNavigation && searchNavigation.target.conversationId === props.conversation?.id ? searchNavigation : undefined;
+  useLayoutEffect(() => {
+    if (!searchNavigation) return;
+    if (mainSearchNavigation && contextCoversConversation && browserLayoutWidth > 0) {
+      if (browserLayoutWidth > 840) setContextFullWidth(false);
+      else setHiddenSearchPanel(contextWorkspace);
+    } else if (!mainSearchNavigation && sideQuestionState?.conversation?.id === searchNavigation.target.conversationId && (!contextOpen || contextWorkspace.kind !== 'question')) {
+      setContextWorkspace({ kind: 'question' });
+    }
+  }, [searchNavigation, mainSearchNavigation, contextCoversConversation, browserLayoutWidth, contextWorkspace, contextOpen, sideQuestionState?.conversation?.id, setContextFullWidth, setContextWorkspace]);
   /** 支持顶栏挂载的工作面在退出期间继续显示标签及标题。 */
   const contextToolbarPresent = contextPresent && contextWorkspace.kind !== 'none';
   /** 阅读回执使用持久项目身份，不使用面板导航身份。 */
@@ -2632,6 +2652,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       rememberBrowserSnapshot(snapshot);
       browserSnapshotRef.current = snapshot;
       if (snapshot.openRequested && snapshot.tabs.length > 0) {
+        // 搜索已暂时收起浏览器时，后台网页刷新只更新快照；再次显式打开仍走 open_requested。
+        if (contextWorkspaceRef.current.kind === 'browser' && hiddenSearchPanelRef.current === contextWorkspaceRef.current) return;
         // 仅冷切初始补读且尚未交互打开时跳过二次滑入，用户或代理主动触发保留正常入场过渡。
         if (fromInitialFetch && contextWorkspaceRef.current.kind !== 'browser') {
           contextRestoredRef.current = true;
@@ -3796,6 +3818,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     state={props.state}
                     controller={props.stateController}
                     navigationId={navigationId}
+                    searchTurnNavigation={contextCoversConversation ? undefined : mainSearchNavigation}
                     language={props.language}
                     assistantLabel={assistantLabel}
                     historyOnly={props.historyOnly}

@@ -18,6 +18,7 @@ import { migrateCommandCenterSchema } from './commands.js';
 import { migrateArtifactStoreSchema } from './artifactStore.js';
 import { migrateCommandDeliverySchema } from './commandDeliveryStore.js';
 import { CONVERSATION_HOT_QUERY_INDEX_CHECKSUM_SOURCE, CONVERSATION_HOT_QUERY_INDEX_MIGRATION_ID, conversationHotQueryIndexes } from './conversationHotQueryIndexes.js';
+import { migrateConversationSearchChanges } from './conversationSearchSchema.js';
 import { migrateAcceptedConversationTurnReferences, migrateConfirmedUserMessageHistory, migrateUnifiedConversationStoreSchema } from './conversationExecutionStore.js';
 import { hasLegacyConversationItems, migrateConversationLegacyCutoverSchema } from './conversationLegacyCutover.js';
 import { migrateCompletedProviderPlansToConversationHistory, migrateConversationProviderItemStoreSchema } from './conversationProviderItemStore.js';
@@ -81,6 +82,8 @@ export * from './conversationSystemMessageStore.js';
 export * from './conversationLegacyCutover.js';
 export * from './conversationProviderItemStore.js';
 export * from './conversationSnapshotV2.js';
+export * from './conversationSearchDocuments.js';
+export * from './conversationMessageSearchIndex.js';
 export * from './conversationSyncEventStore.js';
 export * from './longTermMemoryStore.js';
 export * from './pluginStore.js';
@@ -1096,6 +1099,12 @@ export async function createZeusDatabase(filePath: string, options: CreateZeusDa
     migrateCompletedProviderPlansToConversationHistory(zeusDb);
     migrateConfirmedUserMessageHistory(zeusDb);
     migrateConversationTranscriptStoreSchema(zeusDb);
+    migrateConversationSearchChanges(zeusDb);
+    recordSchemaMigration(zeusDb, {
+      migrationId: '20261204_001_conversation_search_changes',
+      description: '记录会话可见正文的事务变更，供全文索引分块回填',
+      checksumSource: 'conversation_search_changes,source,block,revision,visible_dialogue',
+    });
     migrateAcceptedConversationTurnReferences(zeusDb);
     await initializeConversationTranscriptIndexes(zeusDb, true);
     migrateArtifactStoreSchema(zeusDb);

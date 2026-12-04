@@ -1,3 +1,5 @@
+import { Worker } from 'node:worker_threads';
+import { checkProjectionIntegrity } from './projectionDatabaseIntegrity.js';
 import { randomUUID } from 'node:crypto';
 import { access, mkdir, rename, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -79,6 +81,9 @@ export class ProjectionDatabaseRuntimeManager {
   private readonly now: () => string;
   private readonly slots: Record<ProjectionDatabaseKind, RuntimeSlot>;
   private closed = false;
+  private replacingIndex = false;
+  private startupCheck?: Worker;
+  private readonly messageSearchReaders = new Set<() => Promise<void>>();
 
   constructor(private readonly options: ProjectionDatabaseRuntimeOptions) {
     this.directory = resolve(options.directory);
@@ -93,15 +98,18 @@ export class ProjectionDatabaseRuntimeManager {
 
   async start(): Promise<void> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    for (const kind of ['index', 'cache'] as const) {
+    const startSlot = async (kind: ProjectionDatabaseKind) => {
       try {
+        if (this.closed) return;
         if (!(await pathExists(this.activePath(kind)))) throw new Error(`${kind}.db 不存在，已进入后台重建。`);
-        this.openActive(kind);
+        await this.openActive(kind, true);
       } catch (error) {
-        this.degrade(kind, error, false);
-        this.scheduleRebuild(kind);
+        if (!this.closed) this.degrade(kind, error, true);
       }
-    }
+    };
+    // 大项目的 FTS 文件要读完整性信息。启动继续装配 Core，验证完成前仍能搜索事实库。
+    void this.enqueue('index', () => startSlot('index'));
+    await startSlot('cache');
   }
 
   snapshot(): { index: ProjectionDatabaseRuntimeState; cache: ProjectionDatabaseRuntimeState } {
@@ -110,6 +118,45 @@ export class ProjectionDatabaseRuntimeManager {
 
   enqueueIndexWrite<T>(operation: (database: ProjectionDatabaseWritePort) => T): Promise<T> {
     return this.enqueueWrite('index', operation);
+  }
+
+  /** 后台全文索引短暂租用当前文件，候选切换与批次提交沿用同一条串行队列。 */
+  withMessageSearchIndex<T>(operation: (path: string | null) => Promise<T>): Promise<T> {
+    return this.enqueue('index', () => {
+      const slot = this.slots.index;
+      return operation(!this.closed && slot.database && slot.state.availability === 'ready' ? slot.state.activePath : null);
+    });
+  }
+
+  /** 文件切换前关闭旧全文游标；查询保留其事实快照，继续补查剩余正文。 */
+  async openMessageSearchReader(open: (path: string | null) => Promise<boolean>, release: () => Promise<void>): Promise<() => void> {
+    const slot = this.slots.index;
+    // WAL 下的只读查询无需排在正在分词的回填事务后，只有文件换代需要同步。
+    if (this.closed || this.replacingIndex || !slot.database || slot.state.availability !== 'ready') {
+      await open(null);
+      return () => {};
+    }
+    const opening = open(slot.state.activePath);
+    const finish = async () => {
+      if (await opening) await release();
+    };
+    const unregister = () => {
+      this.messageSearchReaders.delete(finish);
+    };
+    this.messageSearchReaders.add(finish);
+    try {
+      if (!(await opening)) unregister();
+      return unregister;
+    } catch (error) {
+      unregister();
+      throw error;
+    }
+  }
+
+  private async releaseMessageSearchReaders(): Promise<void> {
+    this.replacingIndex = true;
+    await Promise.allSettled([...this.messageSearchReaders].map((release) => release()));
+    this.messageSearchReaders.clear();
   }
 
   enqueueCacheWrite<T>(operation: (database: ProjectionDatabaseWritePort) => T): Promise<T> {
@@ -188,6 +235,7 @@ export class ProjectionDatabaseRuntimeManager {
       const slot = this.slots[kind];
       const activePath = this.activePath(kind);
       const previousPath = this.previousPath(kind);
+      if (kind === 'index') await this.releaseMessageSearchReaders();
       this.closeSlotDatabase(kind);
       let hadActive = false;
       let activeMoved = false;
@@ -205,7 +253,7 @@ export class ProjectionDatabaseRuntimeManager {
         await this.options.faultInjection?.beforeCandidatePublish(kind);
         await rename(resolve(receipt.candidatePath), activePath);
         candidatePublished = true;
-        this.openActive(kind);
+        await this.openActive(kind);
         slot.state.previousAvailable = hadActive;
         this.publish(kind);
         return { ...slot.state };
@@ -215,7 +263,7 @@ export class ProjectionDatabaseRuntimeManager {
         else if (candidateActivated) await safeUnlink(resolve(receipt.candidatePath));
         if (activeMoved && (await pathExists(previousPath))) await rename(previousPath, activePath);
         try {
-          if (hadActive || (await pathExists(activePath))) this.openActive(kind);
+          if (hadActive || (await pathExists(activePath))) await this.openActive(kind);
           else this.degrade(kind, error, false);
         } catch (rollbackError) {
           this.degrade(kind, new AggregateError([error, rollbackError], '投影候选切换与回退重开均失败。'), false);
@@ -230,19 +278,20 @@ export class ProjectionDatabaseRuntimeManager {
       const activePath = this.activePath(kind);
       const previousPath = this.previousPath(kind);
       if (!(await pathExists(previousPath))) throw new Error(`${kind}.db 没有可回退 previous generation。`);
+      if (kind === 'index') await this.releaseMessageSearchReaders();
       this.closeSlotDatabase(kind);
       const rejectedPath = `${activePath}.rejected-${randomUUID()}`;
       if (await pathExists(activePath)) await rename(activePath, rejectedPath);
       try {
         await rename(previousPath, activePath);
-        this.openActive(kind);
+        await this.openActive(kind);
         await safeUnlink(rejectedPath);
         this.slots[kind].state.previousAvailable = false;
         this.publish(kind);
         return { ...this.slots[kind].state };
       } catch (error) {
         if (await pathExists(rejectedPath)) await rename(rejectedPath, activePath);
-        this.openActive(kind);
+        await this.openActive(kind);
         throw error;
       }
     });
@@ -250,7 +299,9 @@ export class ProjectionDatabaseRuntimeManager {
 
   async close(): Promise<void> {
     this.closed = true;
+    if (this.startupCheck) await this.startupCheck.terminate();
     await Promise.allSettled([this.slots.index.queue, this.slots.cache.queue]);
+    await this.releaseMessageSearchReaders();
     for (const kind of ['index', 'cache'] as const) {
       this.closeSlotDatabase(kind);
       this.slots[kind].state.availability = 'closed';
@@ -351,17 +402,33 @@ export class ProjectionDatabaseRuntimeManager {
     }
   }
 
-  private openActive(kind: ProjectionDatabaseKind): void {
+  private async openActive(kind: ProjectionDatabaseKind, startup = false): Promise<void> {
     const path = this.activePath(kind);
     const database = new DatabaseSync(path);
     try {
       configureRuntimeDatabase(database);
-      assertQuickCheck(database, `${kind}.db`);
       const row = readMetadata(database, kind);
       if (row.publication_state !== 'active' || row.structure_generation !== expectedStructureGeneration(kind) || row.source_database_identity !== this.options.sourceDatabaseIdentity) {
         throw new Error(`${kind}.db generation/source/publication_state 不符合运行时契约。`);
       }
+      if (kind === 'index') {
+        if (startup && this.closed) throw new Error('索引核查已关闭。');
+        const worker = new Worker(new URL('./projectionDatabaseIntegrity.js', import.meta.url), { workerData: { kind: 'projectionIntegrity', path } });
+        if (startup) this.startupCheck = worker;
+        try {
+          await new Promise<void>((done, reject) => {
+            worker.once('message', () => done());
+            worker.once('error', reject);
+            worker.once('exit', () => reject(new Error('索引核查线程在返回结果前关闭。')));
+          });
+        } finally {
+          if (startup) this.startupCheck = undefined;
+        }
+      } else {
+        checkProjectionIntegrity(database, `${kind}.db`);
+      }
       this.slots[kind].database = database;
+      if (kind === 'index') this.replacingIndex = false;
       this.slots[kind].state = {
         ...this.slots[kind].state,
         availability: 'ready',
@@ -411,7 +478,7 @@ export class ProjectionDatabaseRuntimeManager {
     this.slots[kind].database = null;
     if (!database) return;
     try {
-      database.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      database.exec(kind === 'index' && this.messageSearchReaders.size ? 'PRAGMA wal_checkpoint(PASSIVE)' : 'PRAGMA wal_checkpoint(TRUNCATE)');
     } catch {
       // 独立投影已进入降级路径时，关闭优先于保留 WAL 诊断。
     }
@@ -480,7 +547,7 @@ function activateCandidate(receipt: ProjectionDatabaseCandidateReceipt, activate
     database.exec('BEGIN IMMEDIATE');
     database.prepare(`UPDATE ${table} SET publication_state = 'active', activated_at = ? WHERE singleton = 1 AND publication_state = 'candidate_only'`).run(activatedAt);
     database.exec('COMMIT');
-    assertQuickCheck(database, `${receipt.candidateKind}.db 激活候选`);
+    checkProjectionIntegrity(database, `${receipt.candidateKind}.db 激活候选`);
   } catch (error) {
     try {
       database.exec('ROLLBACK');
@@ -491,11 +558,6 @@ function activateCandidate(receipt: ProjectionDatabaseCandidateReceipt, activate
   } finally {
     database.close();
   }
-}
-
-function assertQuickCheck(database: DatabaseSync, label: string): void {
-  const values = (database.prepare('PRAGMA quick_check').all() as Array<Record<string, unknown>>).flatMap((row) => Object.values(row)).map(String);
-  if (values.length !== 1 || values[0] !== 'ok') throw new Error(`${label} quick_check 失败：${values.join('; ')}`);
 }
 
 function expectedStructureGeneration(kind: ProjectionDatabaseKind): string {

@@ -3,13 +3,37 @@ import type { ConversationChoiceQueryApplication } from './conversationChoiceQue
 
 /** HTTP 只校验资源存在性并映射 404；选择、排序与运行态投影均由 Application 拥有。 */
 export function registerConversationChoiceQueryRoutes(options: { server: FastifyInstance; application: ConversationChoiceQueryApplication }): void {
-  /** 文字只作字面搜索；限制输入长度并先核对项目权限边界。 */
-  options.server.get('/api/projects/:projectId/conversation-content-search', async (request: FastifyRequest<{ Params: { projectId: string }; Querystring: { query?: string } }>, reply) => {
+  /** 页游标绑定项目、查询和视图；会话详情还校验当前项目归属。 */
+  type SearchQuery = { query?: string; view?: string; conversationId?: string; cursor?: string };
+  options.server.get('/api/projects/:projectId/conversation-content-search', async (request: FastifyRequest<{ Params: { projectId: string }; Querystring: SearchQuery }>, reply) => {
     const project = options.application.project(request.params.projectId);
     if (!project) return reply.code(404).send({ error: 'ZEUS_PROJECT_NOT_FOUND', message: 'Project not found' });
-    const query = request.query.query;
+    const { query, view, conversationId, cursor } = request.query;
     if (typeof query !== 'string' || !query.trim() || query.length > 256) return reply.code(400).send({ error: 'ZEUS_SEARCH_QUERY_INVALID', message: '搜索内容须为 1 至 256 个字符。' });
-    return options.application.searchContent(project.id, query);
+    if (
+      (view !== undefined && view !== 'groups' && view !== 'messages') ||
+      (view === 'messages' ? typeof conversationId !== 'string' || !conversationId : conversationId !== undefined) ||
+      (cursor !== undefined && (!view || typeof cursor !== 'string'))
+    ) {
+      return reply.code(400).send({ error: 'ZEUS_SEARCH_QUERY_INVALID', message: '搜索范围或分页参数无效。' });
+    }
+    const controller = new AbortController();
+    const disconnected = () => {
+      if (!reply.raw.writableEnded) controller.abort();
+    };
+    reply.raw.once('close', disconnected);
+    try {
+      if (!view) return await options.application.search.ids(project.id, query, controller.signal);
+      return await options.application.search.page({ projectId: project.id, query, view, conversationId }, cursor, controller.signal);
+    } finally {
+      reply.raw.off('close', disconnected);
+    }
+  });
+
+  options.server.delete('/api/projects/:projectId/conversation-content-search', async (request: FastifyRequest<{ Params: { projectId: string }; Querystring: { cursor?: string } }>, reply) => {
+    if (typeof request.query.cursor !== 'string') return reply.code(400).send({ error: 'ZEUS_SEARCH_QUERY_INVALID', message: '缺少搜索游标。' });
+    await options.application.search.cancel(request.params.projectId, request.query.cursor);
+    return reply.code(204).send();
   });
 
   options.server.get('/api/projects/:projectId/conversation-choices', async (request: FastifyRequest<{ Params: { projectId: string } }>, reply) => {

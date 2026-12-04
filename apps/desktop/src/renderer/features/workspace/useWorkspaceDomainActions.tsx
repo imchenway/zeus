@@ -1,3 +1,4 @@
+import type { ConversationSearchTarget } from '../../session/ConversationNavigation.js';
 import { transitionConversation } from '../../session/conversationTransition.js';
 import { beginConversationNavigationTrace } from '../../performanceTraceContext.js';
 import { markSideQuestionConversationArchived, restoreSideQuestionWorkspace } from '../../session/useSessionContextWorkspace.js';
@@ -273,7 +274,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     setProjectWorkspaceConfigStatus,
     setRestoringArchivedConversationId,
     setSelectedNativeConversationId,
-    setPendingAsyncQuestion,
+    setPendingConversationDestination,
     setSelectedNativeConversationPresentation,
     setSelectedTaskIds,
     setSnapshot,
@@ -1842,7 +1843,12 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   const nativeConversationSelectionRevision = useRef(0);
 
   /** 所有入口先沿用当前投影的导航身份，真实会话身份仍用于读取消息。 */
-  async function applyNativeConversationSelection(conversation: NativeConversationChoice, navigation: 'page' | 'preserve', presentation?: 'history' | 'interactive', question?: AsyncQuestionNotification): Promise<boolean> {
+  async function applyNativeConversationSelection(
+    conversation: NativeConversationChoice,
+    navigation: 'page' | 'preserve',
+    presentation?: 'history' | 'interactive',
+    destination?: AsyncQuestionNotification | ConversationSearchTarget,
+  ): Promise<boolean> {
     /** 此次导航在开始读取前冻结其先后顺序。 */
     const selectionRevision = ++nativeConversationSelectionRevision.current;
     /** 子会话入口恢复所属主页面，不能把右侧会话误当成新的主页面。 */
@@ -1909,7 +1915,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       selectedNativeConversationIdRef.current = navigationId;
       setSelectedNativeConversationId(navigationId);
       setSelectedNativeConversationPresentation(resolvedPresentation);
-      setPendingAsyncQuestion(question ?? null);
+      setPendingConversationDestination(destination ?? null);
       setFocusedArchivedConversation(conversation.archived ? conversation : null);
       setConversationDraftOpen(false);
       if (conversation.transportKind === 'codex_native') {
@@ -1960,21 +1966,27 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     return true;
   }
 
-  async function selectNativeConversation(conversation: NativeConversationChoice, navigation: 'page' | 'preserve' = 'page', presentation?: 'history' | 'interactive', question?: AsyncQuestionNotification): Promise<boolean> {
+  async function selectNativeConversation(
+    conversation: NativeConversationChoice,
+    navigation: 'page' | 'preserve' = 'page',
+    presentation?: 'history' | 'interactive',
+    destination?: AsyncQuestionNotification | ConversationSearchTarget,
+  ): Promise<boolean> {
     if (isInternalConversationChoice(conversation)) return false;
     if (navigation === 'preserve') return applyNativeConversationSelection(conversation, navigation, presentation);
-    return runAfterWorkspaceLeave(() => applyNativeConversationSelection(conversation, navigation, presentation, question));
+    return runAfterWorkspaceLeave(() => applyNativeConversationSelection(conversation, navigation, presentation, destination));
   }
 
   /** 从抽屉或任务入口进入同一会话的完整页面，保留现有的实时呈现方式。 */
-  async function openNativeConversationPage(conversation: NativeConversationChoice, question?: AsyncQuestionNotification): Promise<boolean> {
+  async function openNativeConversationPage(conversation: NativeConversationChoice, destination?: AsyncQuestionNotification | ConversationSearchTarget): Promise<boolean> {
     /** 已打开的会话不因切换展示容器退回历史模式。 */
-    const presentation = question
-      ? 'interactive'
-      : state.selectedNativeConversation?.projectId === conversation.projectId && state.selectedNativeConversation.id === conversation.id
-        ? state.selectedNativeConversationPresentation
-        : undefined;
-    if (!(await selectNativeConversation(conversation, 'page', presentation, question))) return false;
+    const presentation =
+      destination && 'providerItemId' in destination
+        ? 'interactive'
+        : state.selectedNativeConversation?.projectId === conversation.projectId && state.selectedNativeConversation.id === conversation.id
+          ? state.selectedNativeConversationPresentation
+          : undefined;
+    if (!(await selectNativeConversation(conversation, 'page', presentation, destination))) return false;
     setTaskDetailPaneTaskId(undefined);
     setSessionDrawerTarget(undefined);
     setConversationDrawer(undefined);
@@ -1985,8 +1997,8 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     return true;
   }
 
-  /** 应用内和系统通知均按原会话身份进入完整页面。 */
-  async function openConversationNotification(target: { projectId: string; conversationId: string | null } | AsyncQuestionNotification): Promise<boolean> {
+  /** 通知和搜索结果都重新读取会话归属，再进入完整页面。 */
+  async function openConversationById(target: { projectId: string; conversationId: string | null } | AsyncQuestionNotification | ConversationSearchTarget): Promise<boolean> {
     /** 目录和正文通过同一会话客户端读取。 */
     const client = props.nativeConversationClient;
     if (!client) throw new Error(appShellSettings.appLanguage === 'zh-CN' ? '会话服务尚未连接。' : 'The conversation service is disconnected.');
@@ -1995,7 +2007,11 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     const revision = ++nativeConversationSelectionRevision.current;
     /** 读取原会话，同时重新确认具体问题尚可答复。 */
     const question = 'providerItemId' in target ? target : undefined;
-    const [conversation, pendingQuestion] = await Promise.all([client.loadNativeConversationChoice(target.projectId, target.conversationId), question ? props.commandClient?.loadPendingQuestion(question.id) : undefined]);
+    const searchTarget = 'source' in target && target.source === 'search' ? target : undefined;
+    const [conversation, pendingQuestion] = await Promise.all([
+      client.loadNativeConversationChoice(target.projectId, target.conversationId, searchTarget?.source),
+      question ? props.commandClient?.loadPendingQuestion(question.id) : undefined,
+    ]);
     if (revision !== nativeConversationSelectionRevision.current) return false;
     if (conversation.projectId !== target.projectId || conversation.id !== target.conversationId || isInternalConversationChoice(conversation)) {
       throw new Error(appShellSettings.appLanguage === 'zh-CN' ? '原会话已不可用。' : 'The original conversation is unavailable.');
@@ -2010,7 +2026,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     ) {
       throw new Error(appShellSettings.appLanguage === 'zh-CN' ? '原问题已处理或轮次已结束。' : 'The question was answered or its turn ended.');
     }
-    return openNativeConversationPage(conversation, pendingQuestion ?? undefined);
+    return openNativeConversationPage(conversation, pendingQuestion ?? (conversation.transportKind === 'codex_native' ? searchTarget : undefined));
   }
 
   /** 任务入口沿用统一的完整会话页跳转。 */
@@ -2080,7 +2096,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     void openTaskConflictAiConversation(taskId, conversationId);
   };
   conversationNotificationRef.current = (target) => {
-    void openConversationNotification(target).catch((error: unknown) => recordLocalError('conversation-notification-open', error));
+    void openConversationById(target).catch((error: unknown) => recordLocalError('conversation-notification-open', error));
   };
 
   /** 顶部与任务状态入口共用抽屉，打开时保留底层工作区。 */
@@ -3435,7 +3451,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     openTaskConversationDrawer,
     openNativeConversationDrawer,
     openNativeConversationPage,
-    openConversationNotification,
+    openConversationById,
     openTaskCreateModal,
     openTaskCreateForTeam,
     openTaskCopyModal,

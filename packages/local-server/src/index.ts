@@ -77,6 +77,7 @@ import {
   ConversationExecutionRepository,
   ConversationExpertRepository,
   ConversationGoalRepository,
+  ConversationMessageSearchIndex,
   type ConversationPermissionMode,
   ConversationPlanActionRepository,
   ConversationProviderItemRepository,
@@ -1801,7 +1802,10 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   });
   const ownsCodexAppServerManager = options.codexAppServerManager === undefined;
   const codexNativeEnabled = !readOnlyValidation && options.codexNativeEnabled !== false;
+  const messageIndex = new ConversationMessageSearchIndex(db, projectionDatabases);
+  if (!readOnlyValidation) messageIndex.start();
   const conversationChoiceQueries = new ConversationChoiceQueryApplication({
+    messageIndex,
     snapshots: conversationSnapshotV2,
     projects,
     tasks,

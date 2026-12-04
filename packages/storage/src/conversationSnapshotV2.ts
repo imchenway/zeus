@@ -32,6 +32,7 @@ import {
   type ConversationTranscriptPlacementBatch,
 } from '@zeus/shared';
 import type { ZeusDatabasePort } from './databasePort.js';
+import { modelHistoryDialogueTextSql, modelHistoryTaskPushDisplayTextSql, modelHistoryTaskPushSubmissionSql, modelHistoryUserDisplayTextSql } from './conversationDialogueTextSql.js';
 import { type ArtifactRef, type ArtifactStore, artifactStoreGeneration } from './artifactStore.js';
 import {
   conversationResourceCapturePrefix,
@@ -105,27 +106,6 @@ function conversationNavigationPlacement(row: ConversationNavigationPlacementRow
     displayStageId: row.transcript_display_stage_id,
   };
 }
-
-/** 用户正文优先采用已保存的显示文本，执行输入可能包含额外的上下文。 */
-const modelHistoryUserDisplayTextSql = `COALESCE(NULLIF(json_extract(content_json, '$.displayText'), ''), NULLIF(json_extract(content_json, '$.taskPushLayout.displayText'), ''))`;
-
-/** 旧任务推送的布局只写入提交时，历史与引用都从同一提交补回显示文本。 */
-const modelHistoryTaskPushSubmissionSql = `FROM conversation_submissions AS submission
-   WHERE conversation_model_history.role = 'user'
-     AND submission.id = conversation_model_history.submission_id
-     AND submission.conversation_id = conversation_model_history.conversation_id
-     AND json_valid(conversation_model_history.content_json)
-     AND json_type(conversation_model_history.content_json, '$') = 'object'
-     AND json_type(conversation_model_history.content_json, '$.taskPushLayout') IS NULL
-     AND json_valid(submission.input_json)
-     AND json_type(submission.input_json, '$.taskPushLayout') = 'object'`;
-
-/** 旧任务推送的显示正文优先于保存的执行输入。 */
-const modelHistoryTaskPushDisplayTextSql = `COALESCE(
-       NULLIF(json_extract(conversation_model_history.content_json, '$.displayText'), ''),
-       NULLIF(json_extract(submission.input_json, '$.displayText'), ''),
-       NULLIF(json_extract(submission.input_json, '$.taskPushLayout.displayText'), ''),
-       json_extract(conversation_model_history.content_json, '$.text'))`;
 
 // 模型历史持久化的是结构化 JSON；普通会话正文只读取其中的可见文本，绝不能把内部 tool_call 包装层当作消息正文。
 // 用户消息的附件、任务布局、回答评论和网页评论是正文展示所需结构，保留原 JSON 交给 Renderer 还原；工具调用没有 text 字段，
@@ -212,19 +192,7 @@ const modelHistoryDialogueSql = `role IN ('user', 'assistant') AND tool_pair_id 
 
 /** 可用性与实际发送共用正文投影，列表查询无需组装附件和任务布局。 */
 const confirmedDialogueRowsSql = `FROM (
-  SELECT role, sequence, CASE WHEN json_valid(content_json) THEN
-    CASE json_type(content_json)
-      WHEN 'text' THEN json_extract(content_json, '$')
-      WHEN 'object' THEN COALESCE(
-        CASE WHEN role = 'user' THEN COALESCE(
-          (SELECT ${modelHistoryTaskPushDisplayTextSql} ${modelHistoryTaskPushSubmissionSql}),
-          ${modelHistoryUserDisplayTextSql}
-        ) END,
-        CASE WHEN json_type(content_json, '$.text') = 'text' THEN json_extract(content_json, '$.text') END
-      )
-    END
-    ELSE content_json
-  END AS text
+  SELECT role, sequence, ${modelHistoryDialogueTextSql} AS text
   FROM conversation_model_history
   WHERE conversation_id = ? AND ${modelHistoryDialogueSql} AND ${modelHistoryVisibleInTranscriptSql}
 )
@@ -946,37 +914,6 @@ export class ConversationSnapshotV2Repository {
       if (items.length === limit) break;
     }
     return items;
-  }
-
-  /** 只返回可见会话的正文命中身份；大历史保留元数据检索，不拖慢运行宿主。 */
-  searchContent(conversationIds: readonly string[], query: string): { conversationIds: string[]; skipped: boolean } {
-    /** 搜索范围由上游目录确定，用 JSON 参数避免大量会话超过 SQL 参数上限。 */
-    const scope = JSON.stringify(conversationIds);
-    /** 字面子串匹配，不把百分号、下划线和引号解释为查询语法。 */
-    const needle = query.trim().toLowerCase();
-    if (!needle || conversationIds.length === 0) return { conversationIds: [], skipped: false };
-    /** ponytail: 32MiB 内直接检索正文，更大历史回退元数据；需要扩大范围时接入全文索引。 */
-    const byteLimit = 32 * 1024 * 1024;
-    /** octet_length 读取持久字段大小，不把正文传到客户端。 */
-    const size = this.db.get<{ bytes: number }>(
-      `WITH scope AS (SELECT value AS id FROM json_each(?))
-       SELECT COALESCE((SELECT SUM(octet_length(content_json)) FROM conversation_model_history WHERE conversation_id IN (SELECT id FROM scope)), 0)
-            + COALESCE((SELECT SUM(octet_length(content)) FROM conversation_messages WHERE conversation_id IN (SELECT id FROM scope)), 0) AS bytes`,
-      [scope],
-    );
-    if ((size?.bytes ?? 0) > byteLimit) return { conversationIds: [], skipped: true };
-    /** 正文在服务端匹配，结果不携带完整历史、工具输出或执行配置。 */
-    const matches = this.db.select<{ conversation_id: string }>(
-      `WITH scope AS (SELECT value AS id FROM json_each(?))
-       SELECT DISTINCT conversation_id FROM conversation_model_history
-        WHERE conversation_id IN (SELECT id FROM scope) AND role NOT IN ('system', 'developer')
-          AND instr(lower(CASE WHEN json_valid(content_json) THEN COALESCE(json_extract(content_json, '$.text'), content_json) ELSE content_json END), ?) > 0
-       UNION
-       SELECT DISTINCT conversation_id FROM conversation_messages
-        WHERE conversation_id IN (SELECT id FROM scope) AND role IN ('user', 'assistant') AND instr(lower(content), ?) > 0`,
-      [scope, needle, needle],
-    );
-    return { conversationIds: matches.map((row) => row.conversation_id), skipped: false };
   }
 
   /** 只从当前运行分段的命令事实读取目录，不解析命令文本、模型回复或其他会话。 */

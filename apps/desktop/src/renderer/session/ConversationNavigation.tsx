@@ -6,6 +6,15 @@ import { Button } from '../ui/Button.js';
 import { useConversationAudio } from './conversationAudio.js';
 import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 
+/** 搜索结果的项目、会话和可选轮次，主会话与侧边会话各自接收。 */
+export interface ConversationSearchTarget {
+  source: 'search';
+  projectId: string;
+  conversationId: string;
+  /** 仅标题或旧消息命中时直接打开会话。 */
+  turnId?: string;
+}
+
 /** 目录条目附带当前正文行身份；未加载的条目使用同一身份占位。 */
 export interface TranscriptNavigationEntry extends ConversationNavigationEntry {
   /** 与虚拟列表共享的稳定身份。 */

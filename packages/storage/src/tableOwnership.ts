@@ -21,6 +21,7 @@ const ownershipGroups = [
     authorityClass: 'E',
     tables: [
       'schema_migrations',
+      'conversation_search_changes',
       'conversation_sync_event_streams',
       'conversation_sync_events',
       'conversation_store_metadata',
@@ -228,7 +229,16 @@ export const storageTableOwnership: readonly StorageTableOwnershipRecord[] = own
 
 /** 可删除重建的独立派生数据库表；不得与 Core 权威表或其备份边界混为一谈。 */
 export const storageAuxiliaryTableOwnership: readonly StorageAuxiliaryTableOwnershipRecord[] = [
-  ...['projection_metadata', 'conversation_search_documents', 'conversation_search_fts', 'conversation_turn_documents', 'conversation_projection_watermarks'].map((table): StorageAuxiliaryTableOwnershipRecord => ({
+  ...[
+    'projection_metadata',
+    'conversation_search_documents',
+    'conversation_search_fts',
+    'conversation_message_search_fts',
+    'conversation_message_search_owners',
+    'conversation_message_search_progress',
+    'conversation_turn_documents',
+    'conversation_projection_watermarks',
+  ].map((table): StorageAuxiliaryTableOwnershipRecord => ({
     database: 'projection_index',
     table,
     owner: 'projection_indexer',

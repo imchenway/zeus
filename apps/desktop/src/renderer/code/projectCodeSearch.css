@@ -98,30 +98,7 @@
   align-items: center;
   gap: 5px;
 }
-.project-code-search-options button {
-  margin-left: auto;
-  padding: 4px 8px;
-  border: 1px solid var(--zeus-product-line);
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.project-code-search-options button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.project-code-search-scope {
-  margin: 10px 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--zeus-product-muted);
-  font-size: 11px;
-}
-
-/* 内容分类和项目范围在同一行，窄窗口自动换行而不挤压输入框。 */
+/* 工作区按内容分类，窄窗口自动换行。 */
 .workspace-search-filters {
   display: flex;
   align-items: center;
@@ -148,12 +125,6 @@
   background: var(--zeus-interaction-hover);
   color: var(--zeus-control-accent);
 }
-.workspace-search-filters > .zeus-select {
-  margin-inline-start: auto;
-  max-inline-size: min(240px, 100%);
-  min-inline-size: 120px;
-}
-
 /* 项目、任务和会话共用双行结果，来源文字不改变结果列表宽度。 */
 .workspace-search-group {
   padding: 12px 20px 6px;
@@ -279,4 +250,87 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
+}
+
+/* 按入口限定的搜索随结果收缩，当前文件或会话的正文始终优先。 */
+.project-code-search-dialog[data-scoped='true'] {
+  height: auto;
+  max-height: min(720px, calc(100dvh - 28px));
+}
+.project-code-search-dialog[data-scoped='true'] .project-code-search-results {
+  flex: 0 1 auto;
+}
+.project-code-search-controls:not([hidden]) {
+  padding-bottom: 12px;
+}
+.project-code-search-heading > strong {
+  flex: 1;
+}
+.project-code-search-heading > .zeus-select {
+  flex: 0 1 auto;
+  max-inline-size: min(45%, 200px);
+}
+.workspace-search-source-name,
+.workspace-search-group-heading > small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: normal;
+  color: var(--zeus-product-muted);
+}
+.workspace-search-source-name {
+  margin-inline-start: auto;
+}
+.workspace-search-group-title,
+.workspace-search-action {
+  display: inline-block;
+  max-inline-size: 100%;
+  padding: 2px 4px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  cursor: pointer;
+}
+.workspace-search-group-title {
+  min-width: 0;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-search-action {
+  flex: none;
+  color: var(--zeus-control-accent);
+}
+.workspace-search-group-heading .workspace-search-action {
+  margin-inline-start: auto;
+  font-size: 11px;
+  font-weight: 500;
+}
+.workspace-search-code-context {
+  flex: none;
+  max-block-size: min(23vh, 160px);
+  overflow: auto;
+  border-bottom: 1px solid var(--zeus-product-line);
+}
+.workspace-search-code-context > div:not(.project-code-search-file) {
+  display: flex;
+  min-width: max-content;
+  gap: 12px;
+  padding: 1px 20px;
+}
+.workspace-search-code-context code {
+  white-space: pre;
+  font-size: 12px;
+}
+.workspace-search-code-context .is-current {
+  background: var(--zeus-interaction-hover);
+}
+.workspace-search-code-context mark,
+.workspace-search-group-heading mark {
+  color: inherit;
+  background: color-mix(in srgb, var(--zeus-control-accent) 25%, transparent);
 }
