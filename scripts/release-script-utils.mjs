@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isTransientRemoteReadFailure, releaseRemoteReadRetryDelaysMs } from './release-remote-read.mjs';
 
 /** CI 与 Release 正文使用的官方分发目录，与客户端可信来源保持一致。 */
 export const releaseCdnBaseUrl = 'https://zeus-download.hyphatech.cn/zeus';
@@ -26,13 +27,7 @@ export async function readReleaseCdnFiles(version, request = fetch) {
   /** 只读取元数据；网络、权限和身份异常均不能被当成版本尚未使用。 */
   const files = await waitForReleaseOperations(
     fileNames.map(async (fileName) => {
-      /** 独立检查地址并禁止缓存，避免新版本的缺失响应污染正常下载地址。 */
-      const response = await request(`${releaseCdnBaseUrl}/releases/${version}/${fileName}?zeus-release-inspect=${randomUUID()}`, {
-        method: 'HEAD',
-        headers: { 'Accept-Encoding': 'identity', 'Cache-Control': 'no-cache, no-store' },
-        redirect: 'error',
-        signal: AbortSignal.timeout(15_000),
-      });
+      const response = await requestReleaseCdnHeaders(version, fileName, request);
       if (response.status === 404) return null;
       if (!response.ok) throw new Error(`无法确认 CDN 版本占用：${version}/${fileName}，HTTP ${response.status}`);
       /** 对象的候选身份来自上传时保留的 OSS 元数据。 */
@@ -42,6 +37,30 @@ export async function readReleaseCdnFiles(version, request = fetch) {
     }),
   );
   return files.filter(Boolean);
+}
+
+/** 单个文件的只读请求遇到瞬时网络错误时重试，耗尽后保留文件身份和网络错误码。 */
+async function requestReleaseCdnHeaders(version, fileName, request) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await request(`${releaseCdnBaseUrl}/releases/${version}/${fileName}?zeus-release-inspect=${randomUUID()}`, {
+        method: 'HEAD',
+        headers: { 'Accept-Encoding': 'identity', 'Cache-Control': 'no-cache, no-store' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      const cause = error?.cause ?? error;
+      const code = cause?.name === 'TimeoutError' ? cause.name : cause?.code;
+      const transient = ['TimeoutError', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET'].includes(code) || isTransientRemoteReadFailure({ error: { code } });
+      const retryDelay = releaseRemoteReadRetryDelaysMs[attempt];
+      if (!transient || retryDelay === undefined) {
+        const detail = [code, cause?.message || error?.message].filter(Boolean).join(' · ') || String(error);
+        throw new Error(`无法确认 CDN 版本占用：${version}/${fileName}，HEAD 第 ${attempt + 1} 次请求失败：${detail}`, { cause: error });
+      }
+      await delay(retryDelay);
+    }
+  }
 }
 
 /** 固定下载名仅接受正式支持的平台与架构，不能构造任意 OSS 对象路径。 */

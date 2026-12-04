@@ -6365,8 +6365,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .session-activity-body > ol > li {
-  /* 图标与标题从顶部排布，-4px 光学回拉使图标严格对齐左侧内容基线。 */
-  align-items: start;
+  /* 以标题首行的文字基线对齐两列，展开的详情不参与图标定位。 */
+  align-items: first baseline;
   border-radius: 7px;
   display: grid;
   gap: 7px;
@@ -6435,9 +6435,14 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   color: light-dark(#2563c4, #6aa4ff);
 }
 
-/* 图标容器只占标题首行高度，长标题换行后仍与首行对齐。 */
+/* 图标作为行内图形参与首行排版，文件链接撑高标题时随文字一起移动。 */
 .session-codex-parity-v1 .session-activity-body > ol > li > .session-activity-item-icon {
-  block-size: 21px;
+  display: block;
+  text-align: center;
+}
+
+.session-codex-parity-v1 .session-activity-body > ol > li > .session-activity-item-icon > svg {
+  vertical-align: middle;
 }
 
 /* 新操作随容器高度一起形成，历史记录和普通重渲染不重复播放。 */
@@ -6469,11 +6474,15 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   min-inline-size: 0;
 }
 
+.session-codex-parity-v1 .session-activity-body > ol > li > .session-activity-item-icon,
+.session-codex-parity-v1 .session-activity-item-title {
+  font-size: 12.8px;
+  line-height: 19px;
+}
+
 .session-codex-parity-v1 .session-activity-item-title {
   color: var(--session-text-muted);
   display: block;
-  font-size: 12.8px;
-  line-height: 19px;
   min-inline-size: 0;
   /* 展开后的操作标题与实时描述使用相同的换行规则。 */
   overflow-wrap: anywhere;
