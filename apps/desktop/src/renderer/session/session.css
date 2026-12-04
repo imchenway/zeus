@@ -4775,64 +4775,93 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 .session-information-metrics {
   display: grid;
-  gap: 18px 16px;
+  gap: 18px 20px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  padding: 4px 16px 16px;
+  padding: 8px 16px 18px;
 }
 .session-information-metrics dd {
-  font-size: 14px;
+  font-size: 20px;
   font-variant-numeric: tabular-nums;
-  font-weight: 550;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
   margin-top: 4px;
+}
+/* K/M、%、t/s 退为辅助色，数字本身是主角。 */
+.session-usage-unit {
+  color: var(--session-text-muted);
+  font-size: 0.78em;
+  font-weight: 400;
+  margin-inline-start: 2px;
+}
+/* 缓存命中率进度条使用原生 meter。 */
+.session-information-meter {
+  appearance: none;
+  block-size: 3px;
+  display: block;
+  inline-size: 100%;
+  margin-top: 8px;
+}
+.session-information-meter::-webkit-meter-bar {
+  background: var(--session-line-soft);
+  block-size: 3px;
+  border: 0;
+  border-radius: 2px;
+}
+.session-information-meter::-webkit-meter-optimum-value {
+  background: var(--session-accent);
+  border-radius: 2px;
 }
 /* 多模型使用同一组列，宽度只影响已取得模型明细的会话。 */
 .session-information-popover[data-by-model] {
   container-type: inline-size;
   inline-size: min(520px, calc(100vw - 32px));
 }
+/* 表格两侧各收 10px 内边距，合计行底色可以超出文字边缘。 */
 .session-model-usage {
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  inline-size: calc(100% - 32px);
-  margin: 0 16px 14px;
+  inline-size: calc(100% - 12px);
+  margin: 0 6px 14px;
   table-layout: fixed;
 }
 .session-model-usage :is(th, td) {
   overflow-wrap: anywhere;
-  padding: 8px 0 8px 8px;
+  padding: 9px 0 9px 8px;
   text-align: end;
   vertical-align: top;
 }
 .session-model-usage th:first-child {
   inline-size: 30%;
-  padding-inline-start: 0;
+  padding-inline-start: 10px;
   text-align: start;
 }
-.session-model-usage thead th,
-.session-model-usage small,
-.session-model-usage-unknown,
-.session-model-rate-unit {
-  color: var(--session-text-muted);
-  font-size: 11px;
-  font-weight: 400;
+.session-model-usage :is(th, td):last-child {
+  padding-inline-end: 10px;
 }
 .session-model-usage thead th {
   border-bottom: 1px solid var(--session-line-soft);
+  color: var(--session-text-muted);
+  font-size: 11px;
+  font-weight: 400;
   vertical-align: bottom;
 }
 .session-model-usage tbody th {
   font-weight: 500;
 }
-.session-model-usage small {
-  display: block;
-  margin-top: 2px;
-}
 .session-model-usage tfoot :is(th, td) {
-  border-top: 1px solid var(--session-line);
+  background: color-mix(in srgb, var(--session-text) 4%, transparent);
   font-weight: 600;
 }
-/* 窄浮层按模型换行，四项指标和缺价说明都能直接读到。 */
+.session-model-usage tfoot th {
+  border-radius: 8px 0 0 8px;
+}
+.session-model-usage tfoot td:last-child {
+  border-radius: 0 8px 8px 0;
+}
+/* 窄浮层按模型换行，四项指标都能直接读到。 */
 @container (max-width: 428px) {
   .session-model-usage,
   .session-model-usage :is(tbody, tfoot) {
@@ -4846,14 +4875,14 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
     position: absolute;
   }
   .session-model-usage tr {
-    border-bottom: 1px solid var(--session-line-soft);
     display: grid;
     gap: 6px 8px;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    padding: 10px 0;
+    padding: 10px;
   }
   .session-model-usage tr > :is(th, td) {
-    border: 0;
+    background: none;
+    border-radius: 0;
     padding: 0;
     text-align: start;
   }
@@ -4869,8 +4898,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
     font-weight: 400;
   }
   .session-model-usage tfoot tr {
-    border: 0;
-    padding-block-end: 0;
+    background: color-mix(in srgb, var(--session-text) 4%, transparent);
+    border-radius: 8px;
   }
 }
 @container (max-width: 280px) {
@@ -4878,11 +4907,14 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+/* 线程和文件路径收进浅底块，与上方指标区分开，不再用分隔线。 */
 .session-information-identities {
-  border-top: 1px solid var(--session-line-soft);
+  background: color-mix(in srgb, var(--session-text) 3.5%, transparent);
+  border-radius: 9px;
   display: grid;
-  gap: 10px;
-  padding: 14px 16px;
+  gap: 6px;
+  margin: 0 12px;
+  padding: 10px 6px 10px 12px;
 }
 .session-information-identities > div {
   align-items: center;
@@ -4894,36 +4926,42 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   font-size: 11px;
 }
 .session-information-resources {
-  border-top: 1px solid var(--session-line-soft);
-  padding: 6px 16px 14px;
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px 16px;
 }
-.session-information-resources :is(summary, .session-information-resource-status) {
-  font-size: 11px;
-  padding-block: 10px;
+.session-information-resources:empty {
+  display: none;
 }
-.session-information-resources summary {
-  cursor: pointer;
-}
-.session-information-resources :is(summary, .session-information-resource-status) > span {
+.session-information-resources h3 {
   color: var(--session-text-muted);
-  margin-left: 8px;
-  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 500;
+  margin: 0;
 }
+.session-information-resources h3 > span {
+  color: var(--session-message-action);
+  font-variant-numeric: tabular-nums;
+  margin-inline-start: 6px;
+}
+/* MCP 和 Skills 平铺为标签，过多时在固定高度内滚动。 */
 .session-information-resources ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   list-style: none;
-  margin: 0 0 8px;
-  max-block-size: 160px;
+  margin: 6px 0 0;
+  max-block-size: 120px;
   overflow: auto;
   overscroll-behavior: contain;
   padding: 0;
 }
 .session-information-resources li {
-  background: var(--session-control-hover);
-  border-radius: 5px;
+  border: 1px solid var(--session-line);
+  border-radius: 999px;
   font-size: 11px;
-  margin-bottom: 4px;
   overflow-wrap: anywhere;
-  padding: 6px 8px;
+  padding: 1px 9px;
 }
 .session-information-resources p {
   color: var(--session-text-muted);

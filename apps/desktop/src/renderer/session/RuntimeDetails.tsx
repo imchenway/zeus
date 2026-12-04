@@ -10,7 +10,7 @@ import type { NativeRuntimeDetailsSnapshot, NativeRuntimeFact } from './sessionT
 import { copyText } from '../ui/clipboard.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
 import { formatRuntimeCosts, formatTokenCount } from './tokenUsageFormat.js';
-import { SessionModelUsageTable } from './SessionModelUsageTable.js';
+import { SessionModelUsageTable, UsageFigure } from './SessionModelUsageTable.js';
 import { Button } from '../ui/Button.js';
 
 /** 主会话和智能体共用信息浮层，环境字段保留各自已有的入口。 */
@@ -84,8 +84,12 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
   /** 无金额时用计价覆盖率区分未计价和暂无费用数据。 */
   const coverage = numberFact(props.runtime.usage.priceCoverage);
   const unpriced = coverage !== null && coverage < 1;
-  /** 模型明细与会话合计取自同一响应，避免刷新时混入新旧两套数字。 */
-  const modelUsage = information?.modelUsage && information.modelUsage.models.length > 1 ? information.modelUsage : null;
+  /** 模型明细与会话合计取自同一响应，避免刷新时混入新旧两套数字；没有用量和费用的模型不占行。 */
+  const usedModels = information?.modelUsage?.models.filter((model) => Boolean(model.totalTokens) || model.costs.length > 0) ?? [];
+  const modelUsage = information?.modelUsage && usedModels.length > 1 ? { ...information.modelUsage, models: usedModels } : null;
+  /** 缓存命中率同时用于数字和进度条。 */
+  const cacheHitRate = numberFact(props.runtime.usage.cacheHitRate);
+  const outputRate = numberFact(props.runtime.performance.latestOutputTokensPerSecond);
   /** 明细区只显示当前会话可确认的使用记录。 */
   const resources = information?.resources ?? props.resources;
   /** 按当前线程取原生文件；模型切换期间保留各自的文件身份。 */
@@ -93,8 +97,8 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
   const filePath: NativeRuntimeFact<string> = file && thread.state === 'available' && file.sessionId === thread.value ? { state: 'available', value: file.path } : props.runtime.environment.nativeSessionPath;
   /** 浮层和快照刷新不同步时，同一线程只展示一次。 */
   const historicalFiles = information?.historicalSessionFiles?.filter((file) => thread.state !== 'available' || file.sessionId !== thread.value);
-  /** 读取失败由现有详情提示说明，资源项保持未知。 */
-  const resourceReadFailed = Boolean(error && !resources);
+  /** 明细未返回前资源项显示读取中。 */
+  const resourcesLoading = Boolean(props.onLoadInformation && !information && !error);
   /** 简短提示同时供鼠标和键盘读取。 */
   const tokenHint = `${zh ? '累计输入' : 'Total input'}: ${tokenText(props.runtime.usage.inputTokens, props.language, false)}\n${zh ? '累计输出' : 'Total output'}: ${tokenText(props.runtime.usage.outputTokens, props.language, false)}`;
   /** 未完成读取时不将缺失明细显示成零费用。 */
@@ -136,19 +140,13 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
           <SessionModelUsageTable usage={modelUsage} language={props.language} costHint={costHint} />
         ) : (
           <dl className="session-information-metrics">
-            <RuntimeUsageRow label={props.scope === 'subagent' ? (zh ? '智能体累计 Token' : 'Agent tokens') : zh ? '累计 Token' : 'Session tokens'} value={tokenText(props.runtime.usage.totalTokens, props.language)} hint={tokenHint} />
+            <RuntimeUsageRow label={props.scope === 'subagent' ? (zh ? '智能体累计 Token' : 'Agent tokens') : zh ? '累计 Token' : 'Session tokens'} value={<UsageFigure text={tokenText(props.runtime.usage.totalTokens, props.language)} />} hint={tokenHint} />
             <RuntimeUsageRow label={zh ? '估算费用' : 'Estimated cost'} value={costs.length ? formatRuntimeCosts(costs, props.language) : unpriced ? (zh ? '未计价' : 'Unpriced') : '—'} hint={costHint} />
-            <RuntimeUsageRow
-              label={zh ? '输出速率' : 'Output rate'}
-              value={
-                numberFact(props.runtime.performance.latestOutputTokensPerSecond) === null
-                  ? '—'
-                  : `${new Intl.NumberFormat(props.language, { maximumFractionDigits: 1 }).format(numberFact(props.runtime.performance.latestOutputTokensPerSecond)!)} tokens / s`
-              }
-            />
+            <RuntimeUsageRow label={zh ? '输出速率' : 'Output rate'} value={outputRate === null ? '—' : <UsageFigure text={new Intl.NumberFormat(props.language, { maximumFractionDigits: 1 }).format(outputRate)} unit="t/s" />} />
             <RuntimeUsageRow
               label={zh ? '缓存命中率' : 'Cache hit rate'}
-              value={numberFact(props.runtime.usage.cacheHitRate) === null ? '—' : new Intl.NumberFormat(props.language, { style: 'percent', maximumFractionDigits: 1 }).format(numberFact(props.runtime.usage.cacheHitRate)!)}
+              value={cacheHitRate === null ? '—' : <UsageFigure text={new Intl.NumberFormat(props.language, { style: 'percent', maximumFractionDigits: 1 }).format(cacheHitRate)} />}
+              meter={cacheHitRate}
             />
           </dl>
         )}
@@ -175,8 +173,8 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
           ) : null}
         </dl>
         <div className="session-information-resources">
-          <RuntimeResourceList label={zh ? '已触发 MCP' : 'MCP tools used'} values={resources?.mcp} language={props.language} loading={Boolean(props.onLoadInformation && !information && !error)} readFailed={resourceReadFailed} />
-          <RuntimeResourceList label={zh ? '已使用 Skills' : 'Skills used'} values={resources?.skills} language={props.language} loading={Boolean(props.onLoadInformation && !information && !error)} readFailed={resourceReadFailed} />
+          <RuntimeResourceList label={zh ? '已触发 MCP' : 'MCP tools used'} values={resources?.mcp} loading={resourcesLoading} />
+          <RuntimeResourceList label={zh ? '已使用 Skills' : 'Skills used'} values={resources?.skills} loading={resourcesLoading} />
           {error ? (
             <div className="session-information-error">
               <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />
@@ -191,8 +189,8 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
   );
 }
 
-/** 指标提示使用全局悬浮管理器，并支持键盘聚焦读取。 */
-function RuntimeUsageRow(props: { label: string; value: ReactNode; hint?: string }) {
+/** 指标提示使用全局悬浮管理器，并支持键盘聚焦读取；meter 为 0–1 比例时在数值下方画进度条。 */
+function RuntimeUsageRow(props: { label: string; value: ReactNode; hint?: string; meter?: number | null }) {
   return (
     <div>
       <dt>{props.label}</dt>
@@ -200,36 +198,29 @@ function RuntimeUsageRow(props: { label: string; value: ReactNode; hint?: string
         <span tabIndex={props.hint ? 0 : undefined} data-icon-tooltip={props.hint}>
           {props.value}
         </span>
+        {props.meter == null ? null : <meter className="session-information-meter" value={props.meter} aria-hidden="true" />}
       </dd>
     </div>
   );
 }
 
-/** 长清单在浮层内展开，不增加正文或环境卡片的高度。 */
-/** 只有存在资源明细时才提供展开入口，空清单依采集证据展示。 */
-function RuntimeResourceList(props: { label: string; values?: string[] | null; language: SessionUiLanguage; loading: boolean; readFailed: boolean }) {
-  if (!props.values?.length) {
-    /** 0 只用于已确认采集后返回的空数组。 */
-    const status = props.loading ? '…' : props.readFailed ? '—' : props.values ? '0' : props.language === 'zh-CN' ? '未采集' : 'Not collected';
-    return (
-      <div className="session-information-resource-status">
-        {props.label}
-        <span>{status}</span>
-      </div>
-    );
-  }
+/** 资源平铺为标签；未采集或读取失败时整行不显示，失败原因由浮层底部错误说明。 */
+function RuntimeResourceList(props: { label: string; values?: string[] | null; loading: boolean }) {
+  if (!props.values && !props.loading) return null;
   return (
-    <details>
-      <summary>
+    <section>
+      <h3>
         {props.label}
-        <span>{props.values.length}</span>
-      </summary>
-      <ul>
-        {props.values.map((value) => (
-          <li key={value}>{value}</li>
-        ))}
-      </ul>
-    </details>
+        <span>{props.values ? props.values.length : '…'}</span>
+      </h3>
+      {props.values?.length ? (
+        <ul>
+          {props.values.map((value) => (
+            <li key={value}>{value}</li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
   );
 }
 

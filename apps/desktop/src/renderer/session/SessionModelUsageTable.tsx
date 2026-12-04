@@ -3,6 +3,18 @@ import { compareModelNames } from '../modelOptionPresentation.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
 import { formatRuntimeCosts, formatTokenCount } from './tokenUsageFormat.js';
 
+/** 数值与单位分两种字重：未传 unit 时拆出末尾的 K/M/B 或 %，金额等无后缀文本原样显示。 */
+export function UsageFigure(props: { text: string; unit?: string }) {
+  const match = props.unit ? null : /^(.*\d)(\D+)$/u.exec(props.text);
+  const suffix = props.unit ?? match?.[2];
+  return (
+    <>
+      {match ? match[1] : props.text}
+      {suffix ? <span className="session-usage-unit">{suffix}</span> : null}
+    </>
+  );
+}
+
 /** 多模型会话用同一组列比较各模型，末行显示整个会话的加权结果。 */
 export function SessionModelUsageTable(props: { usage: NonNullable<ConversationInformation['modelUsage']>; language: SessionUiLanguage; costHint: string }) {
   const zh = props.language === 'zh-CN';
@@ -23,31 +35,19 @@ export function SessionModelUsageTable(props: { usage: NonNullable<ConversationI
     const amount = figures.costs.length ? formatRuntimeCosts(figures.costs, props.language) : null;
     return (
       <tr key={key}>
-        <th scope="row">
-          {name}
-          {!figures.historyComplete && !total ? <small>{zh ? '用量记录不全' : 'Usage incomplete'}</small> : null}
-        </th>
+        <th scope="row">{name}</th>
         <td data-label={labels.tokens}>
           <span tabIndex={tokenHint ? 0 : undefined} data-icon-tooltip={tokenHint}>
-            {tokens?.compact ?? '—'}
+            <UsageFigure text={tokens?.compact ?? '—'} />
           </span>
         </td>
         <td data-label={labels.cost}>
-          <span className={amount ? undefined : 'session-model-usage-unknown'} tabIndex={total ? 0 : undefined} data-icon-tooltip={total ? props.costHint : undefined}>
+          <span tabIndex={total ? 0 : undefined} data-icon-tooltip={total ? props.costHint : undefined}>
             {amount ?? (unpriced ? (zh ? '未计价' : 'Unpriced') : '—')}
           </span>
         </td>
-        <td data-label={labels.rate}>
-          {figures.outputTokensPerSecond === null ? (
-            '—'
-          ) : (
-            <>
-              {rate.format(figures.outputTokensPerSecond)}
-              <span className="session-model-rate-unit"> t/s</span>
-            </>
-          )}
-        </td>
-        <td data-label={labels.cache}>{figures.cacheHitRate === null ? '—' : percent.format(figures.cacheHitRate)}</td>
+        <td data-label={labels.rate}>{figures.outputTokensPerSecond === null ? '—' : <UsageFigure text={rate.format(figures.outputTokensPerSecond)} unit="t/s" />}</td>
+        <td data-label={labels.cache}>{figures.cacheHitRate === null ? '—' : <UsageFigure text={percent.format(figures.cacheHitRate)} />}</td>
       </tr>
     );
   }
