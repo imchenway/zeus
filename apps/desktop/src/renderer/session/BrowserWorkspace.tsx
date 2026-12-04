@@ -129,7 +129,7 @@ interface BrowserWorkspaceProps {
 const copy = {
   'zh-CN': {
     title: '内置浏览器',
-    address: '输入网址',
+    address: '搜索或输入网址',
     stop: '停止加载',
     splitUnavailable: '窗口较窄，已自动全宽显示',
     newTab: '新建标签',
@@ -173,7 +173,7 @@ const copy = {
   },
   'en-US': {
     title: 'Built-in browser',
-    address: 'Enter a URL',
+    address: 'Search or enter a URL',
     stop: 'Stop loading',
     splitUnavailable: 'This window is too narrow for split view',
     newTab: 'New tab',

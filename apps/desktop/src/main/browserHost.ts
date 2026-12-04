@@ -1550,7 +1550,7 @@ export class BrowserHost implements BrowserAutomationPort {
         await this.showPasswordPicker(window, tab, view.webContents.focusedFrame ?? view.webContents.mainFrame);
         break;
       case 'navigate':
-        await loadUserFacingBrowserUrl(view.webContents, normalizeBrowserUrl(command.url));
+        await loadUserFacingBrowserUrl(view.webContents, resolveBrowserAddress(command.url));
         break;
       case 'back':
         if (view.webContents.navigationHistory.canGoBack()) view.webContents.navigationHistory.goBack();
@@ -3563,11 +3563,40 @@ async function loadUserFacingBrowserUrl(webContents: WebContents, url: string): 
   }
 }
 
+/** 显式协议前缀和默认使用 HTTP 的回环地址。 */
+const browserUrlScheme = /^[a-z][a-z0-9+.-]*:/iu;
+const browserLoopbackAddress = /^(localhost|127(?:\.\d{1,3}){3}|\[?::1\]?)(:\d+)?(?:\/|$)/iu;
+
+/** 内置浏览器的 Google 搜索目标。 */
+function browserSearchUrl(query: string): string {
+  return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+}
+
+/** 手动地址栏在回车时区分网址和搜索词。 */
+function resolveBrowserAddress(value: string): string {
+  const text = value.trim();
+  const [authority] = text.split(/[/?#]/u, 1);
+  const hasScheme = browserUrlScheme.test(text);
+  // 域名或 localhost 后的数字端口也会匹配协议前缀。
+  if (hasScheme && !/^[^:\s]+:\d+$/u.test(authority)) {
+    if (/^(?:site|filetype|intitle|inurl):(?!\/\/)/iu.test(text)) return browserSearchUrl(text);
+    return normalizeBrowserUrl(text);
+  }
+  if (!/\s/u.test(authority) && !/^\d+$/u.test(authority)) {
+    if (browserLoopbackAddress.test(authority)) return normalizeBrowserUrl(`http://${text}`);
+    const host = URL.parse(`https://${authority}`)?.hostname;
+    if (authority.includes('@') || host?.includes('.') || host?.startsWith('[') || /^[\w-]+\//u.test(text)) {
+      return normalizeBrowserUrl(`https://${text}`);
+    }
+  }
+  return !text || hasScheme ? normalizeBrowserUrl(text) : browserSearchUrl(text);
+}
+
 function normalizeBrowserUrl(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return 'about:blank';
-  if (/\s/u.test(trimmed) && !/^[a-z][a-z0-9+.-]*:/iu.test(trimmed)) return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
-  const withProtocol = /^[a-z][a-z0-9+.-]*:/iu.test(trimmed) ? trimmed : /^(localhost|127(?:\.\d{1,3}){3}|\[?::1\]?)(:\d+)?(?:\/|$)/iu.test(trimmed) ? `http://${trimmed}` : `https://${trimmed}`;
+  if (/\s/u.test(trimmed) && !browserUrlScheme.test(trimmed)) return browserSearchUrl(trimmed);
+  const withProtocol = browserUrlScheme.test(trimmed) ? trimmed : browserLoopbackAddress.test(trimmed) ? `http://${trimmed}` : `https://${trimmed}`;
   const url = new URL(withProtocol);
   if (!['http:', 'https:', 'file:', 'about:'].includes(url.protocol)) throw new TypeError(`Unsupported browser URL protocol: ${url.protocol}`);
   if ((url.protocol === 'http:' || url.protocol === 'https:') && (url.username || url.password)) throw new TypeError('Browser URLs with embedded credentials are not allowed.');
