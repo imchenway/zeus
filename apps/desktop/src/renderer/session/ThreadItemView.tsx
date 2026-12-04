@@ -595,7 +595,11 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
   // 实时事件接管后 reducer 会清掉标记，后续文本仍按 streaming 平滑更新。
   const markdownPhase = props.item.payload.v2SnapshotContentComplete === true ? 'final' : conversationMarkdownPhaseForStatus(props.item.status);
   const streamActive = naturalLanguageStream && markdownPhase === 'streaming';
-  const contextOnlyPlaceholder = role === 'user' && conversationContext ? isConversationContextPlaceholder(itemText) : false;
+  /** 只收起空草稿自动生成的数量文案，保留用户手写的同名正文。 */
+  const count = browserComments.length;
+  const browserCountPlaceholder =
+    count > 0 && typeof props.item.payload.composerDraft === 'string' && !props.item.payload.composerDraft.trim() && [`${count} 条网页批注`, `${count} browser comments`, `Browser comments (${count})`].includes(itemText.trim());
+  const contextOnlyPlaceholder = browserCountPlaceholder || Boolean(role === 'user' && conversationContext && isConversationContextPlaceholder(itemText));
   const longUserMessage = role === 'user' && !taskPushLayout && !contextOnlyPlaceholder && itemText.length > 640;
   const visibleText = contextOnlyPlaceholder ? '' : longUserMessage && !expanded ? `${itemText.slice(0, 620).trimEnd()}…` : itemText;
   const structuredUserTokens = role === 'user' && !taskPushLayout && !contextOnlyPlaceholder ? structuredMessageTokens(itemText) : [];

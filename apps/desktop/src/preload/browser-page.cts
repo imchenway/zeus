@@ -517,10 +517,13 @@ function openEditor(
     syncEditorActions(textarea);
   });
   textarea.addEventListener('keydown', (event) => {
+    // 评论框内的按键不应冒泡触发画布快捷键。
+    event.stopPropagation();
+    if (event.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       closeEditor();
-    } else if (event.key === 'Enter' && !event.isComposing && (event.metaKey || event.ctrlKey)) {
+    } else if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       void saveComment();
     }

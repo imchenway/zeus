@@ -132,6 +132,13 @@ export function readNativeConversationSkills(submissions: readonly ZeusConversat
   return [];
 }
 
+/** 旧网页批注首发只记录模型输入，纯批注可以从空正文或完整的批注原文还原空草稿。 */
+export function readSubmissionComposerDraft(input: Record<string, unknown>): string | undefined {
+  if (typeof input.composerDraft === 'string') return input.composerDraft;
+  if (!Array.isArray(input.browserComments) || !input.browserComments.length || typeof input.text !== 'string') return undefined;
+  return !input.text.trim() || input.text === input.browserCommentContent ? '' : undefined;
+}
+
 /** 两条链路共用批注与引用正文，防止只保存界面元数据却没有交给模型。 */
 export function appendConversationResourceContext(prompt: string, browserCommentContent: string | undefined, browserComments: Record<string, unknown>[] | undefined, conversationContext: Record<string, unknown> | undefined): string {
   const browserContext = browserCommentContent?.trim() || (browserComments?.length ? JSON.stringify({ browserComments }) : '');

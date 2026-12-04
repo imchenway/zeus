@@ -4614,6 +4614,7 @@ export function projectQueuedSubmissionItems(state: NativeSessionState, submissi
           ...(submission.questionAnswer ? { questionAnswer: submission.questionAnswer } : {}),
           ...(submission.attachments?.length ? { attachments: submission.attachments } : {}),
           ...(submission.browserComments?.length ? { browserComments: submission.browserComments } : {}),
+          ...(submission.browserComments?.length && submission.composerDraft !== undefined ? { composerDraft: submission.composerDraft } : {}),
           ...(submission.conversationContext ? { conversationContext: submission.conversationContext } : {}),
           ...(deliveryError ? { deliveryError } : {}),
         },

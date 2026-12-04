@@ -100,7 +100,7 @@ import { type ConversationCapabilitiesSnapshot, type ConversationCapabilityModel
 import { ConversationChoiceQueryApplication } from './conversationChoiceQueryApplication.js';
 import { ConversationExecutionCoordinator, type ConversationExecutionRoute } from './conversationExecutionCoordinator.js';
 import type { NativeConversationSkillInput } from './codexNativeConversationContracts.js';
-import { appendConversationResourceContext, failedTurnRetryPrompt, conversationTurnHasCompletedOutput, readNativeConversationSkills, readNativeSubmissionSkills } from './nativeConversationSubmissionInputs.js';
+import { appendConversationResourceContext, failedTurnRetryPrompt, conversationTurnHasCompletedOutput, readNativeConversationSkills, readNativeSubmissionSkills, readSubmissionComposerDraft } from './nativeConversationSubmissionInputs.js';
 import type { CreateConversationMessageBody, NativeConversationAttachment, ProjectConversationAcceptanceReservation, StartProjectConversationBody, StartTaskConversationBody, TaskConversationAcceptanceReservation } from './index.js';
 import { createModelConnectionService } from './modelConnectionService.js';
 import { resolveWritableNonCodexLegacyConversation, type WritableNonCodexLegacyConversationContext } from './nonCodexLegacyRuntime.js';
@@ -1473,7 +1473,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
       id: submission.id,
       conversationId: submission.conversationId,
       content: typeof input.displayText === 'string' && input.displayText.trim() ? input.displayText : input.internalOperation === true ? '系统操作' : typeof input.text === 'string' ? input.text : '',
-      ...(options.includeRecoveryPayload && typeof input.composerDraft === 'string' ? { composerDraft: input.composerDraft } : {}),
+      ...(options.includeRecoveryPayload ? { composerDraft: readSubmissionComposerDraft(input) } : {}),
       status: submission.status,
       delivery: submission.targetProviderTurnId || input.delivery === 'steer_now' ? 'steer_now' : 'queue',
       attachments: Array.isArray(input.attachments) ? input.attachments : [],

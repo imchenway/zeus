@@ -643,6 +643,7 @@ function historicalUserPresentation(content: unknown, userMessage: boolean): Rec
     ...(recordValue(contentRecord.conversationContext) ? { conversationContext: contentRecord.conversationContext } : {}),
     // 网页评论与回答评论一样属于消息正文，首屏、分页和全文补载都必须保留。
     ...(Array.isArray(contentRecord.browserComments) ? { browserComments: contentRecord.browserComments } : {}),
+    ...(contentRecord.composerDraft === '' ? { composerDraft: '' } : {}),
   };
 }
 

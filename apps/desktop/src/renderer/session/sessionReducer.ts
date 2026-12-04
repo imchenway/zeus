@@ -2061,6 +2061,8 @@ function submissionUserMessagePayload(submission: NativeQueuedSubmission): Recor
     ...(submission.questionAnswer ? { questionAnswer: submission.questionAnswer } : {}),
     submissionId: submission.id,
     attachments: submission.attachments ?? [],
+    ...(submission.browserComments?.length ? { browserComments: submission.browserComments } : {}),
+    ...(submission.browserComments?.length && submission.composerDraft !== undefined ? { composerDraft: submission.composerDraft } : {}),
     ...(submission.conversationContext ? { conversationContext: submission.conversationContext } : {}),
     ...(submission.recoveryKind ? { recoveryKind: submission.recoveryKind } : {}),
     ...(submission.pausedReason ? { pausedReason: submission.pausedReason } : {}),

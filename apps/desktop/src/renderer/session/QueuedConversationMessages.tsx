@@ -8,6 +8,7 @@ import { PaperclipIcon as Paperclip } from '@phosphor-icons/react/dist/csr/Paper
 import { PencilSimpleIcon as PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { ConversationComposerAttachments, conversationAttachmentIdentity } from './ConversationComposerAttachments.js';
+import { BrowserCommentPreview } from './BrowserCommentPreview.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { useQueuedMessageReorder, type ReorderQueuedMessages } from './useQueuedMessageReorder.js';
 import type { NativeConversationAttachment, NativeQueuedSubmission, NativeSessionState } from './sessionTypes.js';
@@ -336,7 +337,7 @@ export function QueuedConversationMessages(props: QueuedConversationMessagesProp
           /** 当前操作的实际错误优先显示在原提交旁。 */
           const rowError = actionErrors.get(identity) ?? (editNotice ? undefined : submission.error?.message);
           /** 附件与正文分别投影，纯附件消息不再退化成空白或泛化占位。 */
-          const attachments = submission.attachments ?? [];
+          const attachments = visibleQueueAttachments(submission);
           /** 折叠态正文保持单行，编辑态仍使用完整原稿。 */
           const textPreview = queuedMessageTextPreview(submission);
           return (
@@ -366,7 +367,7 @@ export function QueuedConversationMessages(props: QueuedConversationMessagesProp
                       onError={(message) => setActionError(identity, message)}
                     />
                   ) : (
-                    <div className="session-queued-message-content" data-icon-tooltip={queuedMessageAccessiblePreview(submission, copy.attachmentOnly, props.language)}>
+                    <div className="session-queued-message-content" data-icon-tooltip={queuedMessageAccessiblePreview(textPreview, attachments, copy.attachmentOnly, props.language)}>
                       <Clock aria-hidden="true" weight="regular" />
                       <span className="session-queued-message-state">{submission.status === 'paused' ? copy.paused : copy.queued}</span>
                       {textPreview ? <span className="session-queued-message-preview">{textPreview}</span> : null}
@@ -425,6 +426,7 @@ export function QueuedConversationMessages(props: QueuedConversationMessagesProp
                       ) : null}
                     </footer>
                   ) : null}
+                  {submission.browserComments?.length ? <BrowserCommentPreview comments={submission.browserComments} zh={props.language === 'zh-CN'} /> : null}
                   {rowError ? (
                     <small className="session-queued-message-error" role="alert">
                       <VisibleApplicationError error={rowError} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
@@ -494,6 +496,7 @@ function QueuedMessageEditor(props: {
   });
   /** 导入尚未完成时不能保存一份缺少附件的消息。 */
   const saveDisabled = !props.canSave || props.busy || inputResources.processing || (!draft.trim() && attachments.length === 0);
+  const visibleAttachments = visibleQueueAttachments(props.submission, attachments);
 
   useLayoutEffect(() => {
     textareaRef.current?.focus();
@@ -517,11 +520,11 @@ function QueuedMessageEditor(props: {
       onDrop={inputResources.handleDrop}
     >
       <ConversationComposerAttachments
-        attachments={attachments}
+        attachments={visibleAttachments}
         pendingResources={inputResources.pendingResources}
         language={props.language}
         disabled={props.busy}
-        ariaLabel={copy.attachments(attachments.length)}
+        ariaLabel={copy.attachments(visibleAttachments.length)}
         className="session-queued-message-attachments"
         onRemove={removeAttachment}
       />
@@ -533,7 +536,7 @@ function QueuedMessageEditor(props: {
         ref={textareaRef}
         value={draft}
         disabled={props.busy}
-        placeholder={attachments.length > 0 ? copy.editAttachmentPlaceholder : copy.editPlaceholder}
+        placeholder={visibleAttachments.length > 0 ? copy.editAttachmentPlaceholder : copy.editPlaceholder}
         aria-keyshortcuts="Meta+Enter Control+Enter Escape"
         onChange={(event) => setDraft(event.currentTarget.value)}
         onPaste={inputResources.handlePaste}
@@ -574,7 +577,7 @@ function queuedMessageEditDraft(submission: NativeQueuedSubmission): string {
 /** 问题回答优先展示答案；已编辑的正文及普通消息保留原稿，附件单独展示。 */
 function queuedMessageTextPreview(submission: NativeQueuedSubmission): string {
   /** 展示摘要不能改变发送给模型的完整原稿。 */
-  const draft = submission.composerDraft?.trim() || submission.content.trim();
+  const draft = submission.browserComments?.length ? queuedMessageEditDraft(submission).trim() : submission.composerDraft?.trim() || submission.content.trim();
   /** 只读取明确绑定原题的结构化答案。 */
   const answer = submission.questionAnswer;
   if (!answer) return draft;
@@ -589,6 +592,13 @@ function queuedMessageTextPreview(submission: NativeQueuedSubmission): string {
   );
 }
 
+/** 批注专属截图由预览卡片显示，编辑保存仍带上原始附件。 */
+function visibleQueueAttachments(submission: NativeQueuedSubmission, attachments = submission.attachments ?? []): NativeConversationAttachment[] {
+  if (!submission.browserComments?.length) return attachments;
+  const screenshots = new Set(submission.browserComments.map((comment) => comment.screenshotPath));
+  return attachments.filter((attachment) => !attachment.localPath || !screenshots.has(attachment.localPath));
+}
+
 /** 附件摘要优先展示真实文件名，多附件时补充剩余数量。 */
 function queuedMessageAttachmentSummary(attachments: Readonly<NonNullable<NativeQueuedSubmission['attachments']>>, language: SessionUiLanguage): string {
   const firstName = attachments[0]?.name ?? (language === 'zh-CN' ? '附件' : 'Attachment');
@@ -597,9 +607,7 @@ function queuedMessageAttachmentSummary(attachments: Readonly<NonNullable<Native
 }
 
 /** 标题合并正文与附件，鼠标和辅助技术都能获知被截断的完整内容。 */
-function queuedMessageAccessiblePreview(submission: NativeQueuedSubmission, attachmentOnly: string, language: SessionUiLanguage): string {
-  const text = queuedMessageTextPreview(submission);
-  const attachments = submission.attachments ?? [];
+function queuedMessageAccessiblePreview(text: string, attachments: NativeConversationAttachment[], attachmentOnly: string, language: SessionUiLanguage): string {
   const attachmentSummary = attachments.length > 0 ? queuedMessageAttachmentSummary(attachments, language) : '';
   return [text || (attachmentSummary ? attachmentOnly : ''), attachmentSummary].filter(Boolean).join(' · ');
 }

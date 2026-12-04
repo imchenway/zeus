@@ -506,9 +506,10 @@ export class BrowserHost implements BrowserAutomationPort {
       /** 迁移保留原网页实例、标签顺序和当前选中项。 */
       const active = this.activeTabByConversation.get(source);
       for (const tab of tabs) {
+        // 先卸下草稿占用的网页视图，真实会话按自己的侧栏位置重新挂载。
+        if (this.visibleTabByWindow.get(window.id) === tab.snapshot.id) this.detachTab(tab.snapshot.id);
         void this.cua.releaseTab(tab.snapshot.id).catch((error) => console.warn('CUA browser draft cleanup failed', error));
-        tab.snapshot = { ...tab.snapshot, conversationId: target, comments: tab.snapshot.comments.map((comment) => ({ ...comment, conversationId: target, status: sent.has(comment.id) ? 'sent' : comment.status })) };
-        this.syncPageComments(tab);
+        this.applySentComments(tab, sent, target);
       }
       if (active) this.activeTabByConversation.set(target, active);
       this.activeTabByConversation.delete(source);
@@ -1951,6 +1952,22 @@ export class BrowserHost implements BrowserAutomationPort {
     };
   }
 
+  /** 同步已受理的批注与标签归属，只有本次实际发送的草稿才结束该标签的批注模式。 */
+  private applySentComments(tab: LiveBrowserTab, sent: ReadonlySet<string>, conversationId: string): void {
+    const timestamp = this.now();
+    let markedSent = false;
+    const comments = tab.snapshot.comments.map((comment): ZeusBrowserComment => {
+      if (comment.status === 'draft' && sent.has(comment.id)) {
+        markedSent = true;
+        return { ...comment, conversationId, status: 'sent', updatedAt: timestamp };
+      }
+      return comment.conversationId === conversationId ? comment : { ...comment, conversationId };
+    });
+    const exitAnnotation = markedSent && tab.snapshot.annotationMode;
+    tab.snapshot = { ...tab.snapshot, conversationId, comments, ...(markedSent ? { annotationMode: false, updatedAt: timestamp } : {}) };
+    this.syncPageComments(tab, undefined, exitAnnotation);
+  }
+
   private async markCommentsSent(conversationId: string, tabId: string, commentIds: string[]): Promise<void> {
     const tab = this.tabs.get(tabId);
     // 标签关闭时其批注也已从 BrowserHost 权威状态删除，补偿标记可按幂等成功处理。
@@ -1963,22 +1980,7 @@ export class BrowserHost implements BrowserAutomationPort {
       return;
     }
     if (tab.snapshot.conversationId !== conversationId) throw new Error('The browser tab does not belong to this conversation.');
-    const sent = new Set(commentIds);
-    const timestamp = this.now();
-    tab.snapshot = {
-      ...tab.snapshot,
-      comments: tab.snapshot.comments.map((comment) =>
-        sent.has(comment.id) && comment.status === 'draft'
-          ? {
-              ...comment,
-              status: 'sent',
-              updatedAt: timestamp,
-            }
-          : comment,
-      ),
-      updatedAt: timestamp,
-    };
-    this.syncPageComments(tab);
+    this.applySentComments(tab, new Set(commentIds), conversationId);
     if (this.persistenceTimer) {
       clearTimeout(this.persistenceTimer);
       this.persistenceTimer = undefined;

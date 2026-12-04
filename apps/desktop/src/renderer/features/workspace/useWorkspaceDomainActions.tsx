@@ -1,7 +1,8 @@
 import type { ConversationSearchTarget } from '../../session/ConversationNavigation.js';
 import { transitionConversation } from '../../session/conversationTransition.js';
 import { beginConversationNavigationTrace } from '../../performanceTraceContext.js';
-import { markSideQuestionConversationArchived, restoreSideQuestionWorkspace } from '../../session/useSessionContextWorkspace.js';
+import { markSideQuestionConversationArchived, restoreBrowserWorkspace, restoreSideQuestionWorkspace } from '../../session/useSessionContextWorkspace.js';
+import { rememberBrowserSnapshot } from '../../session/BrowserWorkspace.js';
 import { useBackgroundInputSuggestions } from '../../session/useBackgroundInputSuggestions.js';
 import { isLocalNetworkOffline } from '../../session/conversationSystemMessages.js';
 import { notifyProjectGitChanged } from '../../git/projectGitWorkbenchState.js';
@@ -2141,7 +2142,12 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   async function adoptConversationBrowser(input: SessionWorkspaceStartInput | ProjectSessionWorkspaceStartInput, choice: NativeConversationChoice): Promise<void> {
     if (!input.browserDraft || !window.zeus?.adoptBrowserDraft) return;
     try {
-      await window.zeus.adoptBrowserDraft({ sourceConversationId: input.browserDraft.conversationId, conversationId: choice.id, commentIds: input.browserDraft.submission?.commentIds ?? [] });
+      const fullWidth = input.browserDraft.readOpenPanelFullWidth?.();
+      const snapshot = await window.zeus.adoptBrowserDraft({ sourceConversationId: input.browserDraft.conversationId, conversationId: choice.id, commentIds: input.browserDraft.submission?.commentIds ?? [] });
+      if (fullWidth !== undefined && snapshot.tabs.length) {
+        rememberBrowserSnapshot(snapshot);
+        restoreBrowserWorkspace(choice, fullWidth);
+      }
     } catch (error) {
       recordLocalError('conversation-browser-adopt', error);
     }

@@ -105,6 +105,7 @@ import {
   readNativeSubmissionRecoveryKind,
   readNativeSubmissionSkills,
   readNativeSubmissionTaskPushLayout,
+  readSubmissionComposerDraft,
   releaseHeldConversationSubmissions,
 } from './nativeConversationSubmissionInputs.js';
 import { inferNativeConversationRunState } from './codexNativeRunStateProjection.js';
@@ -636,7 +637,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
             submissionAttachments(submission)
               .map((attachment) => attachment.name)
               .join('、'),
-          ...(typeof input.composerDraft === 'string' ? { composerDraft: input.composerDraft } : {}),
+          composerDraft: readSubmissionComposerDraft(input),
           status: submission.status as 'queued' | 'paused',
           delivery: isSteeringSubmission(submission) || input.delivery === 'steer_now' ? ('steer_now' as const) : ('queue' as const),
           attachments: submissionAttachments(submission),

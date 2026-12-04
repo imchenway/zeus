@@ -202,6 +202,7 @@ export function composerQueuedSubmissions(state: NativeSessionState): ComposerQu
         status: 'queued',
         delivery: 'queue',
         ...(attachments?.length ? { attachments } : {}),
+        ...(Array.isArray(item.payload.browserComments) ? { browserComments: item.payload.browserComments as NativeQueuedSubmission['browserComments'] } : {}),
         /** 首帧保留原题关系，权威队列接管前同样可以显示答案摘要。 */
         ...(item.payload.questionAnswer ? { questionAnswer: item.payload.questionAnswer as NativeQueuedSubmission['questionAnswer'] } : {}),
         clientUserMessageId,

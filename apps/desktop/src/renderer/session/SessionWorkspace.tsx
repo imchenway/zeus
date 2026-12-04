@@ -169,6 +169,8 @@ export interface NewConversationBrowserDraft {
   conversationId: string;
   /** 待发送批注；仅浏览网页时为空。 */
   submission: ZeusBrowserPreparedSubmission | null;
+  /** 首发受理时读取侧栏的全宽选择，已收起时返回 undefined。 */
+  readOpenPanelFullWidth?: () => boolean | undefined;
 }
 
 export interface SessionWorkspaceStartInput {
@@ -1499,6 +1501,7 @@ function acceptedConversationStartDisplay(
     clientUserMessageId: request.clientUserMessageId,
     durableClientUserMessageId: request.clientUserMessageId,
     draft: (request.displayText ?? request.content) || stringField(acceptance.submission?.content) || '',
+    ...(request.browserComments?.length && request.content?.trim() === '' ? { composerDraft: '' } : {}),
     attachments: request.attachments ?? [],
     submittedAttachments: request.attachments ?? [],
     browserSubmission: null,
@@ -2239,9 +2242,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   }
   /** 防止关闭后的空标签通知重复触发同一会话的清理。 */
   const closingBrowserConversationsRef = useRef(new Set<string>());
-  /** 标记右侧浏览器面板是否为切会话自动恢复，自动恢复随整槽入场而跳过二次滑入等待。 */
   const initialRestoredBrowser = Boolean(browserConversationId && cachedBrowserSnapshot?.openRequested && cachedBrowserSnapshot.tabs.length > 0);
-  const contextRestoredRef = useRef(initialRestoredBrowser);
   const [requestErrors, setRequestErrors] = useState<Record<string, string>>({});
   /** 只为当前会话主动提交的修改意见保留原计划卡。 */
   const [planRefinement, setPlanRefinement] = useState<{ conversationId: string | null; request: NativePlanImplementationRequest } | null>(null);
@@ -2263,6 +2264,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     sideQuestionState,
     setSideQuestionState,
   } = useSessionContextWorkspace(props.conversation?.projectId, navigationId, initialRestoredBrowser);
+  /** 已展开的浏览器随整个会话入场，跳过侧栏的二次滑入。 */
+  const contextRestoredRef = useRef(contextWorkspace.kind === 'browser');
   useEffect(() => {
     if (!props.renderSideQuestion || !props.conversation || sideQuestionState) return;
     /** 完整目录保留侧栏身份；新窗口也能恢复已有主子会话，而非新建同名会话。 */
@@ -3129,7 +3132,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   }
 
   /** 开始收拢时交还焦点；浏览器先冻结一帧画面再滑出，退场结束后释放标签。 */
-  function closeContextWorkspace(options: { focusComposer?: boolean } = {}): void {
+  function closeContextWorkspace(): void {
     const workspace = contextWorkspaceRef.current;
     if (contextClosing || workspace.kind === 'none' || browserClosePendingRef.current === workspace) return;
     const conversationId = workspaceIdentityRef.current;
@@ -3140,8 +3143,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       setClosingContext((current) => (current === workspace ? current : workspace));
       setContextWorkspaceError(null);
       window.zeus?.notifySessionContextActivity?.({ active: false, kind: 'none' });
-      /** 显式返回输入框时不再恢复工具入口。 */
-      const target = options.focusComposer ? null : contextReturnFocusRef.current;
+      const target = contextReturnFocusRef.current;
       contextReturnFocusRef.current = null;
       restoreToolFocus(target);
     };
@@ -3382,7 +3384,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     // 能力切换期间保留网页与批注，不能把缺少发送回调当成已成功暂存。
     if (!current.actions.onStageBrowserComments) return;
     await current.actions.onStageBrowserComments(prepared);
-    return current.closeContextWorkspace({ focusComposer: true });
+    composerRef.current?.focus({ preventScroll: true });
   }, []);
 
   function renderConversationComposer(): ReactNode {
@@ -4336,8 +4338,8 @@ export function NewConversationComposer(props: {
   const projectTools = useContext(ProjectToolContext);
   /** 浏览器工作面随当前输入草稿恢复。 */
   const [browserOpen, setBrowserOpen] = useState(() => restoredDraft?.browserOpen ?? false);
-  /** 关闭释放标签，暂存只收拢网页。 */
-  const [browserClosing, setBrowserClosing] = useState<'close' | 'hide' | null>(null);
+  /** 手动关闭时，等侧栏退场后再释放标签。 */
+  const [browserClosing, setBrowserClosing] = useState(false);
   const browserPrepareCloseRef = useRef<(() => Promise<void>) | null>(null);
   const browserCloseSequenceRef = useRef(0);
   const browserClosePendingRef = useRef(false);
@@ -4350,11 +4352,14 @@ export function NewConversationComposer(props: {
     projectTools.revealSessionContext();
     browserCloseSequenceRef.current += 1;
     browserClosePendingRef.current = false;
-    setBrowserClosing(null);
+    setBrowserClosing(false);
     setBrowserOpen(true);
   }, [projectTools.revealSessionContext]);
   /** 浏览器全宽只属于当前阅读状态。 */
   const [browserExpanded, setBrowserExpanded] = useState(false);
+  /** 草稿等待首发回执时，保留用户最近一次分栏或全宽选择。 */
+  const openPanelFullWidthRef = useRef<boolean | undefined>(undefined);
+  openPanelFullWidthRef.current = browserVisible ? browserExpanded : undefined;
   /** 顶栏承接既有浏览器标签栏。 */
   const [browserToolbarHost, setBrowserToolbarHost] = useState<HTMLDivElement | null>(null);
   /** 由实际容器宽度决定分栏，不使用屏幕宽度估算。 */
@@ -4547,13 +4552,13 @@ export function NewConversationComposer(props: {
   }, [browserDraft.conversationId]);
 
   /** 开始收拢时恢复输入框焦点，先冻结一帧画面再执行滑出退场。 */
-  const closeBrowser = useCallback((action: 'close' | 'hide' = 'close'): void => {
+  const closeBrowser = useCallback((): void => {
     if (browserClosePendingRef.current) return;
     const sequence = ++browserCloseSequenceRef.current;
     const startClose = (): void => {
       browserClosePendingRef.current = false;
       if (browserCloseSequenceRef.current !== sequence) return;
-      setBrowserClosing((current) => current ?? action);
+      setBrowserClosing(true);
       window.zeus?.notifySessionContextActivity?.({ active: false, kind: 'none' });
       requestAnimationFrame(() => textareaRef.current?.focus());
     };
@@ -4568,23 +4573,20 @@ export function NewConversationComposer(props: {
 
   useEffect(() => {
     if (!browserClosing || browserPresent) return;
-    const action = browserClosing;
     /** 重开浏览器后忽略已过期的关闭回执。 */
     let cancelled = false;
-    /** 动画结束后按关闭来源释放或保留原生标签。 */
+    /** 动画结束后释放已关闭侧栏的原生标签。 */
     async function finishClose(): Promise<void> {
       try {
-        if (action === 'close') {
-          await window.zeus?.closeBrowserConversation?.(browserDraft.conversationId);
-          if (cancelled) return;
-          recoverDraftOperation('browser_close');
-        }
+        await window.zeus?.closeBrowserConversation?.(browserDraft.conversationId);
+        if (cancelled) return;
+        recoverDraftOperation('browser_close');
         setBrowserOpen(false);
         setBrowserExpanded(false);
       } catch (error) {
         if (!cancelled) recordSystemMessage(systemScope, error, 'browser_close', '浏览器关闭失败。');
       } finally {
-        if (!cancelled) setBrowserClosing(null);
+        if (!cancelled) setBrowserClosing(false);
       }
     }
     void finishClose();
@@ -4863,6 +4865,7 @@ export function NewConversationComposer(props: {
           clientUserMessageId: previewMessageId,
           durableClientUserMessageId: previewMessageId,
           draft: submittedDisplayText,
+          ...(browserDraft.submission && !submittedContent.trim() ? { composerDraft: '' } : {}),
           attachments,
           submittedAttachments,
           browserSubmission: browserDraft.submission,
@@ -4878,6 +4881,7 @@ export function NewConversationComposer(props: {
       // 直接提交 /goal 时，保存去掉命令后的目标草稿以供失败恢复。
       if (submittedDraft && goalDraft !== undefined && !goalInputActive) submittedDraft = { ...submittedDraft, content: goalDraft, goalInputOpen: true };
       props.drafts?.active.delete(draftKey);
+      const submittedBrowserDraft = { ...browserDraft, readOpenPanelFullWidth: () => (browserClosePendingRef.current ? undefined : openPanelFullWidthRef.current) };
       let accepted: void | boolean | NativeConversationStartPreparation | NativeConversationStartFailure;
       if (props.owner.kind === 'project') {
         if (!props.onStartProject) throw new Error('Project conversation start is unavailable.');
@@ -4888,7 +4892,7 @@ export function NewConversationComposer(props: {
           ...(props.owner.projectId !== temporaryWorkspaceId && workspaceMode === 'worktree' && worktree ? { worktree } : {}),
           content: submittedContent,
           attachments: submittedAttachments,
-          browserDraft,
+          browserDraft: submittedBrowserDraft,
           permissionMode,
           collaborationMode,
           serviceTierSelection,
@@ -4910,7 +4914,7 @@ export function NewConversationComposer(props: {
           ...(props.inheritConversationId ? { inheritConversationId: props.inheritConversationId } : {}),
           content: submittedContent,
           attachments: submittedAttachments,
-          browserDraft,
+          browserDraft: submittedBrowserDraft,
           permissionMode,
           collaborationMode,
           serviceTierSelection,
@@ -5369,12 +5373,12 @@ export function NewConversationComposer(props: {
                 expanded={browserExpanded}
                 canSplit={browserLayoutWidth > 840}
                 prepareCloseRef={browserPrepareCloseRef}
-                onClose={() => closeBrowser()}
+                onClose={closeBrowser}
                 onToggleExpanded={() => setBrowserExpanded((current) => !current)}
                 onResetSize={() => setBrowserExpanded(false)}
                 onStageComments={(prepared) => {
                   setBrowserDraft((current) => ({ ...current, submission: mergeBrowserSubmissions(current.submission, prepared) }));
-                  closeBrowser('hide');
+                  textareaRef.current?.focus({ preventScroll: true });
                 }}
               />
             </div>

@@ -52,6 +52,15 @@ const workspaces = new Map<string, SessionContextState>();
 /** 只有正在展示的工作区订阅变化。 */
 const listeners = new Set<() => void>();
 
+/** 首发受理后，把草稿的浏览器分栏交给新会话。 */
+export function restoreBrowserWorkspace(conversation: NativeConversationChoice, fullWidth: boolean): void {
+  const key = JSON.stringify([conversation.projectId, conversation.navigationId ?? conversation.id]);
+  const current = workspaces.get(key) ?? emptyState;
+  if (current.workspace.kind !== 'none') return;
+  workspaces.set(key, { ...current, workspace: { kind: 'browser' }, fullWidth });
+  for (const listener of listeners) listener();
+}
+
 /** 打开空侧栏只建立本地草稿，首次发送才创建产品会话。 */
 export function createSideQuestionState(): SideQuestionState {
   return { id: crypto.randomUUID(), draft: '', annotations: [], attachments: [], conversation: null };

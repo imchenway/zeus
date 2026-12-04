@@ -107,6 +107,18 @@ function conversationNavigationPlacement(row: ConversationNavigationPlacementRow
   };
 }
 
+/** 批注数量可同时是用户原话；原始提交和历史正文可证实空草稿时才补回这个事实。 */
+const modelHistoryEmptyBrowserDraftSql = `COALESCE((
+  SELECT CASE WHEN json_type(input_json, '$.composerDraft') = 'text' THEN trim(json_extract(input_json, '$.composerDraft')) = ''
+              WHEN json_type(input_json, '$.text') = 'text' THEN
+                trim(json_extract(input_json, '$.text')) = '' OR json_extract(input_json, '$.text') IS json_extract(input_json, '$.browserCommentContent')
+         END
+    FROM conversation_submissions
+   WHERE id = conversation_model_history.submission_id AND conversation_id = conversation_model_history.conversation_id AND json_valid(input_json)
+), json_type(content_json, '$.text') = 'text' AND (
+  trim(json_extract(content_json, '$.text')) = '' OR json_extract(content_json, '$.text') = json_extract(content_json, '$.browserCommentContent')
+))`;
+
 // 模型历史持久化的是结构化 JSON；普通会话正文只读取其中的可见文本，绝不能把内部 tool_call 包装层当作消息正文。
 // 用户消息的附件、任务布局、回答评论和网页评论是正文展示所需结构，保留原 JSON 交给 Renderer 还原；工具调用没有 text 字段，
 // 继续保留原 JSON 预览供结构分类，Renderer 会按 toolPairId/type 将其从消息流排除。
@@ -121,6 +133,9 @@ const modelHistoryVisibleContentSql = `COALESCE(
    ))
    ${modelHistoryTaskPushSubmissionSql}),
   CASE
+  WHEN conversation_model_history.role = 'user' AND json_valid(content_json)
+   AND json_array_length(content_json, '$.browserComments') > 0 AND ${modelHistoryEmptyBrowserDraftSql}
+    THEN json_set(content_json, '$.text', COALESCE(${modelHistoryUserDisplayTextSql}, json_extract(content_json, '$.text')), '$.composerDraft', '')
   WHEN conversation_model_history.role = 'user'
    AND json_valid(content_json)
    AND ${modelHistoryUserDisplayTextSql} IS NOT NULL

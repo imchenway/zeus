@@ -871,30 +871,17 @@ function ContextDraftAttachment(props: { draft: ConversationContextDraft; langua
   );
 }
 
-/** 网页评论沿用回答评论的摘要气泡，悬停或聚焦后查看原文与评论。 */
+/** 输入框直接展示待发送批注，移除操作作用于本次附带的全部网页批注。 */
 export function BrowserSubmissionAttachment(props: { submission: ZeusBrowserPreparedSubmission; language: SessionUiLanguage; disabled: boolean; onRemove?: () => void }) {
-  /** 网页评论与代码评论使用同一个展开规则。 */
-  const preview = useContextDraftPreview();
-  /** 详情与当前气泡一一关联，支持键盘聚焦。 */
-  const previewId = useId();
-  /** 统一当前语言的摘要文案。 */
   const zh = props.language === 'zh-CN';
-  /** 输入框只展示数量，完整内容放入悬浮详情。 */
-  const label = zh ? `${props.submission.comments.length} 条网页评论` : `${props.submission.comments.length} browser comments`;
   return (
-    <section {...preview.surfaceProps} className="session-composer-context-draft" aria-label={zh ? '待发送网页评论' : 'Pending browser comments'}>
-      <span className="session-context-draft-chip">
-        <Button unstyled type="button" className="session-context-draft-preview-trigger" aria-describedby={preview.open ? previewId : undefined} onClick={preview.show}>
-          <ChatCircle aria-hidden="true" weight="regular" />
-          <strong>{label}</strong>
-        </Button>
-        <Button unstyled type="button" aria-label={props.language === 'zh-CN' ? '移除网页评论' : 'Remove browser comments'} onClick={props.onRemove} disabled={props.disabled || !props.onRemove}>
-          <span aria-hidden="true">×</span>
-        </Button>
-      </span>
-      <aside id={previewId} className="session-context-draft-preview" aria-label={zh ? '网页评论详情' : 'Browser comment details'} aria-hidden={!preview.open} inert={!preview.open}>
-        <BrowserCommentPreview comments={props.submission.comments} zh={zh} />
-      </aside>
+    <section className="session-browser-comment-draft" aria-label={zh ? '待发送网页批注' : 'Pending browser comments'}>
+      <BrowserCommentPreview comments={props.submission.comments} zh={zh} />
+      <Button unstyled type="button" className="pending-resource-remove" aria-label={zh ? '移除本次网页批注' : 'Remove attached browser comments'} onClick={props.onRemove} disabled={props.disabled || !props.onRemove}>
+        <span className="pending-resource-remove-glyph" aria-hidden="true">
+          <X size={14} />
+        </span>
+      </Button>
     </section>
   );
 }

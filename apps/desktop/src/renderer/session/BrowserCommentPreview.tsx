@@ -1,76 +1,102 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ZeusBrowserComment } from '@zeus/shared';
+import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import { PreviewImage } from '../code/FilePreview.js';
+import { Button } from '../ui/Button.js';
+import { ModalPortal } from '../ui/ModalPortal.js';
+import { MotionPresence } from '../ui/MotionPresence.js';
+import { ResourceLoading } from '../ui/ResourceLoading.js';
 
 /** 草稿、排队消息和历史消息共用评论文字与截图预览。 */
 export function BrowserCommentPreview(props: { comments: ZeusBrowserComment[]; zh: boolean }) {
   return (
-    <section className="session-message-context-summary session-browser-comment-previews" aria-label={props.zh ? '网页评论' : 'Browser comments'}>
-      <header>
-        <strong>{props.zh ? '网页评论' : 'Browser comments'}</strong>
-        <span>{props.comments.length}</span>
-      </header>
-      <div className="session-message-response-annotations">
-        {props.comments.map((comment) => (
-          <BrowserCommentEntry key={comment.id} comment={comment} zh={props.zh} />
-        ))}
-      </div>
+    <section className="session-browser-comment-previews" aria-label={props.zh ? '网页批注' : 'Browser comments'}>
+      {props.comments.map((comment) => {
+        const title = comment.anchor.pageTitle || comment.anchor.pageUrl;
+        const quote = comment.anchor.textRange?.text || comment.anchor.immediateText || comment.anchor.accessibleName || comment.anchor.nearbyText;
+        return (
+          <article className="session-browser-comment-entry" key={comment.id}>
+            <span className="session-browser-comment-title">{title}</span>
+            {quote ? <blockquote>{quote}</blockquote> : null}
+            {comment.designChanges.map((change, index) => (
+              <p key={index} className="session-browser-comment-change">
+                {change.property || change.kind}: {change.previous} → {change.next}
+              </p>
+            ))}
+            {comment.screenshotPath ? <BrowserCommentScreenshot key={comment.screenshotPath} path={comment.screenshotPath} title={title} zh={props.zh} /> : null}
+            <p className="session-browser-comment-body">{comment.body}</p>
+          </article>
+        );
+      })}
     </section>
   );
 }
 
-/** 按需读取评论专属目录，避免把截图误当成普通上传附件。 */
-function BrowserCommentEntry(props: { comment: ZeusBrowserComment; zh: boolean }) {
-  /** 只在展开时加载图片，收起后释放大图。 */
-  const [open, setOpen] = useState(false);
-  /** null 表示尚未完成，空串表示读取失败。 */
+/** 截图接近可见区域后才从批注目录读取，放大沿用同一张图。 */
+function BrowserCommentScreenshot(props: { path: string; title: string; zh: boolean }) {
+  const container = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState<string | null>(null);
-  /** 评论绑定的持久截图路径。 */
-  const path = props.comment.screenshotPath;
-  /** 文字、元素和区域评论都保留批注当时的内容，不依赖当前网页。 */
-  const quotedText = props.comment.anchor.textRange?.text || props.comment.anchor.immediateText || props.comment.anchor.accessibleName || props.comment.anchor.nearbyText;
+  const [expanded, setExpanded] = useState(false);
   useEffect(() => {
+    if (!container.current) return;
     let active = true;
-    setUrl(null);
-    if (open && path) {
-      void (window.zeus?.getBrowserCommentPreview(path) ?? Promise.resolve(null))
-        .then((preview) => {
-          if (active) setUrl(preview?.previewUrl ?? '');
-        })
-        .catch(() => {
-          if (active) setUrl('');
-        });
-    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!active || !entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        void (window.zeus?.getBrowserCommentPreview?.(props.path) ?? Promise.resolve(null))
+          .then((preview) => {
+            if (active) setUrl(preview?.previewUrl ?? '');
+          })
+          .catch(() => {
+            if (active) setUrl('');
+          });
+      },
+      { rootMargin: '240px' },
+    );
+    observer.observe(container.current);
     return () => {
       active = false;
+      observer.disconnect();
     };
-  }, [open, path, props.comment.updatedAt]);
+  }, [props.path]);
+
+  const label = props.zh ? '批注截图' : 'Comment screenshot';
   return (
-    <article>
-      <span>
-        {props.zh ? '评论' : 'Comment'} {props.comment.number} · {props.comment.anchor.pageTitle || props.comment.anchor.pageUrl}
-      </span>
-      {quotedText ? <blockquote>{quotedText}</blockquote> : null}
-      <p>{props.comment.body}</p>
-      {props.comment.designChanges.map((change, index) => (
-        <p key={index}>
-          {change.property || change.kind}: {change.previous} → {change.next}
-        </p>
-      ))}
-      {path ? (
-        <details className="session-browser-comment-screenshot" onToggle={(event) => setOpen(event.currentTarget.open)}>
-          <summary>{props.zh ? '查看批注截图' : 'View comment screenshot'}</summary>
-          {open ? (
-            url ? (
-              <div className="file-preview">
-                <PreviewImage url={url} name={props.comment.anchor.pageTitle || (props.zh ? '评论截图' : 'Comment screenshot')} zh={props.zh} />
+    <div className="session-browser-comment-screenshot" ref={container}>
+      {url ? (
+        <Button
+          unstyled
+          type="button"
+          className="session-browser-comment-thumbnail"
+          aria-haspopup="dialog"
+          aria-label={props.zh ? `放大批注截图：${props.title}` : `Enlarge comment screenshot: ${props.title}`}
+          onClick={() => setExpanded(true)}
+        >
+          <img src={url} alt={label} decoding="async" onError={() => setUrl('')} />
+        </Button>
+      ) : url === null ? (
+        <ResourceLoading label={props.zh ? '正在加载截图' : 'Loading screenshot'} />
+      ) : (
+        <span role="status">{props.zh ? '截图不可用' : 'Screenshot unavailable'}</span>
+      )}
+      <MotionPresence>
+        {expanded && url ? (
+          <ModalPortal rootClassName="file-preview-portal" role="dialog" aria-label={label} onDismiss={() => setExpanded(false)}>
+            <section className="file-preview-dialog" data-modal-surface="dialog">
+              <div className="file-preview file-preview-simple-image">
+                <header className="file-preview-dialog-header">
+                  <strong>{props.title}</strong>
+                  <Button unstyled type="button" className="file-preview-close" aria-label={props.zh ? '关闭' : 'Close'} onClick={() => setExpanded(false)}>
+                    <X size={18} aria-hidden="true" />
+                  </Button>
+                </header>
+                <PreviewImage url={url} name={props.title || label} zh={props.zh} compact />
               </div>
-            ) : (
-              <p role="status">{url === null ? (props.zh ? '正在加载截图…' : 'Loading screenshot…') : props.zh ? '截图不可用，评论文字仍可查看。' : 'Screenshot unavailable. Comment text is still available.'}</p>
-            )
-          ) : null}
-        </details>
-      ) : null}
-    </article>
+            </section>
+          </ModalPortal>
+        ) : null}
+      </MotionPresence>
+    </div>
   );
 }
