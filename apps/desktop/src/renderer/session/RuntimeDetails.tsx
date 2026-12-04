@@ -140,7 +140,11 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
           <SessionModelUsageTable usage={modelUsage} language={props.language} costHint={costHint} />
         ) : (
           <dl className="session-information-metrics">
-            <RuntimeUsageRow label={props.scope === 'subagent' ? (zh ? '智能体累计 Token' : 'Agent tokens') : zh ? '累计 Token' : 'Session tokens'} value={<UsageFigure text={tokenText(props.runtime.usage.totalTokens, props.language)} />} hint={tokenHint} />
+            <RuntimeUsageRow
+              label={props.scope === 'subagent' ? (zh ? '智能体累计 Token' : 'Agent tokens') : zh ? '累计 Token' : 'Session tokens'}
+              value={<UsageFigure text={tokenText(props.runtime.usage.totalTokens, props.language)} />}
+              hint={tokenHint}
+            />
             <RuntimeUsageRow label={zh ? '估算费用' : 'Estimated cost'} value={costs.length ? formatRuntimeCosts(costs, props.language) : unpriced ? (zh ? '未计价' : 'Unpriced') : '—'} hint={costHint} />
             <RuntimeUsageRow label={zh ? '输出速率' : 'Output rate'} value={outputRate === null ? '—' : <UsageFigure text={new Intl.NumberFormat(props.language, { maximumFractionDigits: 1 }).format(outputRate)} unit="t/s" />} />
             <RuntimeUsageRow

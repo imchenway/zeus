@@ -1326,8 +1326,7 @@ export class BrowserHost implements BrowserAutomationPort {
       },
     });
     // 普通网页使用 Chromium 的精简 UA，避免网站把标签识别为 Electron 桌面客户端。
-    const pageUserAgent = this.browserSession.getUserAgent()
-      .replace(/ (?:\S+\/\S+ )?Chrome\/(\d+)\S* Electron\/\S+/, ' Chrome/$1.0.0.0');
+    const pageUserAgent = this.browserSession.getUserAgent().replace(/ (?:\S+\/\S+ )?Chrome\/(\d+)\S* Electron\/\S+/, ' Chrome/$1.0.0.0');
     view.webContents.setUserAgent(pageUserAgent);
     /** 未挂载标签也有真实离屏 viewport；显示后仍由 renderer 提供实际浏览器布局。 */
     const owner = tab.ownerWindowId === undefined ? undefined : this.windows.get(tab.ownerWindowId);
