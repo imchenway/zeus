@@ -8,7 +8,7 @@ import { PaperclipIcon as Paperclip } from '@phosphor-icons/react/dist/csr/Paper
 import { QuestionIcon as Question } from '@phosphor-icons/react/dist/csr/Question';
 import { TerminalWindowIcon as TerminalWindow } from '@phosphor-icons/react/dist/csr/TerminalWindow';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
-import { isAcpAgentKind, parseCanonicalRequestUserInputQuestions } from '@zeus/shared';
+import { hasApprovalCommand, hasCanonicalLinkedFileApprovalDetails, isAcpAgentKind, isScopedExecutionApproval, parseCanonicalRequestUserInputQuestions } from '@zeus/shared';
 import { openExternalHttpsUrlInMain } from '../appShellBridge.js';
 import { MotionPresence } from '../ui/MotionPresence.js';
 import { FullAccessConfirmation } from './PermissionModeControl.js';
@@ -43,7 +43,9 @@ export interface PendingRequestSurfaceProps {
   error?: string | null;
   autoFocus?: boolean;
   onRespond: (requestId: string, response: Record<string, unknown>) => void | Promise<void>;
-  /** 先保存后续轮次的完全访问模式，再批准当前请求。 */
+  /** 当前轮次允许复用普通命令和文件审批。 */
+  allowTurnApproval?: boolean;
+  /** 开启本会话完全访问并批准当前请求。 */
   onRespondWithFullAccess?: (requestId: string, response: Record<string, unknown>) => void | Promise<void>;
   permissionMode?: NativePermissionMode;
   filePaths?: readonly string[];
@@ -104,7 +106,9 @@ const labels = {
     moreFiles: (count: number) => `另有 ${count} 个文件`,
     grantOptions: '授权选项',
     similarCommandRule: '适用规则',
-    fullAccess: '完全访问权限',
+    allowTurn: '本轮全部允许',
+    allowTurnScope: '允许本轮已排队和后续的命令、文件审批，下一轮恢复原权限。',
+    fullAccess: '本会话完全访问',
     fullAccessScope: '立即开启完全访问，当前轮次与后续轮次均无需逐次批准',
     allEditScope: '本次对话中，后续只会自动允许已确认属于当前项目的文件访问；项目外文件仍会被拒绝。',
   },
@@ -154,7 +158,9 @@ const labels = {
     moreFiles: (count: number) => `${count} more file${count === 1 ? '' : 's'}`,
     grantOptions: 'Grant options',
     similarCommandRule: 'Applies to',
-    fullAccess: 'Full access',
+    allowTurn: 'Allow all for this turn',
+    allowTurnScope: 'Allow pending and future command and file approvals for this turn. The next turn uses the original permissions.',
+    fullAccess: 'Full access for this conversation',
     fullAccessScope: 'Enable full access immediately for this turn and future turns',
     allEditScope: 'During this conversation, only verified file access within the current project will be allowed automatically. Access outside the project will still be denied.',
   },
@@ -204,6 +210,9 @@ export function PendingRequestSurface(props: PendingRequestSurfaceProps) {
       const filePaths = kind === 'file' ? approvalFilePaths(props.request, props.filePaths) : [];
       const approvalIssue = approvalIssueFor(props.request, props.language, filePaths, decisions);
       const compactDecisions = approvalIssue ? decisions.filter(isFailClosedDecision) : decisions;
+      const scoped = isScopedExecutionApproval(kind, props.request.payload) && compactDecisions.includes('accept');
+      const liveTurn = props.request.turnId && props.request.response?.interactionRecoveryCheckpoint !== true && props.request.response?.handoffCheckpoint !== true;
+      const acceptResponse = () => buildPendingRequestResponse(props.request, { decision: ['accept'] });
       return (
         <CompactApprovalPanel
           request={props.request}
@@ -217,10 +226,8 @@ export function PendingRequestSurface(props: PendingRequestSurfaceProps) {
           approvalIssue={approvalIssue}
           permissionMode={props.permissionMode ?? 'read-only'}
           onDecision={(decision) => props.onRespond(props.request.id, buildPendingRequestResponse(props.request, { decision: [decision] }))}
-          // 工作安排只确认当前指派，不提供顺带修改会话权限的入口。
-          onAllowFullAccess={
-            props.onRespondWithFullAccess && !props.request.payload.taskWorkAssignment ? () => void props.onRespondWithFullAccess?.(props.request.id, buildPendingRequestResponse(props.request, { decision: ['accept'] })) : undefined
-          }
+          onAllowTurn={scoped && liveTurn && props.allowTurnApproval ? () => props.onRespond(props.request.id, { ...acceptResponse(), approvalScope: 'turn' }) : undefined}
+          onAllowFullAccess={scoped && props.onRespondWithFullAccess ? () => props.onRespondWithFullAccess?.(props.request.id, acceptResponse()) : undefined}
         />
       );
     }
@@ -300,6 +307,7 @@ interface CompactApprovalPanelProps {
   approvalIssue: { title: string; help: string } | null;
   permissionMode: NativePermissionMode;
   onDecision: (decision: SupportedRequestDecision) => void;
+  onAllowTurn?: () => void;
   /** 完全访问属于会话设置，不伪造成引擎支持的审批决定。 */
   onAllowFullAccess?: () => void;
 }
@@ -319,13 +327,12 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
   const hasAllowOnce = grantDecisions.includes('accept');
   const amendment = advertisedExecpolicyAmendmentDecision(props.request);
   const failClosedDecision = props.decisions.includes('decline') ? 'decline' : props.decisions.includes('cancel') ? 'cancel' : null;
-  /** 只在本次确实可批准且提供持久化入口时展示完全访问。 */
-  const menuDecisions: Array<SupportedRequestDecision | 'full-access'> = [
-    ...grantDecisions,
-    ...(hasAllowOnce && !props.approvalIssue && props.onAllowFullAccess ? (['full-access'] as const) : []),
-    ...(props.kind === 'command' && props.decisions.includes('cancel') && failClosedDecision !== 'cancel' ? (['cancel'] as const) : []),
-  ];
-  const hasMenu = menuDecisions.length > (hasAllowOnce ? 1 : 0);
+  /** 范围菜单只列本轮和本会话两档，单次许可由主按钮处理。 */
+  const scopes = [
+    { title: copy.allowTurn, help: copy.allowTurnScope, select: props.onAllowTurn, danger: false },
+    { title: copy.fullAccess, help: copy.fullAccessScope, select: props.onAllowFullAccess && (() => setConfirmingFullAccess(true)), danger: true },
+  ].filter((scope) => scope.select);
+  const hasMenu = scopes.length > 0;
   const extraFailClosedDecision = grantDecisions.length === 0 && failClosedDecision === 'decline' && props.decisions.includes('cancel') ? 'cancel' : null;
 
   useEffect(() => {
@@ -428,19 +435,12 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
                 {copy[failClosedDecision]}
               </Button>
             ) : null}
-            {hasAllowOnce || grantDecisions.length > 0 ? (
+            {hasAllowOnce ? (
               <div className="session-approval-grant-control" style={hasMenu ? { anchorName: menuAnchor } : undefined}>
-                {hasAllowOnce ? (
-                  <Button unstyled type="button" className="session-request-accept" onClick={() => choose('accept')}>
-                    {props.busy ? copy.responding : copy.accept}
-                  </Button>
-                ) : (
-                  <Button unstyled ref={menuTriggerRef} type="button" className="session-request-grant-menu-trigger" aria-controls={menuId} aria-expanded={menuOpen} aria-haspopup="menu" popoverTarget={menuId}>
-                    {copy.grantOptions}
-                    <CaretDown aria-hidden="true" size={12} weight="bold" />
-                  </Button>
-                )}
-                {hasAllowOnce && hasMenu ? (
+                <Button unstyled type="button" className="session-request-accept" onClick={() => choose('accept')}>
+                  {props.busy ? copy.responding : copy.accept}
+                </Button>
+                {hasMenu ? (
                   <>
                     <span className="session-approval-grant-divider" aria-hidden="true" />
                     <Button
@@ -460,7 +460,27 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
                   </>
                 ) : null}
               </div>
-            ) : null}
+            ) : (
+              grantDecisions.map((decision) => (
+                <div key={decision} className="session-approval-grant-control">
+                  <Button
+                    unstyled
+                    type="button"
+                    className="session-request-accept"
+                    onClick={() => choose(decision)}
+                    data-icon-tooltip={
+                      decision === 'acceptWithExecpolicyAmendment' && amendment
+                        ? `${copy.similarCommandRule}: ${amendment.acceptWithExecpolicyAmendment.execpolicy_amendment.join(' ')}`
+                        : props.kind === 'file' && decision === 'acceptForSession'
+                          ? copy.allEditScope
+                          : undefined
+                    }
+                  >
+                    {copy[decision]}
+                  </Button>
+                </div>
+              ))
+            )}
             {hasMenu ? (
               <div
                 ref={menuRef}
@@ -476,39 +496,24 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
                 }}
                 onKeyDown={handleMenuKeyDown}
               >
-                {menuDecisions.map((decision) => {
-                  /** 选项说明只在行尾图标中展开，不占菜单正文。 */
-                  const help =
-                    decision === 'full-access'
-                      ? copy.fullAccessScope
-                      : decision === 'acceptWithExecpolicyAmendment' && amendment
-                        ? `${copy.similarCommandRule}: ${amendment.acceptWithExecpolicyAmendment.execpolicy_amendment.join(' ')}`
-                        : props.kind === 'file' && decision === 'acceptForSession'
-                          ? copy.allEditScope
-                          : null;
-                  /** 说明按钮使用准确的选项名称，不参与审批提交。 */
-                  const title = decision === 'full-access' ? copy.fullAccess : copy[decision];
-                  return (
-                    <div key={decision} className="session-approval-grant-menu-row" role="none">
-                      <Button
-                        unstyled
-                        type="button"
-                        role="menuitem"
-                        className="session-approval-grant-menu-item"
-                        data-danger={decision === 'full-access' || undefined}
-                        onClick={() => {
-                          if (decision === 'full-access') {
-                            closeMenu();
-                            setConfirmingFullAccess(true);
-                          } else choose(decision);
-                        }}
-                      >
-                        <span className="session-approval-grant-menu-label">{title}</span>
-                      </Button>
-                      {help && menuOpen ? <ApprovalDecisionHelp title={title} description={help} /> : null}
-                    </div>
-                  );
-                })}
+                {scopes.map(({ title, help, select, danger }) => (
+                  <div key={title} className="session-approval-grant-menu-row" role="none">
+                    <Button
+                      unstyled
+                      type="button"
+                      role="menuitem"
+                      className="session-approval-grant-menu-item"
+                      data-danger={danger || undefined}
+                      onClick={() => {
+                        closeMenu();
+                        select?.();
+                      }}
+                    >
+                      <span className="session-approval-grant-menu-label">{title}</span>
+                    </Button>
+                    {menuOpen ? <ApprovalDecisionHelp title={title} description={help} /> : null}
+                  </div>
+                ))}
               </div>
             ) : null}
             <MotionPresence>
@@ -1511,7 +1516,7 @@ export function supportedRequestDecisions(request: NativePendingRequest): Suppor
   if (kind === 'file') {
     if (request.payload.grantRoot !== undefined && request.payload.grantRoot !== null) decisions = decisions.filter((decision) => decision !== 'accept' && decision !== 'acceptForSession');
   }
-  if (kind === 'file' && decisions.length === 0 && advertised.length === 0 && hasCanonicalLinkedFileApprovalDetails(request)) decisions = ['accept', 'acceptForSession', 'decline', 'cancel'];
+  if (kind === 'file' && decisions.length === 0 && advertised.length === 0 && hasCanonicalLinkedFileApprovalDetails(request.payload)) decisions = ['accept', 'acceptForSession', 'decline', 'cancel'];
   if (isAcpAgentKind(request.payload.agentKind)) return hasCompleteApprovalDetails(request) ? decisions : decisions.filter(isFailClosedDecision);
   if (decisions.length === 0) decisions = ['decline', 'cancel'];
   if (!hasCompleteApprovalDetails(request)) return ensureFailClosedDecisions(decisions.filter(isFailClosedDecision));
@@ -1582,29 +1587,14 @@ function hasCompleteApprovalDetails(request: NativePendingRequest): boolean {
   const kind = requestKind(request);
   if (kind === 'command') {
     if (isAcpAgentKind(request.payload.agentKind) && request.payload.nativeTool === true) return Boolean(stringValue(request.payload.toolName)) && isRecord(request.payload.args) && Object.keys(request.payload.args).length > 0;
-    const command = request.payload.command;
-    return typeof command === 'string' ? Boolean(command.trim()) : Array.isArray(command) && command.length > 0 && command.every((part) => typeof part === 'string' && Boolean(part.trim()));
+    return hasApprovalCommand(request.payload.command);
   }
   if (kind === 'file') {
     const audit = fileApprovalAudit(request);
     if (audit) return audit.status === 'auditable' && audit.paths.length > 0;
-    return Boolean(stringValue(request.payload.path) ?? stringValue(request.payload.filePath) ?? stringValue(request.payload.grantRoot)) || hasCanonicalLinkedFileApprovalDetails(request);
+    return Boolean(stringValue(request.payload.path) ?? stringValue(request.payload.filePath) ?? stringValue(request.payload.grantRoot)) || hasCanonicalLinkedFileApprovalDetails(request.payload);
   }
   return true;
-}
-
-function hasCanonicalLinkedFileApprovalDetails(request: NativePendingRequest): boolean {
-  if (requestKind(request) !== 'file' || !hasOnlyKeys(request.payload, ['threadId', 'turnId', 'itemId', 'startedAtMs', 'reason', 'grantRoot', 'availableDecisions'])) return false;
-  return (
-    Boolean(stringValue(request.payload.threadId)) &&
-    Boolean(stringValue(request.payload.turnId)) &&
-    Boolean(stringValue(request.payload.itemId)) &&
-    typeof request.payload.startedAtMs === 'number' &&
-    Number.isFinite(request.payload.startedAtMs) &&
-    request.payload.startedAtMs >= 0 &&
-    (request.payload.reason === undefined || request.payload.reason === null || typeof request.payload.reason === 'string') &&
-    (request.payload.grantRoot === undefined || request.payload.grantRoot === null)
-  );
 }
 
 function requestImpact(request: NativePendingRequest, language: SessionUiLanguage): string {

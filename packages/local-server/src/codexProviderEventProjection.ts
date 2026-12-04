@@ -29,7 +29,7 @@ import type { CodexModelRequestTimingTracker } from './codexModelRequestTiming.j
 import type { NativeUserMessageProjection } from './codexNativeUserMessageProjection.js';
 import type { CodexRolloutRequestUserInputRecovery } from './codexRolloutRequestUserInput.js';
 import {
-  canAutoApproveCodexRequestInFullAccess,
+  canAutoApproveCodexRequest,
   completedItemProjection,
   commandTerminationProjection,
   coordinatorError,
@@ -1666,12 +1666,13 @@ export async function projectCodexProviderEvent(dependencies: CodexProviderEvent
         }
       } else if (request.status === 'pending') {
         const activeContext = contexts.get(conversation.id) ?? contextFromConversation(conversation);
-        /** 完全访问升格后自动放行同轮合规命令与文件审批；否则沿用原会话文件编辑授权。 */
-        const autoApproveResponse: RespondNativeRequestInput['response'] | null = canAutoApproveCodexRequestInFullAccess(requestKind, params, conversation, activeContext, options.providerItems)
-          ? { type: requestKind as 'command' | 'file', decision: 'accept' }
-          : requestKind === 'file' && options.conversations.hasSessionFileEditGrant(conversation.id) && hasAuditableFileApprovalTarget(params, conversation, activeContext, options.providerItems)
-            ? { type: 'file', decision: 'accept' }
-            : null;
+        const scopedApproval = activeContext.permissionMode === 'full-access' || (turn && options.requests.hasTurnApproval(conversation.id, turn.id));
+        const autoApproveResponse: RespondNativeRequestInput['response'] | null =
+          scopedApproval && canAutoApproveCodexRequest(requestKind, params, conversation, activeContext, options.providerItems)
+            ? { type: requestKind as 'command' | 'file', decision: 'accept' }
+            : requestKind === 'file' && options.conversations.hasSessionFileEditGrant(conversation.id) && hasAuditableFileApprovalTarget(params, conversation, activeContext, options.providerItems)
+              ? { type: 'file', decision: 'accept' }
+              : null;
         let automaticallyApproved = false;
         if (autoApproveResponse) {
           try {

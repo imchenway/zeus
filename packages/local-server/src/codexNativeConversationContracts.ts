@@ -564,6 +564,8 @@ type NativeServerRequestResponse = CodexServerRequestResponse extends infer Resp
 export interface RespondNativeRequestInput {
   requestId: string;
   response: NativeServerRequestResponse;
+  /** 普通审批成功后，允许同一活动轮次复用授权。 */
+  approveForTurn?: boolean;
   answerAttachments?: NativeQuestionAnswerAttachmentInput[];
   /** 仅用于已回答记录的受控展示元数据，不发送给 Provider。 */
   answerAttachmentPresentation?: Record<string, Array<Record<string, unknown>>>;

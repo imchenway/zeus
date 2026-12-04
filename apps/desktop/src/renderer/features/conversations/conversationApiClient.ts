@@ -352,7 +352,13 @@ export function createConversationApiClient(transport: LocalApiTransport): Conve
       return transport.request<NativeGoalResponse & { cleared: boolean }>(`${conversationPath(projectId, conversationId)}/goal`, jsonRequest('DELETE', body));
     },
     updateNativeNextTurnSettings: async (projectId, conversationId, settings) => {
-      const body = await buildConversationCommandRequest({ commandType: conversationClientCommandTypes.nextTurnSettingsUpdate, conversationId, value: settings });
+      // 运行时选择还含 agentKind 等发送参数，保存设置只传接口定义的字段。
+      const { model, effort, serviceTier, permissionMode, collaborationMode, contextCapacityTokens } = settings;
+      const body = await buildConversationCommandRequest({
+        commandType: conversationClientCommandTypes.nextTurnSettingsUpdate,
+        conversationId,
+        value: { model, effort, serviceTier, permissionMode, collaborationMode, contextCapacityTokens },
+      });
       return transport.request<NativeNextTurnSettings>(`${conversationPath(projectId, conversationId)}/next-turn-settings`, jsonRequest('PATCH', body));
     },
     connectEvents: (onEvent, options) => transport.connectEvents(onEvent, options),

@@ -1,5 +1,5 @@
 import { isAcpAgentKind } from '@zeus/ai-runtime';
-import { classifyAssistantMessage } from '@zeus/shared';
+import { classifyAssistantMessage, hasCanonicalLinkedFileApprovalDetails, isScopedExecutionApproval } from '@zeus/shared';
 import { userFacingErrorCause, type UserFacingErrorCause } from '@zeus/shared';
 import { createHash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
@@ -164,6 +164,7 @@ export function replayResolvedRequest(request: NonNullable<ReturnType<Conversati
   if (response.type !== expectedType[request.requestKind]) return null;
   const providerResponse = { ...response };
   delete providerResponse.answerAttachments;
+  delete providerResponse.approvalScope;
   return {
     ...providerResponse,
     generationId: request.transportGenerationId,
@@ -579,19 +580,18 @@ export function isFileApprovalAllowedInContext(payload: Record<string, unknown>,
   return status === 'auditable' || (context.permissionMode === 'full-access' && context.workMode !== 'plan' && status === 'outside_project');
 }
 
-/** 本轮已升格完全访问时，仅自动放行非指派、非插件策略的常规命令或合规文件审批。 */
-export function canAutoApproveCodexRequestInFullAccess(
+/** 按当前权限及引擎选项核实可复用授权的命令、文件目标。 */
+export function canAutoApproveCodexRequest(
   requestKind: ConversationServerRequestKind,
   payload: Record<string, unknown>,
   conversation: ZeusConversationWithMessagesRecord,
   context: ConversationDispatchContext,
   providerItems: ConversationProviderItemRepository,
 ): boolean {
-  if (context.permissionMode !== 'full-access' || context.workMode === 'plan') return false;
-  if (payload.taskWorkAssignment || payload.zeusPluginToolApproval === true) return false;
+  if (context.workMode === 'plan' || !isScopedExecutionApproval(requestKind, payload)) return false;
   if (requestKind === 'command') return isAdvertisedCommandDecision(payload, 'accept');
-  if (requestKind === 'file') return (payload.grantRoot === undefined || payload.grantRoot === null) && isFileApprovalAllowedInContext(payload, conversation, context, providerItems);
-  return false;
+  const implicitFileDecisions = payload.availableDecisions == null || (Array.isArray(payload.availableDecisions) && payload.availableDecisions.length === 0);
+  return (isAdvertisedCommandDecision(payload, 'accept') || (implicitFileDecisions && hasCanonicalLinkedFileApprovalDetails(payload))) && isFileApprovalAllowedInContext(payload, conversation, context, providerItems);
 }
 
 export function inspectFileApprovalTargets(payload: Record<string, unknown>, conversation: ZeusConversationRecord, projectRoot: string | null, providerItems: ConversationProviderItemRepository): FileApprovalTargetAudit {

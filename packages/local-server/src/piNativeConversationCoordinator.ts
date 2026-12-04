@@ -5,7 +5,7 @@ import { piSdkBinaryVersion } from '@zeus/ai-runtime';
 import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
 import { taskWorkAssignmentApproval } from './taskWorkAssignmentApproval.js';
 import { compactLargeToolPayload, LARGE_TOOL_PAYLOAD_COMPACT_BYTES } from './conversationStorageCompaction.js';
-import type { AsyncQuestionAnswer, ConversationResource } from '@zeus/shared';
+import { isScopedExecutionApproval, type AsyncQuestionAnswer, type ConversationResource } from '@zeus/shared';
 import { createHash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
@@ -3617,7 +3617,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       if (permission.permissionDecision === 'deny') throw piError('ZEUS_PLUGIN_HOOK_PERMISSION_DENIED', permission.permissionDecisionReason ?? 'Plugin Hook 已拒绝工具审批。');
       if (permission.permissionDecision === 'allow') approvalSource = 'permission_hook';
       else {
-        if (!(await requestApproval(context, { ...request, args }))) throw piError('ZEUS_PLUGIN_MCP_TOOL_DECLINED', '用户已拒绝 Plugin MCP 工具。');
+        if (!(await requestApproval(context, { ...request, toolName: tool.name, args }))) throw piError('ZEUS_PLUGIN_MCP_TOOL_DECLINED', '用户已拒绝 Plugin MCP 工具。');
         approvalSource = 'user';
       }
     }
@@ -3775,9 +3775,10 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
 
   /** 同步问题与审批使用同一持久请求，先注册答复通道再公开问题。 */
   async function requestInteraction(context: PiConversationContext, request: PiZeusToolRequest, kind: 'command' | 'file' | 'request_user_input', payload: Record<string, unknown>, delivered?: Promise<boolean>): Promise<unknown> {
-    const activeRun = [...runs.values()].reverse().find((candidate) => candidate.conversationId === context.conversationId);
-    if (!activeRun || (acp && (activeRun.providerTurnId !== request.nativeRunId || activeRun.providerThreadId !== request.session.nativeSessionId))) throw piError('ZEUS_PI_RUN_NOT_ACTIVE', '工具请求没有对应的活动轮次。');
+    const activeRun = runs.get(request.nativeRunId);
+    if (!activeRun || activeRun.conversationId !== context.conversationId || activeRun.providerThreadId !== request.session.nativeSessionId) throw piError('ZEUS_PI_RUN_NOT_ACTIVE', '工具请求没有对应的活动轮次。');
     if (request.signal?.aborted) throw piError('ZEUS_PI_TOOL_ABORTED', 'Pi 工具请求已中止。');
+    if (canAutoApproveToolRequest(kind, payload, context) && options.requests.hasTurnApproval(context.conversationId, activeRun.turnId)) return { decision: 'accept' };
     const timestamp = options.now();
     const activeTurn = options.turns.getById(activeRun.turnId);
     if (activeTurn) options.turns.upsert({ ...activeTurn, status: 'waiting', completedAt: null, updatedAt: timestamp, agentKind: runtimeKind, nativeRunId: activeRun.providerTurnId });
@@ -3803,6 +3804,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     if (request.signal?.aborted) abort();
     try {
       await options.db.save();
+      if (options.requests.getById(persisted.id)?.status !== 'pending') return await response;
       publish('conversation.request.created', context.conversationId, { requestId: persisted.id, requestKind: kind, request: nativePendingRequestProjection(persisted, options.transcripts) });
       if (!acp && kind !== 'request_user_input' && !payload.taskWorkAssignment && context.permissionMode === 'auto-review') {
         // 审查与人工回答竞争同一持久请求；先解决者生效，迟到结果不得覆盖。
@@ -3829,7 +3831,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             review = { decision: 'manual', reason: '独立审查超时或不可用，已转人工处理。', tokensUsed: null };
             activeRun.usageComplete = false;
           }
-          if (request.signal?.aborted || options.requests.getById(persisted.id)?.status !== 'pending') return;
+          if (request.signal?.aborted || !pendingApprovals.has(persisted.id) || options.requests.getById(persisted.id)?.status !== 'pending') return;
           if (review.decision === 'manual') {
             await persistToolMessage(context, request, 'agentMessage', review.reason, { approvalRequestId: persisted.id, approvalReview: review });
             return;
@@ -3841,7 +3843,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           finish(decision);
         })().catch(() => {
           // 审查记录失败保留人工请求，绝不默认放行。
-          publish('conversation.request.created', context.conversationId, { requestId: persisted.id, requestKind: kind, request: nativePendingRequestProjection(persisted, options.transcripts) });
+          if (options.requests.getById(persisted.id)?.status === 'pending')
+            publish('conversation.request.created', context.conversationId, { requestId: persisted.id, requestKind: kind, request: nativePendingRequestProjection(persisted, options.transcripts) });
         });
       }
       const answered = await response;
@@ -4234,7 +4237,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         if (acpDriver) void acpDriver.updatePermissionMode(context.session, { workMode: context.workMode, permissionMode }).catch(() => undefined);
       }
     },
-    respondToRequest: async function respondToRequest(input: { requestId: string; response: unknown }, drainSiblings = true): Promise<void> {
+    respondToRequest: async function respondToRequest(input: { requestId: string; response: unknown; approveForTurn?: boolean }, drainSiblings = true): Promise<void> {
       const request = options.requests.getById(input.requestId);
       if (!request || request.status !== 'pending') throw piError('ZEUS_PI_APPROVAL_NOT_PENDING', '该请求已不在等待。');
       const pending = pendingApprovals.get(request.id);
@@ -4281,6 +4284,10 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       }
       if (!pending) throw piError('ZEUS_PI_APPROVAL_CHANNEL_UNAVAILABLE', '原工具审批通道已断开；不能自动重放可能已执行的操作。');
       if (!activeRun || activeRun.turnId !== request.turnId) throw piError('ZEUS_PI_QUESTION_TURN_CHANGED', '原问题所属轮次已结束，不能向其他轮次提交回答。');
+      const activeContext = contexts.get(pending.session.nativeSessionId);
+      if (input.approveForTurn && (!activeContext || !canAutoApproveToolRequest(request.requestKind, asRecord(JSON.parse(request.payloadJson)), activeContext))) {
+        throw piError('ZEUS_INVALID_SERVER_REQUEST_RESPONSE', '当前请求无法授予本轮权限，请按单次请求处理。');
+      }
       const reply = { session: pending.session, requestId: request.id, response: input.response };
       if (pending.delivered) {
         const payload = asRecord(JSON.parse(request.payloadJson));
@@ -4295,26 +4302,23 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           }
           throw piError(runtimeKind === 'grok' ? 'ZEUS_GROK_INTERACTION_UNDELIVERED' : 'ZEUS_AGY_INTERACTION_UNDELIVERED', `原 ${providerName} 轮次未确认收到答复。`);
         }
-      }
+      } else if (input.approveForTurn) await driver.respondToInteraction(reply);
+      if (input.approveForTurn && options.requests.getById(request.id)?.status !== 'pending') throw piError('ZEUS_PI_APPROVAL_NOT_PENDING', '该请求已处理，本轮授权未生效。');
       const timestamp = options.now();
-      options.requests.resolve(request.id, { response: input.response, resolvedAt: timestamp });
+      options.requests.resolve(request.id, { response: input.approveForTurn ? { ...asRecord(input.response), approvalScope: 'turn' } : input.response, resolvedAt: timestamp });
       const activeTurn = options.turns.getLatestActiveByConversation(request.conversationId);
       if (activeTurn?.id === request.turnId && !options.requests.listPendingByConversation(request.conversationId).some((item) => item.turnId === request.turnId)) {
         options.turns.upsert({ ...activeTurn, status: 'running', completedAt: null, updatedAt: timestamp, agentKind: runtimeKind, nativeRunId: activeRun.providerTurnId });
         options.conversations.updateAgentRuntime(request.conversationId, { providerState: 'active', status: 'running' });
       }
       await options.db.save();
-      if (!pending.delivered) await driver.respondToInteraction(reply);
+      if (!pending.delivered && !input.approveForTurn) await driver.respondToInteraction(reply);
       publish('conversation.request.resolved', request.conversationId, { requestId: request.id, requestKind: request.requestKind });
-      // 本轮已升格完全访问且本次为允许决定时，顺带放行同轮中排在后面的并行工具审批。
+      // 复用已送达的本轮授权或会话权限，处理排队中的同轮审批。
       if (drainSiblings && (request.requestKind === 'command' || request.requestKind === 'file') && asRecord(input.response).decision === 'accept') {
-        const activeContext = [...contexts.values()].find((candidate) => candidate.conversationId === request.conversationId);
-        if (activeContext?.permissionMode === 'full-access' && activeContext.workMode !== 'plan') {
+        if (activeContext && (activeContext.permissionMode === 'full-access' || options.requests.hasTurnApproval(request.conversationId, activeRun.turnId))) {
           for (const sibling of options.requests.listPendingByConversation(request.conversationId)) {
-            if (sibling.id === request.id || sibling.turnId !== request.turnId || (sibling.requestKind !== 'command' && sibling.requestKind !== 'file')) continue;
-            const siblingPayload = asRecord(JSON.parse(sibling.payloadJson));
-            if (siblingPayload.taskWorkAssignment || (typeof siblingPayload.toolName === 'string' && siblingPayload.toolName.startsWith('zeus_mcp_'))) continue;
-            if (!Array.isArray(siblingPayload.availableDecisions) || !siblingPayload.availableDecisions.includes('accept')) continue;
+            if (sibling.id === request.id || sibling.turnId !== request.turnId || !canAutoApproveToolRequest(sibling.requestKind, asRecord(JSON.parse(sibling.payloadJson)), activeContext)) continue;
             try {
               await respondToRequest({ requestId: sibling.id, response: { type: sibling.requestKind, decision: 'accept' } }, false);
             } catch {
@@ -4744,6 +4748,17 @@ function messageText(message: Record<string, unknown>): string {
     })
     .join('\n')
     .trim();
+}
+
+/** 普通审批须有当前运行时可交付的允许选项；计划模式保持逐次处理。 */
+function canAutoApproveToolRequest(kind: string, payload: Record<string, unknown>, context: PiConversationContext): boolean {
+  return (
+    context.workMode !== 'plan' &&
+    isScopedExecutionApproval(kind, payload) &&
+    (kind !== 'file' || (typeof payload.path === 'string' && Boolean(payload.path.trim()))) &&
+    Array.isArray(payload.availableDecisions) &&
+    payload.availableDecisions.includes('accept')
+  );
 }
 
 function readApprovalDecision(value: unknown): boolean {

@@ -11660,18 +11660,13 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   pointer-events: none;
 }
 
-.session-codex-parity-v1 .session-approval-grant-control > .session-request-grant-menu-trigger {
-  gap: 6px;
-  padding-inline: 13px 10px;
-}
-
 .session-codex-parity-v1 .session-approval-grant-control > .session-request-grant-chevron {
   flex: 0 0 28px;
   inline-size: 28px;
   padding: 0;
 }
 
-.session-codex-parity-v1 .session-approval-grant-control > :is(.session-request-grant-chevron, .session-request-grant-menu-trigger) > svg {
+.session-codex-parity-v1 .session-approval-grant-control > .session-request-grant-chevron > svg {
   block-size: 12px;
   color: oklch(99% 0.002 255);
   fill: currentColor;

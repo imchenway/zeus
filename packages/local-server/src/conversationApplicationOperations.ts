@@ -1989,16 +1989,20 @@ export function createConversationApplicationOperations(dependencies: Conversati
     const runtimeConversation = providerRequest.conversationId === conversation.id ? conversation : participant?.conversationId === conversation.id ? conversations.getById(providerRequest.conversationId) : undefined;
     if (!runtimeConversation) throw Object.assign(nativeApiError('ZEUS_CODEX_SERVER_REQUEST_NOT_FOUND', 'Codex server request not found'), { statusCode: 404 });
     const response = normalizeNativeServerRequestResponse(providerRequest.requestKind, input.response);
+    const approvalScope = input.response.approvalScope;
+    if (approvalScope !== undefined && (approvalScope !== 'turn' || (response.type !== 'command' && response.type !== 'file') || response.decision !== 'accept')) {
+      throw nativeApiError('ZEUS_INVALID_SERVER_REQUEST_RESPONSE', '本轮授权仅适用于允许命令或文件操作。');
+    }
+    const reply = { requestId: providerRequest.id, response, approveForTurn: approvalScope === 'turn' };
     const project = projects.getById(conversation.projectId);
     if (!project) throw Object.assign(nativeApiError('ZEUS_PROJECT_NOT_FOUND', 'Conversation project not found.'), { statusCode: 404 });
     const answerAttachmentInput = normalizeRequestUserInputAnswerAttachments(providerRequest, input.response, project.localPath);
     if (isManagedAgentKind(runtimeConversation.agentKind)) {
       if (answerAttachmentInput.groups.length > 0) throw nativeApiError('ZEUS_REQUEST_ANSWER_ATTACHMENTS_UNSUPPORTED', 'SDK request answers do not support structured attachments.');
-      await sdkCoordinator(runtimeConversation.agentKind).respondToRequest({ requestId: providerRequest.id, response });
+      await sdkCoordinator(runtimeConversation.agentKind).respondToRequest(reply);
     } else {
       await codexNativeCoordinator.respondToRequest({
-        requestId: providerRequest.id,
-        response,
+        ...reply,
         ...(answerAttachmentInput.groups.length ? { answerAttachments: answerAttachmentInput.groups } : {}),
         ...(Object.keys(answerAttachmentInput.presentation).length ? { answerAttachmentPresentation: answerAttachmentInput.presentation } : {}),
       });

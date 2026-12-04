@@ -59,7 +59,7 @@ import { projectNativeConversationTitle } from './nativeConversationTitle.js';
 import {
   buildInteractionRecoveryContinuation,
   buildInteractionRecoveryDisplayText,
-  canAutoApproveCodexRequestInFullAccess,
+  canAutoApproveCodexRequest,
   coordinatorError,
   evaluateCommandApproval,
   existingDirectoryRealpath,
@@ -2296,6 +2296,15 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     const providerRequestId = JSON.parse(request.providerRequestIdJson) as string | number;
     const response = input.response;
     const payload = parseJsonRecord(request.payloadJson);
+    if (
+      input.approveForTurn &&
+      (!request.turnId ||
+        options.turns.getLatestActiveByConversation(conversation.id)?.id !== request.turnId ||
+        !options.manager.hasGeneration(request.transportGenerationId) ||
+        !canAutoApproveCodexRequest(request.requestKind, payload, conversation, context, options.providerItems))
+    ) {
+      throw invalidServerRequestResponse('当前请求无法授予本轮权限，请按单次请求处理。');
+    }
     // 重启后的插件确认复用持久续接流程；只有原连接仍有效时才调用内存中的审批回调。
     const pluginToolResponse = options.manager.hasGeneration(request.transportGenerationId) ? await pluginToolApprovals.tryRespond(request, response) : null;
     if (pluginToolResponse) return pluginToolResponse;
@@ -2386,7 +2395,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
       threadId: providerThreadId,
       turnId: providerTurnId,
       commandKey: `server-request:${request.id}`,
-      requestIdentity: wireResponse,
+      requestIdentity: input.approveForTurn ? { ...wireResponse, approvalScope: 'turn' } : wireResponse,
       issuedAt: request.createdAt,
       providerGenerationId: request.transportGenerationId,
       invoke: (traceIdentity) => options.manager.respondToServerRequest({ ...wireResponse, traceIdentity }),
@@ -2395,14 +2404,15 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     const effectiveResponse = stripRequestTransport(wireResponse);
     const secret = request.containsSecret && effectiveResponse.type === 'request_user_input';
     options.requests.resolve(request.id, {
-      response: requestResponseWithAttachmentPresentation(effectiveResponse, input.answerAttachmentPresentation),
+      response: input.approveForTurn ? { ...effectiveResponse, approvalScope: 'turn' } : requestResponseWithAttachmentPresentation(effectiveResponse, input.answerAttachmentPresentation),
       isSecret: secret,
       ...(secret && effectiveResponse.type === 'request_user_input'
         ? { questionIds: Object.keys(effectiveResponse.answers), answerCount: Object.values(effectiveResponse.answers).reduce((total, answer) => total + answer.answers.length, 0) }
         : {}),
       resolvedAt: now(),
     });
-    if (turn?.providerTurnId) {
+    // 等待引擎答复期间轮次可能已经结束，不让迟到的审批重新激活旧轮次。
+    if (turn?.providerTurnId && options.turns.getLatestActiveByConversation(conversation.id)?.id === turn.id) {
       const pending = options.requests.listByConversation(conversation.id).find((candidate) => candidate.turnId === turn.id && candidate.status === 'pending' && options.manager.hasGeneration(candidate.transportGenerationId));
       if (pending) {
         options.turns.upsert({ ...turn, status: 'waiting', updatedAt: now() });
@@ -2436,15 +2446,15 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
       requestKind: request.requestKind,
       ...('decision' in effectiveResponse ? { effectiveDecision: effectiveResponse.decision } : {}),
     });
-    // 本轮已升格完全访问且本次为允许决定时，顺带放行同轮中排在后面的并行命令/文件审批。
+    // 同轮已排队的审批与后续到达的请求复用相同的授权范围。
     if (drainSiblings && turn?.providerTurnId && (request.requestKind === 'command' || request.requestKind === 'file') && 'decision' in effectiveResponse && isGrantDecision(effectiveResponse.decision)) {
       const latestContext = contexts.get(conversation.id) ?? contextFromConversation(requireConversation(conversation.id));
-      if (latestContext.permissionMode === 'full-access' && latestContext.workMode !== 'plan') {
+      if (latestContext.permissionMode === 'full-access' || options.requests.hasTurnApproval(conversation.id, turn.id)) {
         const latestConversation = requireConversation(conversation.id);
-        for (const sibling of options.requests.listByConversation(conversation.id)) {
-          if (sibling.id === request.id || sibling.turnId !== turn.id || sibling.status !== 'pending' || !options.manager.hasGeneration(sibling.transportGenerationId)) continue;
+        for (const sibling of options.requests.listPendingByConversation(conversation.id)) {
+          if (sibling.id === request.id || sibling.turnId !== turn.id || !options.manager.hasGeneration(sibling.transportGenerationId)) continue;
           const siblingPayload = parseJsonRecord(sibling.payloadJson);
-          if (!canAutoApproveCodexRequestInFullAccess(sibling.requestKind, siblingPayload, latestConversation, latestContext, options.providerItems)) continue;
+          if (!canAutoApproveCodexRequest(sibling.requestKind, siblingPayload, latestConversation, latestContext, options.providerItems)) continue;
           try {
             await respondToRequest({ requestId: sibling.id, response: { type: sibling.requestKind as 'command' | 'file', decision: 'accept' } }, false);
           } catch {

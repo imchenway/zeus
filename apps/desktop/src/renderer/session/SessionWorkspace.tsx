@@ -2863,8 +2863,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         /** 立即升格当前轮与后续轮次的完全访问权限。 */
         const settings = { ...composerRuntimeSettings, permissionMode: 'full-access' as const };
         await actions.onNextTurnSettingsChange(settings);
-        if (workspaceIdentityRef.current !== conversationId) return;
-        updateComposerRuntimeSettings(settings, false);
+        if (workspaceIdentityRef.current === conversationId) updateComposerRuntimeSettings(settings, false);
       }
       await actions.onRespondToRequest(request.id, response);
     } catch (error) {
@@ -3449,6 +3448,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   function renderBottomInteraction(): ReactNode {
     if (props.suppressComposer || props.historyOnly) return null;
     if (blockingPendingRequest) {
+      const canGrantScope = !composerReadOnly && Boolean(actions.onRespondToRequest) && (props.state?.snapshot?.collaborationMode ?? props.conversation?.collaborationMode) !== 'plan';
       return (
         <section className="session-interaction-dock" aria-label={props.language === 'zh-CN' ? '待处理交互' : 'Pending interaction'}>
           {renderQueuedConversationMessages()}
@@ -3462,7 +3462,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
             busy={isRequestResponseBusy(props.state?.busyOperation ?? null, blockingPendingRequest.id)}
             error={requestErrors[blockingPendingRequest.id]}
             onRespond={(_requestId, response) => respond(blockingPendingRequest, response)}
-            onRespondWithFullAccess={!composerReadOnly && composerRuntimeSettings && actions.onNextTurnSettingsChange ? (_requestId, response) => respond(blockingPendingRequest, response, true) : undefined}
+            allowTurnApproval={canGrantScope}
+            onRespondWithFullAccess={
+              canGrantScope && blockingPendingRequest.conversationId === props.state?.conversationId && composerRuntimeSettings && actions.onNextTurnSettingsChange
+                ? (_requestId, response) => respond(blockingPendingRequest, response, true)
+                : undefined
+            }
             onSnooze={actions.onSnoozeRequest ? () => actions.onSnoozeRequest?.(blockingPendingRequest.id) : undefined}
             onChooseAttachments={actions.onChooseStartAttachments}
             answerAttachmentsSupported={(props.state?.snapshot?.agent?.kind ?? props.conversation?.agent?.kind ?? 'codex') === 'codex'}

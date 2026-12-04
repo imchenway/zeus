@@ -3111,6 +3111,21 @@ export class ConversationServerRequestRepository {
     return this.db.select<DbConversationServerRequestRow>(`SELECT * FROM conversation_server_requests WHERE conversation_id = ? AND status = 'pending' ORDER BY created_at, id`, [conversationId]).map(mapConversationServerRequestRow);
   }
 
+  /** 只复用本会话活动轮次中用户已批准的整轮授权。 */
+  hasTurnApproval(conversationId: string, turnId: string): boolean {
+    return Boolean(
+      this.db.get(
+        `SELECT 1 FROM conversation_server_requests r
+       JOIN conversation_turns t ON t.id = r.turn_id AND t.conversation_id = r.conversation_id
+       WHERE r.conversation_id = ? AND r.turn_id = ? AND t.completed_at IS NULL AND t.status IN ('running', 'waiting', 'dispatching')
+         AND r.request_kind IN ('command', 'file') AND r.status = 'resolved'
+         AND json_extract(r.response_json, '$.decision') = 'accept' AND json_extract(r.response_json, '$.approvalScope') = 'turn'
+       LIMIT 1`,
+        [conversationId, turnId],
+      ),
+    );
+  }
+
   listPending(): ZeusConversationServerRequestRecord[] {
     return this.db.select<DbConversationServerRequestRow>(`SELECT * FROM conversation_server_requests WHERE status = 'pending' ORDER BY created_at, id`).map(mapConversationServerRequestRow);
   }
