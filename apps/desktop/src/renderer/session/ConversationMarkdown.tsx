@@ -818,18 +818,18 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
   const [diagnostic, setDiagnostic] = useState<string | null>(null);
   /** 源码视图保留原文，预览继续挂载以保留已有缩放状态。 */
   const [showSource, setShowSource] = useState(false);
-  /** 已解析源码的样式选择。流式更新后按原文匹配，避免沿用上一段源码的判定。 */
+  /** 保存已确定主题的源码，供后续片段尚未写完时继续显示。 */
   const [parsedStyle, setParsedStyle] = useState<{ source: string; useDefaultTheme: boolean; handDrawn: boolean; horizontalDirectionOffset?: number } | null>(null);
   /** 纵排时记住同一张图的横排宽度阈值，拉宽窗口后据此恢复横排。 */
   const [narrowLayout, setNarrowLayout] = useState<{ source: string; minimumWidth: number } | null>(null);
-  /** 只有当前源码的解析结果能控制预览。 */
-  const diagramStyle = parsedStyle?.source === props.node.code ? parsedStyle : null;
-  /** 手绘样式控制预览配置和相应图表的 SVG 绘制效果。 */
+  const diagramStyle = parsedStyle && props.node.code.startsWith(parsedStyle.source) ? parsedStyle : null;
   const handDrawn = diagramStyle?.handDrawn ?? false;
+  /** 当前片段尚不能确定作者主题时，继续绘制已经就绪的源码。 */
+  const previewSource = diagramStyle?.source ?? '';
   /** 默认手绘横图才需要对视口宽度切换方向。 */
   const directionOffset = diagramStyle?.horizontalDirectionOffset;
   /** 宽度阈值以原图源码为身份，避免沿用其他图的测量结果。 */
-  const responsiveSource = directionOffset === undefined ? undefined : props.node.code;
+  const responsiveSource = directionOffset === undefined ? undefined : previewSource;
   /** 原图命中纵排记录时，保留从横排 SVG 测出的宽度。 */
   const verticalWidth = responsiveSource === narrowLayout?.source ? narrowLayout?.minimumWidth : undefined;
   /** 横图先尝试紧凑横排，达到宽度阈值后再恢复该布局。 */
@@ -842,18 +842,25 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
   const streaming = phase === 'streaming' && Boolean(props.node.loading);
   /** Mermaid 的图形颜色跟随应用主题，而非固定使用浅色。 */
   const [isDark, setIsDark] = useState(false);
-  /** 换图、切换方向或主题时重建横图视图，使测量针对当前的 SVG。 */
+  /** 流式追加沿用已显示的图，闭合横图按实际布局重新测量。 */
   const previewKey = flowchartLayout ? `${isDark}:${flowchartLayout}:${responsiveSource}` : String(isDark);
   /** 只替换绘制用的代码，源码查看与复制继续读取助手原文。 */
   const node = useMemo(() => {
     /** 纵排只改预览用的方向，节点、连线和标签使用原图内容。 */
-    const source = flowchartLayout === 'vertical' && directionOffset !== undefined ? `${props.node.code.slice(0, directionOffset)}TB${props.node.code.slice(directionOffset + 2)}` : props.node.code;
+    const source = flowchartLayout === 'vertical' && directionOffset !== undefined ? `${previewSource.slice(0, directionOffset)}TB${previewSource.slice(directionOffset + 2)}` : previewSource;
+    let code = source;
+    if (source && handDrawn) {
+      code = handDrawnMermaidSource(source, isDark, flowchartLayout);
+    } else if (isDark && useDefaultTheme && source.trimStart().startsWith('---')) {
+      // YAML 头须留在首行，作者未指定配色时从正文末尾补入深色主题。
+      code += '\n%%{init: {"theme":"dark"}}%%';
+    }
     return {
       ...props.node,
-      code: handDrawn ? handDrawnMermaidSource(source, isDark, flowchartLayout) : source,
+      code,
       loading: streaming,
     };
-  }, [props.node, directionOffset, flowchartLayout, handDrawn, isDark, streaming]);
+  }, [props.node, directionOffset, flowchartLayout, handDrawn, isDark, previewSource, streaming, useDefaultTheme]);
   useLayoutEffect(() => {
     /** 应用主题由已有容器类和系统主题共同决定。 */
     const container = containerRef.current;
@@ -875,7 +882,7 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
   useLayoutEffect(() => {
     /** 手绘图按类别补齐绘制效果，深色主题同时修正亮底色块与节点文字对比度。 */
     const preview = previewRef.current;
-    if (!preview || (!isDark && !handDrawn)) return;
+    if (!preview) return;
     /** 上游异步替换 SVG，已有图形在主题规则变更时重新评估。 */
     let diagram: SVGSVGElement | null = null;
     /** 重新评估前恢复作者和主题的原始填充。 */
@@ -895,13 +902,15 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
     };
     /** 只处理新增的图表 SVG，手动缩放不改变流程图布局阈值。 */
     const applyDiagram = () => {
-      /** Mermaid 用无障碍描述标识图表类型。 */
-      const next = preview.querySelector<SVGSVGElement>('svg[aria-roledescription]');
+      /** 画布中的 SVG 才是图表，工具栏图标不代表首帧就绪。 */
+      const next = preview.querySelector<SVGSVGElement>('[data-mermaid-wrapper] svg');
       if (next === diagram) return;
       restore?.();
       diagram = next;
       restore = undefined;
       if (!diagram) return;
+      preview.dataset.rendered = 'true';
+      if (!isDark && !handDrawn) return;
       /** 先分离斜纹与轮廓，再为使用独立渲染器的图形补笔触。 */
       const restorePaint = improveMermaidPreviewContrast(diagram, isDark, handDrawn);
       /** 手绘效果与 SVG 实例同寿命。 */
@@ -942,7 +951,7 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
     },
     [languageLabels.diagramRenderFailed],
   );
-  /** 上游解析失败可能不触发渲染回调；直接核对闭合图表，避免把标题图标当作成功。 */
+  /** 流式片段按作者配置决定首帧主题，围栏闭合后再报告最终语法错误。 */
   useEffect(() => {
     /** 取消旧正文的异步结果，防止其错误覆盖新图表。 */
     let active = true;
@@ -953,13 +962,17 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
         setDiagnostic(languageLabels.diagramRuntimeUnavailable);
         return;
       }
-      if (streaming) return;
+      /** 只有初始化指令和 YAML 头可能覆盖手绘主题，普通片段直接交给流式绘图。 */
+      if (streaming && !props.node.code.includes('%%{') && !props.node.code.trimStart().startsWith('---')) {
+        setParsedStyle({ source: props.node.code, useDefaultTheme: false, handDrawn: true });
+        return;
+      }
       try {
         /** 未闭合语法返回 false，不让 Mermaid 额外插入错误图形。 */
         const parsed = await mermaid.parse(props.node.code, { suppressErrors: true });
         if (!active) return;
         if (parsed === false) {
-          setDiagnostic(`${languageLabels.diagramRenderFailed}${languageLabels.diagramSyntaxInvalid}`);
+          if (!streaming) setDiagnostic(`${languageLabels.diagramRenderFailed}${languageLabels.diagramSyntaxInvalid}`);
           return;
         }
         /** 显式主题由作者决定。带 YAML 头的图保留其元数据位置和原有渲染入口。 */
@@ -967,7 +980,7 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
         /** 所有 Mermaid 图型共用默认外观规则，作者提供的视图样式继续生效。 */
         const useHandDrawn = !authoredTheme && !parsed.config.themeCSS && (!parsed.config.look || parsed.config.look === 'handDrawn') && !props.node.code.trimStart().startsWith('---');
         /** 流程图会随可用宽度改变布局方向。 */
-        const responsiveFlowchart = useHandDrawn && /^flowchart(?:-|$)/.test(parsed.diagramType);
+        const responsiveFlowchart = !streaming && useHandDrawn && /^flowchart(?:-|$)/.test(parsed.diagramType);
         setParsedStyle({
           source: props.node.code,
           useDefaultTheme: !authoredTheme,
@@ -975,7 +988,7 @@ function ConversationMermaidNode(props: ComponentProps<typeof MermaidBlockNode>)
           horizontalDirectionOffset: responsiveFlowchart ? horizontalFlowchartDirectionOffset(props.node.code) : undefined,
         });
       } catch (error) {
-        if (active) onRenderError(error);
+        if (active && !streaming) onRenderError(error);
       }
     });
     return () => {

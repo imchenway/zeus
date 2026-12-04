@@ -3,6 +3,11 @@
   min-block-size: 5rem;
 }
 
+/* 首帧出现后，后续片段和布局重绘沿用图表，不再显示加载提示。 */
+.session-mermaid-preview[data-rendered='true'] .mermaid-loading {
+  display: none;
+}
+
 /* 仅在源码视图建立定位容器，预览的缩放锚点仍在底部工具栏。 */
 .session-mermaid-content:has(> .session-mermaid-preview[inert]:not([hidden])) {
   position: relative;
