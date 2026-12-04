@@ -1,36 +1,58 @@
-import { spawn } from 'node:child_process';
+import { execFile as execFileCallback } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { rename, unlink } from 'node:fs/promises';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { text } from 'node:stream/consumers';
+import { promisify } from 'node:util';
 import { createExecutionHostControlClient, readExecutionHostRendezvous } from './executionHostProtocol.js';
 import { readReleaseInstallerBootstrap, releaseInstallerProtocolVersion, writeReleaseInstallerResult, type ReleaseInstallerBootstrap, type ReleaseInstallerResult } from './releaseInstallerProtocol.js';
 import { verifyReleaseApp } from './releaseUpdateService.js';
 
+const execFile = promisify(execFileCallback);
 const mainExitTimeoutMs = 10 * 60_000;
 const reopenedUiTimeoutMs = 90_000;
 const reopenedUiTestTimeoutMs = 10_000;
 const pollIntervalMs = 250;
 
+/** 系统可能已经启动新版，缺少确切 PID 时必须保留现场。 */
+class UnknownAppLaunchError extends Error {}
+
 async function runReleaseInstaller(): Promise<void> {
   const bootstrapPath = process.env.ZEUS_RELEASE_INSTALLER_BOOTSTRAP_PATH?.trim();
   if (!bootstrapPath) throw new Error('ZEUS_RELEASE_INSTALLER_BOOTSTRAP_PATH is required.');
   const bootstrap = await readReleaseInstallerBootstrap(bootstrapPath);
-  await unlink(bootstrapPath).catch(() => undefined);
+  let launchEnvironment: NodeJS.ProcessEnv;
   try {
     if (bootstrap.protocolVersion !== releaseInstallerProtocolVersion) throw new Error('Zeus release installer protocol is incompatible.');
     validateInstallerPaths(bootstrap);
+    // 就绪前取回原界面的环境，包含自定义数据目录和 Test 隔离设置。
+    const socketPath = process.argv[2];
+    if (!socketPath) throw new Error('缺少安装环境交接地址。');
+    launchEnvironment = JSON.parse(await text(createConnection(socketPath))) as NodeJS.ProcessEnv;
+    delete launchEnvironment.ELECTRON_RUN_AS_NODE;
+    delete launchEnvironment.ZEUS_RELEASE_INSTALLER_BOOTSTRAP_PATH;
+    if (launchEnvironment.ZEUS_USER_DATA_DIR) launchEnvironment.ZEUS_USER_DATA_DIR = bootstrap.userDataPath;
     await updateResult(bootstrap, 'ready', '安装辅助进程已经就绪，正在等待旧界面退出。');
   } catch (error) {
     await updateResult(bootstrap, 'failed', error instanceof Error ? error.message : String(error)).catch(() => undefined);
     throw error;
   }
   if (!(await waitForProcessExit(bootstrap.mainPid, mainExitTimeoutMs))) {
+    await unlink(bootstrapPath).catch(() => undefined);
     await updateResult(bootstrap, 'failed', '旧界面未在允许时间内退出，安装没有开始。');
     process.exitCode = 1;
     return;
   }
 
+  // 旧界面退出后才消费安装许可；Main 取消就绪等待时会先撤销此文件。
+  try {
+    await unlink(bootstrapPath);
+  } catch (error) {
+    await updateResult(bootstrap, 'failed', isNodeError(error, 'ENOENT') ? '安装交接已取消，更新没有开始。' : '无法确认安装许可，更新没有开始。');
+    throw error;
+  }
   await updateResult(bootstrap, 'installing', '正在原子替换 Zeus App。');
   let movedOriginal = false;
   let installedNewApp = false;
@@ -48,12 +70,17 @@ async function runReleaseInstaller(): Promise<void> {
     installedNewApp = true;
     await verifyReleaseApp(bootstrap.targetAppPath, bootstrap.expectedAppVersion, bootstrap.testMode, bootstrap.expectedAppSignature);
     const previousUiLeaseId = await readCurrentUiLeaseId(bootstrap.userDataPath);
-    newProcessPid = await launchApp(bootstrap.targetAppPath, bootstrap.executableRelativePath);
+    newProcessPid = await launchApp(bootstrap.targetAppPath, bootstrap.backupAppPath, launchEnvironment);
     const reconnected = await waitForExpectedUi(bootstrap.userDataPath, bootstrap.expectedAppVersion, bootstrap.testMode ? reopenedUiTestTimeoutMs : reopenedUiTimeoutMs, previousUiLeaseId);
     if (!reconnected) throw new Error('新版界面未在允许时间内重新连接执行宿主。');
     await updateResult(bootstrap, 'completed', '升级完成，新版 Zeus 已重新连接执行宿主；旧 App 备份将在该宿主停止后清理。');
   } catch (error) {
     const failure = error instanceof Error ? error : new Error(String(error));
+    if (failure instanceof UnknownAppLaunchError) {
+      await updateResult(bootstrap, 'failed', failure.message);
+      process.exitCode = 1;
+      return;
+    }
     if (!verifiedOriginal) {
       await updateResult(bootstrap, 'failed', `旧 App 校验失败，已停止更新：${failure.message}`);
       process.exitCode = 1;
@@ -69,7 +96,7 @@ async function runReleaseInstaller(): Promise<void> {
       }
       if (movedOriginal) await rename(bootstrap.backupAppPath, bootstrap.targetAppPath);
       await verifyReleaseApp(bootstrap.targetAppPath, bootstrap.previousAppVersion, bootstrap.testMode, bootstrap.previousAppSignature);
-      await launchApp(bootstrap.targetAppPath, bootstrap.executableRelativePath);
+      await launchApp(bootstrap.targetAppPath, bootstrap.targetAppPath, launchEnvironment);
       const rollbackReconnected = await waitForExpectedUi(bootstrap.userDataPath, bootstrap.previousAppVersion, bootstrap.testMode ? reopenedUiTestTimeoutMs : reopenedUiTimeoutMs, excludedUiLeaseId);
       if (!rollbackReconnected) throw new Error('旧 App 已恢复，但旧界面未能重新连接执行宿主。');
       await updateResult(bootstrap, 'rolled_back', `升级失败，已恢复旧 App：${failure.message}`);
@@ -80,22 +107,17 @@ async function runReleaseInstaller(): Promise<void> {
   }
 }
 
-async function launchApp(appPath: string, executableRelativePath: string): Promise<number> {
-  const environment = { ...process.env };
-  delete environment.ELECTRON_RUN_AS_NODE;
-  delete environment.ZEUS_RELEASE_INSTALLER_BOOTSTRAP_PATH;
-  const child = spawn(join(appPath, executableRelativePath), [], {
-    detached: true,
-    stdio: 'ignore',
-    env: environment,
+/** 使用本次更新发起版本的原生助手打开指定 App，回滚只终止系统返回的新实例 PID。 */
+async function launchApp(appPath: string, originalAppPath: string, environment: NodeJS.ProcessEnv): Promise<number> {
+  const helper = join(originalAppPath, 'Contents', 'Resources', 'app.asar.unpacked', 'dist', 'native', 'ZeusUpdateProgress');
+  const { stdout } = await execFile(helper, ['--open-updated-app', appPath], { env: environment, timeout: reopenedUiTimeoutMs }).catch((error: unknown) => {
+    // 原生助手以 2 报告系统明确拒绝；其他中断可能发生在系统接受请求后。
+    if (error instanceof Error && 'code' in error && (error.code === 2 || error.code === 'ENOENT' || error.code === 'EACCES')) throw error;
+    throw new UnknownAppLaunchError('系统打开 Zeus 的结果未知，已停止自动替换。', { cause: error });
   });
-  await new Promise<void>((resolveSpawn, rejectSpawn) => {
-    child.once('spawn', resolveSpawn);
-    child.once('error', rejectSpawn);
-  });
-  child.unref();
-  if (!child.pid) throw new Error('Zeus release installer could not launch the App.');
-  return child.pid;
+  const pid = Number(stdout.trim());
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new UnknownAppLaunchError('系统未返回重新打开的 Zeus 进程，已停止自动替换。');
+  return pid;
 }
 
 async function waitForExpectedUi(userDataPath: string, expectedAppVersion: string, timeoutMs: number, excludedLeaseId: string | null = null): Promise<boolean> {

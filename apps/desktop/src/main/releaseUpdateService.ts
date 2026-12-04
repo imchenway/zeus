@@ -1,7 +1,9 @@
-import { execFile as execFileCallback, spawn } from 'node:child_process';
+import { execFile as execFileCallback } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, createReadStream, existsSync, realpathSync } from 'node:fs';
-import { access, chmod, lstat, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises';
+import { access, chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { addAbortSignal, Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -355,10 +357,9 @@ export function createReleaseUpdateService(options: CreateReleaseUpdateServiceOp
       try {
         await launchInstallerAndWaitUntilReady(handoff.bootstrapPath, options.userDataPath, handoff.transactionId);
       } catch (error) {
-        // 只有明确停止了辅助进程，才能释放交接；未知结果不能重放。
-        if (error instanceof Error && 'installerStopped' in error && error.installerStopped === true) {
+        // 已撤销安装许可后，才能释放本次交接的暂存包。
+        if (error instanceof Error && 'installerCancelled' in error && error.installerCancelled === true) {
           await rm(handoff.stagedAppPath, { recursive: true, force: true });
-          await rm(handoff.bootstrapPath, { force: true });
           preparedInstallerHandoff = null;
         }
         throw error;
@@ -757,28 +758,41 @@ async function readReleaseAppSignature(appPath: string): Promise<ReleaseInstalle
   return { cdHash, teamId };
 }
 
+/** 安装助手由当前图形会话的 launchd 托管，旧 Zeus 退出时不会连同助手一起清理。 */
 async function launchInstallerAndWaitUntilReady(bootstrapPath: string, userDataPath: string, transactionId: string): Promise<void> {
   const entryPath = join(dirname(fileURLToPath(import.meta.url)), 'releaseInstaller.js');
-  const child = spawn(process.execPath, [entryPath], {
-    detached: true,
-    stdio: 'ignore',
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: '1',
-      ZEUS_RELEASE_INSTALLER_BOOTSTRAP_PATH: bootstrapPath,
-    },
+  const domain = `gui/${userInfo().uid}`;
+  const label = `dev.hypha.zeus.install.${transactionId}`;
+  const target = `${domain}/${label}`;
+  // 原启动环境可能包含凭据，只通过用户私有目录中的套接字交接。
+  const environmentServer = createServer((socket) => {
+    socket.on('error', () => socket.destroy());
+    socket.end(JSON.stringify(process.env));
   });
-  /** 记录子进程结束，启动失败或超时后先停止它，再允许重新准备。 */
-  const exited = new Promise<void>((resolveExit) => {
-    child.once('exit', () => resolveExit());
-    child.once('error', () => resolveExit());
-  });
+  let jobDirectory: string | undefined;
+  let registrationAttempted = false;
   try {
-    await new Promise<void>((resolveSpawn, rejectSpawn) => {
-      child.once('spawn', resolveSpawn);
-      child.once('error', rejectSpawn);
+    // Unix 套接字路径长度有限，应用和用户数据目录均可能位于深层路径。
+    jobDirectory = await mkdtemp('/tmp/zeus-install-');
+    const socketPath = join(jobDirectory, 'env.sock');
+    await new Promise<void>((resolveListen, rejectListen) => {
+      environmentServer.once('error', rejectListen);
+      environmentServer.listen(socketPath, resolveListen);
     });
-    child.unref();
+    const plistPath = join(jobDirectory, 'installer.plist');
+    const job = {
+      Label: label,
+      RunAtLoad: true,
+      LaunchOnlyOnce: true,
+      WorkingDirectory: process.cwd(),
+      // 助手结束后注销本次任务，所有动态路径均作为独立参数传入。
+      ProgramArguments: ['/bin/sh', '-c', '"$@"; exec /bin/launchctl bootout "$0"', target, process.execPath, entryPath, socketPath],
+      EnvironmentVariables: { TMPDIR: tmpdir(), ELECTRON_RUN_AS_NODE: '1', ZEUS_RELEASE_INSTALLER_BOOTSTRAP_PATH: bootstrapPath },
+    };
+    await writeFile(plistPath, JSON.stringify(job), { mode: 0o600, flag: 'wx' });
+    await execFile('/usr/bin/plutil', ['-convert', 'binary1', plistPath], { timeout: installerReadyTimeoutMs });
+    registrationAttempted = true;
+    await execFile('/bin/launchctl', ['bootstrap', domain, plistPath], { timeout: installerReadyTimeoutMs });
     const resultPath = releaseInstallerResultPath(userDataPath, transactionId);
     const deadline = Date.now() + installerReadyTimeoutMs;
     while (Date.now() < deadline) {
@@ -795,10 +809,13 @@ async function launchInstallerAndWaitUntilReady(bootstrapPath: string, userDataP
     }
     throw new Error('安装辅助进程未在允许时间内就绪。');
   } catch (error) {
-    // Main 尚未退出，安装器仍处于等待阶段，可以停止本次创建的子进程。
-    child.kill('SIGKILL');
-    const stopped = await Promise.race([exited.then(() => true), wait(3_000).then(() => false)]);
-    throw Object.assign(new Error(error instanceof Error ? error.message : String(error), { cause: error }), { installerStopped: stopped });
+    // Main 仍在运行。先撤销交接文件，即使注销未完成，助手也无法在之后替换应用。
+    await rm(bootstrapPath, { force: true });
+    if (registrationAttempted) await execFile('/bin/launchctl', ['bootout', target], { timeout: installerReadyTimeoutMs }).catch(() => undefined);
+    throw Object.assign(new Error(error instanceof Error ? error.message : String(error), { cause: error }), { installerCancelled: true });
+  } finally {
+    environmentServer.close();
+    if (jobDirectory) await rm(jobDirectory, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

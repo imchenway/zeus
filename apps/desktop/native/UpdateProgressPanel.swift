@@ -544,8 +544,10 @@ private final class UpdateProgressPanelController: NSObject, NSApplicationDelega
 @main
 private enum UpdateProgressPanelApplication {
     static func main() {
-        // 命令模式仅给校验后的下载文件添加系统隔离标记，不创建窗口或安装应用。
         if CommandLine.arguments.count > 1 {
+            if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--open-updated-app" {
+                openUpdatedApp(at: CommandLine.arguments[2])
+            }
             do {
                 guard CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--quarantine-download" else {
                     throw CocoaError(.fileReadInvalidFileName)
@@ -561,6 +563,23 @@ private enum UpdateProgressPanelApplication {
         let controller = UpdateProgressPanelController()
         application.delegate = controller
         application.run()
+    }
+
+    /** 让系统独立启动校验后的 App，并向安装器返回该实例的 PID。 */
+    private static func openUpdatedApp(at path: String) -> Never {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.promptsUserIfNeeded = false
+        configuration.environment = ProcessInfo.processInfo.environment
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: configuration) { app, error in
+            guard let app, app.processIdentifier > 0 else {
+                FileHandle.standardError.write(Data("无法打开 Zeus：\(error?.localizedDescription ?? path)\n".utf8))
+                exit(error == nil ? 1 : 2)
+            }
+            print(app.processIdentifier)
+            exit(0)
+        }
+        dispatchMain()
     }
 
     /** 使用系统公开接口保留下载文件的安全检查，不移除或绕过隔离标记。 */
