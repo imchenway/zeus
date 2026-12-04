@@ -11948,15 +11948,15 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 
 .session-codex-parity-v1 .session-turn-summary-parts {
   align-items: center;
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
   font-variant-numeric: tabular-nums;
-  gap: 2px 10px;
+  gap: 2px 7px;
 }
 
-/* 附着在中途说明下方的阶段轻槽紧贴上文，弱化独立行距割裂感。 */
-.session-codex-parity-v1 .session-transcript-window-row:has(> .session-turn-process[data-stage-attached='true']) {
-  margin-block-start: -8px;
+/* 在虚拟行内收紧默认的 14px 行距，灰底下沿到配对文案留 4px。 */
+.session-codex-parity-v1 .session-transcript-window-row > .session-turn-process[data-before-message='true'] {
+  margin-block: -6px -12px;
 }
 
 /* 窄窗口下活体顶栏优先保证标题、耗时与 Token 可见，次要费用项自动让位避免溢出。 */
@@ -12000,23 +12000,24 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   outline-offset: 2px;
 }
 
-/* 阶段入口与完成过程入口统一使用 8px 无边浅底槽，与正文底栏账单同源。 */
+/* 单行灰底高 20px，上下透明边缘将点击区保留在 24px。 */
 .session-codex-parity-v1 .session-turn-process[data-slot='true'] > .session-turn-process-control > button {
-  background: color-mix(in srgb, var(--session-text) 3.8%, transparent);
-  border-radius: 8px;
+  background: color-mix(in srgb, var(--session-text) 3.8%, transparent) padding-box;
+  border-block: 2px solid transparent;
+  border-radius: 6px;
+  box-sizing: border-box;
   color: var(--session-message-action, var(--session-text-muted));
   font-size: 12px;
-  gap: 8px;
+  gap: 7px;
   line-height: 20px;
-  min-block-size: 26px;
-  padding: 3px 9px;
+  padding: 0 6px;
   transition:
-    background 140ms var(--session-ease-out),
+    background-color 140ms var(--session-ease-out),
     color 140ms var(--session-ease-out);
 }
 
 .session-codex-parity-v1 .session-turn-process[data-slot='true'] > .session-turn-process-control > button:hover:not(:disabled):not([aria-disabled='true']) {
-  background: color-mix(in srgb, var(--session-text) 6.8%, transparent);
+  background-color: color-mix(in srgb, var(--session-text) 6.8%, transparent);
   color: var(--session-text);
 }
 
@@ -12026,7 +12027,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 .session-codex-parity-v1 .session-turn-process[data-slot='true'][data-open='true'] > .session-turn-process-control > button {
-  background: color-mix(in srgb, var(--zeus-brand-primary, var(--session-accent)) 11%, transparent);
+  background-color: color-mix(in srgb, var(--zeus-brand-primary, var(--session-accent)) 11%, transparent);
   color: var(--zeus-brand-primary, var(--session-accent));
 }
 
@@ -12075,6 +12076,19 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 
 .session-codex-parity-v1 .session-turn-process[data-open='true'] > .session-turn-process-control > button > .session-turn-process-caret {
   transform: rotate(0deg);
+}
+
+/* 约八行操作，较矮的窗口为随后文案保留阅读空间。 */
+.session-codex-parity-v1 .session-turn-process-scroll {
+  max-block-size: min(224px, 40dvh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+.session-codex-parity-v1 .session-turn-process-scroll:focus-visible {
+  outline: 2px solid var(--session-focus-outline);
+  outline-offset: -2px;
 }
 
 .session-codex-parity-v1 .session-turn-process-body {

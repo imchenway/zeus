@@ -191,6 +191,11 @@ const userScrollIntentIdleMs = 180;
 const latestPositionFallbackMs = 80;
 const transcriptVerticalScrollKeys = new Set(['ArrowDown', 'ArrowUp', 'End', 'Home', 'PageDown', 'PageUp', ' ', 'Spacebar']);
 
+/** 操作明细自行接收焦点与滚动手势，会话仅响应明细区外的翻页意图。 */
+function isProcessScrollTarget(target: EventTarget): boolean {
+  return target instanceof Element && target.closest('.session-turn-process-scroll') !== null;
+}
+
 function imageAttachmentDescriptors(item: NativeSessionItemBuffer): Array<{ name: string; taskPushAttachmentKey: string | null }> {
   const content = typeof item.payload.content === 'object' && item.payload.content !== null && !Array.isArray(item.payload.content) ? (item.payload.content as Record<string, unknown>) : null;
   const sources = [item.payload.attachments, content?.attachments].filter(Array.isArray);
@@ -2179,11 +2184,15 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             if (trigger) beginProcessReading();
           }}
           onWheel={(event) => {
+            if (isProcessScrollTarget(event.target)) return;
             if (event.deltaY !== 0) beginUserScrollIntent();
             if (event.deltaY < 0) armHistoryPaging();
           }}
-          onTouchStart={() => beginUserScrollIntent()}
+          onTouchStart={(event) => {
+            if (!isProcessScrollTarget(event.target)) beginUserScrollIntent();
+          }}
           onPointerDown={(event) => {
+            if (isProcessScrollTarget(event.target)) return;
             const container = event.currentTarget;
             const rect = container.getBoundingClientRect();
             const scrollbarEdgeWidth = Math.max(12, container.offsetWidth - container.clientWidth);
@@ -2193,7 +2202,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             if (event.pointerType !== 'mouse' || scrollbarPointer) beginUserScrollIntent(true);
           }}
           onKeyDown={(event) => {
-            if (!transcriptVerticalScrollKeys.has(event.key)) return;
+            if (!transcriptVerticalScrollKeys.has(event.key) || isProcessScrollTarget(event.target)) return;
             const target = event.target;
             if (target instanceof Element && target.closest('button, input, textarea, select, a, [contenteditable="true"]')) return;
             beginUserScrollIntent();
@@ -2635,7 +2644,7 @@ export interface TranscriptTurnWorkRow {
   systemMessageBoundary?: boolean;
   /** 局部组使用持久边界与权威总数；整轮回看不限定局部边界。 */
   processGroup?: ConversationProcessGroup;
-  /** 运行中紧跟中途说明下方展示的已闭合阶段轻槽，不接管底部活体状态。 */
+  /** 已由下一条同轮说明结束的阶段，在说明上方显示操作摘要。 */
   stageAttached?: boolean;
   kind: 'turn_work';
   key: string;
@@ -3893,28 +3902,20 @@ export function projectTranscriptTurnRows(
     return [{ kind: 'turn_work', key, turnId, segments: processRows.length ? [{ key: `${key}:content`, summary: null, rows: processRows }] : [], live: false, loadMore: true, replyVisible: true }, row];
   });
 
-  /** B3 阶段配对：运行中紧跟中途说明前方的操作组附着到该说明下方，避免说明上方冒出孤立计数入口。 */
-  const arrangedRows: TranscriptTurnRow[] = [];
+  /** 同轮说明结束前一段操作，只有尚未结束的尾段展示实时状态。 */
+  const liveTurnId = activeTurnId && !terminalTurnIds[activeTurnId] && !completedReplyKeys.has(activeTurnId) ? activeTurnId : null;
+  let liveProcessIndex = -1;
   for (let index = 0; index < displayRows.length; index += 1) {
     const current = displayRows[index]!;
+    if (current.kind !== 'turn_work') continue;
     const next = displayRows[index + 1];
-    if (current.kind === 'turn_work' && !current.replyVisible && next?.kind === 'item' && !next.questionAnswer && isStageCommentaryItem(next.item) && next.item.turnId === current.turnId) {
-      arrangedRows.push(next, { ...current, stageAttached: true });
-      index += 1;
-      continue;
-    }
-    arrangedRows.push(current);
-  }
-
-  /** 当前状态只有一处：活动轮次最后一个未附着于中途说明的过程组负责显示当前或最近动作。 */
-  let liveProcessIndex = -1;
-  if (activeTurnId && !terminalTurnIds[activeTurnId] && !completedReplyKeys.has(activeTurnId)) {
-    for (let index = 0; index < arrangedRows.length; index += 1) {
-      const candidate = arrangedRows[index]!;
-      if (candidate.kind === 'turn_work' && !candidate.stageAttached && candidate.turnId === activeTurnId) liveProcessIndex = index;
+    if (!current.replyVisible && next?.kind === 'item' && !next.questionAnswer && next.item.turnId === current.turnId && isStageCommentaryItem(next.item)) {
+      displayRows[index] = { ...current, stageAttached: true };
+    } else if (current.turnId === liveTurnId) {
+      liveProcessIndex = index;
     }
   }
-  return arrangedRows.map((row, index) => (row.kind === 'turn_work' && row.live !== (index === liveProcessIndex) ? { ...row, live: index === liveProcessIndex } : row));
+  return displayRows.map((row, index) => (row.kind === 'turn_work' && row.live !== (index === liveProcessIndex) ? { ...row, live: index === liveProcessIndex } : row));
 }
 
 /** 运行中尚未收到目录分组耗时时，从本段已加载条目的真实起止时间兜底计算（不虚构耗时）。 */

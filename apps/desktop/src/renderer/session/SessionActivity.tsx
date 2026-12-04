@@ -977,7 +977,7 @@ export function SessionTurnProcessDisclosure(props: {
   requests?: NativePendingRequest[];
   /** 阶段与整轮入口共用的真实操作数量。 */
   itemCount?: number;
-  /** 运行中紧跟中途说明下方的已闭合阶段轻槽。 */
+  /** 已结束阶段的操作摘要紧贴随后同轮的阶段说明。 */
   stageAttached?: boolean;
   /** 已闭合阶段真实耗时（毫秒）。 */
   stageDurationMs?: number | null;
@@ -1135,6 +1135,26 @@ export function SessionTurnProcessDisclosure(props: {
     if (props.open === undefined) setInternalOpen(next);
     props.onOpenChange?.(next, trigger);
   }
+  const panelContent = showExpandedBody ? (
+    <div className="session-turn-process-body">
+      {props.loading || (props.contentPending && !props.error) ? (
+        <p className="session-v2-page-status" role="status" aria-live="polite">
+          {props.language === 'zh-CN' ? '正在读取处理过程…' : 'Loading process…'}
+        </p>
+      ) : null}
+      {!props.contentPending && props.stageUsage ? <StageUsageBreakdownStrip usage={props.stageUsage} language={props.language} /> : null}
+      {props.contentPending ? null : props.children}
+      {props.error ? (
+        <p className="session-v2-page-error" role="alert">
+          <VisibleApplicationError error={props.error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
+        </p>
+      ) : null}
+    </div>
+  ) : liveContent ? (
+    <div className="session-live-collapse-content" data-closing={!liveOpen || undefined}>
+      {liveContent}
+    </div>
+  ) : null;
   return (
     <section
       className="session-turn-process"
@@ -1142,7 +1162,7 @@ export function SessionTurnProcessDisclosure(props: {
       data-open={open || undefined}
       data-active={Boolean(props.statusHeader) || undefined}
       data-slot={useSlotSurface || undefined}
-      data-stage-attached={props.stageAttached || undefined}
+      data-before-message={(useSlotSurface && (props.stageAttached || props.replyVisible)) || undefined}
       aria-busy={props.loading || undefined}
     >
       <div className="session-turn-process-control">
@@ -1174,26 +1194,13 @@ export function SessionTurnProcessDisclosure(props: {
       ) : null}
       {!props.headerOnly && (
         <Collapsible id={bodyId} open={panelOpen} animateHeight heightMotionTiming={liveCollapseTiming}>
-          {showExpandedBody ? (
-            <div className="session-turn-process-body">
-              {props.loading || (props.contentPending && !props.error) ? (
-                <p className="session-v2-page-status" role="status" aria-live="polite">
-                  {props.language === 'zh-CN' ? '正在读取处理过程…' : 'Loading process…'}
-                </p>
-              ) : null}
-              {!props.contentPending && props.stageUsage ? <StageUsageBreakdownStrip usage={props.stageUsage} language={props.language} /> : null}
-              {props.contentPending ? null : props.children}
-              {props.error ? (
-                <p className="session-v2-page-error" role="alert">
-                  <VisibleApplicationError error={props.error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
-                </p>
-              ) : null}
+          {showExpandedBody && useSlotSurface ? (
+            <div className="session-turn-process-scroll" role="region" aria-label={countLabel ?? (props.language === 'zh-CN' ? '处理过程' : 'Process details')} tabIndex={0}>
+              {panelContent}
             </div>
-          ) : liveContent ? (
-            <div className="session-live-collapse-content" data-closing={!liveOpen || undefined}>
-              {liveContent}
-            </div>
-          ) : null}
+          ) : (
+            panelContent
+          )}
         </Collapsible>
       )}
     </section>
