@@ -4,8 +4,7 @@ export { copyText } from '../ui/clipboard.js';
 import { BrowserCommentPreview } from './BrowserCommentPreview.js';
 import { isAntigravityReasoningText } from './reasoningSummary.js';
 import { SessionReasoningText } from './SessionReasoningText.js';
-import type { ConversationTurnUsage, ZeusBrowserComment } from '@zeus/shared';
-import { describeUsageMetrics } from './tokenUsageFormat.js';
+import type { ZeusBrowserComment } from '@zeus/shared';
 import { AnimatedSize } from '../ui/AnimatedSize.js';
 import { type FormEvent, type KeyboardEvent, memo, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import { useReadingState } from '../ui/readingState.js';
@@ -13,7 +12,7 @@ import { ArrowBendUpRightIcon as ArrowBendUpRight } from '@phosphor-icons/react/
 import { ClockIcon as Clock } from '@phosphor-icons/react/dist/csr/Clock';
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { TerminalWindowIcon as TerminalWindow } from '@phosphor-icons/react/dist/csr/TerminalWindow';
-import { MessageCheckIcon, MessageCopyIcon, MessageCostIcon, MessageEditIcon, MessageExpandIcon, MessageRemoteDeviceIcon, MessageThumbIcon, MessageTokenIcon } from './SessionMessageIcons.js';
+import { MessageCheckIcon, MessageCopyIcon, MessageEditIcon, MessageExpandIcon, MessageRemoteDeviceIcon, MessageThumbIcon } from './SessionMessageIcons.js';
 import { isAssistantDeliverableItem, type NativeConversationAttachment, type NativeSessionItemBuffer } from './sessionTypes.js';
 import {
   formatZeusDateTime,
@@ -147,8 +146,6 @@ const copy = {
 
 export interface ThreadItemViewProps {
   item: NativeSessionItemBuffer;
-  /** 所属轮次的累计消耗，不能用单次请求或会话累计值代替。 */
-  turnUsage?: ConversationTurnUsage;
   /** 异步回答复用询问历史卡片，消息操作与真实送达状态仍由本组件保留。 */
   questionAnswer?: AnsweredRequestHistoryProps['request'];
   language: SessionUiLanguage;
@@ -1022,16 +1019,7 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
         onUpdateAnnotation={props.onUpdateResponseAnnotation}
         onRemoveAnnotation={props.onRemoveResponseAnnotation}
       />
-      {!showQueuedFooter ? (
-        role === 'assistant' && hasActions ? (
-          <div className="session-assistant-message-footer">
-            {messageActions}
-            {props.turnUsage && messageTimestamp && timestampSource ? <MessageTurnUsage language={props.language} usage={props.turnUsage} /> : null}
-          </div>
-        ) : (
-          messageActions
-        )
-      ) : null}
+      {!showQueuedFooter ? messageActions : null}
       {copyError ? (
         <span role="alert">
           <VisibleApplicationError error={copyError} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
@@ -1346,23 +1334,6 @@ function MessageTimestamp(props: { dateTime: string; value: string }) {
     <time className="session-message-timestamp" dateTime={props.dateTime}>
       {props.value}
     </time>
-  );
-}
-
-/** 有账本的助手正文显示轮次指标，输入与输出明细放在悬停和无障碍说明中。 */
-function MessageTurnUsage(props: { language: SessionUiLanguage; usage: ConversationTurnUsage }) {
-  const summary = describeUsageMetrics(props.usage, props.language, 'turn');
-  return (
-    <div className="session-message-turn-usage">
-      <span role="group" aria-label={summary.tokenLabel} data-icon-tooltip={summary.tokenLabel} tabIndex={0}>
-        <MessageTokenIcon />
-        <span>{summary.tokenText}</span>
-      </span>
-      <span role="group" aria-label={summary.costLabel} data-icon-tooltip={summary.costLabel} tabIndex={0}>
-        <MessageCostIcon />
-        <span>{summary.costText ?? '—'}</span>
-      </span>
-    </div>
   );
 }
 

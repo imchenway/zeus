@@ -5555,7 +5555,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   text-underline-offset: 2px;
 }
 
-/* 正文底栏按实际高度占位，用量换行时不遮挡下一条消息。 */
+/* 消息操作按实际高度占位，窄栏换行时仍在消息内。 */
 .session-codex-parity-v1 .session-thread-item-actions {
   align-items: center;
   color: var(--session-message-action);
@@ -5634,70 +5634,13 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 /* 助手正文与底栏共享内容宽度，普通正文沿用阅读宽度，表格、代码块与展开状态同步拓宽。 */
-.session-codex-parity-v1 .session-thread-item-assistant > :is(.session-markdown, .session-assistant-message-footer) {
+.session-codex-parity-v1 .session-thread-item-assistant > :is(.session-markdown, .session-thread-item-actions) {
   inline-size: var(--session-assistant-content-width, min(var(--session-markdown-max), 100%));
 }
 
 /* 表格与所有 Markdown 代码块沿用整列布局，消息展开时也将同一宽度传给正文与底栏。 */
 .session-codex-parity-v1 .session-thread-item-assistant:is(.is-message-expanded, :has(> .session-markdown :is(.table-node-wrapper, .session-code-block))) {
   --session-assistant-content-width: 100%;
-}
-
-/* 助手操作与用量共用一行底栏，宽度不足时按组换行，避免覆盖相邻消息。 */
-.session-codex-parity-v1 .session-assistant-message-footer {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  margin-block-start: 5px;
-  min-inline-size: 0;
-}
-
-/* 底栏统一控制上方间距，操作区继续独立响应悬停和焦点。 */
-.session-codex-parity-v1 .session-assistant-message-footer > .session-thread-item-actions {
-  margin-block-start: 0;
-}
-
-/* 轮次指标与阶段轻槽共用 8px 无边浅底槽语言，位于底栏右侧。 */
-.session-codex-parity-v1 .session-message-turn-usage {
-  align-items: center;
-  background: color-mix(in srgb, var(--session-text) 3.8%, transparent);
-  border-radius: 8px;
-  color: var(--session-message-action);
-  display: inline-flex;
-  flex-wrap: wrap;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  gap: 2px 10px;
-  justify-content: flex-end;
-  line-height: 20px;
-  margin-inline-start: auto;
-  max-inline-size: 100%;
-  padding: 3px 9px;
-}
-
-/* 多币种金额过长时仍允许在列内换行。 */
-.session-codex-parity-v1 .session-message-turn-usage > span {
-  align-items: center;
-  display: inline-flex;
-  gap: 4px;
-  max-inline-size: 100%;
-  min-inline-size: 0;
-  overflow-wrap: anywhere;
-}
-
-/* 键盘聚焦时保留明确轮廓，与悬停说明共同标识当前指标。 */
-.session-codex-parity-v1 .session-message-turn-usage > span:focus-visible {
-  border-radius: 3px;
-  outline: 2px solid var(--zeus-control-accent);
-  outline-offset: 2px;
-}
-
-/* 轮次消耗与费用采用统一的小号线性图标，不随数值挤压变形。 */
-.session-codex-parity-v1 .session-message-turn-usage svg {
-  block-size: 13.5px;
-  flex-shrink: 0;
-  inline-size: 13.5px;
 }
 
 .session-codex-parity-v1 .session-item-images {
@@ -11987,8 +11930,15 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   gap: 2px 7px;
 }
 
+/* 多币种费用过长时在同一指标内换行，给展开箭头留出空间。 */
+.session-codex-parity-v1 .session-turn-summary-parts .session-process-metric-cost {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 /* 在虚拟行内收紧默认的 14px 行距，灰底下沿到配对文案留 4px。 */
-.session-codex-parity-v1 .session-transcript-window-row > .session-turn-process[data-before-message='true'] {
+.session-codex-parity-v1 .session-transcript-window-row > :is(.session-turn-process, .session-turn-process-control)[data-before-message='true'] {
   margin-block: -6px -12px;
 }
 
@@ -12034,19 +11984,25 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 /* 单行灰底高 20px，上下透明边缘将点击区保留在 24px。 */
-.session-codex-parity-v1 .session-turn-process[data-slot='true'] > .session-turn-process-control > button {
+.session-codex-parity-v1 .session-turn-process[data-slot='true'] > .session-turn-process-control > button,
+.session-codex-parity-v1 .session-turn-process-control > .session-turn-summary-parts:not(:empty) {
   background: color-mix(in srgb, var(--session-text) 3.8%, transparent) padding-box;
   border-block: 2px solid transparent;
   border-radius: 6px;
   box-sizing: border-box;
   color: var(--session-message-action, var(--session-text-muted));
   font-size: 12px;
-  gap: 7px;
+  gap: 2px 7px;
   line-height: 20px;
   padding: 0 6px;
   transition:
     background-color 140ms var(--session-ease-out),
     color 140ms var(--session-ease-out);
+}
+
+.session-codex-parity-v1 .session-turn-summary-parts .session-process-metric:focus-visible {
+  outline: 2px solid var(--session-focus-outline);
+  outline-offset: 1px;
 }
 
 .session-codex-parity-v1 .session-turn-process[data-slot='true'] > .session-turn-process-control > button:hover:not(:disabled):not([aria-disabled='true']) {

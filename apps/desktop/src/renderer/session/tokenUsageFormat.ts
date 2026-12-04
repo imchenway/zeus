@@ -55,7 +55,7 @@ export function formatUsdEstimate(value: number, language: SessionUiLanguage): s
   return formatRuntimeCosts([{ currency: 'USD', amount: value }], language);
 }
 
-/** 阶段轻槽、活体顶栏与正文底栏共用同一套用量文案与三行悬停明细。 */
+/** 阶段摘要、实时状态和整轮摘要共用用量文案与悬停明细。 */
 export function describeUsageMetrics(
   usage: ConversationTurnUsage,
   language: SessionUiLanguage,
