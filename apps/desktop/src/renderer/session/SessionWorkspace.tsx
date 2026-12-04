@@ -2506,9 +2506,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   /** 历史会话可显式操作目标，归档、只读和不支持目标的会话仍禁止写入。 */
   const goalWritable = goalAvailable && !hardInteractionReadOnly;
   const subagentActivity = useMemo(() => projectSubagentActivity(Object.values(props.state?.items ?? {})), [props.state?.items]);
-  const subagentThreadIds = useMemo(() => [...new Set([...subagentActivity.threadIds, ...(props.subagentListSnapshot?.items.map((item) => item.id) ?? [])])].sort(), [props.subagentListSnapshot?.items, subagentActivity.threadIds]);
-  /** 正文只展示能定位到父轮次且仍活动的子智能体。 */
-  const activeSubagents = useMemo(() => props.subagentListSnapshot?.items.filter((item) => item.parentTurnId && activeNativeSubagentStatuses.has(item.status)) ?? [], [props.subagentListSnapshot?.items]);
+  const subagents = props.subagentListSnapshot?.items;
+  /** 派发事件可以先于目录到达，此时环境卡片仍可打开列表。 */
+  const subagentCount = useMemo(() => new Set([...subagentActivity.threadIds, ...(subagents?.map((item) => item.id) ?? [])]).size, [subagents, subagentActivity.threadIds]);
   /** 列表刷新只改变状态时复用历史交接集合，避免重建正文投影。 */
   const operationHandoffKey = (props.subagentListSnapshot?.items ?? [])
     .flatMap((item) => item.operationHandoffTurnIds ?? [])
@@ -3098,7 +3098,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   /** 顶部入口和轮次入口打开同一个右侧面板，后者会直接选择一个线程。 */
   function openSubagentWorkspace(trigger: HTMLButtonElement, threadId?: string): void {
     contextReturnFocusRef.current = trigger;
-    if (threadId && selectedSubagentThreadId === threadId && contextOpen && contextWorkspace.kind === 'subagents') {
+    if ((!threadId || selectedSubagentThreadId === threadId) && contextOpen && contextWorkspace.kind === 'subagents') {
       closeContextWorkspace();
       return;
     }
@@ -3671,7 +3671,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                         }
                       : undefined
                   }
-                  subagentCount={subagentThreadIds.length}
+                  subagents={subagents}
+                  subagentCount={subagentCount}
+                  subagentsOpen={contextOpen && contextWorkspace.kind === 'subagents'}
                   onStopOperationAgent={actions.onStopOperationAgent}
                   onOpenSubagents={actions.onLoadSubagents && actions.onLoadSubagentThread ? openSubagentWorkspace : undefined}
                   onStartCodeReview={(selection: SessionCodeReviewSelection) => {
@@ -3802,7 +3804,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     localSubmissionRevision={localSubmissionRevision}
                     historyLoading={Boolean(props.transcriptLoading ?? ((props.state.transportState === 'hydrating' || props.state.transportState === 'connecting') && !props.state.snapshot)) && !props.state.snapshot}
                     attentionTurnId={props.conversation?.hasUnreadAttention ? props.conversation.attentionTurnId : null}
-                    activeSubagents={activeSubagents}
+                    subagents={subagents}
+                    spawnTurnByThread={subagentActivity.spawnTurnByThread}
                     operationHandoffTurnIds={operationHandoffTurnIds}
                     operationAgentRunning={props.conversation?.operationAgentRunning}
                     selectedSubagentThreadId={contextOpen && contextWorkspace.kind === 'subagents' ? selectedSubagentThreadId : null}
@@ -3952,6 +3955,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                             language={props.language}
                             conversationId={props.state.conversationId ?? props.conversation.id}
                             initialSnapshot={props.subagentListSnapshot}
+                            taskPreviews={subagentActivity.taskPreviews}
                             threadRequest={contextWorkspace.threadRequest}
                             onSelectedThreadChange={setSelectedSubagentThreadId}
                             toolbarHost={contextToolbarHost}
@@ -4166,8 +4170,11 @@ function contextWorkspaceLabel(workspace: SessionContextWorkspace, language: Ses
   return zh ? '会话上下文工作区' : 'Conversation context workspace';
 }
 
-export function projectSubagentActivity(items: readonly NativeSessionItemBuffer[]): { threadIds: string[]; revision: string } {
+/** 从协调事件提取已派发的成员、所在轮次和任务原文。 */
+export function projectSubagentActivity(items: readonly NativeSessionItemBuffer[]) {
   const threadIds = new Set<string>();
+  const spawnTurnByThread = new Map<string, string>();
+  const taskPreviews = new Map<string, string>();
   const revisions: string[] = [];
   for (const item of items) {
     const payloadType = typeof item.payload.type === 'string' ? item.payload.type : item.type;
@@ -4175,15 +4182,27 @@ export function projectSubagentActivity(items: readonly NativeSessionItemBuffer[
     if (type !== 'subagentactivity' && type !== 'collabagenttoolcall') continue;
     revisions.push(`${item.key}:${item.status}:${item.updatedAt ?? ''}`);
     if (typeof item.payload.agentThreadId === 'string') threadIds.add(item.payload.agentThreadId);
-    if (Array.isArray(item.payload.receiverThreadIds)) {
-      for (const threadId of item.payload.receiverThreadIds) if (typeof threadId === 'string' && threadId) threadIds.add(threadId);
-    }
-    const states = item.payload.agentsStates;
-    if (states && typeof states === 'object' && !Array.isArray(states)) {
-      for (const threadId of Object.keys(states)) if (threadId) threadIds.add(threadId);
+    const states = isRecord(item.payload.agentsStates) ? item.payload.agentsStates : {};
+    const receivers = new Set([...(Array.isArray(item.payload.receiverThreadIds) ? item.payload.receiverThreadIds : []), ...Object.keys(states)]);
+    const tool = typeof item.payload.tool === 'string' ? item.payload.tool.toLowerCase().replaceAll(/[^a-z]/gu, '') : '';
+    const spawned = type === 'collabagenttoolcall' && item.status !== 'failed' && (tool === 'spawn' || tool === 'spawnagent');
+    const spawnPrompt = spawned ? subagentSpawnPrompt(item.payload) : undefined;
+    for (const id of receivers) {
+      if (typeof id !== 'string' || !id) continue;
+      threadIds.add(id);
+      if (!spawned) continue;
+      spawnTurnByThread.set(id, item.turnId);
+      const state = states[id];
+      const prompt = spawnPrompt ?? (isRecord(state) ? subagentSpawnPrompt(state) : undefined);
+      if (prompt) taskPreviews.set(id, prompt);
     }
   }
-  return { threadIds: [...threadIds].sort(), revision: revisions.join('|') };
+  return { threadIds: [...threadIds].sort(), revision: revisions.join('|'), spawnTurnByThread, taskPreviews };
+}
+
+/** 派发协议使用不同字段保存同一任务指令。 */
+function subagentSpawnPrompt(record: Record<string, unknown>): string | undefined {
+  return [record.prompt, record.instruction, record.message, record.task].find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim();
 }
 
 function normalizeProjectRelativePath(path: string): string {

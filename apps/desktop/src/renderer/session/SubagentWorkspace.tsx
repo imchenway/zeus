@@ -1,19 +1,22 @@
 import { conversationUsedResources } from '@zeus/shared';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeftIcon as ArrowLeft } from '@phosphor-icons/react/dist/csr/ArrowLeft';
 import { ArrowsClockwiseIcon as ArrowsClockwise } from '@phosphor-icons/react/dist/csr/ArrowsClockwise';
 import { ArrowsInIcon as ArrowsIn } from '@phosphor-icons/react/dist/csr/ArrowsIn';
 import { ArrowsOutIcon as ArrowsOut } from '@phosphor-icons/react/dist/csr/ArrowsOut';
-import { CaretRightIcon as CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { StopIcon as Stop } from '@phosphor-icons/react/dist/csr/Stop';
 import { UsersThreeIcon as UsersThree } from '@phosphor-icons/react/dist/csr/UsersThree';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import type { NativeSessionItemBuffer, NativeSessionState, NativeSubagentListSnapshot, NativeSubagentStatus, NativeSubagentSummary, NativeSubagentThreadSnapshot, NativeTurnSnapshot } from './sessionTypes.js';
 import { activeNativeSubagentStatuses as activeStatuses } from './sessionTypes.js';
-import { ThreadItemView, transcriptItemText, type SessionUiLanguage } from './ThreadItemView.js';
+import { itemRole, transcriptItemText, type SessionUiLanguage } from './ThreadItemView.js';
 import { ConversationMarkdown } from './ConversationMarkdown.js';
-import { ConversationTranscript, isFinalAnswerItem, isSubagentCoordinationItem, isVisibleTranscriptItem } from './ConversationTranscript.js';
+import { ConversationTranscript, isSubagentCoordinationItem, isVisibleTranscriptItem } from './ConversationTranscript.js';
 import { RuntimeDetails } from './RuntimeDetails.js';
+import { formatDuration } from './SessionActivity.js';
+import { SubagentAvatar, subagentDisplayStatus } from './SubagentAvatar.js';
+import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { createInitialSessionState } from './sessionReducer.js';
 import { useReadingScroll, useReadingState } from '../ui/readingState.js';
@@ -24,9 +27,11 @@ interface SubagentWorkspaceProps {
   language: SessionUiLanguage;
   conversationId: string;
   initialSnapshot?: NativeSubagentListSnapshot | null;
+  /** 父轮次已确认收件线程的派发指令。 */
+  taskPreviews?: ReadonlyMap<string, string>;
   /** 轮次入口发起的一次直接选择。 */
   threadRequest?: { threadId: string };
-  /** 向轮次入口同步面板中的实际选中线程。 */
+  /** 向轮次入口同步用户已打开的线程；列表模式可继续从轮次钻入。 */
   onSelectedThreadChange?: (threadId: string | null) => void;
   /** 会话顶栏中与侧栏正文同宽的挂载点。 */
   toolbarHost: HTMLElement | null;
@@ -48,19 +53,17 @@ export function SubagentWorkspace(props: SubagentWorkspaceProps) {
   const zh = props.language === 'zh-CN';
   const [snapshot, setSnapshot] = useState<NativeSubagentListSnapshot | null>(props.initialSnapshot ?? null);
   const [selectedThreadId, setSelectedThreadId] = useReadingState<string | null>(`subagent:${props.conversationId}`, null);
-  /** 打开详情或返回列表时，焦点落在新页面的标题上。 */
+  const [drilled, setDrilled] = useState(Boolean(props.threadRequest));
   const titleRef = useRef<HTMLSpanElement>(null);
-  const focusTitle = useRef(false);
-  /** 只在重新挂载时补读已选择线程，点击入口仍负责自己的读取。 */
-  const initialThreadId = useRef(selectedThreadId).current;
-  const [thread, setThread] = useState<NativeSubagentThreadSnapshot | null>(null);
-  /** 手动选择完整会话只作用于当前回复，新一轮完成后优先展示新回复。 */
-  const [fullConversationReplyKey, setFullConversationReplyKey] = useState<string | null>(null);
+  const selectedRowRef = useRef<HTMLButtonElement>(null);
+  const focusTarget = useRef<'title' | 'row' | null>(null);
+  const [loadedThread, setThread] = useState<NativeSubagentThreadSnapshot | null>(null);
+  const thread = loadedThread?.agent.id === selectedThreadId ? loadedThread : null;
   const [loadingList, setLoadingList] = useState(!props.initialSnapshot);
-  const [loadingThread, setLoadingThread] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  /** 停止请求在回执前禁止重复点击。 */
-  const [stopping, setStopping] = useState(false);
+  const [listError, setListError] = useState<unknown>(null);
+  const [threadError, setThreadError] = useState<unknown>(null);
+  const [stopError, setStopError] = useState<{ id: string; cause: unknown } | null>(null);
+  const [stoppingId, setStoppingId] = useState<string | null>(null);
   const listRequestRef = useRef(0);
   const threadRequestRef = useRef(0);
   const loadListRef = useRef(props.loadList);
@@ -72,6 +75,7 @@ export function SubagentWorkspace(props: SubagentWorkspaceProps) {
   useEffect(() => {
     if (!props.initialSnapshot || props.initialSnapshot.conversationId !== props.conversationId) return;
     setSnapshot(props.initialSnapshot);
+    setListError(null);
     setLoadingList(false);
   }, [props.conversationId, props.initialSnapshot]);
 
@@ -82,33 +86,24 @@ export function SubagentWorkspace(props: SubagentWorkspaceProps) {
       const next = await loadListRef.current();
       if (listRequestRef.current !== requestId) return;
       setSnapshot(next);
-      setError(null);
+      setListError(null);
     } catch (cause) {
       if (listRequestRef.current !== requestId) return;
-      setError(cause);
+      setListError(cause);
     } finally {
       if (listRequestRef.current === requestId) setLoadingList(false);
     }
   }, []);
 
-  const openThread = useCallback(async (threadId: string, foreground: boolean) => {
+  const readThread = useCallback(async (threadId: string) => {
     const requestId = ++threadRequestRef.current;
-    setSelectedThreadId(threadId);
-    if (foreground) {
-      setThread(null);
-      setLoadingThread(true);
-      setFullConversationReplyKey(null);
-    }
     try {
       const next = await loadThreadRef.current(threadId);
       if (threadRequestRef.current !== requestId) return;
       setThread(next);
-      setError(null);
+      setThreadError(null);
     } catch (cause) {
-      if (threadRequestRef.current !== requestId) return;
-      setError(cause);
-    } finally {
-      if (threadRequestRef.current === requestId) setLoadingThread(false);
+      if (threadRequestRef.current === requestId) setThreadError(cause);
     }
   }, []);
 
@@ -118,53 +113,6 @@ export function SubagentWorkspace(props: SubagentWorkspaceProps) {
     if (!hasInitialSnapshot) void refreshList(true);
   }, [hasInitialSnapshot, props.conversationId, refreshList]);
 
-  useEffect(() => {
-    if (props.threadRequest) {
-      void openThread(props.threadRequest.threadId, true);
-      titleRef.current?.focus();
-    } else if (initialThreadId) {
-      // 重新挂载时读取上次选择的线程；正文位置由共享时间线恢复。
-      void openThread(initialThreadId, true);
-    }
-  }, [initialThreadId, openThread, props.threadRequest]);
-
-  useEffect(() => {
-    props.onSelectedThreadChange?.(selectedThreadId);
-  }, [props.onSelectedThreadChange, selectedThreadId]);
-
-  useLayoutEffect(() => {
-    if (!focusTitle.current) return;
-    titleRef.current?.focus();
-    focusTitle.current = false;
-  }, [selectedThreadId]);
-
-  // 活动通知仅刷新列表；只有切换会话或卸载才丢弃当前线程的在途读取。
-  useEffect(() => {
-    return () => {
-      listRequestRef.current += 1;
-      threadRequestRef.current += 1;
-    };
-  }, [props.conversationId]);
-
-  const selectedAgent = selectedThreadId ? snapshot?.items.find((item) => item.id === selectedThreadId) : null;
-  /** 使用稳定的状态值，列表轮询不重置线程轮询的计时器。 */
-  const selectedStatus = selectedAgent?.status;
-
-  useEffect(() => {
-    if (!selectedThreadId || !selectedStatus || !activeStatuses.has(selectedStatus)) return;
-    const timer = setTimeout(() => void openThread(selectedThreadId, false), 2_000);
-    return () => clearTimeout(timer);
-  }, [openThread, selectedStatus, selectedThreadId, thread]);
-
-  useEffect(() => {
-    /** 切换线程建立新的观察基线，不能触发旧线程刷新。 */
-    const previous = previousAgentRef.current;
-    previousAgentRef.current = selectedThreadId && selectedStatus ? { id: selectedThreadId, status: selectedStatus } : null;
-    if (selectedThreadId && selectedStatus && previous?.id === selectedThreadId && activeStatuses.has(previous.status) && !activeStatuses.has(selectedStatus)) {
-      void openThread(selectedThreadId, false);
-    }
-  }, [openThread, selectedStatus, selectedThreadId]);
-
   const grouped = useMemo(() => {
     const items = snapshot?.items ?? [];
     return {
@@ -172,10 +120,63 @@ export function SubagentWorkspace(props: SubagentWorkspaceProps) {
       done: items.filter((item) => !activeStatuses.has(item.status)),
     };
   }, [snapshot?.items]);
+  const firstAgentId = grouped.active[0]?.id ?? grouped.done[0]?.id;
+  useEffect(() => {
+    if (props.threadRequest) {
+      setSelectedThreadId(props.threadRequest.threadId);
+      setDrilled(true);
+      titleRef.current?.focus();
+    }
+  }, [props.threadRequest, setSelectedThreadId]);
+
+  useEffect(() => {
+    if (!props.threadRequest && !selectedThreadId && firstAgentId) setSelectedThreadId(firstAgentId);
+  }, [firstAgentId, props.threadRequest, selectedThreadId, setSelectedThreadId]);
+
+  useEffect(() => {
+    props.onSelectedThreadChange?.(drilled ? selectedThreadId : null);
+  }, [drilled, props.onSelectedThreadChange, selectedThreadId]);
+
+  useLayoutEffect(() => {
+    if (focusTarget.current === 'title') titleRef.current?.focus();
+    if (focusTarget.current === 'row') selectedRowRef.current?.focus();
+    focusTarget.current = null;
+  }, [selectedThreadId, drilled]);
+
+  useEffect(
+    () => () => {
+      listRequestRef.current += 1;
+    },
+    [props.conversationId],
+  );
+  useEffect(() => {
+    setThread(null);
+    setThreadError(null);
+    if (selectedThreadId) void readThread(selectedThreadId);
+    return () => {
+      threadRequestRef.current += 1;
+    };
+  }, [readThread, selectedThreadId, props.conversationId]);
+
+  const selectedAgent = snapshot?.items.find((item) => item.id === selectedThreadId) ?? thread?.agent;
+  const selectedStatus = selectedAgent?.status;
+  useEffect(() => {
+    if (!thread || !selectedThreadId || !selectedStatus || !activeStatuses.has(selectedStatus)) return;
+    const timer = setTimeout(() => void readThread(selectedThreadId), 2_000);
+    return () => clearTimeout(timer);
+  }, [readThread, selectedStatus, selectedThreadId, thread]);
+
+  useEffect(() => {
+    const previous = previousAgentRef.current;
+    previousAgentRef.current = selectedThreadId && selectedStatus ? { id: selectedThreadId, status: selectedStatus } : null;
+    if (selectedThreadId && selectedStatus && previous?.id === selectedThreadId && activeStatuses.has(previous.status) && !activeStatuses.has(selectedStatus)) {
+      void readThread(selectedThreadId);
+    }
+  }, [readThread, selectedStatus, selectedThreadId]);
 
   const threadItems = useMemo(() => {
     if (!thread) return [];
-    return thread.turns.flatMap((turn) =>
+    const items = thread.turns.flatMap((turn) =>
       turn.items
         .filter((item) => !isSubagentCoordinationItem(item))
         .map<NativeSessionItemBuffer>((item) => ({
@@ -195,81 +196,79 @@ export function SubagentWorkspace(props: SubagentWorkspaceProps) {
           updatedAt: item.updatedAt,
         })),
     );
+    const firstTurn = thread.turns[0];
+    const task = thread.taskInstruction;
+    // 优先使用真实输入，包括不可读的输入占位；仅给确有归属的首轮补上已知任务。
+    if (firstTurn && thread.historyBoundary.state === 'confirmed' && task.state === 'available' && task.text && !items.some((item) => item.turnId === firstTurn.id && itemRole(item) === 'user')) {
+      const itemId = `subagent-task:${thread.agent.id}`;
+      items.unshift({
+        key: itemId,
+        itemId,
+        conversationId: props.conversationId,
+        threadId: thread.agent.id,
+        turnId: firstTurn.id,
+        type: 'userMessage',
+        status: 'completed',
+        phase: '',
+        text: task.text,
+        payload: {},
+        resources: [],
+        timelineAt: firstTurn.startedAt ?? undefined,
+      });
+    }
+    return items;
   }, [props.conversationId, thread]);
   const transcriptState = useMemo(() => (thread ? projectSubagentTranscriptState(props.conversationId, thread, threadItems) : null), [props.conversationId, thread, threadItems]);
-  /** 没有可显示的轮次时，单独展示服务端已保存的子任务。 */
   const hasVisibleItems = threadItems.some(isVisibleTranscriptItem);
-  const task = hasVisibleItems ? null : thread?.taskInstruction;
-  const startupBlock = thread?.agent.startupBlock;
-  /** 任务已完成且历史归属可确认时，才展示结果。 */
-  const finalReply = useMemo(() => {
-    if (thread?.agent.status !== 'completed' || (selectedStatus ?? thread.agent.status) !== 'completed' || thread.historyBoundary.state !== 'confirmed') return undefined;
-    /** 接口按轮次顺序返回，旧轮次的回复不代表本次执行结果。 */
-    const latestTurn = thread.turns.at(-1);
-    if (!latestTurn || normalizeSubagentTurnStatus(latestTurn.status) !== 'completed') return undefined;
-    return threadItems.findLast(
-      (item) => item.turnId === latestTurn.id && item.status === 'completed' && isFinalAnswerItem(item) && isVisibleTranscriptItem(item) && (item.resources.length > 0 || transcriptItemText(item).trim().length > 0),
-    );
-  }, [selectedStatus, thread, threadItems]);
-  /** 同一条回复刷新后保留用户的视图选择。 */
-  const showingFullConversation = finalReply?.key === fullConversationReplyKey;
-  /** 用回复标题标识可滚动的阅读区域。 */
-  const finalReplyTitle = zh ? '最终回复' : 'Final reply';
+  const task = thread && !thread.turns.length ? thread.taskInstruction : null;
+  const startupBlock = selectedAgent?.startupBlock;
+  const firstInput = threadItems.find((item) => item.turnId === thread?.turns[0]?.id && itemRole(item) === 'user');
+  const selectedTask = firstInput ? (isVisibleTranscriptItem(firstInput) ? transcriptItemText(firstInput, props.language) : null) : task?.text;
+  /** 保留已读到的任务摘录，切换成员时列表仍能显示它。 */
+  const readPreviews = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (!thread) return;
+    if (selectedTask) readPreviews.current.set(thread.agent.id, selectedTask.slice(0, 240));
+    else readPreviews.current.delete(thread.agent.id);
+  }, [thread, selectedTask]);
+  const title = zh ? '智能体' : 'Agents';
+  const toggleLabel = props.fullWidth ? (zh ? '恢复分栏' : 'Restore split') : zh ? '扩展为全宽' : 'Expand full width';
 
-  /** 用户选择列表行后，把键盘导航交给详情工具栏。 */
   function selectAgent(agent: NativeSubagentSummary) {
-    focusTitle.current = true;
-    return openThread(agent.id, true);
+    focusTarget.current = 'title';
+    setDrilled(true);
+    setSelectedThreadId(agent.id);
   }
 
-  /** 标题只表达当前线程身份，进度和错误由正文承载。 */
-  const title = selectedAgent?.title ?? thread?.agent.title ?? (zh ? '智能体' : 'Agents');
-  const toggleLabel = props.fullWidth ? (zh ? '恢复分栏' : 'Restore split') : zh ? '扩展为全宽' : 'Expand full width';
   const header = (
-    <header className="session-context-workspace-header session-subagent-header">
+    <header className="session-context-workspace-header session-subagent-header" data-drilled={drilled}>
       <span className="session-context-workspace-title" ref={titleRef} tabIndex={-1}>
-        {selectedThreadId ? (
-          <Button
-            unstyled
-            className="session-subagent-back"
-            data-icon-tooltip={zh ? '返回智能体列表' : 'Back to agent list'}
-            type="button"
-            aria-label={zh ? '返回智能体列表' : 'Back to agent list'}
-            onClick={() => {
-              focusTitle.current = true;
-              threadRequestRef.current += 1;
-              setSelectedThreadId(null);
-              setThread(null);
-              setError(null);
-            }}
-          >
-            <ArrowLeft aria-hidden="true" />
-          </Button>
-        ) : (
-          <UsersThree aria-hidden="true" weight="regular" />
-        )}
-        <strong title={title}>{title}</strong>
-        {thread ? <RuntimeDetails key={thread.agent.id} runtime={thread.runtime} language={props.language} scope="subagent" resources={conversationUsedResources(thread.turns.flatMap((turn) => turn.items))} /> : null}
+        <Button
+          unstyled
+          className="session-subagent-back"
+          data-icon-tooltip={zh ? '返回智能体列表' : 'Back to agent list'}
+          type="button"
+          aria-label={zh ? '返回智能体列表' : 'Back to agent list'}
+          onClick={() => {
+            focusTarget.current = 'row';
+            setDrilled(false);
+          }}
+        >
+          <ArrowLeft aria-hidden="true" />
+        </Button>
+        <UsersThree aria-hidden="true" />
+        <strong className="session-subagent-heading-list">{title}</strong>
+        {snapshot ? <small className="session-subagent-count">{snapshot.items.length}</small> : null}
+        <strong className="session-subagent-heading-detail">{selectedAgent?.title ?? title}</strong>
       </span>
       <nav aria-label={zh ? '智能体面板操作' : 'Agent panel actions'}>
-        {selectedAgent?.operation && activeStatuses.has(selectedAgent.status) && props.onStopOperationAgent ? (
-          <Button
-            unstyled
-            type="button"
-            disabled={stopping}
-            aria-busy={stopping}
-            onClick={() => {
-              setStopping(true);
-              return props.onStopOperationAgent!(selectedAgent.id)
-                .then(() => refreshList(false))
-                .catch(setError)
-                .finally(() => setStopping(false));
-            }}
-          >
-            {selectedAgent.dispatchUnconfirmed ? (zh ? '核对并停止' : 'Check and stop') : zh ? '停止' : 'Stop'}
-          </Button>
-        ) : null}
-        <Button unstyled type="button" aria-label={zh ? '刷新智能体' : 'Refresh agents'} data-icon-tooltip={zh ? '刷新智能体' : 'Refresh agents'} onClick={() => (selectedThreadId ? openThread(selectedThreadId, false) : refreshList(true))}>
+        <Button
+          unstyled
+          type="button"
+          aria-label={zh ? '刷新智能体' : 'Refresh agents'}
+          data-icon-tooltip={zh ? '刷新智能体' : 'Refresh agents'}
+          onClick={() => Promise.all([refreshList(true), selectedThreadId ? readThread(selectedThreadId) : undefined])}
+        >
           <ArrowsClockwise aria-hidden="true" />
         </Button>
         {props.canSplit ? (
@@ -284,76 +283,150 @@ export function SubagentWorkspace(props: SubagentWorkspaceProps) {
     </header>
   );
 
+  const model = thread?.runtime.model;
+  const effort = thread?.runtime.effort;
+  const identityMeta = [selectedAgent?.role, model?.state === 'available' ? model.value : null, effort?.state === 'available' ? effort.value : null].filter(Boolean).join(' · ');
+  const selectedRun = selectedAgent && subagentDisplayStatus(selectedAgent) === 'running';
+  const ticking = grouped.active.some((agent) => subagentDisplayStatus(agent) === 'running' && agent.createdAt) || Boolean(selectedRun && selectedAgent.createdAt);
+  const finishedTime = thread?.agent.status === 'completed' && selectedStatus === 'completed' ? durationBetween(thread.turns[0]?.startedAt, thread.turns.at(-1)?.completedAt) : null;
+
+  function renderError(error: unknown, retry: () => Promise<void>) {
+    return (
+      <section className="session-subagent-error" role="alert">
+        <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />
+        <Button unstyled type="button" onClick={retry}>
+          {zh ? '重新读取' : 'Reload'}
+        </Button>
+      </section>
+    );
+  }
+
   return (
-    <aside className="session-subagent-workspace" data-full-width={props.fullWidth || undefined} aria-label={zh ? '智能体' : 'Agents'}>
+    <aside className="session-subagent-workspace" data-full-width={props.fullWidth || undefined} aria-label={title}>
       {props.toolbarHost ? createPortal(header, props.toolbarHost) : header}
-      {error ? (
-        <section className="session-subagent-error" role="alert">
-          <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />
-          <Button unstyled type="button" onClick={() => (selectedThreadId ? openThread(selectedThreadId, true) : refreshList(true))}>
-            {zh ? '重试' : 'Retry'}
-          </Button>
-        </section>
-      ) : null}
-      {selectedThreadId ? (
-        <div className="session-subagent-detail">
-          {loadingThread && !thread ? <SubagentStatus busy label={zh ? '正在读取智能体会话…' : 'Loading agent conversation…'} /> : null}
-          {thread?.historyBoundary.state === 'unavailable' ? (
-            <aside className="session-subagent-boundary-notice" role="status">
-              <strong>{zh ? '部分历史归属不可确认' : 'Some history could not be attributed'}</strong>
-              <span>{zh ? '无法确认属于此智能体的内容已隐藏。' : 'Content that could not be confirmed as belonging to this agent is hidden.'}</span>
-              {thread.historyBoundary.reason ? <small>{thread.historyBoundary.reason}</small> : null}
-            </aside>
-          ) : null}
-          {task?.state === 'available' && task.text ? (
-            <div className="session-subagent-task">
-              <article className="session-thread-item session-thread-item-user">
-                <ConversationMarkdown text={task.text} streamId={`subagent-task:${selectedThreadId}`} phase="final" language={props.language} />
-              </article>
-            </div>
-          ) : null}
-          {startupBlock && thread ? (
-            <section className="session-subagent-error" role="alert">
-              <strong>{statusLabel(thread.agent, props.language)}</strong>
-              {startupBlock.error ? <VisibleApplicationError error={startupBlock.error} language={zh ? 'zh-CN' : 'en'} /> : null}
-            </section>
-          ) : null}
-          {finalReply && thread ? (
-            <div className="session-subagent-result-bar">
-              <p className="session-subagent-status" role="status">
-                {zh ? '状态' : 'Status'}
-                <span className="session-subagent-status-dot" data-status={thread.agent.status} aria-hidden="true" />
-                <strong>{statusLabel(thread.agent, props.language)}</strong>
-              </p>
-              <Button unstyled type="button" className="session-subagent-view-action" onClick={() => setFullConversationReplyKey(showingFullConversation ? null : finalReply.key)}>
-                {showingFullConversation ? (zh ? '查看最终回复' : 'View final reply') : zh ? '查看完整会话' : 'View full conversation'}
-              </Button>
-            </div>
-          ) : null}
-          {finalReply && !showingFullConversation ? (
-            <section className="session-subagent-result" key={finalReply.key} aria-label={finalReplyTitle} tabIndex={0}>
-              <h2>{finalReplyTitle}</h2>
-              <ThreadItemView item={finalReply} language={props.language} />
-            </section>
-          ) : thread && transcriptState && hasVisibleItems ? (
-            <section className="session-subagent-thread" aria-label={zh ? '智能体会话' : 'Agent conversation'}>
-              <ConversationTranscript state={transcriptState} language={props.language} historyOnly={Boolean(startupBlock) || !activeStatuses.has(thread.agent.status)} transcriptHydrated />
-            </section>
-          ) : thread && !startupBlock ? (
-            <SubagentStatus
-              busy={thread.agent.status === 'pending' || thread.agent.status === 'running'}
-              label={thread.agent.status === 'completed' ? (zh ? '已完成 · 暂无可显示消息' : 'Completed · No visible messages') : statusLabel(thread.agent, props.language)}
-            />
-          ) : null}
+      <SubagentClock running={ticking}>
+        <div className="session-subagent-body" data-drilled={drilled}>
+          <nav ref={listScroll} className="session-subagent-list" aria-label={zh ? '智能体列表' : 'Agent list'}>
+            {listError ? renderError(listError, () => refreshList(true)) : null}
+            {loadingList && !snapshot ? <SubagentStatus busy label={zh ? '正在读取智能体…' : 'Loading agents…'} /> : null}
+            {!loadingList && snapshot && !snapshot.items.length ? <SubagentStatus label={zh ? '暂无智能体' : 'No agents'} /> : null}
+            {(
+              [
+                ['active', zh ? '进行中' : 'Active'],
+                ['done', zh ? '已结束' : 'Finished'],
+              ] as const
+            ).map(([key, label]) =>
+              grouped[key].length ? (
+                <section className="session-subagent-group" key={key}>
+                  <header>
+                    <strong>{label}</strong>
+                    <span>{grouped[key].length}</span>
+                  </header>
+                  {grouped[key].map((agent) => {
+                    const selected = selectedThreadId === agent.id;
+                    const preview = props.taskPreviews?.get(agent.id) ?? (selected && thread ? selectedTask : readPreviews.current.get(agent.id));
+                    return (
+                      <Button key={agent.id} ref={selected ? selectedRowRef : undefined} unstyled type="button" className="session-subagent-row" aria-current={selected} onClick={() => selectAgent(agent)}>
+                        <SubagentAvatar agent={agent} />
+                        <span className="session-subagent-row-copy">
+                          <span className="session-subagent-row-heading">
+                            <strong title={agent.title}>{agent.title}</strong>
+                            {agent.role ? <small title={agent.role}>{agent.role}</small> : null}
+                            <span className="session-subagent-row-meta" data-tone={agentTone(agent)} title={statusLabel(agent, props.language)}>
+                              <AgentRowTime agent={agent} language={props.language} />
+                            </span>
+                          </span>
+                          {preview ? <span className="session-subagent-row-preview">{preview}</span> : null}
+                        </span>
+                      </Button>
+                    );
+                  })}
+                </section>
+              ) : null,
+            )}
+          </nav>
+          <div className="session-subagent-detail">
+            {selectedAgent ? (
+              <header className="session-subagent-identity">
+                <SubagentAvatar agent={selectedAgent} size="large" />
+                <div className="session-subagent-identity-copy">
+                  <div className="session-subagent-identity-name">
+                    <h2 title={selectedAgent.title}>{selectedAgent.title}</h2>
+                    {thread ? <RuntimeDetails key={thread.agent.id} runtime={thread.runtime} language={props.language} scope="subagent" resources={conversationUsedResources(thread.turns.flatMap((turn) => turn.items))} /> : null}
+                  </div>
+                  {identityMeta ? <small title={identityMeta}>{identityMeta}</small> : null}
+                </div>
+                {selectedAgent.operation && activeStatuses.has(selectedAgent.status) && props.onStopOperationAgent ? (
+                  <Button
+                    unstyled
+                    type="button"
+                    className="session-subagent-stop"
+                    disabled={stoppingId !== null}
+                    aria-busy={stoppingId === selectedAgent.id}
+                    onClick={async () => {
+                      const id = selectedAgent.id;
+                      setStoppingId(id);
+                      setStopError(null);
+                      try {
+                        await props.onStopOperationAgent!(id);
+                        await refreshList(false);
+                      } catch (cause) {
+                        setStopError({ id, cause });
+                      } finally {
+                        setStoppingId((current) => (current === id ? null : current));
+                      }
+                    }}
+                  >
+                    <Stop aria-hidden="true" />
+                    {selectedAgent.dispatchUnconfirmed ? (zh ? '核对并停止' : 'Check and stop') : zh ? '停止' : 'Stop'}
+                  </Button>
+                ) : null}
+                <span className="session-subagent-pill" data-tone={agentTone(selectedAgent)}>
+                  {statusLabel(selectedAgent, props.language)}
+                  {selectedRun && selectedAgent.createdAt ? <AgentElapsed since={selectedAgent.createdAt} prefix=" · " /> : finishedTime ? ` · ${finishedTime}` : null}
+                </span>
+              </header>
+            ) : null}
+            {stopError && stopError.id === selectedThreadId ? (
+              <section className="session-subagent-error" role="alert">
+                <VisibleApplicationError error={stopError.cause} language={zh ? 'zh-CN' : 'en'} />
+              </section>
+            ) : null}
+            {threadError && selectedThreadId ? renderError(threadError, () => readThread(selectedThreadId)) : null}
+            {selectedThreadId && !thread && !threadError ? <SubagentStatus busy label={zh ? '正在读取智能体会话…' : 'Loading agent conversation…'} /> : null}
+            {thread?.historyBoundary.state === 'unavailable' ? (
+              <aside className="session-subagent-boundary-notice" role="status">
+                <strong>{zh ? '部分历史归属不可确认' : 'Some history could not be attributed'}</strong>
+                <span>{zh ? '无法确认属于此智能体的内容已隐藏。' : 'Content that could not be confirmed as belonging to this agent is hidden.'}</span>
+                {thread.historyBoundary.reason ? <small>{thread.historyBoundary.reason}</small> : null}
+              </aside>
+            ) : null}
+            {task?.state === 'available' && task.text ? (
+              <div className="session-subagent-task">
+                <article className="session-thread-item session-thread-item-user">
+                  <ConversationMarkdown text={task.text} streamId={`subagent-task:${selectedThreadId}`} phase="final" language={props.language} />
+                </article>
+              </div>
+            ) : null}
+            {startupBlock && selectedAgent ? (
+              <section className="session-subagent-error" role="alert">
+                <strong>{statusLabel(selectedAgent, props.language)}</strong>
+                {startupBlock.error ? <VisibleApplicationError error={startupBlock.error} language={zh ? 'zh-CN' : 'en'} /> : null}
+              </section>
+            ) : null}
+            {thread && transcriptState && hasVisibleItems ? (
+              <section className="session-subagent-thread" aria-label={zh ? '智能体会话' : 'Agent conversation'}>
+                <ConversationTranscript state={transcriptState} language={props.language} historyOnly={Boolean(startupBlock) || !activeStatuses.has(thread.agent.status)} transcriptHydrated />
+              </section>
+            ) : thread && !startupBlock ? (
+              <SubagentStatus
+                busy={thread.agent.status === 'pending' || thread.agent.status === 'running'}
+                label={thread.agent.status === 'completed' ? (zh ? '已完成 · 暂无可显示消息' : 'Completed · No visible messages') : statusLabel(thread.agent, props.language)}
+              />
+            ) : null}
+          </div>
         </div>
-      ) : (
-        <section ref={listScroll} className="session-subagent-list" aria-live="polite">
-          {loadingList && !snapshot ? <SubagentStatus busy label={zh ? '正在读取智能体…' : 'Loading agents…'} /> : null}
-          {!loadingList && snapshot && snapshot.items.length === 0 ? <SubagentStatus label={zh ? '暂无智能体' : 'No agents'} /> : null}
-          {grouped.active.length > 0 ? <SubagentGroup title={zh ? '进行中' : 'Active'} items={grouped.active} language={props.language} onOpen={selectAgent} /> : null}
-          {grouped.done.length > 0 ? <SubagentGroup title={zh ? '已结束' : 'Finished'} items={grouped.done} language={props.language} onOpen={selectAgent} /> : null}
-        </section>
-      )}
+      </SubagentClock>
     </aside>
   );
 }
@@ -428,29 +501,51 @@ function terminalSubagentTurnStatus(status: string): 'completed' | 'interrupted'
   return null;
 }
 
-/** 列表每行只显示一次运行状态。 */
-function SubagentGroup(props: { title: string; items: NativeSubagentSummary[]; language: SessionUiLanguage; onOpen: (agent: NativeSubagentSummary) => void }) {
-  return (
-    <section className="session-subagent-group">
-      <header>
-        <strong>{props.title}</strong>
-        <span>{props.items.length}</span>
-      </header>
-      <div>
-        {props.items.map((agent) => (
-          <Button data-busy-behavior="background" unstyled key={agent.id} type="button" className="session-subagent-row" onClick={() => props.onOpen(agent)}>
-            <span className="session-subagent-status-dot" data-status={agent.status} aria-hidden="true" />
-            <span className="session-subagent-row-copy">
-              <strong>{agent.title}</strong>
-              {agent.role ? <small>{agent.role}</small> : null}
-            </span>
-            <span className="session-subagent-row-status">{statusLabel(agent, props.language)}</span>
-            <CaretRight aria-hidden="true" />
-          </Button>
-        ))}
-      </div>
-    </section>
-  );
+const ElapsedClock = createContext(0);
+
+/** 全面板共享一个时钟，只有显示运行时长的文字订阅秒级刷新。 */
+function SubagentClock(props: { running: boolean; children: ReactNode }) {
+  const visible = useContext(ConversationVisibilityContext);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!props.running || !visible) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [props.running, visible]);
+  return <ElapsedClock.Provider value={now}>{props.children}</ElapsedClock.Provider>;
+}
+
+function durationBetween(start: string | null | undefined, end: string | number | null | undefined) {
+  if (!start || !end) return null;
+  const elapsed = (typeof end === 'number' ? end : Date.parse(end)) - Date.parse(start);
+  return Number.isFinite(elapsed) && elapsed >= 0 ? formatDuration(Math.floor(elapsed / 1_000)) : null;
+}
+
+function AgentElapsed(props: { since: string; prefix?: string }) {
+  const duration = durationBetween(props.since, useContext(ElapsedClock));
+  return duration ? (
+    <>
+      {props.prefix}
+      {duration}
+    </>
+  ) : null;
+}
+
+function agentTone(agent: NativeSubagentSummary) {
+  const status = subagentDisplayStatus(agent);
+  if (status === 'running') return 'active';
+  if (status === 'failed' || status === 'blocked') return 'danger';
+}
+
+function AgentRowTime(props: { agent: NativeSubagentSummary; language: SessionUiLanguage }) {
+  const status = subagentDisplayStatus(props.agent);
+  if (status === 'running' && props.agent.createdAt) return <AgentElapsed since={props.agent.createdAt} />;
+  if (status === 'completed' && props.agent.updatedAt) {
+    const updated = new Date(props.agent.updatedAt);
+    if (Number.isFinite(updated.getTime())) return <time dateTime={props.agent.updatedAt}>{updated.toLocaleTimeString(props.language, { hour: '2-digit', minute: '2-digit' })}</time>;
+  }
+  return <>{statusLabel(props.agent, props.language)}</>;
 }
 
 /** 列表和详情共用紧凑状态行，只有正在读取或运行时显示进度。 */

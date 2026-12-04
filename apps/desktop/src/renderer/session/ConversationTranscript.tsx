@@ -29,11 +29,11 @@ import {
 } from './SessionActivity.js';
 import { itemRole, type SessionUiLanguage, ThreadItemView, transcriptItemText, visibleThreadItemError } from './ThreadItemView.js';
 import { PlanSummary } from './PlanSummary.js';
+import { SubagentAvatarStack, subagentSummary } from './SubagentAvatar.js';
 import { ArrowDownIcon } from '@phosphor-icons/react/dist/csr/ArrowDown';
 import { WifiHighIcon } from '@phosphor-icons/react/dist/csr/WifiHigh';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { ClockIcon } from '@phosphor-icons/react/dist/csr/Clock';
-import { CircleNotchIcon } from '@phosphor-icons/react/dist/csr/CircleNotch';
 import type {
   ConversationResource,
   ConversationResourcePreview,
@@ -50,7 +50,7 @@ import type {
   TurnChangeSet,
   TurnChangeSetOperationResult,
 } from './sessionTypes.js';
-import { isAssistantDeliverableItem } from './sessionTypes.js';
+import { activeNativeSubagentStatuses, isAssistantDeliverableItem } from './sessionTypes.js';
 import {
   conversationMarkdownReferences,
   conversationResourceRecoveryBatchLimit,
@@ -114,8 +114,10 @@ export interface ConversationTranscriptProps {
   onOperateTurnChangeSet?: (changeSet: TurnChangeSet, action: 'undo' | 'reapply') => Promise<TurnChangeSetOperationResult>;
   /** 有未读轮次时，回执绑定实际进入视口的结果。 */
   attentionTurnId?: string | null;
-  /** 已确认父轮次且仍活动的子智能体。 */
-  activeSubagents?: readonly NativeSubagentSummary[];
+  /** 子智能体目录，按派发轮次显示当前与已结束的成员。 */
+  subagents?: readonly NativeSubagentSummary[];
+  /** 后续派发更新目录归属后，首轮仍保留当时创建的成员。 */
+  spawnTurnByThread?: ReadonlyMap<string, string>;
   /** 持久归属用于识别写入展示标记前的交接正文。 */
   operationHandoffTurnIds?: readonly string[];
   /** 目录根据子会话的实际队列和轮次状态判断是否仍在执行。 */
@@ -665,7 +667,23 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   /** 实时条目自带已接纳的标记，旧历史使用持久子会话的父轮次。 */
   const handoffTurnIds = useMemo(() => new Set([...knownHandoffTurnIds, ...items.filter((item) => item.payload.operationHandoff === true).map((item) => item.turnId)]), [items, knownHandoffTurnIds]);
   /** 子任务活动与主模型的 Provider 轮次使用各自的真实状态。 */
-  const activeOperation = props.activeSubagents?.find((agent) => agent.operation && !agent.startupBlock && !agent.dispatchUnconfirmed);
+  const activeOperation = props.subagents?.find((agent) => agent.parentTurnId && agent.operation && !agent.startupBlock && !agent.dispatchUnconfirmed && activeNativeSubagentStatuses.has(agent.status));
+  /** 原生和本地的轮次编号归到同一组，派发完成的成员仍保留。 */
+  const subagentsByTurn = useMemo(() => {
+    const groups = new Map<string, NativeSubagentSummary[]>();
+    for (const agent of props.subagents ?? []) {
+      const turns = new Set<string>();
+      for (const id of [agent.parentTurnId, props.spawnTurnByThread?.get(agent.id)]) {
+        if (id) turns.add(turnByAnyIdentity(props.state.turnsByProviderId, id)?.id ?? id);
+      }
+      for (const turnId of turns) {
+        const group = groups.get(turnId);
+        if (group) group.push(agent);
+        else groups.set(turnId, [agent]);
+      }
+    }
+    return groups;
+  }, [props.subagents, props.spawnTurnByThread, props.state.turnsByProviderId]);
   /** 隐藏的结果提交尚未派发时，仍处于本次操作的接续阶段。 */
   const operationReturnPending = props.state.queue?.submissions.some(
     (submission) => submission.internalOperation === true && submission.clientUserMessageId?.startsWith('automation-result:') && (submission.status === 'queued' || submission.status === 'dispatching'),
@@ -1786,28 +1804,27 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     synchronizeTranscriptViewport(container);
   }, [expandedRowKeys, synchronizeTranscriptViewport]);
 
-  /** 进度以父轮次为锚，只在该轮次的摘要区域显示。 */
-  function renderTurnSubagentProgress(turnId: string): ReactNode {
-    if (!props.onOpenSubagent || !props.activeSubagents?.length) return null;
-    /** 轮次身份可能来自 Provider 条目或 Zeus 的持久会话记录。 */
-    const turn = turnByAnyIdentity(props.state.turnsByProviderId, turnId);
-    return props.activeSubagents
-      .filter(({ parentTurnId }) => parentTurnId && (parentTurnId === turnId || parentTurnId === turn?.id || parentTurnId === turn?.providerTurnId))
-      .map((agent) => {
-        const zh = props.language === 'zh-CN';
-        const status = agent.status === 'waiting' ? (zh ? '等待处理' : 'Waiting') : agent.status === 'pending' ? (zh ? '正在准备' : 'Preparing') : zh ? '正在执行' : 'Executing';
-        return (
-          <div className="session-turn-process-control session-turn-subagent-progress" key={agent.id}>
-            <Button unstyled type="button" aria-expanded={props.selectedSubagentThreadId === agent.id} onClick={(event) => props.onOpenSubagent?.(event.currentTarget, agent.id)}>
-              <CircleNotchIcon size={14} aria-hidden="true" className={agent.status === 'waiting' ? undefined : 'session-conversation-state-spinner'} />
-              <span title={agent.title}>
-                {status} · {agent.title}
-              </span>
-              <CaretRightIcon size={13} aria-hidden="true" />
-            </Button>
-          </div>
-        );
-      });
+  /** 每轮一个入口，面板选择该轮任一成员时保持高亮。 */
+  function renderTurnSubagents(turnId: string): ReactNode {
+    if (!props.onOpenSubagent || !subagentsByTurn.size) return null;
+    const agents = subagentsByTurn.get(turnByAnyIdentity(props.state.turnsByProviderId, turnId)?.id ?? turnId);
+    if (!agents?.length) return null;
+    const selected = agents.find((agent) => agent.id === props.selectedSubagentThreadId);
+    const summary = subagentSummary(agents, props.language);
+    const targetId = selected?.id ?? summary.targetId ?? agents[0]!.id;
+    const count = props.language === 'zh-CN' ? `${agents.length} 个智能体` : `${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}`;
+    return (
+      <Button unstyled type="button" className="session-turn-subagent-summary" aria-expanded={Boolean(selected)} onClick={(event) => props.onOpenSubagent?.(event.currentTarget, targetId)}>
+        <SubagentAvatarStack agents={agents} />
+        <span className="session-turn-subagent-label">
+          {count} ·{' '}
+          <span className="session-subagent-summary" data-tone={summary.tone}>
+            {summary.label}
+          </span>
+        </span>
+        <CaretRightIcon size={13} aria-hidden="true" />
+      </Button>
+    );
   }
 
   /** 正文已外置流式输出但所属轮次仍在运行时，统一判定是否保持顶部单一活体标题（兼容本地与 Provider 双轮次身份）。 */
@@ -1887,18 +1904,17 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       const turn = props.state.turnsByProviderId[row.turnId];
       /** 分段的轮次只在最后一处过程摘要下显示进度。 */
       const isTurnSummary = projectedTurnWorkKeyByTurn.get(row.turnId) === row.key;
-      const agentProgress = isTurnSummary ? renderTurnSubagentProgress(row.turnId) : null;
+      const agentSummary = isTurnSummary ? renderTurnSubagents(row.turnId) : null;
       const summaryLabel = isTurnSummary && isPendingOperationTurn(row.turnId) ? operationProcessingLabel : undefined;
       const handoff = handoffTurnIds.has(row.turnId);
       /** 缺少过程详情时仍保留同一轮次的进度位置。 */
-      const progressWithoutDisclosure = summaryLabel ? (
-        <>
-          <div className="session-turn-process-control">{summaryLabel}</div>
-          {agentProgress}
-        </>
-      ) : (
-        agentProgress
-      );
+      const progressWithoutDisclosure =
+        summaryLabel || agentSummary ? (
+          <div className="session-turn-process-control">
+            {summaryLabel}
+            {agentSummary}
+          </div>
+        ) : null;
       /** 过程沿已有分页范围补齐，展开本身不改变读取方向。 */
       const processPaging = turnDetailPaging(props.state.snapshot, row.processGroup?.id ?? turn?.providerTurnId ?? row.turnId);
       /** 只有首次读取时，正常完成态优先从头阅读。 */
@@ -2001,7 +2017,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
           {hasProcessDetails ? (
             <SessionTurnProcessDisclosure
               language={props.language}
-              afterSummary={agentProgress}
+              afterSummary={agentSummary}
               summaryLabel={summaryLabel}
               turn={handoff || (turnActive && !row.replyVisible) || !isTurnSummary || (row.stageAttached && turnActive) ? undefined : turn}
               replyVisible={row.replyVisible}
@@ -2089,7 +2105,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     /** 未加载过程的轮次使用已有的摘要回退位置。 */
     const isTurnSummary = anchorsTurnSummary && !projectedTurnWorkKeyByTurn.has(lastRowItem.turnId);
     const turnUsage = isTurnSummary ? turnUsageFor(lastRowItem.turnId, turn) : null;
-    const agentProgress = isTurnSummary ? renderTurnSubagentProgress(lastRowItem.turnId) : null;
+    const agentSummary = isTurnSummary ? renderTurnSubagents(lastRowItem.turnId) : null;
     const summaryLabel = isTurnSummary && isPendingOperationTurn(lastRowItem.turnId) ? operationProcessingLabel : undefined;
     const handoff = handoffTurnIds.has(lastRowItem.turnId);
     /** 未加载过程或没有操作的轮次，也在非空正文出现时显示耗时。 */
@@ -2124,7 +2140,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
         {showV2DeferredDetails ? (
           <SessionTurnProcessDisclosure
             language={props.language}
-            afterSummary={agentProgress}
+            afterSummary={agentSummary}
             summaryLabel={summaryLabel}
             turn={summaryTurn}
             replyVisible={replyVisible}
@@ -2147,20 +2163,21 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             {null}
           </SessionTurnProcessDisclosure>
         ) : null}
-        {/* 无过程明细时在正文前直接显示整轮指标。 */}
-        {isTurnSummary && !showV2DeferredDetails && (summaryLabel || showStaticMetrics) ? (
+        {/* 无过程明细时，整轮指标和智能体入口可各自独立显示。 */}
+        {isTurnSummary && !showV2DeferredDetails && (summaryLabel || showStaticMetrics || agentSummary) ? (
           <div className="session-turn-process-control" data-before-message={(replyVisible && !deferredReplyStillStreaming && !summaryLabel) || undefined}>
             {summaryLabel ??
-              (deferredReplyStillStreaming ? (
-                renderStreamingReplyHeader(turn, deferredItemCount, turnUsage)
-              ) : (
-                <SessionProcessSummary language={props.language} usage={turnUsage} scope="turn" focusableUsage>
-                  {summaryTurn ? <SessionTurnDuration turn={summaryTurn} requests={props.state.pendingRequests} language={props.language} replyVisible={replyVisible} wrapMetric prefix={<ClockIcon aria-hidden="true" />} /> : null}
-                </SessionProcessSummary>
-              ))}
+              (showStaticMetrics &&
+                (deferredReplyStillStreaming ? (
+                  renderStreamingReplyHeader(turn, deferredItemCount, turnUsage)
+                ) : (
+                  <SessionProcessSummary language={props.language} usage={turnUsage} scope="turn" focusableUsage>
+                    {summaryTurn ? <SessionTurnDuration turn={summaryTurn} requests={props.state.pendingRequests} language={props.language} replyVisible={replyVisible} wrapMetric prefix={<ClockIcon aria-hidden="true" />} /> : null}
+                  </SessionProcessSummary>
+                )))}
+            {agentSummary}
           </div>
         ) : null}
-        {!showV2DeferredDetails ? agentProgress : null}
         {opensWithUserMessage ? null : content}
         {anchorsTurnArtifacts ? renderTurnArtifacts(lastRowItem.turnId, renderProps, lastRowItem.key) : null}
       </>

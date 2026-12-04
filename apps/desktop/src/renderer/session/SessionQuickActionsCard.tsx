@@ -15,7 +15,8 @@ import { isImageResource, isPendingImageAttachment, isReclaimedWorktreeError, Re
 import { SessionCodeReviewDialog, type SessionCodeReviewSelection } from './SessionCodeReviewDialog.js';
 import { SessionComputerPreview } from './SessionComputerPreview.js';
 import { SessionWorkingDirectoryLauncher } from './SessionWorkingDirectoryLauncher.js';
-import type { CodexConversationCapabilities, ConversationResource, ConversationResourcePreview, NativeConversationAttachment, NativeConversationChoice, NativeSessionState } from './sessionTypes.js';
+import { SubagentAvatarStack, subagentSummary } from './SubagentAvatar.js';
+import type { CodexConversationCapabilities, ConversationResource, ConversationResourcePreview, NativeConversationAttachment, NativeConversationChoice, NativeSessionState, NativeSubagentSummary } from './sessionTypes.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
 import { formatVisibleApplicationError, VisibleApplicationError, reportApplicationError } from '../ui/ApplicationErrorDialog.js';
 import type { DashboardClient, ProjectRecord } from '../apiClient.js';
@@ -64,6 +65,8 @@ interface SessionQuickActionsCardProps {
   /** 缺少终端能力时不显示入口，不创建项目级替代终端。 */
   onToggleTerminal?: (trigger: HTMLButtonElement) => void;
   subagentCount?: number;
+  subagents?: readonly NativeSubagentSummary[];
+  subagentsOpen?: boolean;
   onOpenSubagents?: (trigger: HTMLButtonElement) => void;
   /** 屏幕控制停止时同步结束该会话的操作模型。 */
   onStopOperationAgent?: () => Promise<void>;
@@ -244,7 +247,11 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
     conversationReady,
   });
   const canStartCodeReview = codeReviewUnavailableReason === null;
-  const subagentCount = props.subagentCount ?? 0;
+  const subagentCount = props.subagentCount ?? props.subagents?.length ?? 0;
+  const agentSummary = props.subagents?.length ? subagentSummary(props.subagents, props.language) : null;
+  /** 派发事件先到时只呈现已知状态，目录补齐后才报告全部结束。 */
+  const agentStatus = agentSummary?.tone || props.subagents?.length === subagentCount ? agentSummary : null;
+  const agentTotal = zh ? `共 ${subagentCount} 个` : `${subagentCount} total`;
   /** 常驻只看正文列真实可用宽度：右侧终端或浏览器变宽都会让这里重新判定。 */
   const hasPersistentSpace = props.conversationColumnWidth >= PERSISTENT_CARD_MIN_COLUMN_WIDTH;
   const persistent = hasPersistentSpace && !props.forceCollapsed;
@@ -607,13 +614,15 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                   />
 
                   {subagentCount > 0 && props.onOpenSubagents ? (
-                    <Button unstyled type="button" className="session-quick-actions-row" onClick={(event) => openSubagents(event.currentTarget)}>
+                    <Button unstyled type="button" className="session-quick-actions-row session-quick-actions-subagents" aria-expanded={props.subagentsOpen ?? false} onClick={(event) => openSubagents(event.currentTarget)}>
                       <HugeiconsIcon name="users" />
                       <span className="session-quick-actions-copy">
                         <strong>{zh ? '智能体' : 'Agents'}</strong>
-                        <small>{zh ? `${subagentCount} 个线程` : `${subagentCount} ${subagentCount === 1 ? 'thread' : 'threads'}`}</small>
+                        <small className="session-subagent-summary" data-tone={agentStatus?.tone}>
+                          {agentStatus ? `${agentStatus.label} · ${agentTotal}` : agentTotal}
+                        </small>
                       </span>
-                      <HugeiconsIcon name="external" />
+                      {props.subagents?.length ? <SubagentAvatarStack agents={props.subagents} /> : null}
                     </Button>
                   ) : null}
 

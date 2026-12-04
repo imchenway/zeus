@@ -974,7 +974,7 @@ export function SessionProcessStatusHeader(props: {
 export function SessionTurnProcessDisclosure(props: {
   language: SessionUiLanguage;
   children: ReactNode;
-  /** 轮次摘要下方的进度在处理过程收起时也保留。 */
+  /** 与过程摘要并排的轮次入口在收起后仍保留。 */
   afterSummary?: ReactNode;
   /** 操作任务仍在执行时，用当前状态覆盖轮次用时。 */
   summaryLabel?: string;
@@ -1185,8 +1185,8 @@ export function SessionTurnProcessDisclosure(props: {
           {props.statusHeader ?? <span className={completingFromLive ? 'session-turn-duration-handoff' : undefined}>{summaryContent}</span>}
           {props.headerOnly ? null : <CaretDown className="session-turn-process-caret" aria-hidden="true" weight="bold" />}
         </Button>
+        {props.afterSummary}
       </div>
-      {props.afterSummary}
       {!open && !props.headerOnly && handoffClosing && props.closingLiveStream ? (
         <div className="session-live-collapse-content is-handoff-closing" data-closing="true" style={{ '--session-collapse-from': `${props.closingLiveStream.height}px` } as CSSProperties} aria-hidden="true">
           {props.closingLiveStream.node}
@@ -1599,7 +1599,7 @@ function turnDurationMs(turn: NativeTurnSnapshot, requests: NativePendingRequest
 }
 
 /** 所有语言共用紧凑时长单位，状态词仍由界面语言决定。 */
-function formatDuration(totalSeconds: number): string {
+export function formatDuration(totalSeconds: number): string {
   /** 超过一小时仍保留小时部分。 */
   const hours = Math.floor(totalSeconds / 3_600);
   /** 分钟只显示当前小时内的余量。 */
