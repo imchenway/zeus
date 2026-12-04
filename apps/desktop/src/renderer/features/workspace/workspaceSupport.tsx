@@ -1801,8 +1801,8 @@ export function TaskCreateModal(props: {
 
   /** 标题与正文均接受资源，混合粘贴中的普通文字留在原控件。 */
   async function handleTaskCreateClipboardPaste(event: ReactClipboardEvent<HTMLFormElement>): Promise<void> {
-    // 标题栏直接粘贴第三方详情链接时，自动转入链接读取。
-    if (!interactionBusy && event.target instanceof HTMLInputElement && event.target.id === 'task-create-title-input') {
+    // 带文件的消息走混合粘贴，单独粘贴第三方详情链接才进入链接读取。
+    if (!interactionBusy && !event.clipboardData.types.includes('Files') && event.target instanceof HTMLInputElement && event.target.id === 'task-create-title-input') {
       const pastedLink = extractThirdPartyTaskLink(safelyReadClipboardData(event.clipboardData, 'text/plain'));
       if (pastedLink) {
         event.preventDefault();
@@ -1840,7 +1840,7 @@ export function TaskCreateModal(props: {
             result.failedCount,
           );
           props.onAddAttachments(withTaskAttachmentField(result.resources, restoreTarget.field));
-          insertTaskCreatePlainTextPaste(pasteTarget.field, pasteTarget.control, clipboardTextAfterResources(plainText, result.resources), textSelection);
+          insertTaskCreatePlainTextPaste(pasteTarget.field, pasteTarget.control, result.text ?? clipboardTextAfterResources(plainText, result.resources), textSelection);
           if (result.failedCount > 0) setResourceError(props.copy.taskCountPrefix === 'Tasks' ? `${result.failedCount} attachment(s) could not be read.` : `另有 ${result.failedCount} 项附件无法读取。`);
           return;
         }

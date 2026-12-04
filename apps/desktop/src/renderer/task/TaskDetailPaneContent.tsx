@@ -1237,7 +1237,7 @@ export function TaskDetailPaneContent(props: TaskDetailPaneContentProps) {
         additions = result.resources;
         failedCount = result.failedCount;
         failureMessage = result.failureMessage;
-        text = clipboardTextAfterResources(text, additions);
+        text = result.text ?? clipboardTextAfterResources(text, additions);
       }
 
       if (additions.length === 0 && text.length >= PENDING_RESOURCE_LONG_TEXT_THRESHOLD) {

@@ -18,6 +18,7 @@ import {
   type TaskClipboardReadOptions,
 } from './taskClipboard.js';
 import type { MainCommandExecutionContext } from './mainCommandLedger.js';
+import { type ClipboardMessage, readCopiedConversationMessage, writeConversationMessageClipboard } from './conversationMessageClipboard.js';
 
 export type ConversationInputResourceSource = 'picker' | 'paste' | 'drop';
 export type ConversationInputResourceKind = 'image' | 'file' | 'directory' | 'pasted_text';
@@ -46,11 +47,19 @@ export type ConversationResourceCommandResult = { ok: true; value: ConversationI
 
 export interface ConversationInputResourceBroker {
   /** 默认保存文件副本；只有明确的原生引用选择入口才能签发源路径授权。 */
-  describePaths(paths: string[], source: ConversationInputResourceSource, command: MainCommandExecutionContext, clipboardImage?: TaskClipboardAttachmentPayload | null, mode?: 'copy' | 'reference'): Promise<ConversationInputResource[]>;
+  describePaths(
+    paths: string[],
+    source: ConversationInputResourceSource,
+    command: MainCommandExecutionContext,
+    clipboardImage?: TaskClipboardAttachmentPayload | null,
+    mode?: 'copy' | 'reference' | 'message',
+  ): Promise<ConversationInputResource[]>;
   /** 二进制与长文本共用副本保存，写入前才记录命令标记。 */
   materialize(payloads: ConversationResourcePayload[], command: MainCommandExecutionContext): Promise<ConversationInputResource[]>;
   /** 同次粘贴的正文与图片在异步读取前固定。 */
-  readClipboard(command: MainCommandExecutionContext): Promise<{ resources: ConversationInputResource[]; text: string }>;
+  readClipboard(command: MainCommandExecutionContext, message?: ClipboardMessage | null): Promise<{ resources: ConversationInputResource[]; text: string }>;
+  copiedMessage(expectedFiles?: readonly string[]): Promise<ClipboardMessage | null>;
+  writeMessage(text: string, files: { path: string; name: string }[], windowsHelper: string): Promise<void>;
   /** 保存完整副本的结果及校验值，供回执丢失时核对。 */
   recordResult(command: MainCommandExecutionContext, result: ConversationResourceCommandResult): Promise<void>;
   /** 只核对同次导入的受管文件，不读取剪贴板或重放导入。 */
@@ -109,6 +118,7 @@ export function createConversationInputResourceBroker(options: CreateConversatio
           sourcePath = await resolveTaskClipboardFilePath(path);
           /** 解析符号链接后按用户选定的真实文件读取。 */
           const canonicalPath = await realpath(sourcePath);
+          if (mode === 'message' && canonicalPath !== path) throw new Error(`附件「${basename(path)}」的文件位置已变更。`);
           if (seen.has(canonicalPath)) continue;
           seen.add(canonicalPath);
           /** 目录只允许显式引用，不会随普通拖放隐式复制。 */
@@ -116,7 +126,7 @@ export function createConversationInputResourceBroker(options: CreateConversatio
           if (!pathStat.isFile() && !pathStat.isDirectory()) throw new Error('只能添加普通文件，不能添加设备或管道。');
           /** 文件名只用于展示和副本后缀，不决定是否保存独立副本。 */
           const mime = pathStat.isDirectory() ? 'inode/directory' : inferTaskClipboardAttachmentMimeType(canonicalPath);
-          if (mode === 'reference') {
+          if (mode === 'reference' || (mode === 'message' && pathStat.isDirectory())) {
             resources.push({
               name: basename(canonicalPath),
               mime,
@@ -198,7 +208,9 @@ export function createConversationInputResourceBroker(options: CreateConversatio
     },
 
     /** 读取后固定正文和图片，异步文件处理不再取后续剪贴板内容。 */
-    async readClipboard(command) {
+    async readClipboard(command, copied) {
+      const message = copied === undefined ? await this.copiedMessage() : copied;
+      if (message) return { resources: await this.describePaths(message.paths, 'paste', command, null, 'message'), text: message.text };
       /** 在异步文件读取前固定图片数据，Windows 文件引用不使用可能为资源管理器图标的位图。 */
       const clipboardImage = safelyReadTaskClipboardImageAttachment(options.clipboard);
       /** 正文与本次图片采用同一粘贴时刻。 */
@@ -292,6 +304,14 @@ export function createConversationInputResourceBroker(options: CreateConversatio
       } catch {
         return null;
       }
+    },
+
+    copiedMessage(expectedFiles) {
+      return readCopiedConversationMessage(options.clipboard, options.grantSecret, options.clipboardReadOptions?.readSystemFileReferences, expectedFiles);
+    },
+
+    writeMessage(text, files, windowsHelper) {
+      return writeConversationMessageClipboard(text, files, options.grantSecret, windowsHelper);
     },
 
     async resolve(resource) {

@@ -6,6 +6,8 @@ export type TaskResourcePayload = { name?: string; type?: string; data?: ArrayBu
 
 /** 附件导入返回成功资源，并保留部分失败的具体原因。 */
 export type TaskResourceAuthorizationResult = {
+  /** 与原生文件列表同次复制的消息正文。 */
+  text?: string;
   /** 已成功保存、可加入任务的附件。 */
   resources: TaskAttachmentCandidate[];
   /** 未完成导入的附件数量，单位为项。 */

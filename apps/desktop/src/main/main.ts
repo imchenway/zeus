@@ -85,6 +85,7 @@ import {
   listWorkingDirectoryOpenTargets,
   loadConversationSourceBlame,
   openConversationResource,
+  resolveConversationClipboardFile,
   type OpenConversationResourceRequest,
   openConversationWorkingDirectory,
   openTurnChangeFile,
@@ -3133,8 +3134,11 @@ function setupIpc(): void {
       throw new Error('Conversation clipboard access is unavailable for this window.');
     }
     const broker = conversationInputResources;
+    const expectedFiles = Array.isArray(request.body) ? request.body : undefined;
+    const copied = expectedFiles ? await broker.copiedMessage(expectedFiles) : undefined;
+    if (expectedFiles && !copied) return { resources: [], text: '' };
     return executeConversationResourceImport(broker, request, 'desktop.conversation_resources.read_clipboard', async (_body, command) => {
-      return broker.readClipboard(command);
+      return broker.readClipboard(command, copied);
     });
   });
   // 回执核对独立于导入执行，调用此入口永远不会打开选择器或再次读取来源。
@@ -3211,10 +3215,10 @@ function setupIpc(): void {
       return saveTaskAttachmentPayloads(Array.isArray(resources) ? (resources as TaskResourcePayload[]) : [], command.envelope.commandId);
     });
   });
-  ipcMain.handle('zeus:read-task-clipboard-resources', (event, keepLongText: unknown) => {
+  ipcMain.handle('zeus:read-task-clipboard-resources', (event, keepLongText: unknown, expectedFiles?: string[]) => {
     const requestingWindow = BrowserWindow.fromWebContents(event.sender);
     if (!requestingWindow || requestingWindow.isDestroyed() || !windows.has(requestingWindow)) throw new Error('任务剪贴板读取来自不受信任窗口。');
-    return readTaskClipboardResourcesFromNativeClipboard(keepLongText === true);
+    return readTaskClipboardResourcesFromNativeClipboard(keepLongText === true, expectedFiles);
   });
   ipcMain.handle('zeus:read-task-clipboard-attachments', () => readTaskClipboardAttachmentsFromNativeClipboard());
   ipcMain.handle('zeus:save-task-clipboard-attachments', async (event, request: MainCommandRequest) => {
@@ -3228,11 +3232,43 @@ function setupIpc(): void {
       return [];
     });
   });
-  ipcMain.handle('zeus:write-clipboard-text', (_event, text: unknown) => {
-    if (typeof text !== 'string') throw new TypeError('Clipboard text must be a string.');
-    clipboard.writeText(text);
-    return { written: clipboard.readText() === text };
-  });
+  /** 所有消息共用一个系统剪贴板，按点击顺序发布，慢附件不会覆盖随后复制的正文。 */
+  let clipboardWrite: Promise<unknown> = Promise.resolve();
+  function enqueueClipboardWrite<T>(operation: () => T | Promise<T>): Promise<T> {
+    const result = clipboardWrite.then(operation);
+    clipboardWrite = result.catch(() => undefined);
+    return result;
+  }
+  ipcMain.handle('zeus:write-clipboard-text', (_event, text: unknown) =>
+    enqueueClipboardWrite(() => {
+      if (typeof text !== 'string') throw new TypeError('Clipboard text must be a string.');
+      clipboard.writeText(text);
+      return { written: clipboard.readText() === text };
+    }),
+  );
+  ipcMain.handle('zeus:write-clipboard-message', (event, text: unknown, attachments: unknown) =>
+    enqueueClipboardWrite(async () => {
+      const window = BrowserWindow.fromWebContents(event.sender);
+      const broker = conversationInputResources;
+      if (!window || !windows.has(window) || !broker) throw new Error('当前窗口无法复制会话附件。');
+      if (typeof text !== 'string' || !Array.isArray(attachments) || !attachments.length) throw new Error('消息或附件无效。');
+      const files: { path: string; name: string }[] = [];
+      for (const attachment of attachments) {
+        if (typeof attachment?.name !== 'string' || !attachment.name) throw new Error('消息附件缺少名称。');
+        try {
+          // 已有的精确凭据优先，避免仅凭同名元数据选错文件；历史记录使用登记身份。
+          const input = typeof attachment.localPath === 'string' && attachment.localPath.startsWith('file://') ? { localPath: fileURLToPath(attachment.localPath) } : attachment;
+          let path = input.localPath || input.uploadRef ? (await resolveAttachmentPreviewSource(input).catch(() => null))?.path : undefined;
+          if (!path && attachment.resource) path = await resolveConversationClipboardFile(attachment.resource, conversationResourceOpenServices(window));
+          if (!path) throw new Error();
+          if (!files.some((file) => file.path === path)) files.push({ path, name: attachment.name });
+        } catch {
+          throw new Error(`无法读取附件「${attachment.name}」，请检查文件是否仍可用。`);
+        }
+      }
+      await broker.writeMessage(text, files, nativeDesktopHelperPath('zeus-windows-security.exe'));
+    }),
+  );
   ipcMain.handle('zeus:read-task-clipboard-image', async () => {
     const [firstAttachment] = await readTaskClipboardAttachmentsFromNativeClipboard();
     return firstAttachment ?? null;
@@ -3958,7 +3994,10 @@ function readTaskClipboardAttachmentsFromNativeClipboard(): Promise<TaskClipboar
 }
 
 /** 备注粘贴可保留长文本原文，普通任务输入继续转为附件。 */
-async function readTaskClipboardResourcesFromNativeClipboard(keepLongText = false): Promise<TaskClipboardResourceRead> {
+async function readTaskClipboardResourcesFromNativeClipboard(keepLongText = false, expectedFiles?: string[]): Promise<TaskClipboardResourceRead> {
+  const copied = await conversationInputResources?.copiedMessage(expectedFiles);
+  if (copied) return { paths: copied.paths, attachments: [], text: copied.text };
+  if (expectedFiles) return { paths: [], attachments: [], text: '' };
   const clipboardReader = {
     readImage: () => clipboard.readImage(),
     availableFormats: () => clipboard.availableFormats(),

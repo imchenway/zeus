@@ -41,6 +41,20 @@ export interface OpenConversationResourceRequest extends ConversationResourceReq
   location?: ConversationFileLocation;
 }
 
+/** 复制只读取已登记、具有文件读取权限的会话附件或交付文件。 */
+export async function resolveConversationClipboardFile(request: ConversationResourceRequest, services: ConversationResourceOpenServices): Promise<string> {
+  const intent = await loadConversationResourceIntent(request, services);
+  // 工作区外的文件卡沿用预览的单文件授权，不能把它扩成目录引用。
+  if (intent.kind === 'file' && intent.authority.systemOpenOnly === true) {
+    if (intent.presentation === 'card' || intent.display.delivery === 'assistant') {
+      const path = await systemFileLinkPath(intent.target.absolutePath);
+      if ((await stat(path)).isFile()) return path;
+    }
+    throw resourceOpenError('ZEUS_CONVERSATION_RESOURCE_PATH_FORBIDDEN', '此资源没有附件文件读取权限。');
+  }
+  return (await authorizedFile(intent)).absolutePath;
+}
+
 export interface TurnChangeFileRequest {
   projectId: string;
   conversationId: string;

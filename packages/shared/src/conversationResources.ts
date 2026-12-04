@@ -82,6 +82,14 @@ export interface ConversationAttachmentResource extends ConversationResourceBase
 
 export type ConversationResource = ConversationFileResource | ConversationWebsiteResource | ConversationAttachmentResource;
 
+/** 消息复制沿用已登记资源身份或输入附件凭据；只有名称的历史附件可报告缺失。 */
+export interface ConversationMessageClipboardAttachment {
+  name: string;
+  localPath?: string;
+  uploadRef?: string;
+  resource?: { projectId: string; conversationId: string; resourceId: string };
+}
+
 export type ConversationOpenTarget =
   | 'preferred'
   | 'zeus_source'

@@ -1,5 +1,6 @@
 import type {
   ConversationFileLocation,
+  ConversationMessageClipboardAttachment,
   ConversationOpenTarget,
   ConversationResourceOpenTarget,
   CreateProjectSourceEntryInput,
@@ -322,6 +323,7 @@ declare global {
       ) => Promise<{
         resources: ConversationInputResourceBridge[];
         failedCount: number;
+        text?: string;
         /** 部分成功时保留未完成项的具体原因。 */
         failureMessage?: string;
       }>;
@@ -345,6 +347,7 @@ declare global {
       ) => Promise<{
         resources: TaskInputResourceBridge[];
         failedCount: number;
+        text?: string;
         /** 部分成功时保留未完成项的具体原因。 */
         failureMessage?: string;
       }>;
@@ -362,6 +365,7 @@ declare global {
       readTaskClipboardAttachments: () => Promise<Array<{ name: string; type: string; data: ArrayBuffer }>>;
       readTaskClipboardImage: () => Promise<{ name: string; type: 'image/png'; data: ArrayBuffer } | null>;
       writeClipboardText: (text: string) => Promise<{ written: boolean }>;
+      writeClipboardMessage: (text: string, attachments: ConversationMessageClipboardAttachment[]) => Promise<void>;
       saveTaskClipboardAttachments: () => Promise<TaskInputResourceBridge[]>;
       saveTaskPastedAttachments: (
         attachments: Array<{

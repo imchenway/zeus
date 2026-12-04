@@ -28,17 +28,19 @@ internal static class WindowsDesktopBridge
         bool askpass = string.Equals(Path.GetFileNameWithoutExtension(Environment.ProcessPath), "ZeusGitAskpass", StringComparison.OrdinalIgnoreCase)
             || Environment.GetEnvironmentVariable("ZEUS_WINDOWS_DESKTOP_MODE") == "git-askpass";
         bool clipboard = args.Length == 1 && args[0] == "--clipboard-files";
+        bool copyMessage = args.Length == 1 && args[0] == "--write-clipboard-message";
         bool discover = args.Length > 1 && args[0] == "--find-application";
         // 更新窗口使用独立入口，避免把原生消息或凭据协议解释成界面命令。
         bool updateProgress = args.Length == 1 && args[0] == "--update-progress";
         // 故障转储由独立守护调用，使用固定参数并保持普通用户权限。
         bool faultDump = args.Length == 3 && args[0] == "--fault-dump";
-        if (!browser && !askpass && !clipboard && !discover && !updateProgress && !faultDump) return false;
+        if (!browser && !askpass && !clipboard && !copyMessage && !discover && !updateProgress && !faultDump) return false;
         try
         {
             if (browser) RunBrowser(args);
             else if (askpass) exitCode = WindowsGitAskpass.Run(args);
             else if (clipboard) Console.Write(JsonSerializer.Serialize(ReadClipboardFiles()));
+            else if (copyMessage) WriteClipboardMessage();
             else if (updateProgress) WindowsUpdateProgress.Run();
             else if (faultDump) WriteFaultDump(args[1], args[2]);
             else Console.Write(JsonSerializer.Serialize(FindInstalledApplications(args[1..])));
@@ -283,6 +285,22 @@ internal static class WindowsDesktopBridge
             return paths.ToArray();
         }
         finally { CloseClipboard(); }
+    }
+
+    /// <summary>用同一数据对象发布 Unicode 正文和资源管理器可粘贴的文件列表。</summary>
+    private static void WriteClipboardMessage()
+    {
+        using var input = JsonDocument.Parse(Console.OpenStandardInput());
+        var message = input.RootElement;
+        var files = new System.Collections.Specialized.StringCollection();
+        foreach (var path in message.GetProperty("paths").EnumerateArray()) files.Add(path.GetString()!);
+        var data = new System.Windows.Forms.DataObject();
+        data.SetFileDropList(files);
+        string text = message.GetProperty("text").GetString()!;
+        if (text.Length > 0) data.SetText(text, System.Windows.Forms.TextDataFormat.UnicodeText);
+        using var record = new MemoryStream(message.GetProperty("record").GetBytesFromBase64());
+        data.SetData(message.GetProperty("format").GetString()!, false, record);
+        System.Windows.Forms.Clipboard.SetDataObject(data, true);
     }
 
     /// <summary>在当前用户会话中读取剪贴板。</summary>

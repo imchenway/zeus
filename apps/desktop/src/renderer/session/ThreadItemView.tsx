@@ -1,4 +1,5 @@
 import { copyText } from '../ui/clipboard.js';
+import { conversationMessageCopyAction, itemImageSources } from './conversationMessageClipboard.js';
 export { copyText } from '../ui/clipboard.js';
 import { BrowserCommentPreview } from './BrowserCommentPreview.js';
 import { isAntigravityReasoningText } from './reasoningSummary.js';
@@ -528,6 +529,7 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState('');
   const [editError, setEditError] = useState<unknown>(null);
+  const [copyError, setCopyError] = useState<unknown>(null);
   const [queuedAction, setQueuedAction] = useState<'steer' | 'delete' | null>(null);
   const [queuedActionError, setQueuedActionError] = useState<unknown>(null);
   const [submittingEdit, setSubmittingEdit] = useState(false);
@@ -636,8 +638,10 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
   const messageTimestamp = formatMessageTimestamp(timestampSource, props.language);
   const canEdit = role === 'user' && props.isLatestUser && Boolean(props.onEdit) && !props.item.optimistic;
   const showRoleActions = role === 'user' || (role === 'assistant' && Boolean(props.showAssistantActions ?? props.isLatest));
+  const { hasCopyFiles, copyMessage } = conversationMessageCopyAction(props.item, role !== 'image' && visibleText ? itemText : '', persistedTaskPushLayout, role);
+  const canCopy = subagentInput?.contentState !== 'unavailable' && (Boolean(visibleText) || hasCopyFiles);
   const remoteDeviceInput = role === 'user' && props.item.payload.inputOrigin === 'remote_device';
-  const hasActions = !editing && showRoleActions && (Boolean(visibleText) || longUserMessage || Boolean(messageTimestamp) || canEdit);
+  const hasActions = !editing && ((showRoleActions && (Boolean(visibleText) || longUserMessage || Boolean(messageTimestamp) || canEdit)) || (canCopy && hasCopyFiles));
 
   useEffect(() => {
     if (!editing) return;
@@ -904,8 +908,8 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
   const messageActions = hasActions ? (
     <footer className="session-thread-item-actions" data-message-actions={role}>
       {role === 'user' && messageTimestamp && timestampSource ? <MessageTimestamp dateTime={timestampSource} value={messageTimestamp} /> : null}
-      {visibleText && subagentInput?.contentState !== 'unavailable' ? <CopyIconButton label={labels.copy} copiedLabel={labels.copied} text={itemText} /> : null}
-      {role === 'assistant' ? (
+      {canCopy ? <CopyIconButton label={labels.copy} copiedLabel={labels.copied} onCopy={copyMessage} onError={setCopyError} /> : null}
+      {role === 'assistant' && showRoleActions ? (
         <>
           <MessageIconButton
             label={feedback === 'good' ? (props.language === 'zh-CN' ? '取消好评' : 'Remove positive feedback') : labels.good}
@@ -1027,6 +1031,11 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
         ) : (
           messageActions
         )
+      ) : null}
+      {copyError ? (
+        <span role="alert">
+          <VisibleApplicationError error={copyError} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
+        </span>
       ) : null}
     </article>
   );
@@ -1272,14 +1281,15 @@ function CommandExecutionItem(props: { item: NativeSessionItemBuffer; language: 
           ) : null}
         </div>
       </details>
-      {command ? <CopyIconButton label={copyLabel} copiedLabel={copy[props.language].copied} text={command} /> : null}
+      {command ? <CopyIconButton label={copyLabel} copiedLabel={copy[props.language].copied} onCopy={() => copyText(command)} /> : null}
     </section>
   );
 }
 
 /** 消息和命令共用复制按钮及柔化图标，保留复制成功反馈。 */
-function CopyIconButton(props: { label: string; copiedLabel: string; text: string }) {
+function CopyIconButton(props: { label: string; copiedLabel: string; onCopy: () => Promise<boolean>; onError?: (error: unknown) => void }) {
   const [copied, setCopied] = useState(false);
+  const [copying, setCopying] = useState(false);
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(false), 1400);
@@ -1293,7 +1303,19 @@ function CopyIconButton(props: { label: string; copiedLabel: string; text: strin
       aria-label={copied ? props.copiedLabel : props.label}
       data-icon-tooltip={copied ? props.copiedLabel : props.label}
       data-copied={copied || undefined}
-      onClick={async () => setCopied(await copyText(props.text))}
+      disabled={copying}
+      onClick={async () => {
+        props.onError?.(null);
+        setCopying(true);
+        setCopied(false);
+        try {
+          setCopied(await props.onCopy());
+        } catch (error) {
+          props.onError?.(error);
+        } finally {
+          setCopying(false);
+        }
+      }}
     >
       {copied ? <MessageCheckIcon /> : <MessageCopyIcon />}
     </Button>
@@ -1480,8 +1502,7 @@ function nativeConversationAttachments(value: unknown): NativeConversationAttach
 }
 
 function ItemImages(props: { item: NativeSessionItemBuffer; label: string }) {
-  const images = Array.isArray(props.item.payload.images) ? props.item.payload.images : [];
-  const safeImages = images.filter((value): value is string => typeof value === 'string' && (value.startsWith('data:image/') || value.startsWith('file://')));
+  const safeImages = itemImageSources(props.item);
   return safeImages.length > 0 ? (
     <div className="session-item-images">
       {safeImages.map((source) => (

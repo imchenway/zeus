@@ -11,7 +11,7 @@ import { clipboardNeedsResourceRead, dataTransferFiles, usePendingResourcePrevie
 interface ComposerResourceBackend<Attachment> {
   describe(attachment: Attachment): PendingResourceCardItem;
   choose(): Promise<Attachment[]>;
-  authorizeFiles(files: File[], source: 'paste' | 'drop'): Promise<{ resources: Attachment[]; failedCount: number; failureMessage?: string }>;
+  authorizeFiles(files: File[], source: 'paste' | 'drop'): Promise<{ resources: Attachment[]; failedCount: number; failureMessage?: string; text?: string }>;
   readClipboard(): Promise<{ resources: Attachment[]; text: string }>;
   /** 会话把超长粘贴存成附件，备注保留正文以渲染 Markdown。 */
   materializeLongText?(text: string): Promise<Attachment[]>;
@@ -51,6 +51,7 @@ export interface ConversationInputResourceHandlers {
 
 /** 会话附件继续由原生会话资源代理授权。 */
 const conversationResourceBackend: ComposerResourceBackend<NativeConversationAttachment> = {
+  readNativeClipboardOnPaste: true,
   describe: (attachment) => ({ id: attachment.localPath ?? attachment.uploadRef, name: attachment.name, kind: attachment.kind ?? 'file' }),
   choose: async () => {
     const bridge = window.zeus?.chooseConversationResources;
@@ -117,7 +118,7 @@ export function useComposerInputResources<Attachment>(options: ComposerInputReso
   );
 
   const addFiles = useCallback(
-    (files: File[], source: 'paste' | 'drop') => {
+    (files: File[], source: 'paste' | 'drop', paste?: { text: string; selection: TextSelection }) => {
       if (files.length === 0 || latest.current.disabled) return;
       void runResourceOperation(async (pending) => {
         const result = await latest.current.backend.authorizeFiles(files, source);
@@ -125,6 +126,8 @@ export function useComposerInputResources<Attachment>(options: ComposerInputReso
         if (result.resources.length === 0) throw new Error(result.failureMessage || '附件导入未返回可用资源。');
         pending.complete(result.resources.map(latest.current.backend.describe), result.failedCount);
         latest.current.onAddAttachments(result.resources);
+        const text = result.text ?? paste?.text;
+        if (paste && text) insertText(latest.current, text, paste.selection);
         if (result.failedCount > 0) {
           latest.current.onError(
             [latest.current.language === 'zh-CN' ? `已添加可读取的附件，另有 ${result.failedCount} 项无法读取。` : `Readable attachments were added; ${result.failedCount} other item(s) could not be read.`, result.failureMessage]
@@ -197,12 +200,12 @@ export function useComposerInputResources<Attachment>(options: ComposerInputReso
       const generation = ++pasteGeneration.current;
       if (latest.current.disabled) return;
       const files = dataTransferFiles(event.clipboardData);
+      const text = safelyReadData(event.clipboardData, 'text/plain');
       if (files.length > 0) {
         event.preventDefault();
-        addFiles(files, 'paste');
+        addFiles(files, 'paste', { text, selection: currentSelection(latest.current.textareaRef.current, latest.current.text.length) });
         return;
       }
-      const text = safelyReadData(event.clipboardData, 'text/plain');
       const { materializeLongText: materialize, readNativeClipboardOnPaste } = latest.current.backend;
       if (readNativeClipboardOnPaste && clipboardNeedsResourceRead(event.clipboardData, text)) {
         event.preventDefault();

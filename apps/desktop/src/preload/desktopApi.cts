@@ -104,8 +104,8 @@ export function createDesktopApi(transport: DesktopTransport) {
   }
 
   /** 读取剪贴板并复用受授权的附件存储链路。 */
-  async function readTaskClipboardResources(keepLongText = false): Promise<{ resources: unknown[]; text: string }> {
-    const raw = (await transport.invoke('zeus:read-task-clipboard-resources', keepLongText)) as { paths?: unknown; attachments?: unknown; text?: unknown };
+  async function readTaskClipboardResources(keepLongText = false, expectedFiles?: string[]): Promise<{ resources: unknown[]; text: string }> {
+    const raw = (await transport.invoke('zeus:read-task-clipboard-resources', keepLongText, expectedFiles)) as { paths?: unknown; attachments?: unknown; text?: unknown };
     const paths = Array.isArray(raw?.paths) ? raw.paths.filter((path): path is string => typeof path === 'string') : [];
     const attachments = Array.isArray(raw?.attachments) ? raw.attachments : [];
     if (paths.length > 0) {
@@ -152,29 +152,35 @@ export function createDesktopApi(transport: DesktopTransport) {
     resources: unknown[];
     failedCount: number;
     failureMessage?: string;
+    text?: string;
   }> {
-    if (source === 'paste' && files.length === 1 && isUnsupportedPastedImage(files[0])) {
+    const identities = files.map((file) => {
+      try {
+        return transport.getPathForFile(file);
+      } catch {
+        return '';
+      }
+    });
+    if (source === 'paste' && files.length) {
+      // 系统可能只把文件交给页面；同一次 Zeus 复制的正文从原生格式恢复。
+      const expectedFiles = files.length === 1 && isUnsupportedPastedImage(files[0]) ? undefined : files.map((file, index) => identities[index] || file.name);
       const normalized =
         pathChannel === 'zeus:store-task-resource-paths'
-          ? await readTaskClipboardResources()
-          : ((await invokeMainCommand('zeus:read-conversation-clipboard-resources', 'desktop.conversation_resources.read_clipboard', 'artifact', 'conversation-input-resources')) as {
+          ? await readTaskClipboardResources(false, expectedFiles)
+          : ((await invokeMainCommand('zeus:read-conversation-clipboard-resources', 'desktop.conversation_resources.read_clipboard', 'artifact', 'conversation-input-resources', expectedFiles ?? null)) as {
               resources?: unknown;
+              text?: string;
             });
       const resources = Array.isArray(normalized.resources) ? normalized.resources : [];
-      if (resources.length > 0) return { resources, failedCount: 0 };
+      if (resources.length > 0) return { resources, failedCount: Math.max(0, files.length - resources.length), text: normalized.text || (expectedFiles ? '' : undefined) };
     }
     /** 有磁盘来源的文件继续通过宿主流式保存，不提前装入页面内存。 */
     const nativePaths: string[] = [];
     /** 无磁盘路径的图片从本次 File 读取，不重新访问剪贴板。 */
     const pathlessFiles: File[] = [];
-    for (const file of files) {
+    for (const [index, file] of files.entries()) {
       /** 路径仅从 Electron 文件对象提取，不接受页面自行声明路径。 */
-      let nativePath = '';
-      try {
-        nativePath = transport.getPathForFile(file);
-      } catch {
-        // 截图/浏览器 Blob 没有稳定本地路径，转入 Main 物化链路。
-      }
+      const nativePath = identities[index];
       if (nativePath) nativePaths.push(nativePath);
       else pathlessFiles.push(file);
     }
@@ -549,6 +555,8 @@ export function createDesktopApi(transport: DesktopTransport) {
     readTaskClipboardImage: () => transport.invoke('zeus:read-task-clipboard-image'),
     /** 通过宿主写入用户要求复制的文本。 */
     writeClipboardText: (text: string) => transport.invoke('zeus:write-clipboard-text', text),
+    /** 消息正文和附件由宿主一次写入同一个系统剪贴板。 */
+    writeClipboardMessage: (text: string, attachments: unknown[]) => transport.invoke('zeus:write-clipboard-message', text, attachments),
     /** 通过任务资源命令保存剪贴板附件。 */
     saveTaskClipboardAttachments: () => invokeMainCommand('zeus:save-task-clipboard-attachments', 'desktop.task_resources.save_clipboard', 'artifact', 'task-input-resources'),
     /** 通过任务资源命令保存粘贴的附件载荷。 */
