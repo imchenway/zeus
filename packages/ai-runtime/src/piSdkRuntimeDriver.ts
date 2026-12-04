@@ -1139,7 +1139,7 @@ function createZeusTools(getEntry: () => PiSessionEntry | null, broker: PiZeusTo
     defineTool({
       name: 'grep',
       label: '搜索文本',
-      description: '在当前工作区搜索，默认只返回匹配文件名。需要正文时使用 outputMode="content"，支持 glob 筛选；limit 是每文件的匹配上限（默认 50，最多 200），长行只展示预览。',
+      description: '搜索工作区及 Zeus 映射的项目文件，默认只返回匹配文件名。需要正文时使用 outputMode="content"，支持 glob 筛选；limit 是每文件的匹配上限（默认 50，最多 200），长行只展示预览。',
       parameters: Type.Object({
         pattern: Type.String(),
         path: Type.Optional(Type.String()),
@@ -1152,7 +1152,7 @@ function createZeusTools(getEntry: () => PiSessionEntry | null, broker: PiZeusTo
     defineTool({
       name: 'find',
       label: '查找文件',
-      description: '在 Zeus 当前工作区中按名称查找文件。',
+      description: '按名称查找工作区及 Zeus 映射的项目文件。从工作树根目录找项目规则或文档时使用此工具。',
       parameters: Type.Object({ pattern: Type.String(), path: Type.Optional(Type.String()) }),
       execute: (id, args, signal) => execute(id, 'find', args, signal),
     }),
@@ -1183,7 +1183,8 @@ function createZeusTools(getEntry: () => PiSessionEntry | null, broker: PiZeusTo
     defineTool({
       name: 'bash',
       label: '执行命令',
-      description: '在当前工作区按冻结权限隔离执行命令，短时间后返回进程身份、输出游标和运行状态。使用 process 继续读取、输入或停止。隔离失败不会自动重试；升级权限必须显式申请，不能重放可能已部分执行的命令。',
+      description:
+        '在当前工作区按冻结权限隔离执行命令，短时间后返回进程身份、输出游标和运行状态。工作树全局搜索使用 find、grep 工具；在 shell 中使用 rg 搜索映射目录时须显式指定目录。使用 process 继续读取、输入或停止。隔离失败不会自动重试；升级权限必须显式申请，不能重放可能已部分执行的命令。',
       parameters: Type.Object({
         command: Type.String(),
         yield_time_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 30000 })),

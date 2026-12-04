@@ -1,4 +1,4 @@
-import { isAcpAgentKind } from '@zeus/ai-runtime';
+import { isAcpAgentKind, isManagedAgentKind } from '@zeus/ai-runtime';
 import { classifyAssistantMessage, hasCanonicalLinkedFileApprovalDetails, isScopedExecutionApproval } from '@zeus/shared';
 import { userFacingErrorCause, type UserFacingErrorCause } from '@zeus/shared';
 import { createHash } from 'node:crypto';
@@ -26,6 +26,7 @@ import type {
 } from '@zeus/storage';
 import type { NativeConversationAttachmentInput, NativeSubmissionError, RespondNativeRequestInput } from './codexNativeConversationContracts.js';
 import { sanitizeConversationItemPayload } from './conversationResources.js';
+import { isPiFileReadTool } from './conversationToolPolicy.js';
 
 interface ConversationDispatchContext {
   projectId: string;
@@ -114,11 +115,17 @@ export function nativePendingRequestProjection(
   },
 ): Record<string, unknown> {
   const projection = projectPendingRequestFields(request, parseJsonRecord, authority?.transcripts);
-  // ACP 文件请求保存本次操作的实际路径和可用决定，回看与实时卡沿用同一授权依据。
-  if (request.requestKind === 'file' && authority && !(isAcpAgentKind(authority.conversation.agentKind) && projection.payload.agentKind === authority.conversation.agentKind)) {
-    return { ...projection, fileApproval: inspectFileApprovalTargets(projection.payload, authority.conversation, authority.projectRoot, authority.providerItems) };
+  if (request.requestKind !== 'file' || !authority) return projection;
+  const { agentKind } = authority.conversation;
+  const { payload } = projection;
+  if (isManagedAgentKind(agentKind) && payload.agentKind === agentKind) {
+    if (isAcpAgentKind(agentKind)) return projection;
+    // Pi 文件读取只审批本次调用；旧请求由工具名补全读写标记。
+    if (isPiFileReadTool(payload.toolName) && (payload.fileAccess === undefined || payload.fileAccess === 'read')) {
+      return { ...projection, payload: { ...payload, fileAccess: 'read' } };
+    }
   }
-  return projection;
+  return { ...projection, fileApproval: inspectFileApprovalTargets(payload, authority.conversation, authority.projectRoot, authority.providerItems) };
 }
 
 export function buildInteractionRecoveryContinuation(request: ZeusConversationServerRequestRecord, response: RespondNativeRequestInput['response'], privacyNote?: string): string {

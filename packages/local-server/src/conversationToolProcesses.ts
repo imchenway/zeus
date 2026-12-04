@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { accessSync, constants, mkdirSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, realpathSync } from 'node:fs';
+import { devNull, homedir } from 'node:os';
 import { join } from 'node:path';
 import { resolveCommandInvocation, type WindowsRuntimeSandboxPolicy, type AiRuntimeSessionManager } from '@zeus/ai-runtime';
 import { ensurePrivatePathSync } from '@zeus/storage/platform-security';
 import type { ConversationPermissionMode, ConversationRuntimeRepository, RuntimeSessionRepository, TerminalEventRepository } from '@zeus/storage';
-import { canonicalToolPath, conversationSandboxProfile, restrictToolPermission, toolSandboxMode } from './conversationToolPolicy.js';
+import { canonicalToolPath, conversationSandboxProfile, resolveConversationToolPath, restrictToolPermission, toolSandboxMode } from './conversationToolPolicy.js';
 
 /** 进程归属使用会话身份，生命周期和输出沿用宿主 Runtime。 */
 export interface ConversationProcessOwner {
@@ -22,6 +23,10 @@ export interface ConversationProcessOwner {
   permissionMode: ConversationPermissionMode;
   /** 本轮已授权附件和 Skill 的只读目录。 */
   readableRoots: readonly string[];
+  /** 已冻结的项目镜像源，仅供读取。 */
+  worktreeReadRoots?: readonly string[];
+  /** 已登记工作树的 Git 元数据，仅供命令读取。 */
+  gitReadRoots?: readonly string[];
   /** 本轮由服务端冻结的可写项目目录。 */
   writableRoots: readonly string[];
 }
@@ -73,8 +78,11 @@ export function createConversationToolProcesses(options: {
     if (input.escalated && owner.permissionMode === 'read-only') throw new Error('只读模式不能升级命令权限。');
     const processId = `conversation_process_${createHash('sha256').update(`${owner.conversationId}:${owner.turnId}:${input.toolCallId}`).digest('hex').slice(0, 32)}`;
     const mode = input.escalated ? 'danger-full-access' : toolSandboxMode(owner.permissionMode);
+    const frozenRoots = [...new Set([...(owner.worktreeReadRoots ?? []), ...(owner.gitReadRoots ?? [])])].sort();
     const requestHash = createHash('sha256')
-      .update(JSON.stringify({ command: input.command, cwd: owner.cwd, mode, readableRoots: mode === 'danger-full-access' ? [] : owner.readableRoots, writableRoots: mode === 'danger-full-access' ? [] : owner.writableRoots }))
+      .update(
+        JSON.stringify({ command: input.command, cwd: owner.cwd, mode, readableRoots: mode === 'danger-full-access' ? [] : [...owner.readableRoots, ...frozenRoots], writableRoots: mode === 'danger-full-access' ? [] : owner.writableRoots }),
+      )
       .digest('hex');
     const previous = options.bindings.getProcess(processId);
     if (previous) {
@@ -106,10 +114,21 @@ export function createConversationToolProcesses(options: {
       mkdirSync(scratchDirectory, { recursive: true, mode: 0o700 });
       ensurePrivatePathSync(scratchDirectory, 'directory');
     }
+    /** 已移动、丢失或改指的源不会成为本次命令的读取授权。 */
+    const worktreeReadRoots =
+      mode === 'danger-full-access'
+        ? []
+        : frozenRoots.filter((root) => {
+            try {
+              return realpathSync(root) === root;
+            } catch {
+              return false;
+            }
+          });
     const profile =
       mode === 'danger-full-access' || process.platform === 'win32'
         ? null
-        : conversationSandboxProfile({ cwd: owner.cwd, scratchDirectory, permission: owner.permissionMode, readableRoots: owner.readableRoots, writableRoots: owner.writableRoots });
+        : conversationSandboxProfile({ cwd: owner.cwd, scratchDirectory, permission: owner.permissionMode, readableRoots: owner.readableRoots, writableRoots: owner.writableRoots, worktreeReadRoots });
     /** 读取和写入根均使用本轮冻结值，Windows 不得因隔离组件不可用而放宽。 */
     const windowsPolicy: WindowsRuntimeSandboxPolicy | undefined =
       process.platform === 'win32' && mode !== 'danger-full-access'
@@ -118,7 +137,7 @@ export function createConversationToolProcesses(options: {
             network: 'blocked',
             deniedRoots: [...new Set(options.privateRoots.map(canonicalToolPath))],
             excludedRoots: [...new Set(options.privateDirectories.map(canonicalToolPath))],
-            readableRoots: [...new Set([owner.cwd, scratchDirectory, ...owner.readableRoots].map(canonicalToolPath))],
+            readableRoots: [...new Set([owner.cwd, scratchDirectory, ...owner.readableRoots].map(canonicalToolPath).concat(worktreeReadRoots))],
             writableRoots: [...new Set([scratchDirectory, ...(owner.permissionMode === 'read-only' ? [] : owner.writableRoots.length ? owner.writableRoots : [owner.cwd])].map(canonicalToolPath))],
             scratchDirectory: canonicalToolPath(scratchDirectory),
           }
@@ -127,6 +146,24 @@ export function createConversationToolProcesses(options: {
       process.platform === 'win32'
         ? resolveCommandInvocation('powershell', input.command, options.environment())
         : { command: mode === 'danger-full-access' ? '/bin/zsh' : '/usr/bin/sandbox-exec', args: mode === 'danger-full-access' ? ['-lc', input.command] : ['-p', profile!, '/bin/zsh', '-lc', input.command], env: options.environment() };
+    const gitEnv: NodeJS.ProcessEnv = {};
+    if (mode !== 'danger-full-access' && owner.gitReadRoots?.length) {
+      // 工作树管理目录只读，status 等查询无需刷新索引锁。
+      gitEnv.GIT_OPTIONAL_LOCKS = invocation.env.GIT_OPTIONAL_LOCKS ?? '0';
+      if (invocation.env.GIT_CONFIG_GLOBAL === undefined) {
+        const home = invocation.env.HOME ?? invocation.env.USERPROFILE ?? homedir();
+        const defaults = [join(home, '.gitconfig'), join(invocation.env.XDG_CONFIG_HOME ?? join(home, '.config'), 'git', 'config')];
+        const readable = defaults.filter((path) => {
+          try {
+            return !resolveConversationToolPath({ ...owner, path, write: false, permission: owner.permissionMode, worktreeReadRoots }).requiresApproval;
+          } catch {
+            return false;
+          }
+        });
+        // Git 在读取未授权的用户配置时会终止，只选已有读取权限的配置。
+        if (readable.length !== defaults.length) gitEnv.GIT_CONFIG_GLOBAL = readable[0] ?? devNull;
+      }
+    }
     options.bindings.bindProcess({ processId, conversationId: owner.conversationId, turnId: owner.turnId, requestHash, permission: mode });
     await options.save();
     await options.runtime().startSession({
@@ -138,7 +175,7 @@ export function createConversationToolProcesses(options: {
       terminal: false,
       ...invocation,
       ...(windowsPolicy ? { windowsSandboxPolicy: windowsPolicy } : {}),
-      env: { ...invocation.env, ...(mode === 'danger-full-access' ? {} : process.platform === 'win32' ? { TEMP: scratchDirectory, TMP: scratchDirectory } : { TMPDIR: scratchDirectory }) },
+      env: { ...invocation.env, ...gitEnv, ...(mode === 'danger-full-access' ? {} : process.platform === 'win32' ? { TEMP: scratchDirectory, TMP: scratchDirectory } : { TMPDIR: scratchDirectory }) },
     });
     await options.runtime().waitForSessionCompletion(processId, Math.max(0, Math.min(30_000, input.yieldTimeMs ?? 1_000)));
     await options.save();

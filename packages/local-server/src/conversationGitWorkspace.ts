@@ -28,7 +28,7 @@ export async function discoverGitEnvironmentRepositories(path: string, onDanglin
 }
 
 /** 只接受 Git 登记的有效工作树；登记路径使用别名时再比较真实路径。 */
-async function isRegisteredWorktree(repositoryPath: string, worktreePath: string): Promise<boolean> {
+export async function isRegisteredWorktree(repositoryPath: string, worktreePath: string): Promise<boolean> {
   /** 裸仓库和已失效的登记均不能作为会话工作树。 */
   const entries = (await getGitWorktrees(repositoryPath)).filter((entry) => !entry.bare && !entry.prunable);
   if (entries.some((entry) => entry.path === worktreePath)) return true;

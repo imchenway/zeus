@@ -2,6 +2,7 @@ import { type CSSProperties, type KeyboardEvent, useEffect, useId, useMemo, useR
 import { ArrowRightIcon as ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { CheckIcon as Check } from '@phosphor-icons/react/dist/csr/Check';
 import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { EyeIcon as Eye } from '@phosphor-icons/react/dist/csr/Eye';
 import { WarningCircleIcon as WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import { PencilSimpleIcon as PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
 import { PaperclipIcon as Paperclip } from '@phosphor-icons/react/dist/csr/Paperclip';
@@ -383,7 +384,7 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
   const label = nativeOperation ? (stringValue(props.request.payload.toolName) ?? copy.approval) : readFiles ? copy.readFiles : props.kind === 'command' ? copy.runCommand : copy.editFiles;
   const question = nativeOperation ? copy.toolQuestion : readFiles ? copy.readQuestion : props.kind === 'command' ? copy.commandQuestion : copy.fileQuestion;
   const mode = permissionModeLabel(props.permissionMode, props.language);
-  const Icon = props.kind === 'command' ? TerminalWindow : PencilSimple;
+  const Icon = readFiles ? Eye : props.kind === 'command' ? TerminalWindow : PencilSimple;
   return (
     <section className="session-pending-request session-approval-request is-compact-approval" aria-busy={props.busy || undefined}>
       <fieldset disabled={props.busy}>

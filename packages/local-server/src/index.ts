@@ -157,6 +157,7 @@ import { compareConversationStageUpdatedDesc, ConversationChoiceQueryApplication
 import { ConversationCommandApplication } from './conversationCommandApplication.js';
 import { ConversationDispatchCommandApplication } from './conversationDispatchCommandApplication.js';
 import { createConversationExecutionContextOperations } from './conversationExecutionContextOperations.js';
+import { resolveWorktreeReadScope } from './worktreeReadScope.js';
 import { ConversationExecutionCoordinator, type ConversationExecutionRoute } from './conversationExecutionCoordinator.js';
 import { ManagedConversationToolResultStore } from './conversationPortableContext.js';
 import { clearMcpStartupHistory, compactStoredCommandOutputs, compactStoredLargeToolPayloads } from './conversationStorageCompaction.js';
@@ -1593,6 +1594,11 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         ),
       // 延后到实际派发时读取已完成装配的共用恢复入口。
       ensureExecutionContext: (input) => ensureNativeConversationExecutionContext(input),
+      resolveWorktreeReadScope: (projectId, cwd) => {
+        const project = projects.getById(projectId);
+        if (!project) throw nativeApiError('ZEUS_PROJECT_NOT_FOUND', '会话所属项目不存在。');
+        return resolveWorktreeReadScope(project, cwd, projectSharedPaths.listByProject(projectId), projectRepositories.listByProject(projectId));
+      },
       validateContextCapacity: validateNativeContextCapacity,
       db,
       commandDeliveries,

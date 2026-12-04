@@ -113,7 +113,8 @@ import { createZeusPluginMcpApprovalEvidence, type ZeusPluginDynamicTool, type Z
 import { pluginDispatchHookWaitLimitMs } from './zeusPluginHookRuntime.js';
 import { createZeusToolBroker, isZeusNativeToolMutation, type ZeusToolAuditEvent } from './zeusToolRegistry.js';
 import { searchPiWorkspace } from './piWorkspaceSearch.js';
-import { resolveConversationToolPath } from './conversationToolPolicy.js';
+import { isPiFileReadTool, resolveConversationToolPath } from './conversationToolPolicy.js';
+import type { WorktreeReadScope } from './worktreeReadScope.js';
 import type { ConversationToolProcesses } from './conversationToolProcesses.js';
 import type { NativeAcceptedOperation, RespondPlanImplementationRequestInput, SendQueuedNowInput } from './codexNativeConversationContracts.js';
 import type { createConversationApplicationOperations } from './conversationApplicationOperations.js';
@@ -130,6 +131,8 @@ interface PiConversationContext {
   attachmentRoots: string[];
   /** 当前会话由服务端冻结的可写项目目录。 */
   writableRoots: string[];
+  /** 本轮工作树映射与 Git 管理目录的只读范围。 */
+  worktreeReadScope: WorktreeReadScope;
   /** 与模型收到的当前普通 Skill 和已激活插件 Skill 一致，仅供文件工具只读访问。 */
   pluginSkillRoots: string[];
   /** 当前执行快照的模式，不能由正在编辑的下一轮设置覆盖。 */
@@ -203,6 +206,7 @@ export interface CreatePiNativeConversationCoordinatorOptions {
   portableHistoryDirectory?: string;
   /** 各模型共用工作目录恢复与产品归档边界。 */
   ensureExecutionContext: CreateCodexNativeConversationCoordinatorOptions['ensureExecutionContext'];
+  resolveWorktreeReadScope(projectId: string, cwd: string): Promise<WorktreeReadScope>;
   /** 原生会话操作前校验实际模型预算。 */
   validateContextCapacity: CreateCodexNativeConversationCoordinatorOptions['validateContextCapacity'];
   db: ZeusDatabase;
@@ -545,8 +549,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     if (mayUseWorkspace && actionable && decisions.includes('accept')) {
       const writableRoots = context.writableRoots.length ? context.writableRoots : [context.cwd];
       try {
-        if (paths.every((path) => !resolveConversationToolPath({ cwd, path, permission: context.permissionMode, write: !read, readableRoots: [...context.attachmentRoots, ...context.pluginSkillRoots], writableRoots }).requiresApproval))
-          return { decision: 'accept' };
+        if (paths.every((path) => !resolveConversationToolPath({ cwd, path, permission: context.permissionMode, write: !read, ...piToolReadRoots(context), writableRoots }).requiresApproval)) return { decision: 'accept' };
       } catch {
         // 不能核实实际路径时出示原始目标，由用户选择单次处理。
       }
@@ -922,6 +925,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       await input.providerWriteLifecycle?.markPrepared(submission.id);
       return { conversationId: input.conversationId, submissionId: submission.id, providerThreadId: null, providerTurnId: null, status: 'queued' as const };
     }
+    const worktreeReadScope = await options.resolveWorktreeReadScope(input.projectId, input.cwd);
     let attachmentInput: PiAttachmentResolution = { attachments: orderedAttachments, images: [], pathReferences: [], allowedRoots: allowedResourceRoots };
     if (!existingConversation) {
       (input.createRecord ?? options.conversations.create.bind(options.conversations))({
@@ -1195,6 +1199,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       model: piModelIdentity(input.model),
       attachmentRoots: sessionReadableAttachmentRoots,
       writableRoots,
+      worktreeReadScope,
       pluginSkillRoots: uniquePaths([...skillCatalog, ...(pluginPreparation?.skills ?? [])].map((skill) => dirname(skill.path))),
       workMode: input.workMode ?? 'default',
       session,
@@ -1285,7 +1290,12 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           id: submission.id,
           skillCatalog,
           skills: selectedSkills,
-          readableRoots: [...sessionReadableAttachmentRoots, ...skillCatalog.map((skill) => dirname(skill.path)), ...(pluginPreparation?.skills ?? []).map((skill) => dirname(skill.path))],
+          readableRoots: [
+            ...sessionReadableAttachmentRoots,
+            ...skillCatalog.map((skill) => dirname(skill.path)),
+            ...(pluginPreparation?.skills ?? []).map((skill) => dirname(skill.path)),
+            ...worktreeReadScope.mirrors.map((mirror) => mirror.sourcePath),
+          ],
         },
         ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
         ...(attachmentInput.images.length > 0 ? { images: attachmentInput.images } : {}),
@@ -1482,6 +1492,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     const skillRoots = selectedSkills.map(resolveSkillResourceRoot);
     /** 续发和重启只采用重新核验的目录，旧输入或内存不能覆盖当前授权。 */
     const writableRoots = uniquePaths(executionContext.writableRoots ?? [cwd]);
+    const worktreeReadScope = await options.resolveWorktreeReadScope(input.conversation.projectId, cwd);
     /** 读取附件、Skill 与跨模型交接历史目录不会扩大可写项目范围。 */
     const allowedResourceRoots = uniquePaths([...(input.allowedAttachmentRoots ?? context?.attachmentRoots ?? [cwd]), ...writableRoots, ...skillRoots, ...portableHistoryRoots]);
     let attachmentInput: PiAttachmentResolution = { attachments: input.attachments ?? [], images: [], pathReferences: [], allowedRoots: allowedResourceRoots };
@@ -1561,6 +1572,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         model: piModelIdentity(input.model),
         attachmentRoots: [],
         writableRoots,
+        worktreeReadScope,
         pluginSkillRoots: uniquePaths([...skillCatalog, ...(pluginPreparation?.skills ?? [])].map((skill) => dirname(skill.path))),
         workMode: input.workMode,
         session,
@@ -1572,6 +1584,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     context.workMode = input.workMode;
     context.pluginSkillRoots = uniquePaths([...skillCatalog, ...(pluginPreparation?.skills ?? [])].map((skill) => dirname(skill.path)));
     context.writableRoots = writableRoots;
+    context.worktreeReadScope = worktreeReadScope;
     if (isQueueMemberStatus(submission.status)) {
       submission = options.submissions.updateStatus(submission.id, 'dispatching', { dispatchedAt: createdAt, updatedAt: createdAt });
     }
@@ -1658,7 +1671,12 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           id: submission.id,
           skillCatalog,
           skills: selectedSkills,
-          readableRoots: [...attachmentInput.allowedRoots, ...skillCatalog.map((skill) => dirname(skill.path)), ...(pluginPreparation?.skills ?? []).map((skill) => dirname(skill.path))],
+          readableRoots: [
+            ...attachmentInput.allowedRoots,
+            ...skillCatalog.map((skill) => dirname(skill.path)),
+            ...(pluginPreparation?.skills ?? []).map((skill) => dirname(skill.path)),
+            ...worktreeReadScope.mirrors.map((mirror) => mirror.sourcePath),
+          ],
         },
         ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
         preflightResult: () => undefined,
@@ -3521,7 +3539,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       if (!activeRun) throw piError('ZEUS_PI_RUN_NOT_ACTIVE', '命令没有对应的活动轮次。');
       /** 短等待只返回进程句柄，实际非零退出仍作为失败工具结果交给模型和界面。 */
       const result = await options.processes.start(
-        { ...context, turnId: activeRun.turnId, readableRoots: [...context.attachmentRoots, ...context.pluginSkillRoots], writableRoots: context.writableRoots },
+        { ...context, turnId: activeRun.turnId, ...piToolReadRoots(context), gitReadRoots: context.worktreeReadScope.gitReadableRoots },
         { toolCallId: request.toolCallId, command, escalated, yieldTimeMs: numberArg(request.args.yield_time_ms, 1_000) },
       );
       return {
@@ -3547,16 +3565,16 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         isError: action !== 'stop' && (result.status === 'failed' || result.status === 'stopped' || result.status === 'outcome_unknown'),
       };
     }
-    const target = resolveConversationToolPath({
+    const fileAccess = isPiFileReadTool(request.toolName) ? 'read' : 'write';
+    const { path, requiresApproval } = resolveConversationToolPath({
       cwd: context.cwd,
       path: typeof request.args.path === 'string' ? request.args.path : '.',
       permission: context.permissionMode,
-      write: request.toolName === 'write' || request.toolName === 'edit',
-      readableRoots: [...context.attachmentRoots, ...context.pluginSkillRoots],
+      write: fileAccess === 'write',
+      ...piToolReadRoots(context),
       writableRoots: context.writableRoots,
     });
-    if (target.requiresApproval && !(await requestApproval(context, request))) throw piError('ZEUS_PI_TOOL_DECLINED', '用户已拒绝访问该路径。');
-    const path = target.path;
+    if (requiresApproval && !(await requestApproval(context, request, { path, fileAccess }))) throw piError('ZEUS_PI_TOOL_DECLINED', '用户已拒绝访问该路径。');
     const imageMime = resolvePiImageMime('image/*', path);
     if (request.toolName === 'view_image' || (request.toolName === 'read' && imageMime)) {
       if (!imageMime) throw piError('ZEUS_PI_IMAGE_INVALID', '文件不是可读取的图片。');
@@ -3587,7 +3605,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       return { text: `已编辑 ${relative(context.cwd, path)}` };
     }
     if (request.toolName !== 'grep' && request.toolName !== 'find') throw piError('ZEUS_PI_TOOL_UNSUPPORTED', '无法识别的工作区工具。');
-    return { text: await searchPiWorkspace({ cwd: context.cwd, path, tool: request.toolName, args: request.args, signal: request.signal }) };
+    return { text: await searchPiWorkspace({ cwd: context.cwd, path, mirrors: context.worktreeReadScope.mirrors, tool: request.toolName, args: request.args, signal: request.signal }) };
   }
 
   async function executePluginTool(context: PiConversationContext, request: PiZeusToolRequest, tool: ZeusPluginDynamicTool): Promise<PiZeusToolResult> {
@@ -3749,7 +3767,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   }
 
   /** 审批只绑定本次操作参数；允许之后只执行原调用一次。 */
-  async function requestApproval(context: PiConversationContext, request: PiZeusToolRequest): Promise<boolean> {
+  async function requestApproval(context: PiConversationContext, request: PiZeusToolRequest, file?: { path: string; fileAccess: 'read' | 'write' }): Promise<boolean> {
     const pluginTool = request.toolName.startsWith('zeus_mcp_');
     const kind = request.toolName === 'bash' || pluginTool ? 'command' : 'file';
     return readApprovalDecision(
@@ -3759,7 +3777,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         operationDigest: createHash('sha256')
           .update(JSON.stringify({ tool: request.toolName, args: request.args, cwd: context.cwd, permission: context.permissionMode, workMode: context.workMode }))
           .digest('hex'),
-        ...(kind === 'command' ? { command: pluginTool ? `MCP ${request.toolName}` : stringArg(request.args.command, '命令') } : { path: stringArg(request.args.path, '文件路径') }),
+        ...(kind === 'command' ? { command: pluginTool ? `MCP ${request.toolName}` : stringArg(request.args.command, '命令') } : (file ?? { path: stringArg(request.args.path, '文件路径') })),
         reason: typeof request.args.justification === 'string' ? request.args.justification : '此操作超出当前自动授权范围，需要审批。',
         availableDecisions: ['accept', 'decline', 'cancel'],
       }),
@@ -4653,6 +4671,11 @@ function resolveSkillResourceRoot(skill: NativeConversationSkillInput): string {
   } catch {
     throw piError('ZEUS_SKILL_NOT_FOUND', `所选 Skill “${skill.name}” 已不存在。`);
   }
+}
+
+/** 文件读取和命令读取沿用同一份工作树映射。 */
+function piToolReadRoots(context: PiConversationContext) {
+  return { readableRoots: [...context.attachmentRoots, ...context.pluginSkillRoots], worktreeReadRoots: context.worktreeReadScope.mirrors.map((mirror) => mirror.sourcePath) };
 }
 
 function uniquePaths(paths: readonly string[]): string[] {

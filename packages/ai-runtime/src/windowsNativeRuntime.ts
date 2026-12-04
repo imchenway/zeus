@@ -17,7 +17,7 @@ export interface WindowsRuntimeSandboxPolicy {
   deniedRoots: string[];
   /** 广域工作区遍历时跳过的宿主私有树，明确授权的附件子根另行读取。 */
   excludedRoots: string[];
-  /** 已解析真实路径的只读根目录。 */
+  /** 已解析真实路径的只读目录或单个文件。 */
   readableRoots: string[];
   /** 已冻结的可写目录；只读模式仅允许本次专用临时目录。 */
   writableRoots: string[];

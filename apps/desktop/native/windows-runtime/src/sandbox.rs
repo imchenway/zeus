@@ -477,7 +477,8 @@ pub fn prepare(policy: &SandboxPolicy, generation: &str, cwd: &Path) -> Result<P
     for path in &readable {
         validate_local_path(path)?;
         let (handle, info) = open_path(path, true)?;
-        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 { return Err("冻结授权根不是普通目录".into()); }
+        // 工作树镜像可按单个普通文件授权读取；可写根仍必须是目录。
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || (policy.writable_roots.contains(path) && info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0) { return Err("读取目标不能是重解析点，可写授权根必须是目录".into()); }
         journal_roots.push(granted_root(path.clone(), &info));
         roots.push(handle);
     }

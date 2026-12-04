@@ -34,8 +34,15 @@ const systemReadableRoots = [
 ];
 
 /** 使用系统隔离组件，明确收紧系统默认规则，不能隐式放开整个临时目录。 */
-export function conversationSandboxProfile(input: { cwd: string; scratchDirectory: string; permission: ConversationPermissionMode; readableRoots: readonly string[]; writableRoots: readonly string[] }): string {
-  const readable = [...new Set([...systemReadableRoots, input.cwd, input.scratchDirectory, ...input.readableRoots].map(canonicalToolPath))];
+export function conversationSandboxProfile(input: {
+  cwd: string;
+  scratchDirectory: string;
+  permission: ConversationPermissionMode;
+  readableRoots: readonly string[];
+  writableRoots: readonly string[];
+  worktreeReadRoots?: readonly string[];
+}): string {
+  const readable = [...new Set([...systemReadableRoots, input.cwd, input.scratchDirectory, ...input.readableRoots].map(canonicalToolPath).concat(input.worktreeReadRoots ?? []))];
   /** 写权限只覆盖临时目录和服务端冻结的项目目录。 */
   const writable = [canonicalToolPath(input.scratchDirectory), ...(input.permission === 'read-only' ? [] : [...new Set((input.writableRoots.length ? input.writableRoots : [input.cwd]).map(canonicalToolPath))])];
   // 动态加载器需要根目录本身的读取权限；仅限目录本身，不授权其后代。
@@ -84,8 +91,21 @@ export function toolPathInside(path: string, root: string): boolean {
   return difference === '' || (difference !== '..' && !difference.startsWith(`..${sep}`) && !isAbsolute(difference));
 }
 
+/** Pi 工作区中只读取文件或目录的工具。 */
+export function isPiFileReadTool(name: unknown): boolean {
+  return name === 'read' || name === 'view_image' || name === 'ls' || name === 'grep' || name === 'find';
+}
+
 /** 只判定本次具体目标是否需要审批；调用方必须先审批、再执行一次。 */
-export function resolveConversationToolPath(input: { cwd: string; path: string; permission: ConversationPermissionMode; write: boolean; readableRoots: readonly string[]; writableRoots: readonly string[] }): {
+export function resolveConversationToolPath(input: {
+  cwd: string;
+  path: string;
+  permission: ConversationPermissionMode;
+  write: boolean;
+  readableRoots: readonly string[];
+  writableRoots: readonly string[];
+  worktreeReadRoots?: readonly string[];
+}): {
   path: string;
   requiresApproval: boolean;
 } {
@@ -96,6 +116,8 @@ export function resolveConversationToolPath(input: { cwd: string; path: string; 
   /** 旧会话没有冻结列表时保持单项目 cwd 行为。 */
   const writableRoots = input.writableRoots.length ? input.writableRoots : [input.cwd];
   if (writableRoots.some((root) => toolPathInside(path, canonicalToolPath(root)))) return { path, requiresApproval: false };
+  // 目标已解析，冻结的镜像来源不再随符号链接移动。
+  if (!input.write && input.worktreeReadRoots?.some((root) => toolPathInside(path, root))) return { path, requiresApproval: false };
   if (!input.write && [...systemReadableRoots, ...input.readableRoots, ...writableRoots].some((root) => toolPathInside(path, canonicalToolPath(root)))) return { path, requiresApproval: false };
   return { path, requiresApproval: true };
 }
