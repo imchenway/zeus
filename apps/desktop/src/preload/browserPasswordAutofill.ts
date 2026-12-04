@@ -214,8 +214,25 @@ function autofillScript(context: AutofillContext): string {
   return `(async () => { 'use strict';\n${transport}\n${source}\n${entry}\n})()`;
 }
 
-/** 根据浏览器子 frame 顺序找到实际嵌入元素，并把登录框换算到本层视口。 */
-function projectPasswordAnchor({ childIndex, childCount, anchor }: Extract<BrowserPasswordFrameRequest, { action: 'anchor' }>): BrowserPasswordAnchor | undefined {
+/** 由 Chromium 检查嵌入区域的遮挡、裁切和变换；无法确认时放弃批注截图。 */
+function visibleFrameIntersection(owner: Element): Promise<DOMRectReadOnly | undefined> {
+  return new Promise((resolve) => {
+    const options = { threshold: 0, trackVisibility: true, delay: 100 };
+    const observer = new IntersectionObserver(([entry]) => {
+      clearTimeout(timeout);
+      observer.disconnect();
+      resolve(entry && 'isVisible' in entry && entry.isVisible === true ? entry.intersectionRect : undefined);
+    }, options);
+    const timeout = setTimeout(() => {
+      observer.disconnect();
+      resolve(undefined);
+    }, 500);
+    observer.observe(owner);
+  });
+}
+
+/** 根据浏览器子 frame 顺序找到实际嵌入元素，并把子文档坐标换算到本层视口。 */
+async function projectPasswordAnchor({ childIndex, childCount, anchor, visibleForCapture }: Extract<BrowserPasswordFrameRequest, { action: 'anchor' }>): Promise<BrowserPasswordAnchor | undefined> {
   if (window.length !== childCount) return undefined;
   const child = window.frames[childIndex];
   if (!child) return undefined;
@@ -227,6 +244,8 @@ function projectPasswordAnchor({ childIndex, childCount, anchor }: Extract<Brows
       ? focused
       : Array.from(document.querySelectorAll<HTMLIFrameElement | HTMLFrameElement>('iframe, frame')).find((element) => element.contentWindow === child);
   if (!owner || !owner.offsetWidth || !owner.offsetHeight) return undefined;
+  const visible = visibleForCapture ? await visibleFrameIntersection(owner) : undefined;
+  if (visibleForCapture && (!visible || !owner.isConnected || owner.contentWindow !== child)) return undefined;
 
   /** 子文档原点在嵌入元素的内容盒中，边框、内边距和缩放属于父文档。 */
   const rect = owner.getBoundingClientRect();
@@ -237,10 +256,14 @@ function projectPasswordAnchor({ childIndex, childCount, anchor }: Extract<Brows
   const scaleY = rect.height / owner.offsetHeight;
   const left = rect.left + (owner.clientLeft + Number.parseFloat(style.paddingLeft) + anchor.x) * scaleX;
   const top = rect.top + (owner.clientTop + Number.parseFloat(style.paddingTop) + anchor.y) * scaleY;
-  const x = Math.max(0, left);
-  const y = Math.max(0, top);
-  const width = Math.min(innerWidth, rect.right, left + anchor.width * scaleX) - x;
-  const height = Math.min(innerHeight, rect.bottom, top + anchor.height * scaleY) - y;
+  const contentLeft = left - anchor.x * scaleX;
+  const contentTop = top - anchor.y * scaleY;
+  const contentWidth = owner.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
+  const contentHeight = owner.clientHeight - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom);
+  const x = Math.max(0, left, visible ? Math.max(visible.left, contentLeft) : 0);
+  const y = Math.max(0, top, visible ? Math.max(visible.top, contentTop) : 0);
+  const width = Math.min(innerWidth, rect.right, visible ? Math.min(visible.right, contentLeft + contentWidth * scaleX) : rect.right, left + anchor.width * scaleX) - x;
+  const height = Math.min(innerHeight, rect.bottom, visible ? Math.min(visible.bottom, contentTop + contentHeight * scaleY) : rect.bottom, top + anchor.height * scaleY) - y;
   return width > 0 && height > 0 ? { x, y, width, height } : undefined;
 }
 
@@ -251,7 +274,7 @@ export function installBrowserPasswordAutofill(showPasswords: (documentId: strin
   ipcRenderer.on('zeus:browser-page:password-frame', async ({ ports: [reply] }, request: BrowserPasswordFrameRequest) => {
     if (!reply) return;
     try {
-      const result = request.action === 'anchor' ? projectPasswordAnchor(request) : await (handleCredentials?.(request) ?? 'unavailable');
+      const result = request.action === 'anchor' ? await projectPasswordAnchor(request) : await (handleCredentials?.(request) ?? 'unavailable');
       reply.postMessage(result);
     } catch {
       reply.postMessage('unavailable');

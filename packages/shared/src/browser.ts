@@ -35,6 +35,10 @@ export interface ZeusBrowserPageAnchor {
   elementPath?: string;
   shadowHostPath?: string[];
   frameDepth: number;
+  /** 从顶层开始的子框架序号；旧批注默认属于顶层。 */
+  framePath?: number[];
+  /** 页面公开的对象身份或选中时识别出的可见区域。 */
+  canvasTarget?: { source: 'object' | 'visual'; engine?: string; objectId?: string };
   role?: string;
   accessibleName?: string;
   tagName?: string;
@@ -370,6 +374,8 @@ export function serializeBrowserComments(comments: ZeusBrowserComment[]): string
     lines.push(`- Page: ${JSON.stringify(anchor.pageTitle || anchor.pageUrl)}`);
     lines.push(`- URL: ${JSON.stringify(anchor.pageUrl)}`);
     lines.push(`- Frame URL: ${JSON.stringify(anchor.frameUrl)}`);
+    if (anchor.framePath?.length) lines.push(`- Frame path: ${anchor.framePath.join('/')}`);
+    if (anchor.canvasTarget) lines.push(`- Canvas target: ${JSON.stringify(anchor.canvasTarget)}`);
     if (anchor.role || anchor.accessibleName) {
       /** 目标说明只由已保存的锚点组成。 */
       const target = [...(anchor.role ? [`role=${JSON.stringify(anchor.role)}`] : []), ...(anchor.accessibleName ? [`name=${JSON.stringify(anchor.accessibleName)}`] : [])].join(', ');

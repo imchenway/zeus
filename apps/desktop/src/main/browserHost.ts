@@ -1,4 +1,5 @@
 import { browserCredentialPromptHtml } from './browserCredentialPrompt.js';
+import { captureBrowserAnnotation, matchesBrowserAnnotation } from './browserAnnotationCapture.js';
 import { showBrowserPasswordPicker } from './browserPasswordPicker.js';
 import { browserPermissionPromptBounds, showBrowserPermissionPrompt } from './browserPromptWindow.js';
 import {
@@ -76,6 +77,8 @@ interface PersistedBrowserState {
 }
 
 interface LiveBrowserTab {
+  /** 选区截图只暂存于所属文档，确认批注后才发布。 */
+  annotationCaptures?: Map<WebFrameMain, { token: string; frameUrl: string; image?: Buffer; saving?: boolean }>;
   /** 已填密码只用于清理工具返回和网页日志，关闭标签后释放。 */
   passwordValues?: Set<string>;
   /** 各标签只允许一个填充选择，隐藏或离开页面时取消。 */
@@ -211,8 +214,12 @@ interface BrowserPageCommentInput {
   commentId?: unknown;
   body?: unknown;
   anchor?: unknown;
+  captureToken?: unknown;
   designChanges?: unknown;
 }
+
+type AnnotationFrameAddress = { pageUrl: string; frameUrl: string; framePath: number[] };
+type AnnotationFrameState = AnnotationFrameAddress & { annotationMode: boolean; comments: ZeusBrowserComment[] };
 
 export const browserPartition = 'persist:zeus-browser';
 /** 每个标签最多保留的未发送批注数。 */
@@ -761,27 +768,31 @@ export class BrowserHost implements BrowserAutomationPort {
     });
     ipcMain.handle('zeus:browser-page:get-state', (event) => {
       const tab = this.requirePageTab(event);
-      return {
-        comments: tab.snapshot.comments.filter((comment) => comment.status === 'draft'),
-        annotationMode: tab.snapshot.annotationMode,
-      };
+      return annotationFrameState(tab, event.senderFrame) ?? { comments: [], annotationMode: false };
     });
     ipcMain.handle('zeus:browser-page:set-annotation-mode', (event, enabled: unknown) => {
       const tab = this.requirePageTab(event);
+      if (!annotationFrameState(tab, event.senderFrame)) throw new Error('Inactive browser document.');
       tab.snapshot = { ...tab.snapshot, annotationMode: enabled === true, updatedAt: this.now() };
-      tab.view?.webContents.send('zeus-browser-page:command', {
-        type: 'set_annotation_mode',
-        enabled: tab.snapshot.annotationMode,
-      });
+      this.syncPageComments(tab, undefined, true);
       this.schedulePersist();
       this.emitSnapshot(tab.snapshot.conversationId);
       return { annotationMode: tab.snapshot.annotationMode };
     });
+    ipcMain.handle('zeus:browser-page:canvas-capture', (event, input: unknown) => {
+      const tab = this.requirePageTab(event);
+      return this.captureAnnotationTarget(tab, event.senderFrame, asRecord(input));
+    });
     ipcMain.handle('zeus:browser-page:save-comment', async (event, request: MainCommandRequest<BrowserPageCommentInput>) => {
       const tab = this.requirePageTab(event);
+      const frame = event.senderFrame;
+      const context = annotationFrameState(tab, frame);
+      if (!context || !frame) throw new Error('Inactive browser document.');
       return this.options.mainCommandLedger().execute(request, 'desktop.browser.save_comment', async (input, command) => {
         await command.markWriteStarted();
-        const comment = await this.savePageComment(tab, input);
+        const current = annotationFrameState(tab, frame);
+        if (!current || !sameAnnotationFrame(current, context)) throw new Error('The browser document changed.');
+        const comment = await this.savePageComment(tab, input, frame, current);
         await this.flushPersistence();
         // 评论落盘后才加入会话输入框；消息仍由用户在会话中发送。
         this.emit({ type: 'comments_saved', conversationId: tab.snapshot.conversationId, prepared: await this.prepareComments(tab.snapshot.conversationId, tab.snapshot.id, [comment.id]) });
@@ -1344,8 +1355,12 @@ export class BrowserHost implements BrowserAutomationPort {
       this.emitSnapshot(tab.snapshot.conversationId);
     };
     view.webContents.on('did-start-loading', update);
-    view.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    view.webContents.on('did-start-navigation', (event, _url, isInPlace, isMainFrame) => {
       tab.passwordPicker?.abort();
+      if (!isInPlace) {
+        if (isMainFrame) tab.annotationCaptures?.clear();
+        else if (event.frame) tab.annotationCaptures?.delete(event.frame);
+      }
       if (!isMainFrame || isInPlace) return;
       this.cancelTabPermissions(tab.snapshot.id);
       void this.cua.hideTabCursor(tab.snapshot.id).catch((error) => console.warn('CUA browser navigation cursor cleanup failed', error));
@@ -1456,7 +1471,7 @@ export class BrowserHost implements BrowserAutomationPort {
         throw new Error(this.text('自动填充尚未就绪，或页面没有可填充的登录框。', 'Autofill is not ready, or no supported sign-in field was found.'));
       }
       /** 自动建议只在登录框有可见位置时打开。 */
-      const anchor = probe?.anchor && (await browserPasswordViewportAnchor(frame, probe.anchor));
+      const anchor = probe?.anchor && (await browserFrameViewportRect(frame, probe.anchor));
       if (!isCurrent() || (quiet && !anchor)) return;
       /** 标题来自真实字段组合，分步登录时只描述当前可填的一项。 */
       const title = !probe
@@ -1604,7 +1619,7 @@ export class BrowserHost implements BrowserAutomationPort {
         break;
       case 'set_annotation_mode':
         tab.snapshot = { ...tab.snapshot, annotationMode: command.enabled, updatedAt: this.now() };
-        view.webContents.send('zeus-browser-page:command', { type: 'set_annotation_mode', enabled: command.enabled });
+        this.syncPageComments(tab, undefined, true);
         this.emitSnapshot(conversationId);
         break;
       case 'clear_comments': {
@@ -1638,7 +1653,7 @@ export class BrowserHost implements BrowserAutomationPort {
         break;
       }
       case 'focus_comment':
-        view.webContents.send('zeus-browser-page:command', { type: 'focus_comment', commentId: command.commentId });
+        this.syncPageComments(tab, command.commentId);
         break;
       default:
         throw new TypeError('不支持的浏览器操作。');
@@ -1751,15 +1766,68 @@ export class BrowserHost implements BrowserAutomationPort {
     this.emitSnapshot(tab.snapshot.conversationId);
   }
 
-  private async savePageComment(tab: LiveBrowserTab, input: BrowserPageCommentInput): Promise<ZeusBrowserComment> {
+  /** 只对当前文档的选区抓取像素，发送给页面的仅有边界或不透明凭据。 */
+  private async captureAnnotationTarget(tab: LiveBrowserTab, frame: WebFrameMain | null, input: Record<string, unknown>) {
+    const mode = input.mode;
+    if (!frame || !tab.view) return null;
+    if (mode === 'release') {
+      if (tab.annotationCaptures?.get(frame)?.token === input.token) tab.annotationCaptures?.delete(frame);
+      return null;
+    }
+    const context = annotationFrameState(tab, frame);
+    if (!context || (mode !== 'matches' && mode !== 'capture' && mode !== 'pick' && mode !== 'detect')) return null;
+    const comment = mode === 'matches' ? context.comments.find((entry) => entry.id === input.commentId && entry.anchor.canvasTarget && !entry.anchor.canvasTarget.objectId) : undefined;
+    if (mode === 'matches' ? !comment?.screenshotPath : !context.annotationMode) return mode === 'matches' ? false : null;
+    const rect = normalizeAnchorRect(input.rect);
+    const point = asRecord(input.point);
+    if (typeof point.x !== 'number' || typeof point.y !== 'number') return null;
+    const token = randomUUID();
+    if (mode === 'capture' || mode === 'pick') {
+      const captures = (tab.annotationCaptures ??= new Map());
+      for (const owner of captures.keys()) if (owner.isDestroyed() || owner.detached) captures.delete(owner);
+      if (!captures.has(frame) && captures.size >= 8) return null;
+      captures.set(frame, { token, frameUrl: context.frameUrl });
+    }
+    try {
+      const result = await captureBrowserAnnotation(tab.view, frame, rect, { x: point.x, y: point.y }, mode, (owner, bounds) => browserFrameViewportRect(owner, bounds, true));
+      const current = annotationFrameState(tab, frame);
+      if (!result || !current || !sameAnnotationFrame(current, context)) return mode === 'matches' ? false : null;
+      if (mode === 'detect') return current.annotationMode && 'x' in result ? result : null;
+      const image = 'image' in result ? result.image : 'toPNG' in result ? result : null;
+      if (!image) return null;
+      if (mode === 'matches') {
+        if (!comment?.screenshotPath || !current.comments.some((entry) => entry.id === comment.id)) return false;
+        if (input.masks !== undefined && (!Array.isArray(input.masks) || input.masks.length > 12)) return null;
+        const masks = Array.isArray(input.masks) ? input.masks.map(normalizeAnchorRect) : [];
+        if (masks.some((mask) => mask.x < 0 || mask.y < 0 || mask.x + mask.width > 1.000001 || mask.y + mask.height > 1.000001)) return null;
+        return matchesBrowserAnnotation(image, await readFile(comment.screenshotPath), masks);
+      }
+      const pending = tab.annotationCaptures?.get(frame);
+      if (pending?.token !== token || !current.annotationMode) return null;
+      const png = image.toPNG();
+      if (!png.length || png.length > 8 * 1024 * 1024) return null;
+      pending.image = png;
+      return 'rect' in result ? { rect: result.rect, token } : token;
+    } catch {
+      return mode === 'matches' ? false : null;
+    } finally {
+      const pending = tab.annotationCaptures?.get(frame);
+      if (pending?.token === token && !pending.image) tab.annotationCaptures?.delete(frame);
+    }
+  }
+
+  private async savePageComment(tab: LiveBrowserTab, input: BrowserPageCommentInput, frame: WebFrameMain, context: AnnotationFrameState): Promise<ZeusBrowserComment> {
     this.assertWritableBrowserCapability();
-    /** 只允许更新当前标签中仍未发送的评论。 */
-    const existing = typeof input.commentId === 'string' ? tab.snapshot.comments.find((comment) => comment.id === input.commentId && comment.status === 'draft') : undefined;
+    /** 只允许来源文档更新它自己的草稿。 */
+    const existing = typeof input.commentId === 'string' ? context.comments.find((comment) => comment.id === input.commentId) : undefined;
     if (input.commentId !== undefined && !existing) throw new Error('This comment is no longer available for editing.');
     if (!existing && tab.snapshot.comments.filter((comment) => comment.status === 'draft').length >= maxDraftCommentsPerTab) throw new Error('This browser tab already has the maximum number of draft comments.');
     const body = typeof input.body === 'string' ? input.body.trim().slice(0, maxCommentBodyLength) : '';
     if (!body) throw new Error('Browser comment text is required.');
-    const anchor = normalizePageAnchor(input.anchor);
+    const anchor = existing?.anchor ?? normalizePageAnchor(input.anchor, context);
+    const capture = tab.annotationCaptures?.get(frame);
+    const selectedImage = !existing && capture && capture.token === input.captureToken && capture.frameUrl === context.frameUrl ? capture.image : undefined;
+    if (!existing && (anchor.canvasTarget || input.captureToken !== undefined) && (!selectedImage || capture?.saving)) throw new Error('批注截图已失效或正在保存，请重新选择目标。');
     const designChanges = normalizeDesignChanges(input.designChanges);
     const timestamp = this.now();
     const comment: ZeusBrowserComment = {
@@ -1775,31 +1843,35 @@ export class BrowserHost implements BrowserAutomationPort {
       updatedAt: timestamp,
       ...(existing?.screenshotPath ? { screenshotPath: existing.screenshotPath } : {}),
     };
+    if (selectedImage && capture) {
+      capture.saving = true;
+      try {
+        const path = await this.publishCommentScreenshot(comment.id, selectedImage);
+        const current = annotationFrameState(tab, frame);
+        if (!current || !sameAnnotationFrame(current, context) || tab.annotationCaptures?.get(frame) !== capture || tab.snapshot.comments.filter((entry) => entry.status === 'draft').length >= maxDraftCommentsPerTab) {
+          await unlink(path);
+          throw new Error('文档或草稿状态已改变，无法保存这次画布批注。');
+        }
+        comment.screenshotPath = path;
+        // 图片写入期间其他框架也能保存，编号必须在加入草稿时分配。
+        comment.number = nextCommentNumber(tab.snapshot.comments);
+        tab.annotationCaptures?.delete(frame);
+      } finally {
+        capture.saving = false;
+      }
+    }
     tab.snapshot = { ...tab.snapshot, comments: existing ? tab.snapshot.comments.map((candidate) => (candidate.id === existing.id ? comment : candidate)) : [...tab.snapshot.comments, comment], updatedAt: timestamp };
     this.syncPageComments(tab);
-    const shouldCapture = this.settings.screenshotMode === 'always' || anchor.kind === 'region' || designChanges.length > 0;
+    const shouldCapture = !existing && !comment.screenshotPath && (this.settings.screenshotMode === 'always' || anchor.kind === 'region' || designChanges.length > 0);
     if (shouldCapture && tab.view && !tab.view.webContents.isDestroyed()) {
       try {
-        await mkdir(this.attachmentRoot, { recursive: true, mode: 0o700 });
         await new Promise((resolveDelay) => setTimeout(resolveDelay, 40));
-        const screenshotPath = join(this.attachmentRoot, `${comment.id}.png`);
-        const temporaryPath = join(this.attachmentRoot, `.${comment.id}.${randomUUID()}.tmp`);
-        const image = await tab.view.webContents.capturePage();
-        const screenshot = await open(temporaryPath, 'wx', 0o600);
-        try {
-          await screenshot.writeFile(image.toPNG());
-          await screenshot.sync();
-        } finally {
-          await screenshot.close();
-        }
-        await publishFile(temporaryPath, screenshotPath, { replace: true });
-        comment.screenshotPath = screenshotPath;
-        comment.updatedAt = this.now();
-        tab.snapshot = {
-          ...tab.snapshot,
-          comments: tab.snapshot.comments.map((candidate) => (candidate.id === comment.id ? { ...comment } : candidate)),
-          updatedAt: comment.updatedAt,
-        };
+        const path = await this.publishCommentScreenshot(comment.id, (await tab.view.webContents.capturePage()).toPNG());
+        const latest = tab.snapshot.comments.find((candidate) => candidate.id === comment.id);
+        if (latest) {
+          comment.screenshotPath = path;
+          tab.snapshot = { ...tab.snapshot, comments: tab.snapshot.comments.map((candidate) => (candidate === latest ? { ...latest, screenshotPath: path } : candidate)), updatedAt: this.now() };
+        } else await unlink(path);
       } catch (error) {
         this.emitError(tab, new Error(`The comment was saved, but its screenshot could not be captured: ${error instanceof Error ? error.message : String(error)}`));
       }
@@ -1807,6 +1879,26 @@ export class BrowserHost implements BrowserAutomationPort {
     this.schedulePersist();
     this.emitSnapshot(tab.snapshot.conversationId);
     return { ...comment };
+  }
+
+  /** 完整发布 PNG 后才把路径交给批注，写入失败时可复用内存中的原图重试。 */
+  private async publishCommentScreenshot(commentId: string, png: Buffer): Promise<string> {
+    await mkdir(this.attachmentRoot, { recursive: true, mode: 0o700 });
+    const path = join(this.attachmentRoot, `${commentId}.png`);
+    const temporary = join(this.attachmentRoot, `.${commentId}.${randomUUID()}.tmp`);
+    const file = await open(temporary, 'wx', 0o600);
+    try {
+      try {
+        await file.writeFile(png);
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+      await publishFile(temporary, path, { replace: true });
+      return path;
+    } finally {
+      await rm(temporary, { force: true });
+    }
   }
 
   private async loadCommentPreview(pathValue: unknown): Promise<{
@@ -1893,13 +1985,20 @@ export class BrowserHost implements BrowserAutomationPort {
     this.emitSnapshot(conversationId);
   }
 
-  private syncPageComments(tab: LiveBrowserTab): void {
+  private syncPageComments(tab: LiveBrowserTab, focusId?: string, modeChanged = false): void {
     if (!tab.view || tab.view.webContents.isDestroyed()) return;
-    tab.view.webContents.send('zeus-browser-page:command', {
-      type: 'hydrate_comments',
-      comments: tab.snapshot.comments.filter((comment) => comment.status === 'draft'),
-      annotationMode: tab.snapshot.annotationMode,
-    });
+    if (modeChanged && !tab.snapshot.annotationMode) tab.annotationCaptures?.clear();
+    for (const frame of tab.view.webContents.mainFrame.framesInSubtree) {
+      const state = annotationFrameState(tab, frame);
+      if (!state) continue;
+      try {
+        if (modeChanged) frame.send('zeus-browser-page:command', { type: 'set_annotation_mode', enabled: state.annotationMode });
+        if (!focusId) frame.send('zeus-browser-page:command', { type: 'hydrate_comments', ...state });
+        else if (state.comments.some((entry) => entry.id === focusId)) frame.send('zeus-browser-page:command', { type: 'focus_comment', commentId: focusId });
+      } catch (error) {
+        if (!frame.isDestroyed() && !frame.detached) throw error;
+      }
+    }
   }
 
   private snapshotFor(conversationId: string): ZeusBrowserConversationSnapshot {
@@ -3536,7 +3635,34 @@ function fileOpenTarget(value: unknown): ZeusBrowserSettings['fileOpenTarget'] |
   return value === 'zeus_source' || value === 'system_default' || value === 'editor:vscode' || value === 'editor:vscode-insiders' || value === 'editor:cursor' || value === 'editor:windsurf' ? value : null;
 }
 
-function normalizePageAnchor(value: unknown): ZeusBrowserPageAnchor {
+/** Electron 维护的框架路径和地址共同确定草稿可见范围；旧批注属于原顶层文档。 */
+function sameAnnotationFrame(anchor: Pick<ZeusBrowserPageAnchor, 'pageUrl' | 'frameUrl' | 'framePath'>, current: AnnotationFrameAddress): boolean {
+  const path = anchor.framePath ?? [];
+  return anchor.pageUrl === current.pageUrl && anchor.frameUrl === current.frameUrl && path.length === current.framePath.length && path.every((index, depth) => current.framePath[depth] === index);
+}
+
+/** 只向实际所在文档下发自己的批注，包括多个嵌入同一 URL 的子框架。 */
+function annotationFrameState(tab: LiveBrowserTab, frame: WebFrameMain | null): AnnotationFrameState | undefined {
+  const contents = tab.view?.webContents;
+  if (!frame || !contents || contents.isDestroyed() || frame.isDestroyed() || frame.detached) return;
+  const top = contents.mainFrame;
+  if (frame.top?.frameTreeNodeId !== top.frameTreeNodeId) return;
+  // 不透明来源不能通过 URL 确立旧草稿的所有者。
+  if (frame !== top) {
+    const urlOrigin = safeOrigin(frame.url);
+    if (frame.origin === 'null' || ((!urlOrigin || urlOrigin === 'null') && frame.origin !== top.origin)) return;
+  }
+  const framePath: number[] = [];
+  for (let child = frame, parent = frame.parent; parent; child = parent, parent = parent.parent) {
+    const index = parent.frames.findIndex((candidate) => candidate.frameTreeNodeId === child.frameTreeNodeId);
+    if (index < 0) return;
+    framePath.unshift(index);
+  }
+  const address = { pageUrl: top.url, frameUrl: frame.url || 'about:blank', framePath };
+  return { ...address, annotationMode: tab.snapshot.annotationMode, comments: tab.snapshot.comments.filter((entry) => entry.status === 'draft' && sameAnnotationFrame(entry.anchor, address)) };
+}
+
+function normalizePageAnchor(value: unknown, address: AnnotationFrameAddress): ZeusBrowserPageAnchor {
   const record = asRecord(value);
   const kind = record.kind === 'text' || record.kind === 'region' ? record.kind : record.kind === 'element' ? 'element' : null;
   if (!kind) throw new TypeError('Browser page anchor kind is invalid.');
@@ -3545,11 +3671,24 @@ function normalizePageAnchor(value: unknown): ZeusBrowserPageAnchor {
   const viewport = asRecord(record.viewport);
   const scroll = asRecord(record.scroll);
   const textRangeRecord = record.textRange && typeof record.textRange === 'object' ? asRecord(record.textRange) : null;
+  const target = record.canvasTarget ? asRecord(record.canvasTarget) : undefined;
+  const source = target?.source;
+  if (target && !((source === 'object' && kind === 'element') || (source === 'visual' && kind === 'region'))) throw new TypeError('Invalid canvas annotation target.');
   return {
     kind,
-    pageUrl: requireString(record.pageUrl, 'pageUrl').slice(0, 8_000),
-    frameUrl: requireString(record.frameUrl, 'frameUrl').slice(0, 8_000),
-    pageTitle: requireString(record.pageTitle, 'pageTitle').slice(0, 1_000),
+    pageUrl: address.pageUrl,
+    frameUrl: address.frameUrl,
+    framePath: address.framePath,
+    pageTitle: (optionalString(record.pageTitle) ?? address.pageUrl).slice(0, 1_000),
+    ...(source === 'object' || source === 'visual'
+      ? {
+          canvasTarget: {
+            source,
+            ...(optionalString(target?.engine) ? { engine: optionalString(target?.engine)!.slice(0, 100) } : {}),
+            ...(optionalString(target?.objectId) ? { objectId: optionalString(target?.objectId)!.slice(0, 2_000) } : {}),
+          },
+        }
+      : {}),
     ...(optionalString(record.selector) ? { selector: optionalString(record.selector)!.slice(0, 4_000) } : {}),
     ...(optionalString(record.elementPath) ? { elementPath: optionalString(record.elementPath)!.slice(0, 8_000) } : {}),
     ...(Array.isArray(record.shadowHostPath)
@@ -3560,7 +3699,7 @@ function normalizePageAnchor(value: unknown): ZeusBrowserPageAnchor {
             .map((entry) => entry.slice(0, 1_000)),
         }
       : {}),
-    frameDepth: boundedInteger(record.frameDepth, 0, 0, 32),
+    frameDepth: address.framePath.length,
     ...(optionalString(record.role) ? { role: optionalString(record.role)!.slice(0, 200) } : {}),
     ...(optionalString(record.accessibleName) ? { accessibleName: optionalString(record.accessibleName)!.slice(0, 1_000) } : {}),
     ...(optionalString(record.tagName) ? { tagName: optionalString(record.tagName)!.slice(0, 100) } : {}),
@@ -3642,14 +3781,14 @@ function browserPasswordFrameOrigin(contents: WebContents, frame: WebFrameMain |
   }
 }
 
-/** 将原登录框的坐标逐层换算到网页顶层，填充目标仍由原 frame 决定。 */
-async function browserPasswordViewportAnchor(frame: WebFrameMain, anchor: BrowserPasswordAnchor): Promise<BrowserPasswordAnchor | undefined> {
+/** 将登录框或批注选区的坐标逐层换算到网页顶层。 */
+async function browserFrameViewportRect(frame: WebFrameMain, anchor: BrowserPasswordAnchor, visibleForCapture?: true): Promise<BrowserPasswordAnchor | undefined> {
   for (let parent = frame.parent; parent; parent = frame.parent) {
     /** 主进程和 window.frames 按同一子树顺序定位嵌入元素，避免按 URL 猜测重复的 iframe。 */
     const children = parent.frames;
     const childIndex = children.findIndex((child) => child.frameTreeNodeId === frame.frameTreeNodeId);
     if (childIndex < 0) return undefined;
-    const projected = (await requestBrowserPasswordFrame(parent, { action: 'anchor', childIndex, childCount: children.length, anchor })) as BrowserPasswordAnchor | undefined;
+    const projected = (await requestBrowserPasswordFrame(parent, { action: 'anchor', childIndex, childCount: children.length, anchor, visibleForCapture })) as BrowserPasswordAnchor | undefined;
     if (!projected || ![projected.x, projected.y, projected.width, projected.height].every(Number.isFinite) || projected.width <= 0 || projected.height <= 0) return undefined;
     if (parent.isDestroyed() || parent.detached || parent.frames[childIndex]?.frameTreeNodeId !== frame.frameTreeNodeId) return undefined;
     frame = parent;

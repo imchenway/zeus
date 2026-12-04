@@ -5,8 +5,11 @@ import { installMarkdownListInput } from './markdownListInput.js';
 import { selectionCommentIcons } from './selectionCommentIcons.js';
 import selectionCommentStyles from '../renderer/session/selectionComment.css?inline';
 import { createBrowserPageTranslation, translationSourceElement, sourceText, isTranslationNode } from './browserTranslation.js';
-import { browserAnnotationOverlayRootId as overlayRootId, type BrowserTranslationSegment } from '@zeus/shared';
+import { browserAnnotationOverlayRootId as overlayRootId, type BrowserTranslationSegment, type ZeusBrowserPageAnchor as PageAnchor, type ZeusBrowserRect as Rect } from '@zeus/shared';
 import { installBrowserPasswordAutofill } from './browserPasswordAutofill.js';
+import { canvasSurfaceAt, resolveCanvasObject, semanticAnnotationElement } from './browserCanvasTarget.js';
+import { createCanvasPicker, stillMatchesCanvasObject } from './browserCanvasPicker.js';
+import { createCanvasCapture } from './browserCanvasCapture.js';
 
 function invokeBrowserPageCommand(commandType: string, body: unknown, channel = 'zeus:browser-page:save-comment'): Promise<unknown> {
   /** HTTP 页面也要生成命令标识；随机数接口在非安全上下文中可用。 */
@@ -52,37 +55,8 @@ if (isBrowserPrompt) {
   installBrowserPasswordAutofill((documentId) => invokeBrowserPageCommand('desktop.browser.autofill', { documentId }, 'zeus:browser-page:show-passwords'));
 }
 
-type Rect = { x: number; y: number; width: number; height: number };
+type Point = { x: number; y: number };
 type DesignChange = { kind: 'text' | 'style'; selector?: string; property?: string; previous: string; next: string };
-type PageAnchor = {
-  kind: 'element' | 'text' | 'region';
-  pageUrl: string;
-  frameUrl: string;
-  pageTitle: string;
-  selector?: string;
-  elementPath?: string;
-  shadowHostPath?: string[];
-  frameDepth: number;
-  role?: string;
-  accessibleName?: string;
-  tagName?: string;
-  immediateText?: string;
-  nearbyText?: string;
-  rect: Rect;
-  marker?: { x: number; y: number };
-  textRange?: {
-    text: string;
-    startSelector?: string;
-    startOffset?: number;
-    endSelector?: string;
-    endOffset?: number;
-    direction: 'forward' | 'backward';
-    rects: Rect[];
-  };
-  viewport: { width: number; height: number; deviceScaleFactor: number };
-  scroll: { x: number; y: number };
-  fixed: boolean;
-};
 type BrowserComment = {
   id: string;
   number: number;
@@ -108,7 +82,13 @@ type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 const state = {
   enabled: false,
   comments: [] as BrowserComment[],
-  hoverTarget: null as Element | null,
+  pointerSurface: null as Element | null,
+  picking: false,
+  pickRevision: 0,
+  framePath: undefined as number[] | undefined,
+  pageUrl: '',
+  captureToken: undefined as string | undefined,
+  editorLocated: true,
   pointerStart: null as { x: number; y: number } | null,
   pointerCurrent: null as { x: number; y: number } | null,
   suppressNextClick: false,
@@ -129,7 +109,46 @@ let regionOutline: HTMLDivElement | null = null;
 let markerLayer: HTMLDivElement | null = null;
 let editorPin: HTMLDivElement | null = null;
 let editor: HTMLDivElement | null = null;
+let captureNotice: HTMLDivElement | null = null;
 let speechRecognition: SpeechRecognitionLike | null = null;
+
+const {
+  capture: captureCanvas,
+  release: releaseCapture,
+  checkSnapshot,
+} = createCanvasCapture(
+  () => rootHost,
+  () => state.pickRevision,
+  () => state.enabled,
+);
+const canvasPicker = createCanvasPicker(
+  (surface, point) => captureCanvas<Rect>('detect', toRect(surface.getBoundingClientRect()), point),
+  (rect) => (rect ? drawRect(hoverOutline, rect) : hide(hoverOutline)),
+  (surface, point) => captureCanvas<{ rect: Rect; token: string }>('pick', toRect(surface.getBoundingClientRect()), point),
+  releaseCapture,
+);
+/** 无稳定对象标识的编号仅在已核实的当前画面中显示。 */
+const snapshotMarkers = new Set<string>();
+
+function cancelCanvasPick(): void {
+  state.pickRevision++;
+  state.picking = false;
+  canvasPicker.clear();
+}
+
+/** 平移缩放时撤下静态编号，稳定对象的编号由当前边界恢复。 */
+function canvasViewChanged(event?: Event): void {
+  if (event && isOverlayEvent(event)) return;
+  if (state.pointerSurface) {
+    state.pointerStart = state.pointerSurface = null;
+    state.suppressNextClick = true;
+    hide(regionOutline);
+  }
+  cancelCanvasPick();
+  snapshotMarkers.clear();
+  if (state.editorAnchor?.canvasTarget && !state.editorAnchor.canvasTarget.objectId) state.editorLocated = false;
+  scheduleRender();
+}
 
 /** 翻译走隔离预加载与 Main；网页不获得模型调用接口。 */
 const pageTranslation = createBrowserPageTranslation({
@@ -166,6 +185,8 @@ function install(): void {
     .marker { position: fixed; pointer-events: auto; }
     .editor-pin { position: fixed; width: 26px; height: 26px; border: 2px solid white; border-radius: 999px; background: #6155d8; box-shadow: 0 3px 12px rgb(15 23 42 / 24%); display: none; pointer-events: none; transform: translate(-50%, -50%); }
     .editor-pin::after { position: absolute; left: 2px; bottom: -3px; width: 8px; height: 8px; border: 2px solid white; border-top: 0; border-right: 0; border-radius: 0 0 0 6px; background: #6155d8; content: ""; transform: rotate(-18deg); }
+    .marker[hidden] { display: none; }
+    .capture-notice { position: fixed; max-width: calc(100vw - 16px); padding: 5px 8px; border-radius: 5px; color: white; background: #29283b; font: 13px/1.4 system-ui; }
     .editor { pointer-events: auto; }
     .editor button[data-listening="true"] { background: rgb(97 85 216 / 12%); color: #6155d8; }
   `;
@@ -183,69 +204,116 @@ function install(): void {
   // 批注控件目前使用中文，不继承网页或 ShadowRoot 重置后的字体语言规则。
   editor.lang = 'zh-CN';
   editor.hidden = true;
-  shadow.append(hoverOutline, regionOutline, markerLayer, editorPin, editor);
+  captureNotice = document.createElement('div');
+  captureNotice.className = 'capture-notice';
+  captureNotice.setAttribute('role', 'status');
+  captureNotice.hidden = true;
+  shadow.append(hoverOutline, regionOutline, markerLayer, editorPin, editor, captureNotice);
   (document.documentElement || document.body).append(rootHost);
-  window.addEventListener('pointermove', handlePointerMove, true);
-  window.addEventListener('pointerdown', handlePointerDown, true);
-  window.addEventListener('pointerup', handlePointerUp, true);
-  window.addEventListener('click', handleClick, true);
+  window.addEventListener(
+    'pointercancel',
+    () => {
+      state.pointerStart = state.pointerSurface = null;
+      cancelCanvasPick();
+      hide(regionOutline);
+    },
+    true,
+  );
+  window.addEventListener(
+    'pointerout',
+    (event) => {
+      if (!event.relatedTarget && !state.picking && !state.pointerStart && !state.editorAnchor) cancelCanvasPick();
+    },
+    true,
+  );
   window.addEventListener(
     'keydown',
     (event) => {
-      if (!(event.metaKey || event.ctrlKey) || event.key !== '.') return;
+      if (!event.isTrusted || !(event.metaKey || event.ctrlKey) || event.key !== '.') return;
       event.preventDefault();
       event.stopImmediatePropagation();
       void ipcRenderer.invoke('zeus:browser-page:set-annotation-mode', !state.enabled);
     },
     true,
   );
-  window.addEventListener('scroll', scheduleRender, true);
-  window.addEventListener('resize', scheduleRender, true);
+  window.addEventListener('wheel', canvasViewChanged, { capture: true, passive: true });
+  window.addEventListener('scroll', canvasViewChanged, true);
+  window.addEventListener('resize', canvasViewChanged, true);
+  document.addEventListener('visibilitychange', canvasViewChanged);
+  window.addEventListener('pagehide', cancelCanvasPick, { once: true });
   new MutationObserver((records) => {
     if (records.some((record) => !isOverlayNode(record.target))) scheduleRender();
   }).observe(document.documentElement, { subtree: true, childList: true, attributes: true });
   render();
-  void hydrateFromHost();
 }
 
 async function hydrateFromHost(): Promise<void> {
   try {
-    const message = (await ipcRenderer.invoke('zeus:browser-page:get-state')) as { comments?: unknown; annotationMode?: unknown };
-    state.enabled = message.annotationMode === true;
-    hydrateComments(Array.isArray(message.comments) ? (message.comments as BrowserComment[]) : []);
+    const message = await ipcRenderer.invoke('zeus:browser-page:get-state');
+    handleBrowserPageCommand(null, { ...message, type: 'hydrate_comments' });
   } catch {
     // 页面关闭或导航竞态时由下一次 dom-ready 同步恢复。
   }
 }
 
 function handlePointerMove(event: PointerEvent): void {
-  if (!state.enabled || isOverlayEvent(event)) return;
-  if (editor && !editor.hidden) return;
+  if (!state.enabled || !event.isTrusted || isOverlayEvent(event) || state.picking || state.editorAnchor) return;
   state.pointerCurrent = { x: event.clientX, y: event.clientY };
   if (state.pointerStart && distance(state.pointerStart, state.pointerCurrent) > 7) {
+    canvasPicker.clear();
     drawRect(regionOutline, rectangleFromPoints(state.pointerStart, state.pointerCurrent));
+    if (state.pointerSurface) event.stopImmediatePropagation();
   } else {
-    state.hoverTarget = annotationTargetFromEvent(event);
-    if (state.hoverTarget) drawTargetRect(hoverOutline, state.hoverTarget);
+    const raw = annotationTargetFromEvent(event);
+    const surface = raw && canvasSurfaceAt(raw, state.pointerCurrent);
+    if (surface) canvasPicker.hover(surface, state.pointerCurrent);
+    else {
+      canvasPicker.clear();
+      if (raw) drawTargetRect(hoverOutline, semanticAnnotationElement(raw));
+    }
   }
 }
 
 function handlePointerDown(event: PointerEvent): void {
-  if (!state.enabled || event.button !== 0 || isOverlayEvent(event)) return;
+  if (!event.isTrusted || event.button !== 0 || isOverlayEvent(event)) return;
+  if (!state.enabled) {
+    if (snapshotMarkers.size) canvasViewChanged();
+    return;
+  }
+  if (editorHasChanges()) {
+    state.suppressNextClick = true;
+    state.pointerStart = state.pointerSurface = null;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    editor?.querySelector('textarea')?.focus({ preventScroll: true });
+    return;
+  }
+  if (state.editorAnchor) closeEditor();
+  if (state.picking) cancelCanvasPick();
+  else state.pickRevision++;
+  if (captureNotice) captureNotice.hidden = true;
   state.pointerStart = { x: event.clientX, y: event.clientY };
   state.pointerCurrent = state.pointerStart;
+  const raw = annotationTargetFromEvent(event);
+  state.pointerSurface = raw && canvasSurfaceAt(raw, state.pointerStart);
+  if (state.pointerSurface) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
 }
 
 function handlePointerUp(event: PointerEvent): void {
-  if (!state.enabled || event.button !== 0 || isOverlayEvent(event) || !state.pointerStart) return;
+  if (!state.enabled || !event.isTrusted || event.button !== 0 || isOverlayEvent(event) || !state.pointerStart) return;
   state.pointerCurrent = { x: event.clientX, y: event.clientY };
   const start = state.pointerStart;
   const current = state.pointerCurrent;
+  const surface = state.pointerSurface;
+  state.pointerSurface = null;
   state.pointerStart = null;
   hide(regionOutline);
   hide(hoverOutline);
   const selection = window.getSelection();
-  if (selection && !selection.isCollapsed && selection.toString().trim()) {
+  if (!surface && selection && !selection.isCollapsed && selection.toString().trim()) {
     const anchor = textAnchor(selection);
     anchor.marker = current;
     state.suppressNextClick = true;
@@ -255,6 +323,7 @@ function handlePointerUp(event: PointerEvent): void {
     return;
   }
   if (distance(start, current) > 7) {
+    canvasPicker.clear();
     const anchor = regionAnchor(rectangleFromPoints(start, current));
     anchor.marker = current;
     state.suppressNextClick = true;
@@ -263,7 +332,15 @@ function handlePointerUp(event: PointerEvent): void {
     event.stopImmediatePropagation();
     return;
   }
-  const target = annotationTargetFromEvent(event);
+  if (surface) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    state.suppressNextClick = true;
+    void pickCanvas(surface, current);
+    return;
+  }
+  const raw = annotationTargetFromEvent(event);
+  const target = raw && semanticAnnotationElement(raw);
   if (target) {
     const anchor = elementAnchor(target);
     anchor.marker = current;
@@ -274,8 +351,60 @@ function handlePointerUp(event: PointerEvent): void {
   }
 }
 
+/** 点击锁定已高亮的对象，先保存目标画面，再显示输入框。 */
+async function pickCanvas(surface: Element, point: Point): Promise<void> {
+  const revision = ++state.pickRevision;
+  state.picking = true;
+  try {
+    const hit = await canvasPicker.pick(surface, point);
+    if (!hit || revision !== state.pickRevision || !surface.isConnected) {
+      releaseCapture(hit?.captureToken);
+      if (!hit && revision === state.pickRevision) showPickNotice('未能确定此处的单个对象。', point);
+      return;
+    }
+    const token = hit.captureToken ?? (await captureCanvas<string>('capture', hit.rect, point));
+    if (revision !== state.pickRevision || !state.enabled || !surface.isConnected) {
+      releaseCapture(token ?? undefined);
+      return;
+    }
+    if (!token) {
+      showPickNotice('未能截取选中的画面，请再次点选。', point);
+      return;
+    }
+    if (hit.target.source === 'object' && !stillMatchesCanvasObject(hit, point)) {
+      releaseCapture(token);
+      showPickNotice('对象位置已变化，请再次点选。', point);
+      return;
+    }
+    const anchor = baseAnchor(hit.target.source === 'object' ? 'element' : 'region', hit.rect, {
+      canvasTarget: hit.target,
+      marker: point,
+      selector: selectorFor(surface),
+      shadowHostPath: shadowHostPath(surface),
+      ...(hit.name ? { accessibleName: hit.name } : {}),
+    });
+    openEditor(anchor, null, point, undefined, token ?? undefined);
+  } finally {
+    if (state.pickRevision === revision) state.picking = false;
+  }
+}
+
+/** 只有本次点击无法建立批注时，才在落点附近短暂显示原因。 */
+let noticeTimer: number | undefined;
+function showPickNotice(message: string, point: Point): void {
+  if (!captureNotice) return;
+  captureNotice.textContent = message;
+  captureNotice.hidden = false;
+  captureNotice.style.left = `${Math.max(4, Math.min(point.x, innerWidth - captureNotice.offsetWidth - 4))}px`;
+  captureNotice.style.top = `${Math.max(4, Math.min(point.y + 12, innerHeight - captureNotice.offsetHeight - 4))}px`;
+  window.clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => {
+    if (captureNotice) captureNotice.hidden = true;
+  }, 2500);
+}
+
 function handleClick(event: MouseEvent): void {
-  const externalUrl = systemBrowserUrlFromEvent(event);
+  const externalUrl = process.isMainFrame ? systemBrowserUrlFromEvent(event) : null;
   if (externalUrl) {
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -287,6 +416,11 @@ function handleClick(event: MouseEvent): void {
   state.suppressNextClick = false;
   event.preventDefault();
   event.stopImmediatePropagation();
+}
+
+function editorHasChanges(): boolean {
+  if (!state.editorAnchor) return false;
+  return state.editorSaving || editor?.querySelector('textarea')?.value !== (state.comments.find((item) => item.id === state.editingCommentId)?.body ?? '');
 }
 
 function systemBrowserUrlFromEvent(event: MouseEvent): string | null {
@@ -314,10 +448,18 @@ function openEditor(
     y: anchor.rect.y,
   },
   existing?: BrowserComment,
+  captureToken?: string,
 ): void {
-  if (!editor || state.editorSaving) return;
+  if (!editor || state.editorSaving) {
+    releaseCapture(captureToken);
+    return;
+  }
+  cancelCanvasPick();
+  releaseCapture(state.captureToken);
+  state.captureToken = captureToken;
   state.editingCommentId = existing?.id;
   state.editorAnchor = anchor;
+  state.editorLocated = !existing || !anchor.canvasTarget || Boolean(anchor.canvasTarget.objectId) || snapshotMarkers.has(existing.id);
   state.editorPoint = point;
   state.editorTarget = target;
   editor.dataset.expanded = 'false';
@@ -473,13 +615,15 @@ async function saveComment(): Promise<void> {
   if (textarea) textarea.readOnly = true;
   renderMarkers();
   try {
-    await invokeBrowserPageCommand('desktop.browser.save_comment', {
+    const saved = (await invokeBrowserPageCommand('desktop.browser.save_comment', {
       commentId: state.editingCommentId,
       body,
       anchor: state.editorAnchor,
+      captureToken: state.captureToken,
       // 保留旧评论的已存调整信息，新评论只记录用户内容。
       designChanges: state.comments.find((comment) => comment.id === state.editingCommentId)?.designChanges ?? [],
-    });
+    })) as BrowserComment;
+    if (state.editorLocated && state.captureToken && saved.anchor.canvasTarget && !saved.anchor.canvasTarget.objectId) snapshotMarkers.add(saved.id);
     state.editorSaving = false;
     closeEditor();
   } catch (error) {
@@ -502,6 +646,7 @@ async function saveComment(): Promise<void> {
 /** 关闭评论仅清理浮层，不修改被评论的网页内容。 */
 function closeEditor(): void {
   if (state.editorSaving) return;
+  cancelCanvasPick();
   if (speechRecognition) {
     speechRecognition.stop();
     speechRecognition = null;
@@ -518,6 +663,8 @@ function closeEditor(): void {
   state.editorAnchor = null;
   state.editorPoint = null;
   state.editorTarget = null;
+  releaseCapture(state.captureToken);
+  state.captureToken = undefined;
   window.getSelection()?.removeAllRanges();
 }
 
@@ -577,10 +724,11 @@ function textAnchor(selection: Selection): PageAnchor {
 function baseAnchor(kind: PageAnchor['kind'], rect: DOMRect | Rect, details: Partial<PageAnchor>): PageAnchor {
   return {
     kind,
-    pageUrl: topPageUrl(),
+    pageUrl: state.pageUrl || topPageUrl(),
     frameUrl: location.href,
     pageTitle: document.title,
     frameDepth: frameDepth(),
+    framePath: state.framePath,
     rect: toRect(rect),
     viewport: { width: window.innerWidth, height: window.innerHeight, deviceScaleFactor: window.devicePixelRatio || 1 },
     scroll: { x: window.scrollX, y: window.scrollY },
@@ -590,12 +738,14 @@ function baseAnchor(kind: PageAnchor['kind'], rect: DOMRect | Rect, details: Par
 }
 
 function selectorFor(element: Element): string {
-  if (element.id && document.querySelectorAll(`#${CSS.escape(element.id)}`).length === 1) return `#${CSS.escape(element.id)}`;
-  for (const attribute of ['data-testid', 'data-test', 'data-cy', 'name', 'aria-label']) {
+  const root = element.getRootNode();
+  const scope = root instanceof ShadowRoot ? root : document;
+  if (element.id && scope.querySelectorAll(`#${CSS.escape(element.id)}`).length === 1) return `#${CSS.escape(element.id)}`;
+  for (const attribute of ['data-shape-id', 'data-object-id', 'data-testid', 'data-test', 'data-cy', 'name', 'aria-label']) {
     const value = element.getAttribute(attribute);
     if (!value) continue;
     const selector = `${element.tagName.toLowerCase()}[${attribute}="${CSS.escape(value)}"]`;
-    if (document.querySelectorAll(selector).length === 1) return selector;
+    if (scope.querySelectorAll(selector).length === 1) return selector;
   }
   const parts: string[] = [];
   let current: Element | null = element;
@@ -606,7 +756,7 @@ function selectorFor(element: Element): string {
     parts.unshift(part);
     const candidate = parts.join(' > ');
     try {
-      if (document.querySelectorAll(candidate).length === 1) return candidate;
+      if (scope.querySelectorAll(candidate).length === 1) return candidate;
     } catch {
       // 继续构造父路径。
     }
@@ -689,6 +839,7 @@ function frameDepth(): number {
 
 function hydrateComments(comments: BrowserComment[]): void {
   state.comments = comments.filter((comment) => comment.status === 'draft' && comment.anchor.frameUrl === location.href);
+  for (const id of snapshotMarkers) if (!state.comments.some((comment) => comment.id === id)) snapshotMarkers.delete(id);
   renderMarkers();
 }
 
@@ -704,9 +855,20 @@ function renderMarkers(): void {
     marker.dataset.commentId = comment.id;
     marker.dataset.iconTooltip = `编辑第${comment.number}条网页评论`;
     marker.setAttribute('aria-label', `${marker.dataset.iconTooltip}：${comment.body}`);
-    marker.addEventListener('click', () => {
-      // 已保存评论与会话消息一致：点击编号即可编辑，再确认更新草稿。
-      openEditor(comment.anchor, null, resolveCommentMarker(comment), comment);
+    marker.addEventListener('click', async () => {
+      if (editorHasChanges()) return;
+      cancelCanvasPick();
+      const revision = state.pickRevision;
+      const anchor = comment.anchor;
+      if (anchor.canvasTarget && !anchor.canvasTarget.objectId) {
+        // 画布可以由其他协作者直接重绘，重新编辑前核对当前画面。
+        const matches = await captureCanvas<boolean>('matches', anchor.rect, anchor.marker ?? anchor.rect, comment.id);
+        if (revision !== state.pickRevision || !marker.isConnected || !state.comments.some((item) => item.id === comment.id)) return;
+        if (!matches) snapshotMarkers.delete(comment.id);
+      }
+      const rect = liveAnchorRect(anchor, snapshotMarkers.has(comment.id));
+      openEditor(anchor, null, rect ? anchorMarker(anchor, rect) : { x: innerWidth / 2, y: innerHeight / 2 }, comment);
+      render();
     });
     markerLayer.append(marker);
   }
@@ -715,10 +877,16 @@ function renderMarkers(): void {
 
 function focusComment(commentId: string): void {
   const comment = state.comments.find((candidate) => candidate.id === commentId);
-  if (!comment) return;
+  if (!comment || editorHasChanges()) return;
+  if (comment.anchor.canvasTarget && !inViewport(liveAnchorRect(comment.anchor, snapshotMarkers.has(comment.id)))) {
+    // 尚可编辑已有快照；目标已经离开视野时不在旧坐标绘制编号。
+    openEditor(comment.anchor, null, { x: innerWidth / 2, y: innerHeight / 2 }, comment);
+    render();
+    return;
+  }
   if (comment.anchor.selector) {
     try {
-      document.querySelector(comment.anchor.selector)?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+      elementForAnchor(comment.anchor)?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
     } catch {
       // 失效锚点仍保留编号和结构化上下文。
     }
@@ -735,32 +903,95 @@ function scheduleRender(): void {
   requestAnimationFrame(render);
 }
 
+// 画布相机与对象的移动可能完全不触发 DOM 变动。
+let objectRefresh: number | undefined;
+let snapshotRefresh: number | undefined;
+
+/** 逐个复核可见的快照编号，协同画布重绘可能完全没有 DOM 事件。 */
+async function refreshSnapshotMarker(): Promise<void> {
+  try {
+    if (document.hidden || state.picking || state.editorAnchor || !shadow) return;
+    const id = snapshotMarkers.values().next().value;
+    if (!id) return;
+    snapshotMarkers.delete(id);
+    snapshotMarkers.add(id);
+    const anchor = state.comments.find((comment) => comment.id === id)?.anchor;
+    if (!anchor || (await checkSnapshot(id, anchor.rect, anchor.marker ?? anchor.rect, shadow.querySelectorAll('.marker,.outline,.capture-notice'))) === false) {
+      snapshotMarkers.delete(id);
+    }
+  } finally {
+    snapshotRefresh = undefined;
+    scheduleRender();
+  }
+}
+
 function render(): void {
   state.renderScheduled = false;
   if (rootHost) rootHost.style.display = state.enabled || state.comments.length || !editor?.hidden ? 'block' : 'none';
   if (state.editorAnchor && editor && !editor.hidden) {
-    if (state.editorTarget) drawTargetRect(hoverOutline, state.editorTarget);
-    else drawRect(hoverOutline, resolveAnchorRect(state.editorAnchor));
-    positionEditor({ ...state.editorAnchor, rect: resolveAnchorRect(state.editorAnchor) });
+    const anchor = state.editorAnchor;
+    const rect = liveAnchorRect(anchor, state.editorLocated);
+    if (rect && (!anchor.canvasTarget || inViewport(rect))) {
+      if (state.editorTarget) drawTargetRect(hoverOutline, state.editorTarget);
+      else drawRect(hoverOutline, rect);
+      if (anchor.canvasTarget) state.editorPoint = anchorMarker(anchor, rect);
+      positionEditor({ ...anchor, rect });
+    } else {
+      state.editorPoint = { x: innerWidth / 2, y: innerHeight / 2 };
+      positionEditor(anchor);
+      hide(hoverOutline);
+      hide(editorPin);
+    }
   }
   for (const marker of markerLayer?.querySelectorAll<HTMLElement>('.marker') ?? []) {
     const comment = state.comments.find((candidate) => candidate.id === marker.dataset.commentId);
     if (!comment) continue;
-    const point = resolveCommentMarker(comment);
+    const rect = liveAnchorRect(comment.anchor, snapshotMarkers.has(comment.id));
+    marker.hidden = Boolean(comment.anchor.canvasTarget && !inViewport(rect));
+    if (!rect || marker.hidden) continue;
+    const point = anchorMarker(comment.anchor, rect);
     marker.style.left = `${Math.max(3, Math.min(window.innerWidth - 26, point.x - 11))}px`;
     marker.style.top = `${Math.max(3, Math.min(window.innerHeight - 26, point.y - 11))}px`;
   }
+  const followsObject = state.editorAnchor?.canvasTarget?.objectId || state.comments.some((item) => item.anchor.canvasTarget?.objectId);
+  if (objectRefresh === undefined && followsObject && !document.hidden) {
+    objectRefresh = window.setTimeout(() => {
+      objectRefresh = undefined;
+      scheduleRender();
+    }, 180);
+  }
+  if (snapshotRefresh === undefined && snapshotMarkers.size && !document.hidden && !state.editorAnchor) {
+    snapshotRefresh = window.setTimeout(() => void refreshSnapshotMarker(), 2000);
+  }
 }
 
-function resolveAnchorRect(anchor: PageAnchor): Rect {
+function inViewport(rect: Rect | null): boolean {
+  return Boolean(rect && rect.x + rect.width > 0 && rect.y + rect.height > 0 && rect.x < innerWidth && rect.y < innerHeight);
+}
+
+function elementForAnchor(anchor: PageAnchor): Element | null {
   if (anchor.selector) {
     try {
-      const element = document.querySelector(anchor.selector);
-      if (element) return toRect(element.getBoundingClientRect());
+      let scope: Document | ShadowRoot | null = document;
+      for (const selector of anchor.shadowHostPath ?? []) scope = scope?.querySelector(selector)?.shadowRoot ?? null;
+      return scope?.querySelector(anchor.selector) ?? null;
     } catch {
       // 使用保存时几何回退。
     }
   }
+  return null;
+}
+
+/** 对象边界以编辑器本次返回为准；区域永远保留自己的范围。 */
+function liveAnchorRect(anchor: PageAnchor, snapshotVisible: boolean): Rect | null {
+  if (anchor.canvasTarget) {
+    const { engine, objectId } = anchor.canvasTarget;
+    if (!objectId || !engine) return snapshotVisible ? anchor.rect : null;
+    const surface = elementForAnchor(anchor);
+    return surface ? (resolveCanvasObject(surface, engine, objectId)?.rect ?? null) : null;
+  }
+  const element = anchor.kind !== 'region' && elementForAnchor(anchor);
+  if (element) return toRect(element.getBoundingClientRect());
   return {
     ...anchor.rect,
     x: anchor.fixed ? anchor.rect.x : anchor.rect.x + anchor.scroll.x - window.scrollX,
@@ -768,29 +999,11 @@ function resolveAnchorRect(anchor: PageAnchor): Rect {
   };
 }
 
-function resolveCommentMarker(comment: BrowserComment): { x: number; y: number } {
-  const marker = comment.anchor.marker;
-  const fallback = marker ?? {
-    x: comment.anchor.rect.x + comment.anchor.rect.width - 1,
-    y: comment.anchor.rect.y,
-  };
-  if (comment.anchor.selector) {
-    try {
-      const element = document.querySelector(comment.anchor.selector);
-      if (element) {
-        const current = element.getBoundingClientRect();
-        return {
-          x: current.x + (fallback.x - comment.anchor.rect.x),
-          y: current.y + (fallback.y - comment.anchor.rect.y),
-        };
-      }
-    } catch {
-      // 使用保存时的落点和滚动差值。
-    }
-  }
+function anchorMarker(anchor: PageAnchor, rect: Rect): Point {
+  const marker = anchor.marker ?? { x: anchor.rect.x + anchor.rect.width - 1, y: anchor.rect.y };
   return {
-    x: comment.anchor.fixed ? fallback.x : fallback.x + comment.anchor.scroll.x - window.scrollX,
-    y: comment.anchor.fixed ? fallback.y : fallback.y + comment.anchor.scroll.y - window.scrollY,
+    x: rect.x + (marker.x - anchor.rect.x) * (anchor.canvasTarget ? rect.width / (anchor.rect.width || 1) : 1),
+    y: rect.y + (marker.y - anchor.rect.y) * (anchor.canvasTarget ? rect.height / (anchor.rect.height || 1) : 1),
   };
 }
 
@@ -800,9 +1013,7 @@ function isOverlayEvent(event: Event): boolean {
 
 function annotationTargetFromEvent(event: Event): Element | null {
   const target = event.composedPath().find((candidate): candidate is Element => candidate instanceof Element && !isOverlayNode(candidate));
-  const raw = target ? translationSourceElement(target) : null;
-  if (!raw) return null;
-  return raw.closest('button,a[href],input,textarea,select,summary,[role],[contenteditable="true"]') ?? raw;
+  return target ? translationSourceElement(target) : null;
 }
 
 function isOverlayNode(value: unknown): boolean {
@@ -883,17 +1094,23 @@ function commonSelectionElement(selection: Selection): HTMLElement | null {
   return source instanceof HTMLElement ? source : null;
 }
 
-/** 批注和翻译命令只由顶层页面处理。 */
+/** 批注由目标 frame 自己处理，整页翻译仍由顶层发起。 */
 function handleBrowserPageCommand(_event: unknown, message: unknown): void {
   if (!message || typeof message !== 'object') return;
-  const command = message as { type?: unknown; enabled?: unknown; comments?: unknown; annotationMode?: unknown; commentId?: unknown; runId?: unknown; serviceId?: unknown };
-  if (command.type === 'start_translation' && typeof command.runId === 'string' && typeof command.serviceId === 'string') {
+  const command = message as { type?: unknown; enabled?: unknown; comments?: unknown; annotationMode?: unknown; commentId?: unknown; runId?: unknown; serviceId?: unknown; framePath?: number[]; pageUrl?: string };
+  if (command.framePath) state.framePath = command.framePath;
+  if (command.pageUrl) state.pageUrl = command.pageUrl;
+  if (process.isMainFrame && command.type === 'start_translation' && typeof command.runId === 'string' && typeof command.serviceId === 'string') {
     pageTranslation.start(command.runId, command.serviceId);
-  } else if (command.type === 'stop_translation') {
+  } else if (process.isMainFrame && command.type === 'stop_translation') {
     pageTranslation.stop();
   } else if (command.type === 'set_annotation_mode') {
     state.enabled = command.enabled === true;
+    if (state.enabled && !rootHost && document.documentElement) install();
     if (!state.enabled) {
+      if (captureNotice) captureNotice.hidden = true;
+      state.pointerSurface = state.pointerStart = null;
+      cancelCanvasPick();
       hide(hoverOutline);
       hide(regionOutline);
       closeEditor();
@@ -901,15 +1118,26 @@ function handleBrowserPageCommand(_event: unknown, message: unknown): void {
     render();
   } else if (command.type === 'hydrate_comments') {
     state.enabled = command.annotationMode === true;
-    hydrateComments(Array.isArray(command.comments) ? (command.comments as BrowserComment[]) : []);
+    const comments = Array.isArray(command.comments) ? (command.comments as BrowserComment[]) : [];
+    if ((state.enabled || comments.length) && !rootHost && document.documentElement) install();
+    hydrateComments(comments);
   } else if (command.type === 'focus_comment' && typeof command.commentId === 'string') {
     focusComment(command.commentId);
   }
 }
 
-if (process.isMainFrame && !isBrowserPrompt) {
-  window.addEventListener('pagehide', () => pageTranslation.stop(), { once: true });
+if (!isBrowserPrompt) {
+  // 在页面注册绘图手势前接入捕获阶段，批注单击不会触发网站的画笔。
+  window.addEventListener('pointermove', handlePointerMove, true);
+  window.addEventListener('pointerdown', handlePointerDown, true);
+  window.addEventListener('pointerup', handlePointerUp, true);
+  window.addEventListener('click', handleClick, true);
+  if (process.isMainFrame) window.addEventListener('pagehide', () => pageTranslation.stop(), { once: true });
   ipcRenderer.on('zeus-browser-page:command', handleBrowserPageCommand);
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', install, { once: true });
-  else install();
+  const ready = () => {
+    if (process.isMainFrame && !rootHost) install();
+    void hydrateFromHost();
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready, { once: true });
+  else ready();
 }
