@@ -850,23 +850,30 @@ function mergeSnapshotPageItem(previous: NativeSessionItemBuffer, projected: Nat
 /** 判断热缓存中的完整内容能否安全复用于同一个不可变句柄。 */
 function matchingCompleteContent(previous: NativeSessionItemBuffer | undefined, projected: Pick<NativeSessionItemBuffer, 'payload'>): NativeSessionItemBuffer | null {
   const contentKind = projected.payload.v2ContentKind;
-  if (previous?.transcript && 'transcript' in projected && transcriptContentRevision(previous.transcript) !== transcriptContentRevision((projected as NativeSessionItemBuffer).transcript)) return null;
-  if (!previous || (contentKind !== 'model_history' && contentKind !== 'process_detail') || previous.payload.v2ContentKind !== contentKind || projected.payload.v2ContentTruncated !== true) return null;
+  const projectedTranscript = 'transcript' in projected ? (projected as NativeSessionItemBuffer).transcript : undefined;
+  if (previous?.transcript && projectedTranscript && transcriptContentRevision(previous.transcript) !== transcriptContentRevision(projectedTranscript)) return null;
+  if (!previous || (contentKind !== 'model_history' && contentKind !== 'process_detail') || projected.payload.v2ContentTruncated !== true) return null;
   const projectedHandle = stringValue(projected.payload.v2ContentHandle);
-  return projectedHandle && previous.payload.v2ContentCompleteHandle === projectedHandle && previous.payload.v2ContentTruncated === false ? previous : null;
+  if (!projectedHandle) return null;
+  if (previous.payload.v2ContentKind === contentKind && previous.payload.v2ContentCompleteHandle === projectedHandle && previous.payload.v2ContentTruncated === false) return previous;
+  // 同一内容修订下，实时通道已经落地的完整正文可直接接管截断快照句柄，避免重复拉取与闪烁。
+  const previousComplete = previous.payload.v2ContentTruncated !== true && previous.payload.v2PayloadTruncated !== true && previous.payload.v2TextTruncated !== true;
+  return contentKind === 'model_history' && previousComplete && Boolean(previous.text) && Boolean(previous.transcript) && Boolean(projectedTranscript) && transcriptContentRevision(previous.transcript) > 0
+    ? previous
+    : null;
 }
 
 /** 合并权威投影时保留已按句柄读取的完整正文或过程详情。 */
 function preserveCompleteContentPayload(payload: Record<string, unknown>, completeContent: NativeSessionItemBuffer): Record<string, unknown> {
   return {
     ...payload,
-    ...(completeContent.payload.content !== undefined ? { content: completeContent.payload.content } : {}),
+    ...(completeContent.payload.content !== undefined ? { content: completeContent.payload.content } : typeof payload.content === 'string' ? { content: completeContent.text } : {}),
     ...(completeContent.payload.detail !== undefined ? { detail: completeContent.payload.detail } : {}),
     ...(completeContent.payload.attachments !== undefined ? { attachments: completeContent.payload.attachments } : {}),
     ...(completeContent.payload.taskPushLayout !== undefined ? { taskPushLayout: completeContent.payload.taskPushLayout } : {}),
     ...(completeContent.payload.conversationContext !== undefined ? { conversationContext: completeContent.payload.conversationContext } : {}),
     v2ContentTruncated: false,
-    v2ContentCompleteHandle: completeContent.payload.v2ContentCompleteHandle,
+    v2ContentCompleteHandle: completeContent.payload.v2ContentCompleteHandle ?? payload.v2ContentHandle,
     v2ContentRedacted: completeContent.payload.v2ContentRedacted === true || payload.v2ContentRedacted === true,
   };
 }
@@ -904,14 +911,16 @@ function mergeCompleteContent(state: NativeSessionState, action: Extract<NativeS
   const items = { ...state.items };
   for (const key of matchingKeys) {
     const item = items[key]!;
+    const nextPayload: Record<string, unknown> = {
+      ...item.payload,
+      ...completeSnapshotItem.payload,
+      v2ContentRedacted: item.payload.v2ContentRedacted === true || completeSnapshotItem.payload.v2ContentRedacted === true,
+    };
+    delete nextPayload.v2VisibleTextPreserved;
     items[key] = {
       ...item,
       text: completeSnapshotItem.text,
-      payload: {
-        ...item.payload,
-        ...completeSnapshotItem.payload,
-        v2ContentRedacted: item.payload.v2ContentRedacted === true || completeSnapshotItem.payload.v2ContentRedacted === true,
-      },
+      payload: nextPayload,
     };
   }
   return { ...state, snapshot, items, transcriptRevision: state.transcriptRevision + 1 };
@@ -1603,9 +1612,9 @@ function reduceItemEvent(state: NativeSessionState, event: Extract<NativeConvers
       ? isUserMessageType(effectiveType)
         ? mergeStableUserMessagePresentation(previous?.payload ?? matchedUserItem?.payload, incomingPayload)
         : effectiveType === 'agentMessage'
-          ? { ...previous?.payload, ...incomingPayload }
+          ? clearSnapshotTruncationFlags({ ...previous?.payload, ...incomingPayload })
           : (incomingPayload ?? previous?.payload ?? matchedUserItem?.payload ?? {})
-      : liveProgressPayload(previous?.payload ?? matchedUserItem?.payload, incomingPayload),
+      : liveProgressPayload(previous?.payload ?? matchedUserItem?.payload, incomingPayload, effectiveType === 'agentMessage'),
     // 图片可在流式正文之后登记；任何事件的空资源列表都不能撤销原资源。
     resources: mergeDurableItemResources(previous?.resources ?? matchedUserItem?.resources, incomingResources ?? undefined),
     ...(resolvedClientId ? { clientUserMessageId: resolvedClientId, durableClientUserMessageId: resolvedClientId, optimistic: false } : {}),
@@ -1785,9 +1794,29 @@ function mergeProgressPayload(previous: Record<string, unknown> | undefined, inc
   };
 }
 
+/** 实时正文接管后清掉首屏快照残留的截断标记，防止完整消息被当作未完整预览覆盖。 */
+function clearSnapshotTruncationFlags(payload: Record<string, unknown>): Record<string, unknown> {
+  if (
+    payload.v2ContentTruncated !== true &&
+    payload.v2TextTruncated !== true &&
+    payload.v2PayloadTruncated !== true &&
+    payload.v2SnapshotContentComplete !== true &&
+    payload.v2VisibleTextPreserved !== true
+  )
+    return payload;
+  const next = { ...payload };
+  delete next.v2ContentTruncated;
+  delete next.v2TextTruncated;
+  delete next.v2PayloadTruncated;
+  delete next.v2SnapshotContentComplete;
+  delete next.v2VisibleTextPreserved;
+  return next;
+}
+
 /** 任一实时 item 事件都已接管首屏活动项；后续正文恢复正常流式渲染。 */
-function liveProgressPayload(previous: Record<string, unknown> | undefined, incoming: Record<string, unknown> | null): Record<string, unknown> {
+function liveProgressPayload(previous: Record<string, unknown> | undefined, incoming: Record<string, unknown> | null, clearTruncation = false): Record<string, unknown> {
   const payload = mergeProgressPayload(previous, incoming);
+  if (clearTruncation) return clearSnapshotTruncationFlags(payload);
   if (payload.v2SnapshotContentComplete !== true) return payload;
   const next = { ...payload };
   delete next.v2SnapshotContentComplete;

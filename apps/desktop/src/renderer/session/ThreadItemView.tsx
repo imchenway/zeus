@@ -851,7 +851,7 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
           />
         </div>
       ) : naturalLanguageStream && (visibleText || (streamActive && itemText)) ? (
-        <ConversationMarkdown
+        <SessionStreamdownMarkdown
           text={visibleText}
           streamId={`thread-item:${props.item.key}`}
           phase={markdownPhase}

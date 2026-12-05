@@ -1,7 +1,7 @@
 import type { MarkdownIt } from 'markdown-it-ts';
 
 /** 汉字、假名、韩文及其全角标点可以直接连接加粗边界，不要求用户插入空格。 */
-const cjkBoundary = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u;
+export const conversationCjkBoundary = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u;
 /** 同一解析实例只安装一次规则，避免缓存复用时重复包装。 */
 const configuredParsers = new WeakSet<object>();
 
@@ -23,7 +23,7 @@ export function enableConversationCjkStrong<T extends { inline: { ruler: Pick<Ma
       /** 以 Unicode 字符读取相邻边界，避免截断扩展汉字的代理对。 */
       const before = Array.from(state.src.slice(Math.max(0, start - 2), start)).at(-1) ?? '';
       const after = Array.from(state.src.slice(start + result.length, Math.min(state.posMax, start + result.length + 2)))[0] ?? '';
-      if (cjkBoundary.test(before) || cjkBoundary.test(after)) {
+      if (conversationCjkBoundary.test(before) || conversationCjkBoundary.test(after)) {
         // 加粗内容内部仍不能以空白开头或结尾，不吞掉原有空格。
         result.can_open ||= Boolean(after) && !/\s/u.test(after);
         result.can_close ||= Boolean(before) && !/\s/u.test(before);

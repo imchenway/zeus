@@ -115,12 +115,26 @@ export function mergeTranscriptItem<T extends TranscriptContent>(previous: T, in
   const keepContent =
     incomingRevision < previousRevision || (incomingRevision === previousRevision && ((previousComplete && !incomingComplete) || (previous.payload.v2ContentKind === 'process_detail' && incoming.payload.v2ContentKind !== 'process_detail')));
   let content = keepContent ? previous : incoming;
+  /** 高修订的截断历史预览到达时先保留屏幕上已有完整正文，等句柄后台补齐后再无缝替换。 */
+  let preserveVisibleText =
+    !keepContent &&
+    (previousComplete || previous.payload.v2VisibleTextPreserved === true) &&
+    Boolean(previous.text) &&
+    incoming.payload.v2ContentKind === 'model_history' &&
+    incoming.payload.v2ContentTruncated === true &&
+    typeof incoming.payload.v2ContentHandle === 'string' &&
+    Boolean(incoming.payload.v2ContentHandle);
   /** 同一思考块的旧预览可能晚于分页返回；正文和已知总长各自只前进。 */
   const previousSource = reasoningTextSource(previous.payload);
   const incomingSource = reasoningTextSource(incoming.payload);
-  if (previousSource && !incomingSource) content = previous;
-  else if (incomingSource && !previousSource) content = incoming;
-  else if (previousSource && incomingSource?.handle === previousSource.handle) {
+  if (previousSource && !incomingSource) {
+    content = previous;
+    preserveVisibleText = false;
+  } else if (incomingSource && !previousSource) {
+    content = incoming;
+    preserveVisibleText = false;
+  } else if (previousSource && incomingSource?.handle === previousSource.handle) {
+    preserveVisibleText = false;
     const longest = previousSource.readCharacters > incomingSource.readCharacters ? previous : incoming;
     const source = longest === previous ? previousSource : incomingSource;
     const totalCharacters = Math.max(previousSource.totalCharacters, incomingSource.totalCharacters);
@@ -141,9 +155,9 @@ export function mergeTranscriptItem<T extends TranscriptContent>(previous: T, in
     return previous;
   return {
     ...incoming,
-    text: content.text,
+    text: preserveVisibleText ? previous.text : content.text,
     messageCreatedAt: incoming.messageCreatedAt ?? previous.messageCreatedAt,
-    payload: content.payload,
+    payload: preserveVisibleText ? { ...content.payload, v2VisibleTextPreserved: true } : content.payload,
     ...(previous.resources || incoming.resources ? { resources } : {}),
     status: terminalStatus(previous.status, content.status),
     ...(transcript ? { transcript } : {}),

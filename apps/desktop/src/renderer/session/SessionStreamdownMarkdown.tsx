@@ -1,6 +1,6 @@
-import type { ConversationFileLocation, ConversationOpenTarget, ConversationResource, ConversationResourcePreview } from '@zeus/shared';
+import { conversationCjkBoundary, type ConversationFileLocation, type ConversationOpenTarget, type ConversationResource, type ConversationResourcePreview } from '@zeus/shared';
 import { createContext, createElement, isValidElement, cloneElement, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type JSX, type ReactElement, type ReactNode } from 'react';
-import { Streamdown, useIsCodeFenceIncomplete, type AnimateOptions, type Components, type StreamdownProps } from 'streamdown';
+import { defaultRemarkPlugins, Streamdown, useIsCodeFenceIncomplete, type AnimateOptions, type Components, type StreamdownProps } from 'streamdown';
 import 'streamdown/styles.css';
 import { Button } from '../ui/Button.js';
 import {
@@ -11,7 +11,7 @@ import {
   matchingInlineResource,
   type ConversationMarkdownPhase,
 } from './ConversationMarkdown.js';
-import { ConversationInlineResource, ConversationMarkdownImage, isImageResource } from './ConversationResources.js';
+import { ConversationInlineResource, ConversationMarkdownImage, ConversationResourceCard, ConversationResourceVideo, isImageResource, isVideoResource } from './ConversationResources.js';
 import { SessionCodeBlock, SessionMarkdownTable } from './SessionMarkdownBlocks.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
 
@@ -31,6 +31,122 @@ const richStreamSettleDelayMs = (richStreamAnimation.duration ?? 400) + (richStr
 /** 跳过 rehype-raw 以保持与 htmlPolicy="escape" 一致：原始 HTML 自动转为纯文本且不吞掉代码泛型。 */
 const safePlainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = [];
 
+interface MdastNode {
+  type: string;
+  value?: string;
+  children?: MdastNode[];
+}
+
+interface HastElementLike {
+  type?: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastElementLike[];
+}
+
+/** 将紧贴 CJK 或全角标点的未解析双星号配对为加粗节点，保留代码与已解析语法不变。 */
+function transformCjkStrongChildren(children: MdastNode[]): MdastNode[] {
+  if (!children.some((child) => child.type === 'text' && child.value?.includes('**'))) return children;
+  type DelimToken = { kind: 'delim'; canOpen: boolean; canClose: boolean; cjk: boolean };
+  type Piece = { kind: 'node'; node: MdastNode } | DelimToken;
+  const pieces: Piece[] = [];
+
+  for (let childIndex = 0; childIndex < children.length; childIndex += 1) {
+    const child = children[childIndex]!;
+    if (child.type !== 'text' || !child.value?.includes('**')) {
+      pieces.push({ kind: 'node', node: child });
+      continue;
+    }
+    const text = child.value;
+    let cursor = 0;
+    let index = 0;
+    while (index < text.length) {
+      if (text.charCodeAt(index) !== 0x2a) {
+        index += 1;
+        continue;
+      }
+      let end = index;
+      while (end < text.length && text.charCodeAt(end) === 0x2a) end += 1;
+      // 只补齐双星号；单星号斜体与三星号以上交给原解析器。
+      if (end - index === 2) {
+        if (index > cursor) pieces.push({ kind: 'node', node: { type: 'text', value: text.slice(cursor, index) } });
+        const before = index > 0 ? (Array.from(text.slice(Math.max(0, index - 2), index)).at(-1) ?? '') : childIndex > 0 && children[childIndex - 1]?.type !== 'break' ? 'x' : '';
+        const after = end < text.length ? (Array.from(text.slice(end, Math.min(text.length, end + 2)))[0] ?? '') : childIndex < children.length - 1 && children[childIndex + 1]?.type !== 'break' ? 'x' : '';
+        pieces.push({
+          kind: 'delim',
+          canOpen: Boolean(after) && !/\s/u.test(after),
+          canClose: Boolean(before) && !/\s/u.test(before),
+          cjk: conversationCjkBoundary.test(before) || conversationCjkBoundary.test(after),
+        });
+        cursor = end;
+      }
+      index = end;
+    }
+    if (cursor < text.length) pieces.push({ kind: 'node', node: { type: 'text', value: text.slice(cursor) } });
+  }
+
+  const output: MdastNode[] = [];
+  const openers: Array<{ outputIndex: number; cjk: boolean }> = [];
+  let changed = false;
+
+  for (const piece of pieces) {
+    if (piece.kind === 'node') {
+      output.push(piece.node);
+      continue;
+    }
+    let matched = -1;
+    if (piece.canClose) {
+      for (let slot = openers.length - 1; slot >= 0; slot -= 1) {
+        const candidate = openers[slot]!;
+        if ((candidate.cjk || piece.cjk) && candidate.outputIndex < output.length - 1) {
+          matched = slot;
+          break;
+        }
+      }
+    }
+    if (matched >= 0) {
+      const opener = openers[matched]!;
+      openers.length = matched;
+      const inner = output.splice(opener.outputIndex + 1);
+      output[opener.outputIndex] = { type: 'strong', children: inner };
+      changed = true;
+    } else if (piece.canOpen) {
+      openers.push({ outputIndex: output.length, cjk: piece.cjk });
+      output.push({ type: 'text', value: '**' });
+    } else {
+      output.push({ type: 'text', value: '**' });
+    }
+  }
+
+  if (!changed) return children;
+  const merged: MdastNode[] = [];
+  for (const node of output) {
+    const previous = merged.at(-1);
+    if (node.type === 'text' && previous?.type === 'text') {
+      previous.value = `${previous.value ?? ''}${node.value ?? ''}`;
+    } else {
+      merged.push(node);
+    }
+  }
+  return merged;
+}
+
+/** 补齐 remark-parse 在 CJK 标点处漏判的加粗语法，与共享解析规则保持一致。 */
+// ponytail: 在 mdast 阶段补配双星号，无法区分反斜杠转义后且紧贴 CJK 的成对 \*\*；若需词法级精确度再接入 micromark 扩展。
+function remarkCjkStrong() {
+  return (tree: unknown) => {
+    const visit = (node: MdastNode) => {
+      if (!node.children || node.type === 'code' || node.type === 'inlineCode' || node.type === 'html') return;
+      for (const child of node.children) visit(child);
+      if (node.type !== 'strong') node.children = transformCjkStrongChildren(node.children);
+    };
+    if (tree && typeof tree === 'object') visit(tree as MdastNode);
+  };
+}
+
+/** 在默认 GFM 与代码元信息插件后补入 CJK 加粗兼容规则。 */
+const streamdownRemarkPlugins: NonNullable<StreamdownProps['remarkPlugins']> = [...Object.values(defaultRemarkPlugins), remarkCjkStrong];
+
 const emptyResources: ConversationResource[] = [];
 
 export interface SessionStreamdownMarkdownProps {
@@ -38,6 +154,8 @@ export interface SessionStreamdownMarkdownProps {
   streamId: string;
   phase: ConversationMarkdownPhase;
   animateArrival?: boolean;
+  /** 助手正文的独立媒体链接可在完成态原段落位置展开。 */
+  showMedia?: boolean;
   language: SessionUiLanguage;
   resources?: ConversationResource[];
   resourceEntryId?: string;
@@ -50,6 +168,7 @@ export interface SessionStreamdownMarkdownProps {
 interface StreamdownRuntimeContextValue {
   language: SessionUiLanguage;
   phase: ConversationMarkdownPhase;
+  showMedia: boolean;
   resources: ConversationResource[];
   resourceEntryId?: string;
   onOpenResource?: SessionStreamdownMarkdownProps['onOpenResource'];
@@ -185,6 +304,28 @@ function StreamdownPre(props: ComponentProps<'pre'> & { node?: unknown }) {
   return <pre>{child}</pre>;
 }
 
+/** 完成答复中独占段落的视频和本地网站按已登记的身份升级为块级资源。 */
+function StreamdownParagraph(props: ComponentProps<'p'> & { node?: unknown }) {
+  const runtime = useContext(StreamdownRuntimeContext);
+  const { node, children, ...rest } = props;
+  const hastNode = node && typeof node === 'object' ? (node as HastElementLike) : null;
+  if (runtime?.showMedia && runtime.phase === 'final' && runtime.onOpenResource && hastNode?.children?.length === 1) {
+    const only = hastNode.children[0];
+    const href = only?.type === 'element' && only.tagName === 'a' && typeof only.properties?.href === 'string' ? only.properties.href : '';
+    if (href && !href.startsWith('streamdown:')) {
+      const label = extractReactText(children).trim();
+      const resource = matchingInlineResource(runtime.resources, label || href, href, 'link');
+      if (resource && isVideoResource(resource)) {
+        return <ConversationResourceVideo key={`${resource.id}:${resource.updatedAt}`} resource={resource} language={runtime.language} onOpenResource={runtime.onOpenResource} />;
+      }
+      if (resource?.kind === 'website' && resource.local) {
+        return <ConversationResourceCard resource={resource} language={runtime.language} onOpenResource={runtime.onOpenResource} />;
+      }
+    }
+  }
+  return <p {...rest}>{children}</p>;
+}
+
 const streamdownComponents: Components = {
   a: StreamdownSecureLink,
   img: StreamdownSecureImage,
@@ -197,7 +338,7 @@ const streamdownComponents: Components = {
   tr: cleanElement('tr'),
   th: cleanElement('th'),
   td: cleanElement('td'),
-  p: cleanElement('p'),
+  p: StreamdownParagraph,
   h1: cleanElement('h1'),
   h2: cleanElement('h2'),
   h3: cleanElement('h3'),
@@ -212,9 +353,10 @@ const streamdownComponents: Components = {
   strong: cleanElement('strong'),
   sup: cleanElement('sup'),
   sub: cleanElement('sub'),
+  section: cleanElement('section'),
 };
 
-/** 基于 Streamdown 的会话富文本流式组件，用于计划与阶段说明：启用渐显、remend 防闪烁、Lezer 高亮与多格式表格导出。 */
+/** 基于 Streamdown 的会话富文本流式组件，用于助手回复、计划与阶段说明：启用渐显、remend 防闪烁、Lezer 高亮与多格式表格导出。 */
 export const SessionStreamdownMarkdown = memo(function SessionStreamdownMarkdown(props: SessionStreamdownMarkdownProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const onVisibleContentChangeRef = useRef(props.onVisibleContentChange);
@@ -226,15 +368,18 @@ export const SessionStreamdownMarkdown = memo(function SessionStreamdownMarkdown
   const [trackedStreamId, setTrackedStreamId] = useState(props.streamId);
   const [enteredStreaming, setEnteredStreaming] = useState(streaming || Boolean(props.animateArrival));
   const [previousStreaming, setPreviousStreaming] = useState(streaming);
-  const [draining, setDraining] = useState(false);
+  const [draining, setDraining] = useState(!streaming && Boolean(props.animateArrival));
 
   if (trackedStreamId !== props.streamId) {
     setTrackedStreamId(props.streamId);
     setEnteredStreaming(streaming || Boolean(props.animateArrival));
     setPreviousStreaming(streaming);
-    setDraining(false);
+    setDraining(!streaming && Boolean(props.animateArrival));
   } else {
-    if ((streaming || props.animateArrival) && !enteredStreaming) setEnteredStreaming(true);
+    if ((streaming || props.animateArrival) && !enteredStreaming) {
+      setEnteredStreaming(true);
+      if (!streaming) setDraining(true);
+    }
     if (streaming !== previousStreaming) {
       setPreviousStreaming(streaming);
       setDraining(!streaming);
@@ -270,12 +415,13 @@ export const SessionStreamdownMarkdown = memo(function SessionStreamdownMarkdown
     () => ({
       language: props.language,
       phase: props.phase,
+      showMedia: Boolean(props.showMedia),
       resources: props.resources ?? emptyResources,
       resourceEntryId: props.resourceEntryId,
       onOpenResource: props.onOpenResource,
       onLoadResourcePreview: props.onLoadResourcePreview,
     }),
-    [props.language, props.onLoadResourcePreview, props.onOpenResource, props.phase, props.resourceEntryId, props.resources],
+    [props.language, props.onLoadResourcePreview, props.onOpenResource, props.phase, props.resourceEntryId, props.resources, props.showMedia],
   );
 
   const isAnimating = streaming || draining;
@@ -298,6 +444,7 @@ export const SessionStreamdownMarkdown = memo(function SessionStreamdownMarkdown
           animated={isAnimating ? richStreamAnimation : false}
           parseIncompleteMarkdown={streaming}
           components={streamdownComponents}
+          remarkPlugins={streamdownRemarkPlugins}
           rehypePlugins={safePlainRehypePlugins}
         >
           {bounded.text}

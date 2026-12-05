@@ -91,7 +91,7 @@ import type {
   ZeusConversationWithMessagesRecord,
   ZeusDatabase,
 } from '@zeus/storage';
-import { isQueueMemberStatus, projectAntigravityReasoningText, projectConversationTurnFailure } from '@zeus/storage';
+import { isQueueMemberStatus, projectAntigravityReasoningText, projectConversationTurnFailure, providerFacet } from '@zeus/storage';
 import type { ModelConnectionService } from './modelConnectionService.js';
 import type { BrowserAutomationPort } from './browserAutomation.js';
 import type { CreateCodexNativeConversationCoordinatorOptions, NativeConversationAttachmentInput, NativeConversationSkillInput } from './codexNativeConversationContracts.js';
@@ -2763,7 +2763,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
                 sourceDomain: 'provider_item',
                 sourceScope: item.providerThreadId,
                 sourceId: item.providerItemId,
-                facet: 'content',
+                facet: providerFacet('agentMessage'),
               }),
             });
           }
@@ -2894,7 +2894,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             sourceDomain: 'provider_item',
             sourceScope: messageItem.providerThreadId,
             sourceId: messageItem.providerItemId,
-            facet: 'content',
+            facet: providerFacet('agentMessage'),
           }),
         });
       }

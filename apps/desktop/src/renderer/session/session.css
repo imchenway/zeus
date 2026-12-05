@@ -6304,6 +6304,10 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   min-inline-size: 0;
 }
 
+.session-codex-parity-v1 .session-streamdown-root > :first-child {
+  margin-block-start: 0;
+}
+
 .session-codex-parity-v1 .session-streamdown-root > :last-child {
   margin-block-end: 0;
 }
