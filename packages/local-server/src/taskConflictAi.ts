@@ -1,5 +1,44 @@
-import { gitConflictPreservationInstructions } from '@zeus/shared';
-import type { ConversationRepository } from '@zeus/storage';
+import { gitConflictPreservationInstructions, modelRef } from '@zeus/shared';
+import type { ConversationRepository, ZeusConversationRecord } from '@zeus/storage';
+
+/** 冲突 AI 会话从原会话继承的模型、推理等级与加速档位。 */
+export interface ConversationConflictRuntimeSelection {
+  /** 带来源的模型引用，或沿用的裸模型名。 */
+  model: string | null;
+  /** 推理等级；缺省时由目标模型默认档位决定。 */
+  effort?: string;
+  /** 原会话是否明确记录过加速档位，用于区分未设置与标准速度。 */
+  serviceTierPresent: boolean;
+  /** 加速档位标识；null 表示标准速度。 */
+  serviceTier?: string | null;
+}
+
+/** 优先读取原会话 nextTurnSettings（含未发送的模型切换），缺失时回退会话记录与最近供应商配置。 */
+export function readConversationConflictRuntimeSelection(
+  conversations: Pick<ConversationRepository, 'getNextTurnSettings' | 'getProviderSettingsSnapshot'>,
+  conversation: Pick<ZeusConversationRecord, 'id' | 'agentKind' | 'modelSourceId' | 'modelId' | 'providerModel'>,
+): ConversationConflictRuntimeSelection {
+  const next = conversations.getNextTurnSettings(conversation.id);
+  const provider = next ? undefined : conversations.getProviderSettingsSnapshot(conversation.id);
+  const sourceId =
+    conversation.modelSourceId ??
+    (conversation.agentKind === 'codex' || conversation.agentKind === 'antigravity' || conversation.agentKind === 'grok' || conversation.agentKind === 'copilot' ? conversation.agentKind : null);
+  const rawModel = next?.model?.trim() || conversation.modelId?.trim() || conversation.providerModel?.trim() || provider?.model?.trim() || null;
+  /** 裸名仍等于原会话模型时补齐来源，防止同名模型误命中其他供应商；已切到其他模型的引用保持原样。 */
+  const model = rawModel ? (sourceId && rawModel === conversation.modelId ? modelRef(sourceId, rawModel) : rawModel) : null;
+  const effortSource = next ? next.effort : provider?.effort;
+  const effort = typeof effortSource === 'string' && effortSource.trim() ? effortSource.trim() : undefined;
+  const tierSource = next ?? provider;
+  const hasTier = Boolean(tierSource && Object.prototype.hasOwnProperty.call(tierSource, 'serviceTier'));
+  const rawTier = hasTier ? tierSource!.serviceTier : undefined;
+  const serviceTier = rawTier === null ? null : typeof rawTier === 'string' && rawTier.trim() ? rawTier.trim() : undefined;
+  return {
+    model,
+    ...(effort ? { effort } : {}),
+    serviceTierPresent: hasTier && serviceTier !== undefined,
+    ...(hasTier && serviceTier !== undefined ? { serviceTier } : {}),
+  };
+}
 
 /** 生成稳定、简短的冲突处理会话标题。 */
 export function buildTaskConflictAiConversationTitle(input: { taskTitle: string }): string {

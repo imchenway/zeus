@@ -2702,7 +2702,13 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
         : settings?.model
           ? { sourceId: null, modelId: settings.model, displayName: null }
           : input.model;
-      const serviceTierPlan = input.agentKind === 'codex' ? await resolveDefaultModelServiceTierPlan() : null;
+      /** 保留阶段 1 已写入冲突会话的加速档位，避免异步准备现场时重置回标准速度。 */
+      const serviceTierPlan =
+        input.agentKind === 'codex'
+          ? settings && Object.prototype.hasOwnProperty.call(settings, 'serviceTier')
+            ? { serviceTier: settings.serviceTier ?? null, serviceTierPresent: true as const, requestedServiceTier: settings.serviceTier ?? null }
+            : await resolveDefaultModelServiceTierPlan()
+          : null;
       const prompt = buildTaskConflictAiPrompt({
         sourceBranch: integration.targetBranch,
         taskBranch: workspace.branchName,

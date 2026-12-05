@@ -70,7 +70,7 @@ import { commandCenterCommandTypes } from './commandCenterCommandApplication.js'
 import { AutomationMutationApplication } from './automationMutationApplication.js';
 import { matchesConversationRepositoryId, resolveConversationGitWorkspace } from './conversationGitWorkspace.js';
 import { readCommitFingerprint } from './gitCommitContext.js';
-import { buildGitConflictIntentContext } from './taskConflictAi.js';
+import { buildGitConflictIntentContext, readConversationConflictRuntimeSelection } from './taskConflictAi.js';
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import { workspaceGitCommandTypes, type WorkspaceGitCommandApplication } from './workspaceGitCommandApplication.js';
 
@@ -1323,12 +1323,17 @@ export class GitDeliveryExecution {
       const originTask = origin?.projectId === run.projectId && origin.taskId ? this.options.tasks.getById(origin.taskId) : undefined;
       /** 防止损坏的跨项目任务关联泄露另一项目的会话内容。 */
       const task = originTask?.projectId === run.projectId ? originTask : undefined;
+      /** 沿用原会话当前选择的模型、推理等级和加速档位，不回退到全局默认 Codex。 */
+      const originSelection = origin ? readConversationConflictRuntimeSelection(this.options.conversations, origin) : null;
       const body = {
         mode: 'create',
         source: 'delivery_conflict',
         deliveryStepId: step.id,
         permissionMode: aiSettings.permissionMode,
         collaborationMode: 'default',
+        ...(originSelection?.model ? { model: originSelection.model } : {}),
+        ...(originSelection?.effort ? { effort: originSelection.effort } : {}),
+        ...(originSelection?.serviceTierPresent ? { serviceTier: originSelection.serviceTier ?? null } : {}),
         content: [
           `处理代码交付的合入冲突：${merge.sourceBranch}（${merge.sourceHeadSha}）→ ${merge.targetBranch}（${merge.targetHeadSha}）。仅在当前隔离工作目录内解决全仓冲突。解决后保存并暂存全部已解决文件，保留当前合并状态；不要自行提交、切换分支、reset、rebase、合入目标分支或推送，后续操作由交付执行器按用户选择完成。`,
           buildGitConflictIntentContext({ conversations: this.options.conversations, projectId: run.projectId, scope: task ? { taskId: task.id } : { conversationId: run.scope.conversationId }, task }),

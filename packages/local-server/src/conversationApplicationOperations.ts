@@ -114,7 +114,7 @@ import { resolveWritableNonCodexLegacyConversation, type WritableNonCodexLegacyC
 import { createPiNativeConversationCoordinator } from './piNativeConversationCoordinator.js';
 import { type RuntimeSettingsSnapshot } from './runtimeQueryApplication.js';
 import type { AppShellSettingsSnapshot } from './localServerSettingsNormalization.js';
-import { buildGitConflictIntentContext, buildTaskConflictAiConversationTitle, buildTaskConflictAiPrompt } from './taskConflictAi.js';
+import { buildGitConflictIntentContext, buildTaskConflictAiConversationTitle, buildTaskConflictAiPrompt, readConversationConflictRuntimeSelection } from './taskConflictAi.js';
 import type { ZeusConversationPluginRuntime } from './zeusConversationPluginRuntime.js';
 import type { ZeusPluginService } from './zeusPluginService.js';
 import { readDigitalTeamTaskPushPolicy } from './digitalTeamWorkflowExecutionPolicy.js';
@@ -3061,11 +3061,20 @@ export function createConversationApplicationOperations(dependencies: Conversati
     const capabilities = await resolveConversationCapabilities(project, explicitModel);
     const requestedModel = explicitModel ?? capabilities.preferredModel;
     if (reviewWorkspace && (!explicitModel || !resolveModelCapability(capabilities.models, explicitModel))) throw nativeApiError('ZEUS_MODEL_UNAVAILABLE', '所选审查模型已不可用，请重新选择。');
+    /** 交付冲突继承原会话模型；原模型已下线或登出时直接报错，不静默切到其他供应商。 */
+    if (deliveryWorkspace && explicitModel && !resolveModelCapability(capabilities.models, explicitModel))
+      throw nativeApiError('ZEUS_MODEL_UNAVAILABLE', '原会话模型当前不可用，请检查账号或切换原会话模型后重试。');
     const selectedModel = resolveModelCapability(capabilities.models, requestedModel) ?? capabilities.models[0]!;
     if (selectedModel.available === false) throw nativeApiError('ZEUS_MODEL_NOT_READY', selectedModel.availabilityReason || '所选模型当前不可运行。');
     const selectedAgentKind = selectedModel.agentKind;
     if (body.agentKind !== undefined && body.agentKind !== selectedAgentKind) throw nativeApiError('ZEUS_INVALID_AGENT_KIND', 'The requested agent does not match the selected model.');
-    const requestedEffort = requestedEffortForModel(selectedModel, typeof body.effort === 'string' && body.effort.trim() ? body.effort.trim() : null);
+    const rawRequestedEffort = typeof body.effort === 'string' && body.effort.trim() ? body.effort.trim() : null;
+    /** 交付冲突仅沿用同模型仍支持的推理档位，旧档位已下线时平滑回退到模型默认档。 */
+    const requestedEffort = deliveryWorkspace
+      ? rawRequestedEffort && selectedModel.supportedReasoningEfforts.includes(rawRequestedEffort)
+        ? rawRequestedEffort
+        : null
+      : requestedEffortForModel(selectedModel, rawRequestedEffort);
     if (requestedEffort && !selectedModel.supportedReasoningEfforts.includes(requestedEffort)) {
       throw nativeApiError('ZEUS_INVALID_CONVERSATION_SETTINGS', 'Selected reasoning effort is not supported by the selected Codex model.');
     }
@@ -4139,9 +4148,19 @@ export function createConversationApplicationOperations(dependencies: Conversati
         if (!modelConversation || (modelConversation.agentKind !== 'codex' && !isManagedAgentKind(modelConversation.agentKind))) {
           throw nativeApiError('ZEUS_CONFLICT_AI_MODEL_SELECTION_REQUIRED', '这条任务开发线没有可沿用的 AI 模型，请先选择模型。');
         }
-        const modelId = modelConversation.modelId ?? modelConversation.providerModel;
-        if (!modelId) throw nativeApiError('ZEUS_CONFLICT_AI_MODEL_SELECTION_REQUIRED', '这条任务开发线没有可沿用的 AI 模型，请先选择模型。');
-        const settings = conversations.getNextTurnSettings(modelConversation.id);
+        const inherited = readConversationConflictRuntimeSelection(conversations, modelConversation);
+        if (!inherited.model) throw nativeApiError('ZEUS_CONFLICT_AI_MODEL_SELECTION_REQUIRED', '这条任务开发线没有可沿用的 AI 模型，请先选择模型。');
+        const capabilities = await resolveConversationCapabilities(project, inherited.model);
+        const selectedModel = resolveModelCapability(capabilities.models, inherited.model);
+        if (!selectedModel) throw nativeApiError('ZEUS_MODEL_UNAVAILABLE', '原会话模型当前不可用，请检查账号或切换原会话模型后重试。');
+        if (selectedModel.available === false) throw nativeApiError('ZEUS_MODEL_NOT_READY', selectedModel.availabilityReason || '所选模型当前不可运行。');
+        const effectiveEffort =
+          inherited.effort && selectedModel.supportedReasoningEfforts.includes(inherited.effort)
+            ? inherited.effort
+            : (selectedModel.defaultReasoningEffort ?? selectedModel.supportedReasoningEfforts[0] ?? null);
+        const requestedServiceTier = inherited.serviceTierPresent ? { present: true as const, value: inherited.serviceTier ?? null } : { present: false as const };
+        const serviceTier = normalizeServiceTierForCapability(requestedServiceTier, selectedModel);
+        const targetModel = { sourceId: selectedModel.sourceId ?? null, modelId: selectedModel.model, displayName: selectedModel.displayName ?? null };
         const attemptId = `task_integration_attempt_${createHash('sha256').update(`${stableOperationId}\0${integrationId}`).digest('hex').slice(0, 20)}`;
         const repositoryPath = resolved.workspace.repositoryPath || project.localPath;
         const conflictWorkspaceId = `task_workspace_${createHash('sha256').update(`${stableOperationId}\0conflict-workspace`).digest('hex').slice(0, 24)}`;
@@ -4199,8 +4218,13 @@ export function createConversationApplicationOperations(dependencies: Conversati
           taskHeadSha: resolved.integration.taskHeadSha,
           intentContext: buildGitConflictIntentContext({ conversations, projectId: project.id, scope: { taskId: task.id }, excludedConversationId: reservation.conversationId, task }),
         });
-        const selectedAgentKind = modelConversation.agentKind;
-        const serviceTierPlan = selectedAgentKind === 'codex' ? await resolveDefaultModelServiceTierPlan() : null;
+        const selectedAgentKind = selectedModel.agentKind;
+        const serviceTierPlan =
+          selectedAgentKind === 'codex'
+            ? requestedServiceTier.present
+              ? { serviceTier: serviceTier ?? null, serviceTierPresent: true as const, requestedServiceTier: requestedServiceTier.value }
+              : resolveDefaultModelServiceTierPlan()
+            : null;
         const skill = await resolveWorkflowSkill(body.skillId, project.localPath);
         if (selectedAgentKind === 'codex') await assertCodexAccountReady();
         nativeOperation = await startNativeTaskConversationFromPlan({
@@ -4214,8 +4238,8 @@ export function createConversationApplicationOperations(dependencies: Conversati
           conversationTitle: buildTaskConflictAiConversationTitle({ taskTitle: task.title }),
           cwd: repositoryPath,
           prompt,
-          model: { sourceId: modelConversation.modelSourceId, modelId, displayName: null },
-          ...(settings?.effort ? { effort: settings.effort } : {}),
+          model: targetModel,
+          ...(effectiveEffort ? { effort: effectiveEffort } : {}),
           ...(serviceTierPlan ?? {}),
           permissionMode,
           workMode: 'default',
@@ -4289,7 +4313,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
             idempotencyKey,
             clientUserMessageId,
             agentKind: selectedAgentKind,
-            model: { sourceId: modelConversation.modelSourceId, modelId, displayName: null },
+            model: targetModel,
             ...(skill ? { skills: [skill] } : {}),
           });
         });
