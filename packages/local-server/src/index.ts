@@ -1570,8 +1570,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       return taskWorkTools.invoke(input);
     },
   };
-  let notifyAntigravityUsageReady: (() => void) | undefined;
-  let notifyAntigravityUsageChanged: (() => void) | undefined;
   /** Pi 与 Copilot 共用持久会话编排，运行时、账户和目标控制按真实身份创建。 */
   const createSdkCoordinator = (runtimeKind: ManagedAgentKind) =>
     createPiNativeConversationCoordinator({
@@ -1649,8 +1647,8 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
             onAccountCatalogChanged: (catalog) => {
               publishRealtimeEvent(`${runtimeKind}.models.changed`, { ready: catalog.status === 'ready' });
               if (runtimeKind !== 'antigravity') return;
-              if (catalog.status === 'ready') notifyAntigravityUsageReady?.();
-              else notifyAntigravityUsageChanged?.();
+              if (catalog.status === 'ready') notifyAntigravityUsageReady();
+              else notifyAntigravityUsageChanged();
             },
           }
         : undefined,
@@ -2334,17 +2332,18 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     ];
     for (const [scope, read] of sources) runUsageRefreshSource(scope, read);
   };
-  notifyAntigravityUsageReady = () => {
+  /** Antigravity 账号首次就绪或验证恢复后按冷却预拉官方额度，不建立后台定时轮询。 */
+  function notifyAntigravityUsageReady(): void {
     const driver = antigravityNativeCoordinator.antigravityDriver;
     if (!driver || driver.readAccount().status !== 'ready') return;
-    // 账号首次就绪或验证恢复后按冷却预拉一次，不建立后台定时轮询。
     if (!driver.readOfficialUsage() || driver.readOfficialUsage()?.stale) {
       runUsageRefreshSource('antigravity', () => driver.refreshOfficialUsage({ maxAgeMs: 10 * 60_000, force: false }));
     }
-  };
-  notifyAntigravityUsageChanged = () => {
+  }
+  /** Antigravity 账号目录变为非就绪态时广播额度快照变更。 */
+  function notifyAntigravityUsageChanged(): void {
     publishRealtimeEvent('usage.changed', { scope: 'antigravity', refreshingSources: usageRefreshingSources(), updatedAt: now().toISOString() });
-  };
+  }
   if (!readOnlyValidation) {
     scheduleOfficialUsageRefresh({ maxAgeMs: 10 * 60_000, includePricing: true, background: true });
     // 收起菜单栏后沿用后台调度，每十分钟更新一次，避免每分钟请求官方用量；Antigravity 不参与后台轮询。
