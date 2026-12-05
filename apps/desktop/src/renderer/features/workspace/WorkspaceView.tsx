@@ -8,6 +8,7 @@ import type { GitBranchComparisonEditor, GitBranchComparisonTarget, GitSourceEdi
 import { isMacOSPlatform, platformShortcutLabel } from '../../platform.js';
 import { toolPages } from '../../tooling/index.js';
 import { compareConversationWorkStartedDesc, faultReportContext, temporaryWorkspaceId, type CommandRun } from '@zeus/shared';
+import { filterOutAttachedSideConversations } from '../../session/sideQuestionContext.js';
 import { MotionPresence } from '../../ui/MotionPresence.js';
 import { SettingsSaveStatus, useSettingsAutosave, type SettingsSaveState } from '../../settings/useSettingsAutosave.js';
 import { FileTextIcon } from '@phosphor-icons/react/dist/csr/FileText';
@@ -531,7 +532,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   const openProjectView: typeof openProjectSection = (project, section, codeMode = 'source') => {
     if (section === 'sessions') {
       const group = nativeConversationGroups.find((item) => item.projectId === project.id);
-      const conversations = [...(group?.conversations ?? []), ...(group?.tasks.flatMap((task) => task.conversations) ?? [])];
+      const conversations = filterOutAttachedSideConversations([...(group?.conversations ?? []), ...(group?.tasks.flatMap((task) => task.conversations) ?? [])]);
       const latest = conversations.filter((conversation) => conversation.projectId === project.id && !conversation.archived).sort(compareConversationWorkStartedDesc)[0];
       if (latest) {
         void selectNativeConversation(latest);

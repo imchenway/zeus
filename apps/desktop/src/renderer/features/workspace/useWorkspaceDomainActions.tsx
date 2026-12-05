@@ -155,6 +155,7 @@ import {
 import type { WorkspaceQueryState } from './useWorkspaceQueryState.js';
 import { useProjectRepositoryDiscovery } from './useProjectRepositoryDiscovery.js';
 import { createConversationAttentionAcknowledgementCoordinator, recordConversationBackgroundSynchronizationError } from './conversationAttentionAcknowledgement.js';
+import { filterOutAttachedSideConversations, isInternalConversationChoice } from '../../session/sideQuestionContext.js';
 import { codexCapabilitiesChangedEvent, codexRuntimeUpdateCheckedEvent, codexRuntimeUpdateProgressEvent, isCodexRuntimeUpdateStage } from '../codex/codexApiClient.js';
 
 /** 旧偏好只保存裸模型名时，只有项目默认来源能解除同名歧义；其他情况一律要求用户重选。 */
@@ -163,11 +164,6 @@ function resolveTaskModelPushCapability(capabilities: CodexTaskPushCapabilities,
   if (selected) return selected;
   const preferred = resolveModelCapability(capabilities.models, capabilities.preferredModel);
   return preferred && preferred.model === requestedIdentity.trim() ? preferred : null;
-}
-
-/** 按会话列表范围识别仅在协作详情中读取的内部会话。 */
-function isInternalConversationChoice(conversation: NativeConversationChoice): boolean {
-  return conversation.listingScope === 'subagent_internal' || conversation.listingScope === 'expert_internal';
 }
 
 export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
@@ -1734,9 +1730,11 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     }
   }
 
-  /** 归档当前会话后优先选中同一项目的另一个活跃会话。 */
+  /** 归档当前会话后优先选中同一项目的另一个活跃主会话，避免跳进附带侧栏会话。 */
   function resolveConversationAfterArchive(conversationId: string, projectId: string | null, navigationId: string): NativeConversationChoice | null {
-    const candidates = nativeConversationChoices.filter((candidate) => !candidate.archived && candidate.id !== conversationId && resolveConversationNavigationId(candidate) !== navigationId);
+    const candidates = filterOutAttachedSideConversations(nativeConversationChoices).filter(
+      (candidate) => !candidate.archived && candidate.id !== conversationId && resolveConversationNavigationId(candidate) !== navigationId,
+    );
     const preferredProjectId = projectId ?? activeProjectId;
     return candidates.find((candidate) => candidate.projectId === preferredProjectId) ?? candidates[0] ?? null;
   }
@@ -1887,7 +1885,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     /** 原生快照回调可能晚于下一次点击，必须再次核对选择代次。 */
     const applySelection = (): boolean => {
       if (selectionRevision !== nativeConversationSelectionRevision.current) return false;
-      /** 两种入口都沿用本地展开状态；点击子会话只更新其所属侧边会话。 */
+      /** 主会话按上次切出状态恢复侧栏；通知或搜索直达子会话时强制展开右栏。 */
       const child = sideQuestion ?? state.nativeConversationChoices.find((choice) => choice.sourceConversationId === conversation.id && !choice.archived);
       if (child) restoreSideQuestionWorkspace({ ...conversation, navigationId }, child, Boolean(sideQuestion));
       /** 抽屉等待的身份与实际展示的主会话一致，避免子会话入口一直停留在加载态。 */

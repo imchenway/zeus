@@ -51,6 +51,80 @@ const restoredBrowserState: SessionContextState = {
 const workspaces = new Map<string, SessionContextState>();
 /** 只有正在展示的工作区订阅变化。 */
 const listeners = new Set<() => void>();
+/** 按主会话持久保存右侧边栏会话上次切出时的开闭状态。 */
+const sideQuestionOpenStorageKey = 'zeus.session-side-question.open';
+/** 仅保留最近访问的 200 条主会话开闭记录，避免本地存储无限增长。 */
+const sideQuestionOpenLimit = 200;
+/** 仅在展开中的侧栏会话集合变化时替换快照，供左侧列表订阅且不引起无关重渲染。 */
+let openSideQuestionWorkspaceKeysSnapshot: ReadonlySet<string> = new Set();
+
+function sideQuestionPreferenceKey(projectId: string, conversationId: string): string {
+  return JSON.stringify([projectId, conversationId]);
+}
+
+function readSideQuestionOpenMap(): Record<string, boolean> {
+  try {
+    const raw = globalThis.localStorage?.getItem(sideQuestionOpenStorageKey);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'));
+  } catch {
+    return {};
+  }
+}
+
+/** 读取该主会话上次切出时侧边栏会话的开闭偏好，无记录返回 undefined。 */
+export function readSideQuestionOpenPreference(projectId: string, conversationId: string): boolean | undefined {
+  return readSideQuestionOpenMap()[sideQuestionPreferenceKey(projectId, conversationId)];
+}
+
+/** 写入该主会话侧边栏会话的最新开闭状态，供跨会话切换与重启恢复。 */
+export function writeSideQuestionOpenPreference(projectId: string, conversationId: string, open: boolean): void {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return;
+    const key = sideQuestionPreferenceKey(projectId, conversationId);
+    const map = readSideQuestionOpenMap();
+    delete map[key];
+    map[key] = open;
+    const keys = Object.keys(map);
+    if (keys.length > sideQuestionOpenLimit) {
+      for (const stale of keys.slice(0, keys.length - sideQuestionOpenLimit)) delete map[stale];
+    }
+    storage.setItem(sideQuestionOpenStorageKey, JSON.stringify(map));
+  } catch {
+    // 本地存储不可用时仍保留当前窗口内的开闭状态。
+  }
+}
+
+function notifyWorkspaceListeners(): void {
+  let changed = false;
+  const next = new Set<string>();
+  for (const [key, entry] of workspaces) {
+    if (entry.workspace.kind === 'question') next.add(key);
+  }
+  if (next.size !== openSideQuestionWorkspaceKeysSnapshot.size) changed = true;
+  else {
+    for (const key of next) {
+      if (!openSideQuestionWorkspaceKeysSnapshot.has(key)) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (changed) openSideQuestionWorkspaceKeysSnapshot = next;
+  for (const listener of listeners) listener();
+}
+
+/** 订阅当前窗口中已展开侧边栏会话的主会话集合（键为 JSON([projectId, navigationId])）。 */
+export function useOpenSideQuestionWorkspaceKeys(): ReadonlySet<string> {
+  return useSyncExternalStore(
+    subscribe,
+    () => openSideQuestionWorkspaceKeysSnapshot,
+    () => openSideQuestionWorkspaceKeysSnapshot,
+  );
+}
 
 /** 首发受理后，把草稿的浏览器分栏交给新会话。 */
 export function restoreBrowserWorkspace(conversation: NativeConversationChoice, fullWidth: boolean): void {
@@ -58,7 +132,7 @@ export function restoreBrowserWorkspace(conversation: NativeConversationChoice, 
   const current = workspaces.get(key) ?? emptyState;
   if (current.workspace.kind !== 'none') return;
   workspaces.set(key, { ...current, workspace: { kind: 'browser' }, fullWidth });
-  for (const listener of listeners) listener();
+  notifyWorkspaceListeners();
 }
 
 /** 打开空侧栏只建立本地草稿，首次发送才创建产品会话。 */
@@ -66,21 +140,39 @@ export function createSideQuestionState(): SideQuestionState {
   return { id: crypto.randomUUID(), draft: '', annotations: [], attachments: [], conversation: null };
 }
 
-/** 返回主会话时补回持久子会话；明确选择子会话时更新身份并保留面板开闭状态。 */
-export function restoreSideQuestionWorkspace(source: NativeConversationChoice, conversation: NativeConversationChoice, selectConversation = false): void {
+/** 返回主会话时按上次切出状态恢复侧栏；明确直达子会话（通知/搜索）时强制展开右栏。 */
+export function restoreSideQuestionWorkspace(
+  source: NativeConversationChoice,
+  conversation: NativeConversationChoice,
+  selectConversation = false,
+  fallbackWorkspace?: SessionContextWorkspace,
+): void {
   if (conversation.sourceConversationId !== source.id || conversation.projectId !== source.projectId || conversation.taskId !== source.taskId || source.archived || conversation.archived) return;
   /** 创建期的导航身份继续承载原主会话的分栏和草稿。 */
   const key = JSON.stringify([source.projectId, source.navigationId ?? source.id]);
-  /** 已有本地状态优先，目录刷新不能重新展开用户已关闭的侧栏。 */
-  const current = workspaces.get(key) ?? emptyState;
-  if (current.questionState && !selectConversation) return;
+  const current = workspaces.get(key) ?? (fallbackWorkspace ? { ...emptyState, workspace: fallbackWorkspace } : emptyState);
+  if (selectConversation) {
+    writeSideQuestionOpenPreference(source.projectId, source.id, true);
+    workspaces.set(key, {
+      ...current,
+      workspace: { kind: 'question' },
+      fullWidth: false,
+      questionState: { ...(current.questionState ?? createSideQuestionState()), conversation },
+    });
+    notifyWorkspaceListeners();
+    return;
+  }
+  /** 本窗口已有本地状态优先，目录刷新不覆盖用户当前的开闭选择。 */
+  if (current.questionState) return;
+  const shouldOpen = readSideQuestionOpenPreference(source.projectId, source.id) === true;
+  const openQuestion = shouldOpen && current.workspace.kind === 'none';
   workspaces.set(key, {
     ...current,
-    workspace: current.questionState ? current.workspace : { kind: 'question' },
-    fullWidth: current.questionState ? current.fullWidth : false,
-    questionState: { ...(current.questionState ?? createSideQuestionState()), conversation },
+    workspace: openQuestion ? { kind: 'question' } : current.workspace,
+    fullWidth: openQuestion ? false : current.fullWidth,
+    questionState: { ...createSideQuestionState(), conversation },
   });
-  for (const listener of listeners) listener();
+  notifyWorkspaceListeners();
 }
 
 /** 归档回执同步到所有主会话保存的侧栏引用，未挂载的侧栏也不能继续复用旧会话。 */
@@ -94,7 +186,7 @@ export function markSideQuestionConversationArchived(conversationId: string): vo
     workspaces.set(key, { ...current, questionState: { ...question, conversation: { ...question.conversation, archived: true } } });
     changed = true;
   }
-  if (changed) for (const listener of listeners) listener();
+  if (changed) notifyWorkspaceListeners();
 }
 
 /** 已确认归档后转入独立首发草稿，迟到的旧会话通知不能替换新的侧栏。 */
@@ -121,7 +213,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** 按项目和稳定会话身份恢复工作区，手动关闭后释放对应资源引用。 */
-export function useSessionContextWorkspace(projectId: string | undefined, conversationId: string | undefined, initialBrowserOpen = false) {
+export function useSessionContextWorkspace(projectId: string | undefined, conversationId: string | undefined, initialBrowserOpen = false, persistedConversationId = conversationId) {
   /** 用户主动打开会话内容时，让出项目工具占用的右侧区域。 */
   const { revealSessionContext } = useContext(ProjectToolContext);
   /** 临时会话接管为真实会话时沿用同一导航身份。 */
@@ -147,7 +239,7 @@ export function useSessionContextWorkspace(projectId: string | undefined, conver
       defaultStateRef.current = { key, state: emptyState };
       if (next.workspace.kind === 'none' && !next.environmentCollapsed && !next.imagePreviewRequest && !next.questionState) workspaces.delete(key);
       else workspaces.set(key, next);
-      for (const listener of listeners) listener();
+      notifyWorkspaceListeners();
     },
     [key],
   );
@@ -158,10 +250,13 @@ export function useSessionContextWorkspace(projectId: string | undefined, conver
       setState((current) => {
         /** 函数更新接收本会话最新的工作区。 */
         const workspace = typeof update === 'function' ? update(current.workspace) : update;
+        if (projectId && persistedConversationId && (workspace.kind === 'question' || current.workspace.kind === 'question')) {
+          writeSideQuestionOpenPreference(projectId, persistedConversationId, workspace.kind === 'question');
+        }
         return { ...current, workspace, sourceState: workspace.kind === 'none' ? null : current.sourceState };
       });
     },
-    [setState, revealSessionContext],
+    [persistedConversationId, projectId, setState, revealSessionContext],
   );
   /** 全宽选择跟随会话，不被导航重置。 */
   const setContextFullWidth = useCallback(

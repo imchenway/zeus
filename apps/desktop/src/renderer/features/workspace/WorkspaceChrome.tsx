@@ -30,9 +30,11 @@ import {
   ProjectConversationTree,
   ConversationStatusIcon,
   summarizeProjectConversationStatuses,
-  resolveConversationTreeRuntimeState,
+  resolveEffectiveConversationTreeRuntimeState,
   taskRunStatusFromConversationTreeState,
 } from '../../session/ProjectConversationTree.js';
+import { indexActiveSideConversations } from '../../session/sideQuestionContext.js';
+import { useOpenSideQuestionWorkspaceKeys } from '../../session/useSessionContextWorkspace.js';
 import type { NativeConversationChoice } from '../../session/sessionTypes.js';
 import { type AppLanguage } from './workspaceCopy.js';
 import { Button } from '../../ui/Button.js';
@@ -851,18 +853,36 @@ export const SidebarNav = memo(function SidebarNav(props: {
         .map((option) => option.label)
         .join(props.appLanguage === 'zh-CN' ? '、' : ', ')
     : copy.allConversations;
-  /** 上游已按用户发起时间倒序；先取每个任务首条，再筛选运行状态和分页，并按项目缓存单元素数组供子树 memo 复用。 */
+  /** 活跃侧边栏会话收口回所属主会话，不在左侧树重复占位或顶掉任务最新主会话。 */
+  const sideConversationIndex = useMemo(() => {
+    const all: NativeConversationChoice[] = [];
+    for (const group of scopedConversationGroups) {
+      if (group.conversations) all.push(...group.conversations);
+      for (const task of group.tasks) all.push(...task.conversations);
+    }
+    return indexActiveSideConversations(all);
+  }, [scopedConversationGroups]);
+  /** 仅订阅展开中的侧栏主会话集合，收起态在左侧主行显示存在标记。 */
+  const openSideQuestionWorkspaceKeys = useOpenSideQuestionWorkspaceKeys();
+  /** 上游已按用户发起时间倒序；先剔除附带侧栏会话再取每任务首条，最后筛选运行状态并按项目缓存单元素数组供子树 memo 复用。 */
   const filteredGroupEntriesByProjectId = useMemo(() => {
+    const isVisiblePrimary = (conversation: NativeConversationChoice): boolean => !sideConversationIndex.attachedIds.has(conversation.id);
     const matchesRunStatus = (conversation: NativeConversationChoice): boolean =>
-      activeRunStatusFilters.length === 0 || activeRunStatusFilters.includes(`run:${sidebarConversationRunStatusGroup(taskRunStatusFromConversationTreeState(resolveConversationTreeRuntimeState(conversation, props.conversationStates)))}`);
+      activeRunStatusFilters.length === 0 ||
+      activeRunStatusFilters.includes(
+        `run:${sidebarConversationRunStatusGroup(taskRunStatusFromConversationTreeState(resolveEffectiveConversationTreeRuntimeState(conversation, props.conversationStates, sideConversationIndex.byParentId.get(conversation.id))))}`,
+      );
     const includeProjectConversations = !hasTaskStatusFilter || activeStatusFilters.includes('project');
     const entries = new Map<string, { group: ProjectConversationGroup; singleton: ProjectConversationGroup[]; hasConversations: boolean }>();
     for (const group of scopedConversationGroups) {
-      const conversations = includeProjectConversations ? (group.conversations?.filter(matchesRunStatus) ?? []) : [];
-      const tasks = (!hasTaskStatusFilter ? group.tasks : group.tasks.filter((task) => activeStatusFilters.includes(`status:${task.managementStatus}`))).map((task) => ({
-        ...task,
-        conversations: (latestConversationOnly ? task.conversations.slice(0, 1) : task.conversations).filter(matchesRunStatus),
-      }));
+      const conversations = includeProjectConversations ? (group.conversations?.filter(isVisiblePrimary).filter(matchesRunStatus) ?? []) : [];
+      const tasks = (!hasTaskStatusFilter ? group.tasks : group.tasks.filter((task) => activeStatusFilters.includes(`status:${task.managementStatus}`))).map((task) => {
+        const primary = task.conversations.filter(isVisiblePrimary);
+        return {
+          ...task,
+          conversations: (latestConversationOnly ? primary.slice(0, 1) : primary).filter(matchesRunStatus),
+        };
+      });
       const filtered: ProjectConversationGroup = {
         ...group,
         projectName: group.projectId === temporaryWorkspaceId ? copy.withoutProject : group.projectName,
@@ -873,7 +893,7 @@ export const SidebarNav = memo(function SidebarNav(props: {
       entries.set(group.projectId, { group: filtered, singleton: [filtered], hasConversations });
     }
     return entries;
-  }, [activeRunStatusFilters, activeStatusFilters, copy.withoutProject, hasTaskStatusFilter, latestConversationOnly, props.conversationStates, scopedConversationGroups]);
+  }, [activeRunStatusFilters, activeStatusFilters, copy.withoutProject, hasTaskStatusFilter, latestConversationOnly, props.conversationStates, scopedConversationGroups, sideConversationIndex]);
   /** 仅向包含当前选中会话的项目传入选中身份，避免同项目内切换牵连其余项目的会话树重渲染。 */
   const selectedConversationProjectId = useMemo(() => {
     if (!props.selectedConversationId) return null;
@@ -1265,6 +1285,11 @@ export const SidebarNav = memo(function SidebarNav(props: {
                             groups={conversationGroupEntry.singleton}
                             selectedConversationId={selectedConversationProjectId === project.id ? props.selectedConversationId : null}
                             conversationStates={props.conversationStates}
+                            sideConversationsByParentId={sideConversationIndex.byParentId}
+                            selectedSideQuestionOpen={
+                              selectedConversationProjectId === project.id &&
+                              Boolean(props.selectedConversationId && openSideQuestionWorkspaceKeys.has(JSON.stringify([project.id, props.selectedConversationId])))
+                            }
                             onSelectConversation={props.onSelectConversation}
                             onPrepareConversation={props.onPrepareConversation}
                             onArchiveConversation={props.onArchiveConversation}

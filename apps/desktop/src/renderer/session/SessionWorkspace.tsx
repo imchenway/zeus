@@ -148,7 +148,9 @@ import type { ConversationModelSetupContext } from '../settings/useModelSetup.js
 import { reconcileTokens, selectionFromTokens, StructuredComposerInput, type StructuredComposerSelection } from './StructuredComposerInput.js';
 import { isSessionTerminalShortcut, SessionTerminalPanel, type SessionTerminalClient } from './SessionTerminal.js';
 import { useSessionTerminalVisibility } from './useSessionTerminalVisibility.js';
-import { createSideQuestionState, replaceArchivedSideQuestion, restoreSideQuestionWorkspace, useSessionContextWorkspace, type SessionContextWorkspace } from './useSessionContextWorkspace.js';
+import { createSideQuestionState, replaceArchivedSideQuestion, restoreSideQuestionWorkspace, useSessionContextWorkspace, writeSideQuestionOpenPreference, type SessionContextWorkspace } from './useSessionContextWorkspace.js';
+import { conversationStatusPresentation, resolveConversationTreeRuntimeState, type ConversationTreeRuntimeState } from './ProjectConversationTree.js';
+import type { SessionQuickActionsSideQuestionStatus } from './SessionQuickActionsCard.js';
 import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 
 export interface SessionWorkspaceTaskManagementStatus {
@@ -429,6 +431,8 @@ export interface ConnectedSessionWorkspaceProps {
   searchTurnNavigation?: ConversationTranscriptProps['searchTurnNavigation'];
   /** 嵌入侧栏的会话不再递归创建另一层侧栏。 */
   sideQuestionDisabled?: boolean;
+  /** 附带侧边栏会话的实时运行态，供环境入口状态图标复用。 */
+  sideQuestionRuntimeState?: ConversationTreeRuntimeState;
   /** 从主会话交付的原文评论，只加入本会话待发送区。 */
   pendingResponseAnnotations?: ConversationResponseAnnotation[];
   /** 解释选区直接进入本会话发送队列，不改写输入框。 */
@@ -1108,6 +1112,7 @@ export const ConnectedSessionWorkspace = memo(function ConnectedSessionWorkspace
                     creationStatus={undefined}
                     historyOnly={false}
                     sideQuestionDisabled
+                    sideQuestionRuntimeState={undefined}
                     suppressComposer={false}
                     terminalClient={undefined}
                     pendingResponseAnnotations={annotations}
@@ -1145,6 +1150,7 @@ export const ConnectedSessionWorkspace = memo(function ConnectedSessionWorkspace
       projectPath={props.projectPath}
       terminalClient={props.terminalClient}
       choices={props.choices}
+      sideQuestionRuntimeState={props.sideQuestionRuntimeState}
       capabilities={capabilities}
       suppressComposer={props.suppressComposer || Boolean(props.readOnlyGate)}
       historyOnly={historySnapshotOnly}
@@ -2002,6 +2008,8 @@ export interface SessionWorkspaceProps {
   tasks?: SessionWorkspaceTask[];
   projects?: readonly Pick<ProjectRecord, 'id' | 'name' | 'localPath'>[];
   choices?: NativeConversationChoice[];
+  /** 附带侧边栏会话的实时运行态，供环境入口状态图标复用。 */
+  sideQuestionRuntimeState?: ConversationTreeRuntimeState;
   suppressComposer?: boolean;
   /** 历史快照阶段：只读正文和过程，不恢复旧队列；用户首次发送后原地进入活动态。 */
   historyOnly?: boolean;
@@ -2288,14 +2296,34 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     setSourceWorkspaceState,
     sideQuestionState,
     setSideQuestionState,
-  } = useSessionContextWorkspace(props.conversation?.projectId, navigationId, initialRestoredBrowser);
+  } = useSessionContextWorkspace(props.conversation?.projectId, navigationId, initialRestoredBrowser, props.conversation?.id);
+  /** 附带侧边栏会话的实时目录与状态，用于环境入口单行图标展示。 */
+  const liveSideQuestionConversation = useMemo(() => {
+    const targetId = sideQuestionState?.conversation?.id;
+    const fromChoices = targetId
+      ? props.choices?.find((choice) => choice.id === targetId && !choice.archived)
+      : props.conversation
+        ? props.choices?.find((choice) => choice.sourceConversationId === props.conversation?.id && !choice.archived)
+        : undefined;
+    return fromChoices ?? (sideQuestionState?.conversation && !sideQuestionState.conversation.archived ? sideQuestionState.conversation : null);
+  }, [props.choices, props.conversation, sideQuestionState?.conversation]);
+  const sideQuestionStatus = useMemo<SessionQuickActionsSideQuestionStatus | undefined>(() => {
+    if (!liveSideQuestionConversation) return undefined;
+    const runtimeState = resolveConversationTreeRuntimeState(
+      liveSideQuestionConversation,
+      props.sideQuestionRuntimeState ? { [liveSideQuestionConversation.id]: props.sideQuestionRuntimeState } : undefined,
+    );
+    const presentation = conversationStatusPresentation(liveSideQuestionConversation, runtimeState, props.language);
+    if (presentation) return { kind: 'status', status: presentation.status, label: presentation.label };
+    return { kind: 'idle', label: props.language === 'zh-CN' ? '已有侧边栏会话' : 'Has sidebar conversation' };
+  }, [liveSideQuestionConversation, props.language, props.sideQuestionRuntimeState]);
   /** 已展开的浏览器随整个会话入场，跳过侧栏的二次滑入。 */
   const contextRestoredRef = useRef(contextWorkspace.kind === 'browser');
   useEffect(() => {
     if (!props.renderSideQuestion || !props.conversation || sideQuestionState) return;
     /** 完整目录保留侧栏身份；新窗口也能恢复已有主子会话，而非新建同名会话。 */
     const conversation = props.choices?.find((choice) => choice.sourceConversationId === props.conversation?.id && !choice.archived);
-    if (conversation) restoreSideQuestionWorkspace({ ...props.conversation, navigationId }, conversation);
+    if (conversation) restoreSideQuestionWorkspace({ ...props.conversation, navigationId }, conversation, false, contextWorkspaceRef.current);
   }, [props.renderSideQuestion, props.conversation, props.choices, navigationId, sideQuestionState]);
   /** 关闭上下文工作区失败时保留当前工作面，并在本会话内说明原因。 */
   const [contextWorkspaceError, setContextWorkspaceError] = useState<unknown>(null);
@@ -2375,6 +2403,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
       setContextWorkspace({ kind: 'question' });
     }
   }, [searchNavigation, mainSearchNavigation, contextCoversConversation, browserLayoutWidth, contextWorkspace, contextOpen, sideQuestionState?.conversation?.id, setContextFullWidth, setContextWorkspace]);
+  /** 通知待答问题指向当前主会话的侧边栏会话时，若右栏已收起则立即展开。 */
+  const asyncQuestionNavigation = props.asyncQuestionNavigation;
+  useLayoutEffect(() => {
+    if (!asyncQuestionNavigation || asyncQuestionNavigation.target.conversationId === props.conversation?.id) return;
+    if (sideQuestionState?.conversation?.id === asyncQuestionNavigation.target.conversationId && (!contextOpen || contextWorkspace.kind !== 'question')) {
+      setContextWorkspace({ kind: 'question' });
+    }
+  }, [asyncQuestionNavigation, props.conversation?.id, sideQuestionState?.conversation?.id, contextOpen, contextWorkspace.kind, setContextWorkspace]);
   /** 支持顶栏挂载的工作面在退出期间继续显示标签及标题。 */
   const contextToolbarPresent = contextPresent && contextWorkspace.kind !== 'none';
   /** 阅读回执使用持久项目身份，不使用面板导航身份。 */
@@ -3156,6 +3192,16 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     setContextWorkspace({ kind: 'subagents', ...(threadId ? { threadRequest: { threadId } } : {}) });
   }
 
+  /** 退场动画尚未结束就切走会话时，卸载前把已触发的侧栏关闭落盘并收敛工作区状态。 */
+  const closingContextRef = useRef<SessionContextWorkspace | null>(null);
+  closingContextRef.current = closingContext;
+  useEffect(
+    () => () => {
+      if (closingContextRef.current?.kind === 'question') setContextWorkspace({ kind: 'none' });
+    },
+    [setContextWorkspace],
+  );
+
   /** 开始收拢时交还焦点；浏览器先冻结一帧画面再滑出，退场结束后释放标签。 */
   function closeContextWorkspace(): void {
     const workspace = contextWorkspaceRef.current;
@@ -3164,6 +3210,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     const startClose = (): void => {
       if (browserClosePendingRef.current === workspace) browserClosePendingRef.current = null;
       if (workspaceIdentityRef.current !== conversationId || contextWorkspaceRef.current !== workspace) return;
+      if (workspace.kind === 'question' && props.conversation) {
+        writeSideQuestionOpenPreference(props.conversation.projectId, props.conversation.id, false);
+      }
       contextRestoredRef.current = false;
       setClosingContext((current) => (current === workspace ? current : workspace));
       setContextWorkspaceError(null);
@@ -3717,6 +3766,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                   onLoadSkills={actions.onLoadSkills}
                   onOpenGitDelivery={actions.onOpenTaskGitDelivery}
                   sideQuestionOpen={contextWorkspace.kind === 'question' && !projectTools.open}
+                  sideQuestionStatus={sideQuestionStatus}
                   onToggleSideQuestion={
                     props.renderSideQuestion
                       ? (trigger) => {

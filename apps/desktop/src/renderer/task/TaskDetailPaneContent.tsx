@@ -1,5 +1,6 @@
 import type { NativeConversationChoice } from '../session/sessionTypes.js';
 import { compareConversationCreatedAsc } from '../session/conversationOrdering.js';
+import { filterOutAttachedSideConversations } from '../session/sideQuestionContext.js';
 import { TaskDeadlineEditor } from './TaskDeadlineField.js';
 import { DotsThreeIcon } from '@phosphor-icons/react/dist/csr/DotsThree';
 import { CopySimpleIcon } from '@phosphor-icons/react/dist/csr/CopySimple';
@@ -1066,8 +1067,8 @@ export function TaskDetailPaneContent(props: TaskDetailPaneContentProps) {
   const zh = props.language === 'zh-CN';
   const editCopy = taskEditCopies[props.language];
   const managementStatus = resolveTaskManagementStatus(props.task);
-  /** 会话按创建顺序展示任务的发展时间线。 */
-  const conversations = [...props.conversations].sort(compareConversationCreatedAsc);
+  /** 会话按创建顺序展示任务的发展时间线，不重复平铺附带侧边栏会话。 */
+  const conversations = filterOutAttachedSideConversations(props.conversations).sort(compareConversationCreatedAsc);
   /** 重试仍进入原推送流程，避免产生第二套提交状态。 */
   const pushLabel = props.pushState === 'checking' ? props.copy.taskActionChecking : props.pushState === 'error' ? props.copy.taskActionRetry : props.copy.pushNewConversation;
   const taskAttachments = parseTaskAttachments(props.task.sourceContextJson);

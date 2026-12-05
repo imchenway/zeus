@@ -2962,7 +2962,7 @@ a {
   font-size: 12px;
   font-weight: 400;
 }
-:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot) .session-conversation-status-icon {
+:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot, .session-quick-actions-row) .session-conversation-status-icon {
   align-items: center;
   background: transparent;
   border: 0;
@@ -2975,27 +2975,27 @@ a {
   padding: 0;
   transition: color 120ms var(--zeus-motion-ease-out);
 }
-:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot) .session-conversation-status-icon > svg {
+:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot, .session-quick-actions-row) .session-conversation-status-icon > svg {
   block-size: 16px;
   inline-size: 16px;
 }
-:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot) .session-conversation-status-icon:is(.is-connecting, .is-reconnecting, .is-running) {
+:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot, .session-quick-actions-row) .session-conversation-status-icon:is(.is-connecting, .is-reconnecting, .is-running) {
   color: var(--zeus-task-status-blue);
 }
-:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot) .session-conversation-status-icon:is(.is-waiting_user, .is-waiting_approval, .is-paused) {
+:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot, .session-quick-actions-row) .session-conversation-status-icon:is(.is-waiting_user, .is-waiting_approval, .is-paused) {
   color: var(--zeus-task-status-amber);
 }
 
-:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot) .session-conversation-status-icon.is-interrupted {
+:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot, .session-quick-actions-row) .session-conversation-status-icon.is-interrupted {
   color: var(--zeus-task-status-amber);
 }
-:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot) .session-conversation-status-icon.is-failed {
+:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot, .session-quick-actions-row) .session-conversation-status-icon.is-failed {
   color: var(--zeus-danger-text);
 }
-:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot) .session-conversation-status-icon.is-completed {
+:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot, .session-quick-actions-row) .session-conversation-status-icon.is-completed {
   color: var(--zeus-status-success-text);
 }
-:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot) .session-conversation-status-icon.is-unread::before {
+:is(.project-sidebar-conversations, .macos-ai-app.zeus-shell .project-workspace-project-slot, .session-quick-actions-row) .session-conversation-status-icon.is-unread::before {
   background: var(--session-accent);
   block-size: 7px;
   border-radius: 999px;
@@ -10315,6 +10315,39 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
 .macos-ai-app .session-conversation-tree-row:has(+ .session-conversation-row-action) > .session-conversation-title {
   margin-inline-end: 26px;
   mask-image: none;
+}
+
+/* 附带侧边栏会话且收起时展示紧凑图标，避让行末状态图标与悬停快捷按钮。 */
+.macos-ai-app .session-conversation-tree-row > .session-conversation-side-indicator {
+  align-items: center;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  block-size: 16px;
+  border-radius: 4px;
+  color: var(--zeus-product-muted);
+  display: inline-flex;
+  flex: 0 0 16px;
+  inline-size: 16px;
+  justify-content: center;
+  margin-inline-end: 6px;
+}
+
+.macos-ai-app .session-conversation-tree-row > .session-conversation-side-indicator > svg {
+  block-size: 11px;
+  inline-size: 11px;
+}
+
+.macos-ai-app .session-conversation-tree-row.is-current > .session-conversation-side-indicator {
+  background: var(--zeus-product-accent-soft);
+  color: var(--zeus-product-accent);
+}
+
+.macos-ai-app .session-conversation-tree-row:has(> .session-conversation-side-indicator) > .session-conversation-title {
+  margin-inline-end: 0;
+  mask-image: none;
+}
+
+.macos-ai-app .session-conversation-tree-row:is(:has(> .session-conversation-status-icon), :has(+ .session-conversation-row-action)) > .session-conversation-side-indicator {
+  margin-inline-end: 26px;
 }
 
 /* 空闲会话的未读提示与快捷按钮共用位置，焦点仍可读到状态。 */

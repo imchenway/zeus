@@ -29,6 +29,10 @@ import { GitDeliveryRunActions } from '../git/GitDeliveryRunActions.js';
 import { subscribeProjectGitChanged } from '../git/projectGitWorkbenchState.js';
 import { useGitDeliveryRuns } from '../git/useGitDeliveryRuns.js';
 import { Button } from '../ui/Button.js';
+import { ConversationStatusIcon, type ConversationStatusIconKind } from './ProjectConversationTree.js';
+
+/** 侧边栏会话在环境信息入口中的图标状态：存在历史或有活跃/未读状态。 */
+export type SessionQuickActionsSideQuestionStatus = { kind: 'idle'; label: string } | { kind: 'status'; status: ConversationStatusIconKind; label: string };
 
 interface SessionQuickActionsCardProps {
   gitContext?: { client: DashboardClient; project: ProjectRecord };
@@ -59,6 +63,8 @@ interface SessionQuickActionsCardProps {
   onToggleBrowser: (trigger: HTMLButtonElement) => void;
   /** 当前主会话的侧栏是否正在显示。 */
   sideQuestionOpen?: boolean;
+  /** 当前主会话附带侧栏会话的实时状态图标。 */
+  sideQuestionStatus?: SessionQuickActionsSideQuestionStatus;
   /** 可提问的主会话提供同一打开、恢复和收起入口。 */
   onToggleSideQuestion?: (trigger: HTMLButtonElement) => void;
   /** 会话终端继续使用原有会话身份和显示状态。 */
@@ -606,6 +612,9 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
           }}
         >
           <HugeiconsIcon name="computer" />
+          {!cardVisible && !props.sideQuestionOpen && props.sideQuestionStatus?.kind === 'status' && props.sideQuestionStatus.status !== 'failed' ? (
+            <span className={`session-quick-actions-trigger-dot is-${props.sideQuestionStatus.status}`} aria-hidden="true" />
+          ) : null}
         </Button>
       )}
 
@@ -707,7 +716,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                       unstyled
                       type="button"
                       className="session-quick-actions-row"
-                      aria-label={zh ? '侧边栏会话' : 'Sidebar conversation'}
+                      aria-label={props.sideQuestionStatus ? `${zh ? '侧边栏会话' : 'Sidebar conversation'} · ${props.sideQuestionStatus.label}` : zh ? '侧边栏会话' : 'Sidebar conversation'}
                       aria-pressed={props.sideQuestionOpen ?? false}
                       onClick={(event) => toggleTool(event.currentTarget, props.onToggleSideQuestion)}
                     >
@@ -715,6 +724,13 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                       <span className="session-quick-actions-copy">
                         <strong>{zh ? '侧边栏会话' : 'Sidebar conversation'}</strong>
                       </span>
+                      {props.sideQuestionStatus ? (
+                        props.sideQuestionStatus.kind === 'status' ? (
+                          <ConversationStatusIcon status={props.sideQuestionStatus.status} label={props.sideQuestionStatus.label} />
+                        ) : (
+                          <span className="session-quick-actions-side-dot" role="img" aria-label={props.sideQuestionStatus.label} data-icon-tooltip={props.sideQuestionStatus.label} />
+                        )
+                      ) : null}
                     </Button>
                   ) : null}
 

@@ -1975,6 +1975,10 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           projectPath={snapshot.projects.find((project) => project.id === selectedNativeConversation.projectId)?.localPath}
           terminalClient={sessionTerminalClient}
           choices={nativeSessionChoices}
+          sideQuestionRuntimeState={(() => {
+            const side = nativeSessionChoices.find((choice) => choice.sourceConversationId === selectedNativeConversation.id && !choice.archived);
+            return side ? state.nativeConversationRuntimeStates[side.id] : undefined;
+          })()}
           initialCachedState={nativeConversationHotCacheRef.current.get(selectedNativeConversation.id)?.state}
           initialOptimisticState={selectedTaskModelPushOptimisticState ?? (nativeConversationStartState?.conversationId === selectedNativeConversation.id ? nativeConversationStartState : undefined)}
           initialCapabilities={selectedTaskModelPushOperation?.capabilities}

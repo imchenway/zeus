@@ -25,6 +25,7 @@ import { beginConversationNavigationTrace } from '../performanceTraceContext.js'
 import { ConversationContextMenu, type ConversationContextMenuLanguage } from './ConversationContextMenu.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { Button } from '../ui/Button.js';
+import { HugeiconsIcon } from '../ui/HugeiconsIcon.js';
 import { builtinModelProviderName, ModelProviderBadge, useModelProviderAppearances } from '../modelProviderAppearance.js';
 
 export interface ProjectConversationTaskGroup {
@@ -56,6 +57,10 @@ export interface ProjectConversationTreeProps {
   groups: ProjectConversationGroup[];
   selectedConversationId?: string | null;
   conversationStates?: Record<string, ConversationTreeRuntimeState>;
+  /** 父会话附带的活跃侧边栏会话，用于收起态标记与状态合并。 */
+  sideConversationsByParentId?: ReadonlyMap<string, readonly NativeConversationChoice[]>;
+  /** 当前选中主会话的右侧边栏会话是否正在展开显示。 */
+  selectedSideQuestionOpen?: boolean;
   onSelectConversation: (conversation: NativeConversationChoice) => void;
   /** 悬停和键盘焦点可提高目标会话的预取优先级。 */
   onPrepareConversation?: (conversationId: string) => void;
@@ -99,6 +104,8 @@ const labels = {
     completeTask: '将任务标记为已完成',
     completingTask: '正在完成任务',
     showMore: '展开更多',
+    hasSideConversation: '包含侧边栏会话',
+    sideConversationPrefix: '侧边栏会话',
   },
   'en-US': {
     aria: 'Project conversations',
@@ -123,6 +130,8 @@ const labels = {
     completeTask: 'Mark task as completed',
     completingTask: 'Completing task',
     showMore: 'Show more',
+    hasSideConversation: 'Has sidebar conversation',
+    sideConversationPrefix: 'Sidebar conversation',
   },
 } as const;
 
@@ -167,13 +176,15 @@ export const ProjectConversationTree = memo(function ProjectConversationTree(pro
               ? conversations
               : conversations.filter(({ conversation }) => {
                   /** 与侧栏运行图标一致，执行、排队及连接阶段都不能被数量限制隐藏。 */
-                  const runStatus = taskRunStatusFromConversationTreeState(resolveConversationTreeRuntimeState(conversation, props.conversationStates));
+                  const runStatus = taskRunStatusFromConversationTreeState(
+                    resolveEffectiveConversationTreeRuntimeState(conversation, props.conversationStates, props.sideConversationsByParentId?.get(conversation.id)),
+                  );
                   if (runStatus === 'running' || runStatus === 'connecting' || runStatus === 'reconnecting') return true;
                   return ordinaryConversationCount++ < Math.max(0, props.visibleConversationCount!);
                 }),
         };
       }),
-    [props.conversationStates, props.groups, props.language, props.visibleConversationCount, normalizedQuery],
+    [props.conversationStates, props.groups, props.language, props.sideConversationsByParentId, props.visibleConversationCount, normalizedQuery],
   );
   /** 焦点和上下键导航沿用实际展示的顺序。 */
   const visibleConversations = useMemo(() => flattenedGroups.flatMap((group) => group.visibleConversations), [flattenedGroups]);
@@ -247,8 +258,13 @@ export const ProjectConversationTree = memo(function ProjectConversationTree(pro
       /** 工作区类型未取得时先保留图标位置，避免把工作树暂时显示为目录。 */
       const workspaceMode = conversation.workspaceId || conversation.environmentId ? 'worktree' : conversation.workspaceMode;
       const workspaceLabel = workspaceMode ? copy.workspaceMode[workspaceMode] : undefined;
-      /** 与运行状态筛选和数量限制共用实时状态，缺失时回退到目录快照。 */
-      const runtimeState = resolveConversationTreeRuntimeState(conversation, props.conversationStates);
+      /** 与运行状态筛选和数量限制共用实时状态，缺失时回退到目录快照，并合并活跃侧栏会话状态。 */
+      const sideConversations = props.sideConversationsByParentId?.get(conversation.id);
+      const runtimeState = resolveEffectiveConversationTreeRuntimeState(conversation, props.conversationStates, sideConversations);
+      const statusPresentation = resolveConversationStatusPresentation(conversation, props.conversationStates, props.language, sideConversations);
+      /** 侧边栏会话未在当前主画面展开时，在左侧主会话行保留紧凑存在标记。 */
+      const showSideIndicator = Boolean(sideConversations?.length) && !(current && props.selectedSideQuestionOpen);
+      const sideIndicatorLabel = statusPresentation?.fromSide ? statusPresentation.label : copy.hasSideConversation;
       /** 快捷操作跟随持久会话的任务归属。 */
       const taskId = conversation.taskId;
       const completeTask = props.onCompleteTask;
@@ -325,7 +341,18 @@ export const ProjectConversationTree = memo(function ProjectConversationTree(pro
             <span className="session-conversation-title" data-icon-tooltip={displayTitle}>
               {displayTitle}
             </span>
-            {!pendingLabel ? <ConversationRowState conversation={conversation} runtimeState={runtimeState} language={props.language} /> : !showAction ? <ConversationStatusIcon status="running" label={pendingLabel} /> : null}
+            {showSideIndicator ? (
+              <span className="session-conversation-side-indicator" role="img" aria-label={sideIndicatorLabel} data-icon-tooltip={sideIndicatorLabel}>
+                <HugeiconsIcon name="chat" />
+              </span>
+            ) : null}
+            {!pendingLabel ? (
+              statusPresentation ? (
+                <ConversationStatusIcon status={statusPresentation.status} label={statusPresentation.label} />
+              ) : null
+            ) : !showAction ? (
+              <ConversationStatusIcon status="running" label={pendingLabel} />
+            ) : null}
           </Button>
           {showAction ? (
             <Button
@@ -475,13 +502,12 @@ function ProjectConversationHeader(props: { project: ProjectConversationGroup; l
   );
 }
 
-function ConversationRowState(props: { conversation: NativeConversationChoice; runtimeState: ConversationTreeRuntimeState; language: SessionUiLanguage }) {
-  const presentation = conversationStatusPresentation(props.conversation, props.runtimeState, props.language);
-  return presentation ? <ConversationStatusIcon {...presentation} /> : null;
-}
-
 /** 会话行和项目汇总使用相同的运行态、未读提示及文案。 */
-function conversationStatusPresentation(conversation: NativeConversationChoice, runtimeState: ConversationTreeRuntimeState, language: SessionUiLanguage): { status: ConversationStatusIconKind; label: string } | null {
+export function conversationStatusPresentation(
+  conversation: NativeConversationChoice,
+  runtimeState: ConversationTreeRuntimeState,
+  language: SessionUiLanguage,
+): { status: ConversationStatusIconKind; label: string } | null {
   const runStatus = taskRunStatusFromConversationTreeState(runtimeState);
   if (runStatus !== 'idle') {
     return { status: runStatus, label: taskAgentRunStatusLabels[language][runStatus] };
@@ -495,10 +521,57 @@ function conversationStatusPresentation(conversation: NativeConversationChoice, 
   return null;
 }
 
-type ConversationStatusIconKind = TaskAgentRunStatus | 'completed' | 'interrupted' | 'unread';
+export type ConversationStatusIconKind = TaskAgentRunStatus | 'completed' | 'interrupted' | 'unread';
 
 /** 需要处理的状态优先于执行中，其余状态通过悬停摘要保留。 */
 const projectConversationStatusPriority: ConversationStatusIconKind[] = ['waiting_approval', 'waiting_user', 'failed', 'running', 'reconnecting', 'connecting', 'paused', 'interrupted', 'completed', 'unread', 'legacy_readonly'];
+
+/** 运行态合并顺序：待处理与异常优先于运行中，空闲态最低。 */
+const conversationRuntimeStatePriority: readonly ConversationTreeRuntimeState[] = ['pending_approval', 'pending_user_input', 'error', 'streaming', 'queued', 'reconnecting', 'connecting', 'paused', 'ready', 'legacy_readonly'];
+
+/** 合并主会话及其附带活跃侧栏会话的实时运行状态，供筛选、折叠保护与行状态共用。 */
+export function resolveEffectiveConversationTreeRuntimeState(
+  conversation: NativeConversationChoice,
+  conversationStates?: Record<string, ConversationTreeRuntimeState>,
+  sideConversations?: readonly NativeConversationChoice[],
+): ConversationTreeRuntimeState {
+  let best = resolveConversationTreeRuntimeState(conversation, conversationStates);
+  if (!sideConversations?.length) return best;
+  let bestRank = conversationRuntimeStatePriority.indexOf(best);
+  for (const side of sideConversations) {
+    const candidate = resolveConversationTreeRuntimeState(side, conversationStates);
+    const rank = conversationRuntimeStatePriority.indexOf(candidate);
+    if (rank >= 0 && (bestRank < 0 || rank < bestRank)) {
+      best = candidate;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
+/** 按同一优先级合并主会话与附带侧栏会话的提示状态，来自侧栏时标明来源前缀。 */
+export function resolveConversationStatusPresentation(
+  conversation: NativeConversationChoice,
+  conversationStates: Record<string, ConversationTreeRuntimeState> | undefined,
+  language: SessionUiLanguage,
+  sideConversations?: readonly NativeConversationChoice[],
+): { status: ConversationStatusIconKind; label: string; fromSide: boolean } | null {
+  const main = conversationStatusPresentation(conversation, resolveConversationTreeRuntimeState(conversation, conversationStates), language);
+  let best: { status: ConversationStatusIconKind; label: string; fromSide: boolean } | null = main ? { ...main, fromSide: false } : null;
+  if (!sideConversations?.length) return best;
+  let bestRank = best ? projectConversationStatusPriority.indexOf(best.status) : Number.POSITIVE_INFINITY;
+  const sidePrefix = labels[language].sideConversationPrefix;
+  for (const side of sideConversations) {
+    const candidate = conversationStatusPresentation(side, resolveConversationTreeRuntimeState(side, conversationStates), language);
+    if (!candidate) continue;
+    const rank = projectConversationStatusPriority.indexOf(candidate.status);
+    if (rank >= 0 && rank < bestRank) {
+      best = { status: candidate.status, label: `${sidePrefix} · ${candidate.label}`, fromSide: true };
+      bestRank = rank;
+    }
+  }
+  return best;
+}
 
 /** 汇总完整项目会话，包含任务会话，不受侧栏搜索和折叠数量影响。 */
 export function summarizeProjectConversationStatuses(
