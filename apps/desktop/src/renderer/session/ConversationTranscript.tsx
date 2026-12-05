@@ -72,7 +72,7 @@ import { SessionReasoningText } from './SessionReasoningText.js';
 import { reasoningSummaryStatus, SessionReasoningSummary } from './SessionReasoningSummary.js';
 import { AnsweredRequestHistory, isAnsweredUserInputRequest, type AnsweredRequestHistoryProps } from './AnsweredRequestHistory.js';
 import { newItemMotionDurationMs, useNewItemMotionIds } from '../ui/useNewItemMotion.js';
-import { captureTranscriptViewportAnchor, restoreTranscriptViewportAnchor, type TranscriptViewportAnchor, transcriptViewportReadingRowKey, useTranscriptViewportVirtualizer } from './transcriptViewportVirtualizer.js';
+import { captureTranscriptViewportAnchor, restoreTranscriptViewportAnchor, type TranscriptViewportAnchor, transcriptViewportEstimatedRowHeightPx, transcriptViewportReadingRowKey, useTranscriptViewportVirtualizer } from './transcriptViewportVirtualizer.js';
 import { reportApplicationError, resolveInlineApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { isImageResource } from './ConversationResources.js';
 import { ConversationImageResourcesContext } from './ConversationMarkdown.js';
@@ -192,7 +192,14 @@ const sessionConnectionSymbol = (
 const emptyResponseAnnotations: ConversationResponseAnnotation[] = [];
 const userScrollIntentIdleMs = 180;
 const latestPositionFallbackMs = 80;
+/** 邻近视口历史占位自动预读边界（单位：CSS 像素），与占位 IntersectionObserver rootMargin 一致。 */
+const navigationPlaceholderPrefetchMarginPx = 200;
 const transcriptVerticalScrollKeys = new Set(['ArrowDown', 'ArrowUp', 'End', 'Home', 'PageDown', 'PageUp', ' ', 'Spacebar']);
+
+interface PendingNavigationPlaceholder {
+  element: HTMLElement;
+  run: () => Promise<void>;
+}
 
 /** 操作明细自行接收焦点与滚动手势，会话仅响应明细区外的翻页意图。 */
 function isProcessScrollTarget(target: EventTarget): boolean {
@@ -987,6 +994,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     (key: string): string => {
       const row = turnRowsByKey.get(key);
       if (!row) return 'absent';
+      if (row.kind === 'navigation_placeholder') return 'placeholder';
       if (key === activeTail?.key && (activeHeaderOnly || !expandedRowKeys.has(turnProcessExpansionKey(key)))) return `live:${liveLayout}`;
       if (row.kind === 'system_message') return `${row.message.id}:${row.message.recoveredAt ?? ''}`;
       const rows = row.kind === 'turn_work' ? row.segments.flatMap((segment) => [...(segment.summary ? [segment.summary] : []), ...segment.rows]) : [row];
@@ -1003,11 +1011,17 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     },
     [turnRowsByKey, expandedRowKeys, activeTail?.key, activeHeaderOnly, liveLayout],
   );
+  /** 未加载的历史占位实际渲染为 1px 哨兵，预估高度与真实布局对齐，避免进入缓冲区时集中塌缩。 */
+  const estimateRowHeight = useCallback(
+    (key: string): number => (turnRowsByKey.get(key)?.kind === 'navigation_placeholder' ? 1 : transcriptViewportEstimatedRowHeightPx),
+    [turnRowsByKey],
+  );
   const viewportVirtualizer = useTranscriptViewportVirtualizer({
     scopeKey: props.navigationId ?? props.state.conversationId,
     visible: retainedVisible,
     rowKeys: turnRowKeys,
     rowLayoutSignature,
+    estimateRowHeight,
     pinnedRowKeys,
     containerRef,
     isFollowingLatest,
@@ -1192,6 +1206,90 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   /** 最新保留页可见标记，供异步回调在读取布局前立即判断。 */
   const retainedVisibleRef = useRef(retainedVisible);
   retainedVisibleRef.current = retainedVisible;
+  /** 串行调度视口附近未加载历史占位，避免多个 1px 占位并发拉起整批历史正文展开。 */
+  const placeholderPrefetchRef = useRef<{
+    pending: Map<string, PendingNavigationPlaceholder>;
+    inFlight: boolean;
+    drainFrame: number | null;
+    generation: number;
+  }>({ pending: new Map(), inFlight: false, drainFrame: null, generation: 0 });
+  const drainPlaceholderPrefetch = useCallback(() => {
+    const scheduler = placeholderPrefetchRef.current;
+    if (scheduler.inFlight || !retainedVisibleRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const containerRect = container.getBoundingClientRect();
+    if (containerRect.height <= 0) return;
+    const bandTop = containerRect.top - navigationPlaceholderPrefetchMarginPx;
+    const bandBottom = containerRect.bottom + navigationPlaceholderPrefetchMarginPx;
+    const viewportCenter = (containerRect.top + containerRect.bottom) / 2;
+    let bestKey: string | null = null;
+    let bestEntry: PendingNavigationPlaceholder | null = null;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const [key, entry] of scheduler.pending) {
+      if (!entry.element.isConnected) {
+        scheduler.pending.delete(key);
+        continue;
+      }
+      const rect = entry.element.getBoundingClientRect();
+      if (rect.bottom < bandTop || rect.top > bandBottom) continue;
+      const distance = Math.abs((rect.top + rect.bottom) / 2 - viewportCenter);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        bestKey = key;
+        bestEntry = entry;
+      }
+    }
+    if (!bestKey || !bestEntry) return;
+    scheduler.pending.delete(bestKey);
+    scheduler.inFlight = true;
+    const generation = scheduler.generation;
+    void bestEntry.run().finally(() => {
+      if (scheduler.generation !== generation) return;
+      // 等一帧让刚展开的轮次完成提交与排版，再判断剩余占位是否仍位于预读边界内。
+      scheduler.drainFrame = requestAnimationFrame(() => {
+        if (scheduler.generation !== generation) return;
+        scheduler.drainFrame = null;
+        scheduler.inFlight = false;
+        drainPlaceholderPrefetch();
+      });
+    });
+  }, []);
+  const schedulePlaceholderPrefetch = useCallback(
+    (key: string, entry: PendingNavigationPlaceholder | null) => {
+      const scheduler = placeholderPrefetchRef.current;
+      if (!entry) {
+        scheduler.pending.delete(key);
+        return;
+      }
+      scheduler.pending.set(key, entry);
+      if (!scheduler.inFlight && scheduler.drainFrame === null) {
+        // 合并同一帧内的相交回调，确保最靠近视口中心的占位先读取。
+        const generation = scheduler.generation;
+        scheduler.drainFrame = requestAnimationFrame(() => {
+          if (scheduler.generation !== generation) return;
+          scheduler.drainFrame = null;
+          drainPlaceholderPrefetch();
+        });
+      }
+    },
+    [drainPlaceholderPrefetch],
+  );
+  useEffect(() => {
+    const scheduler = placeholderPrefetchRef.current;
+    return () => {
+      scheduler.generation += 1;
+      if (scheduler.drainFrame !== null) {
+        cancelAnimationFrame(scheduler.drainFrame);
+        scheduler.drainFrame = null;
+      }
+      scheduler.inFlight = false;
+      scheduler.pending.clear();
+    };
+  }, [props.navigationId, props.state.conversationId]);
+  useEffect(() => {
+    if (retainedVisible && placeholderPrefetchRef.current.pending.size > 0) drainPlaceholderPrefetch();
+  }, [retainedVisible, drainPlaceholderPrefetch]);
 
   useEffect(() => {
     const loadTurnArtifacts = renderProps.onLoadTurnArtifacts;
@@ -1960,6 +2058,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     if (row.kind === 'navigation_placeholder')
       return (
         <NavigationHistoryPlaceholder
+          rowKey={row.key}
           onReadSuccess={() => {
             for (const message of systemMessages) if (message.operation === 'navigation_body' && message.targetTurnId === row.entry.turnId) recoverSystemMessage(systemScope, message);
           }}
@@ -1967,6 +2066,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
           language={props.language}
           readError={props.state.snapshot?.v2Paging?.historyByTurn?.[row.entry.providerTurnId ?? row.entry.turnId]?.error ?? props.state.snapshot?.v2Paging?.historyByTurn?.[row.entry.turnId]?.error}
           onLoad={historyHydrated ? props.onLoadNavigationTurn : undefined}
+          onScheduleAutoLoad={schedulePlaceholderPrefetch}
           onReadError={
             props.onSaveSystemMessage && navigationTargetKey === row.entry.rowKey
               ? (error) => recordSystemMessage(systemScope, error, 'navigation_body', '会话正文读取失败。', { entryId: row.entry.placement?.entryId ?? null, turnId: row.entry.turnId })
@@ -3155,11 +3255,14 @@ function projectNavigationRows(rows: readonly TranscriptTurnRow[], entries: read
 
 /** 只在占位真正靠近视口时读取对应轮次；失败保留在原位，等待用户重试。 */
 function NavigationHistoryPlaceholder(props: {
+  rowKey: string;
   entry: TranscriptNavigationEntry;
   language: SessionUiLanguage;
   /** 已有分页错误随会话保存，虚拟行重建不能自动重试同一次失败。 */
   readError?: string | null;
   onLoad?: (turnId: string) => Promise<void>;
+  /** 自动预读交由父容器串行调度，显式点击重试直接执行。 */
+  onScheduleAutoLoad?: (key: string, pending: PendingNavigationPlaceholder | null) => void;
   onReadError?: (error: unknown) => void;
   onReadSuccess?: () => void;
 }) {
@@ -3187,40 +3290,59 @@ function NavigationHistoryPlaceholder(props: {
     if (!ref.current || !props.onLoad) return;
     /** 卸载或切换目标后不处理旧结果。 */
     let cancelled = false;
-    /** 一次相交只发起一次读取。 */
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        observer.disconnect();
-        setStatus({ loading: true, error: null });
-        // 正文合并后由真实行接管；请求完成先于 React 提交，不能在这段间隙制造一次错误闪烁。
-        /** 固定本次读取归属，切换会话后不借用新回调。 */
-        const succeeded = onReadSuccess.current;
-        void props.onLoad!(props.entry.turnId)
-          .then(() => {
-            if (!cancelled) succeeded?.();
-          })
-          .catch((error: unknown) => {
-            if (!cancelled) {
-              setStatus({ loading: false, error: redactUserFacingErrorDetails(error instanceof Error ? error.message : '正文读取失败。') });
-              if (onReadError.current) onReadError.current(error);
-              else {
-                /** 预读失败保留脱敏诊断，用户滚动到占位时可原位重试。 */
-                const diagnostic = `会话正文预读失败。\n轮次：${props.entry.turnId}\n${redactUserFacingErrorDetails(error instanceof Error ? error.message : String(error))}`;
-                console.warn('[Zeus runtime]', diagnostic);
-                window.zeus?.reportRendererRuntimeError?.(diagnostic);
-              }
+    /** 一次相交或重试只发起一次读取，避免调度复用后重复请求。 */
+    let started = false;
+    let observer: IntersectionObserver | null = null;
+    const executeLoad = (): Promise<void> => {
+      if (cancelled || started) return Promise.resolve();
+      started = true;
+      observer?.disconnect();
+      setStatus({ loading: true, error: null });
+      // 正文合并后由真实行接管；请求完成先于 React 提交，不能在这段间隙制造一次错误闪烁。
+      /** 固定本次读取归属，切换会话后不借用新回调。 */
+      const succeeded = onReadSuccess.current;
+      return Promise.resolve()
+        .then(() => props.onLoad!(props.entry.turnId))
+        .then(() => {
+          if (!cancelled) succeeded?.();
+        })
+        .catch((error: unknown) => {
+          if (!cancelled) {
+            setStatus({ loading: false, error: redactUserFacingErrorDetails(error instanceof Error ? error.message : '正文读取失败。') });
+            if (onReadError.current) onReadError.current(error);
+            else {
+              /** 预读失败保留脱敏诊断，用户滚动到占位时可原位重试。 */
+              const diagnostic = `会话正文预读失败。\n轮次：${props.entry.turnId}\n${redactUserFacingErrorDetails(error instanceof Error ? error.message : String(error))}`;
+              console.warn('[Zeus runtime]', diagnostic);
+              window.zeus?.reportRendererRuntimeError?.(diagnostic);
             }
-          });
+          }
+        });
+    };
+    if (attempt > 0) {
+      void executeLoad();
+      return () => {
+        cancelled = true;
+      };
+    }
+    observer = new IntersectionObserver(
+      (entries) => {
+        const isIntersecting = entries[entries.length - 1]?.isIntersecting ?? false;
+        if (props.onScheduleAutoLoad) {
+          props.onScheduleAutoLoad(props.rowKey, isIntersecting && !started && ref.current ? { element: ref.current, run: executeLoad } : null);
+        } else if (isIntersecting) {
+          void executeLoad();
+        }
       },
-      { root: ref.current.closest('.session-transcript'), rootMargin: '200px 0px' },
+      { root: ref.current.closest('.session-transcript'), rootMargin: `${navigationPlaceholderPrefetchMarginPx}px 0px` },
     );
     observer.observe(ref.current);
     return () => {
       cancelled = true;
-      observer.disconnect();
+      observer?.disconnect();
+      props.onScheduleAutoLoad?.(props.rowKey, null);
     };
-  }, [props.entry.turnId, props.onLoad, props.language, attempt]);
+  }, [props.rowKey, props.entry.turnId, props.onLoad, props.onScheduleAutoLoad, props.language, attempt]);
   return (
     <section ref={ref} className="session-navigation-placeholder" aria-busy={status.loading}>
       {status.error && !props.onReadError ? (
