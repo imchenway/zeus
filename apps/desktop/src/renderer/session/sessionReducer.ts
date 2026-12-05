@@ -1165,7 +1165,7 @@ function reduceNativeEvent(state: NativeSessionState, event: NativeConversationE
       let items = turnBase.items;
       if (openingUserEntry) {
         const [key, item] = openingUserEntry;
-        const nextPayload = { ...item.payload, ...(routeSwitch ? { routeSwitch } : {}) };
+        const nextPayload: Record<string, unknown> = { ...item.payload, ...(routeSwitch ? { routeSwitch } : {}) };
         delete nextPayload.pausedReason;
         delete nextPayload.error;
         items = {

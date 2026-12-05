@@ -103,12 +103,12 @@ async function main() {
   const releaseState = state.value;
   activeReleaseState = releaseState;
   assertResumeWorktree(releaseState);
+  announceReleaseStage('执行候选静态门禁');
+  await ensureSourceStaticGate(releaseState);
   announceReleaseStage('整理发布候选格式');
   formatReleaseCandidate(releaseState);
   announceReleaseStage('执行候选前置检查');
   await ensureCandidatePreflight(releaseState);
-  announceReleaseStage('执行候选静态门禁');
-  await ensureSourceStaticGate(releaseState);
   console.log(`Zeus 端到端发布：${releaseState.baseTag}..${releaseState.sourceHead.slice(0, 12)} → ${releaseState.tag}`);
   console.log('发布说明模型：Zeus 已配置的官方 DeepSeek 连接（优先 flash 档位）；不可用时自动使用确定性模板。');
 
@@ -869,17 +869,19 @@ async function ensureCandidatePreflight(state) {
   console.log('快速前置检查通过：候选提交、工作区、Git 候选检查和目标标签均正常。');
 }
 
-/** 在写入版本提交和生成发布说明之前先拦截源码门禁，避免失败后留下半残发布提交。 */
+/** 在自动格式化提交、写入版本提交和生成发布说明之前先拦截源码门禁，避免失败后留下半残格式提交或发布提交。 */
 async function ensureSourceStaticGate(state) {
-  if (state.releaseCommit || (state.gateSummaryPath && existsSync(state.gateSummaryPath))) return;
-  if (state.sourceGateCommit === state.sourceHead) return;
+  if (!['initialized', 'notes_generated', 'release_committed'].includes(state.phase)) return;
+  if (state.gateSummaryPath && existsSync(state.gateSummaryPath)) return;
+  const expectedHead = state.releaseCommit ?? state.sourceHead;
+  if (state.sourceGateCommit === expectedHead) return;
   const currentHead = git(['rev-parse', 'HEAD']);
-  if (currentHead !== state.sourceHead) throw new Error(`候选静态门禁前本地 main 已偏离：expected=${state.sourceHead} actual=${currentHead}`);
+  if (currentHead !== expectedHead) throw new Error(`候选静态门禁前本地 main 已偏离：expected=${expectedHead} actual=${currentHead}`);
   if (git(['status', '--short'])) throw new Error('候选静态门禁要求发布候选工作区干净。');
   await runStaticGateChecks();
-  state.sourceGateCommit = state.sourceHead;
+  state.sourceGateCommit = expectedHead;
   writeState(state);
-  console.log(`候选源码静态门禁通过：${state.sourceHead.slice(0, 12)}`);
+  console.log(`候选源码静态门禁通过：${expectedHead.slice(0, 12)}`);
 }
 
 /** 一次性执行全部本地阻塞级静态检查并汇总失败项，避免修完一项再撞下一项。 */
@@ -937,8 +939,8 @@ async function ensureFastLocalGate(state) {
     diffArgs: [`${state.releaseCommit}^`, state.releaseCommit],
     allowFormatAttempt: false,
   });
-  // 纯三文件版本提交未改动任何源码，直接复用源提交静态门禁；恢复已有发布提交或修复提交时重新执行完整门禁。
-  if (!isPureReleaseCommit(state)) {
+  // 纯三文件版本提交或已通过当前提交静态门禁的候选直接复用结果；格式化或恢复后产生新提交时重新执行完整门禁。
+  if (!isPureReleaseCommit(state) && state.sourceGateCommit !== state.releaseCommit) {
     await runStaticGateChecks();
   }
   const gateDirectory = join(state.stateDirectory, 'gate');

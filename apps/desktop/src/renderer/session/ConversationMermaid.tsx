@@ -377,7 +377,7 @@ function parseAndSanitizeMermaidSvg(doc: Document, svgMarkup: string): SVGSVGEle
         continue;
       }
       if (name === 'href' || name === 'xlink:href' || name === 'src' || name === 'action' || name === 'formaction') {
-        const normalized = attribute.value.replace(/[\u0000-\u0020]+/gu, '').toLowerCase();
+        const normalized = [...attribute.value.toLowerCase()].filter((character) => character.charCodeAt(0) > 0x20).join('');
         if (normalized.startsWith('javascript:') || normalized.startsWith('vbscript:') || normalized.startsWith('data:')) {
           element.removeAttribute(attribute.name);
         }
