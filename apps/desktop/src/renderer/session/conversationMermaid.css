@@ -3,12 +3,7 @@
   min-block-size: 5rem;
 }
 
-/* 首帧出现后，后续片段和布局重绘沿用图表，不再显示加载提示。 */
-.session-mermaid-preview[data-rendered='true'] .mermaid-loading {
-  display: none;
-}
-
-/* 仅在源码视图建立定位容器，预览的缩放锚点仍在底部工具栏。 */
+/* 仅在源码视图建立定位容器，源码贴近底部工具栏。 */
 .session-mermaid-content:has(> .session-mermaid-preview[inert]:not([hidden])) {
   position: relative;
 }
@@ -28,8 +23,36 @@
   position: absolute;
 }
 
+/* 画布舞台裁切放大后的溢出区域，100% 默认视图自然贴合 SVG 高度。 */
+.session-mermaid-stage {
+  overflow: hidden;
+  position: relative;
+}
+
+.session-mermaid-preview [data-mermaid-wrapper] {
+  align-items: center;
+  display: flex;
+  justify-content: center;
+  position: relative;
+  transform-origin: center center;
+}
+
+.session-mermaid-preview [data-mermaid-wrapper] svg {
+  block-size: auto;
+  display: block;
+  max-inline-size: 100%;
+}
+
+/* 缩放控件直接位于工具栏内，不依赖外部容器的锚点定位。 */
+.session-mermaid-zoom-controls {
+  align-items: center;
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 0;
+}
+
 /* 画布与非文字图形禁选，避免拖出字形边缘时命中背景斜纹或分组框导致断选与倒选。 */
-.session-mermaid-preview div:has(> [data-mermaid-wrapper]),
+.session-mermaid-stage,
 .session-mermaid-preview [data-mermaid-wrapper],
 .session-mermaid-preview [data-mermaid-wrapper] svg,
 .session-mermaid-preview [data-mermaid-wrapper] svg * {
@@ -43,9 +66,18 @@
 }
 
 /* 未放大或未平移时默认展示常规指针，避免误导用户只能拖动画布。 */
-.session-mermaid-preview:not([data-pannable='true']) div:has(> [data-mermaid-wrapper]),
+.session-mermaid-preview:not([data-pannable='true']) .session-mermaid-stage,
 .session-mermaid-preview:not([data-pannable='true']) [data-mermaid-wrapper] {
   cursor: default !important;
+}
+
+/* 放大或已平移后在空白区域显示抓取指针，提示可拖拽移动画布。 */
+.session-mermaid-preview[data-pannable='true'] .session-mermaid-stage {
+  cursor: grab;
+}
+
+.session-mermaid-preview[data-dragging='true'] .session-mermaid-stage {
+  cursor: grabbing;
 }
 
 /* 仅图表文字开放划选并展示文本光标，覆盖 Mermaid 内部样式的高优先级规则。 */

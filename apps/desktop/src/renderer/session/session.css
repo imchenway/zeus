@@ -2963,7 +2963,6 @@
 /* 预览和正文共享画布，查看源码或出现错误时才显示代码块边界。 */
 .session-codex-parity-v1 .session-conversation-markdown .session-mermaid-block {
   --ms-radius: 8px;
-  anchor-scope: --session-mermaid-zoom;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -2979,21 +2978,12 @@
   outline-offset: -1px;
 }
 
-.session-codex-parity-v1 .session-mermaid-block .mermaid-block {
-  background: transparent;
-  border: 0;
-  border-radius: inherit;
-  box-shadow: none;
-  color: inherit;
-  margin: 0;
-  overflow: visible;
-}
-
-/* 图表操作集中在右侧，继续支持键盘聚焦和触屏。 */
+/* 图表操作集中在右侧，继续支持键盘聚焦、触屏与窄栏换行。 */
 .session-codex-parity-v1 .session-mermaid-toolbar {
   align-items: center;
   color: var(--session-text-muted);
   display: flex;
+  flex-wrap: wrap;
   font-size: 12px;
   gap: 4px;
   justify-content: flex-end;
@@ -3002,23 +2992,17 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .session-codex-parity-v1 .session-mermaid-block:not([data-source], :hover, :focus-within) .session-mermaid-toolbar,
-  .session-codex-parity-v1 .session-mermaid-block:not([data-source], :hover, :focus-within) .session-mermaid-preview .mermaid-block .relative > .absolute:has(button) {
+  .session-codex-parity-v1 .session-mermaid-block:not([data-source], :hover, :focus-within) .session-mermaid-toolbar {
     opacity: 0;
   }
 }
 
-/* 锚点仅属于当前图表，缩放沿用组件状态并与源码、复制保持同行。 */
-.session-codex-parity-v1 .session-mermaid-toolbar > .session-mermaid-zoom-slot {
-  anchor-name: --session-mermaid-zoom;
-  block-size: 28px;
-  flex: 0 0 104px;
-}
-
-.session-codex-parity-v1 .session-mermaid-block .session-mermaid-toolbar > button {
+.session-codex-parity-v1 .session-mermaid-block .session-mermaid-toolbar > button,
+.session-codex-parity-v1 .session-mermaid-block .session-mermaid-toolbar .session-mermaid-zoom-controls > button {
   background: transparent;
   border: 0;
   border-radius: 6px;
+  box-sizing: border-box;
   color: inherit;
   cursor: pointer;
   flex-shrink: 0;
@@ -3028,16 +3012,27 @@
   white-space: nowrap;
 }
 
+.session-codex-parity-v1 .session-mermaid-block .session-mermaid-toolbar .session-mermaid-zoom-controls > button {
+  min-inline-size: 28px;
+  padding: 4px 6px;
+}
+
+.session-codex-parity-v1 .session-mermaid-block .session-mermaid-toolbar .session-mermaid-zoom-controls > .session-mermaid-zoom-reset {
+  min-inline-size: 48px;
+}
+
 .session-codex-parity-v1 .session-mermaid-block .session-mermaid-toolbar > .session-copy-button {
   padding: 0;
 }
 
-.session-codex-parity-v1 .session-mermaid-toolbar > button:hover {
+.session-codex-parity-v1 .session-mermaid-toolbar > button:hover,
+.session-codex-parity-v1 .session-mermaid-toolbar .session-mermaid-zoom-controls > button:hover {
   background: var(--session-control-hover);
   color: var(--session-text);
 }
 
-.session-codex-parity-v1 .session-mermaid-toolbar > button:focus-visible {
+.session-codex-parity-v1 .session-mermaid-toolbar > button:focus-visible,
+.session-codex-parity-v1 .session-mermaid-toolbar .session-mermaid-zoom-controls > button:focus-visible {
   box-shadow: 0 0 0 3px var(--session-focus);
   outline: 0;
 }
@@ -3047,60 +3042,10 @@
   inline-size: 16px;
 }
 
-/* 保留图形的纵横比，缩放操作通过锚点进入预览操作行。 */
+/* 保留图形的纵横比，直接由 SVG 的 viewBox 决定自然高度。 */
 .session-codex-parity-v1 .session-mermaid-preview {
   min-inline-size: 0;
   padding: 8px 0 0;
-}
-
-/* 控件与锚点共用卡片定位容器，图形自身的拖动视口继续独立裁切。 */
-.session-codex-parity-v1 .session-mermaid-preview .mermaid-block .relative:has(> .absolute > div > button) {
-  position: static;
-}
-
-.session-codex-parity-v1 .session-mermaid-preview .mermaid-block .relative > .absolute:has(button) {
-  border: 0;
-  border-radius: 6px;
-  color: var(--session-text-muted);
-  background: transparent;
-  font-size: 12px;
-  inset: auto;
-  left: anchor(left);
-  position-anchor: --session-mermaid-zoom;
-  top: anchor(top);
-}
-
-.session-codex-parity-v1 .session-mermaid-preview .mermaid-block .relative > .absolute:has(button) > div {
-  gap: 0;
-}
-
-.session-codex-parity-v1 .session-mermaid-preview .mermaid-block .relative > .absolute:has(button) button {
-  box-sizing: border-box;
-  color: inherit;
-  font: inherit;
-  min-block-size: 28px;
-  min-inline-size: 28px;
-  padding: 4px 6px;
-}
-
-.session-codex-parity-v1 .session-mermaid-preview .mermaid-block .relative > .absolute:has(button) button:last-child {
-  min-inline-size: 48px;
-}
-
-.session-codex-parity-v1 .session-mermaid-block .mermaid-block > :not(.mermaid-block-header) :where(.bg-gray-50, .bg-gray-900) {
-  background: transparent;
-}
-
-/* 高度直接由 SVG 的 viewBox 决定，避免内部估算与高度动画留下裁切或空白。 */
-.session-codex-parity-v1 .session-mermaid-block .mermaid-block div:has(> [data-mermaid-wrapper]) {
-  height: auto !important;
-  min-block-size: 0;
-  transition: none;
-}
-
-.session-codex-parity-v1 .session-mermaid-preview [data-mermaid-wrapper] {
-  inset: auto;
-  position: relative;
 }
 
 /* 库内动态 SVG ID 优先级高，覆盖默认色时须使用 important；源码显式样式仍优先生效。 */

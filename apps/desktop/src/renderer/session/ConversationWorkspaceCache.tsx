@@ -102,18 +102,26 @@ export function ConversationWorkspaceCache(props: {
     if (!activeKey) return;
     views.current.set(activeKey, { content: props.children, conversationId: props.conversationId });
     recency.current = [...recency.current.filter((key) => key !== activeKey), activeKey];
-    if (views.current.size > retainedConversationDomSlotLimit) {
-      // 淘汰最久未访问且既非当前页也非正在载出的槽位。
-      const evictIndex = recency.current.findIndex((key) => key !== activeKey && key !== exitingKey);
-      if (evictIndex >= 0) {
+  }, [activeKey, props.conversationId, props.children]);
+
+  useEffect(() => {
+    if (views.current.size <= retainedConversationDomSlotLimit) return;
+    // 等新槽位完成首帧绘制再卸载被淘汰的隐藏槽位，避免切换当帧叠加整树销毁开销。
+    const frame = requestAnimationFrame(() => {
+      let evicted = false;
+      while (views.current.size > retainedConversationDomSlotLimit) {
+        // 淘汰最久未访问且既非当前页也非正在载出的槽位。
+        const evictIndex = recency.current.findIndex((key) => key !== activeKey && key !== exitingKey);
+        if (evictIndex < 0) break;
         const [evictedKey] = recency.current.splice(evictIndex, 1);
-        if (evictedKey) {
-          views.current.delete(evictedKey);
-          refreshViews((revision) => revision + 1);
-        }
+        if (!evictedKey) break;
+        views.current.delete(evictedKey);
+        evicted = true;
       }
-    }
-  }, [activeKey, props.conversationId, props.children, exitingKey]);
+      if (evicted) refreshViews((revision) => revision + 1);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeKey, exitingKey]);
 
   /** 新目标在当前提交中直接显示，已有页面保持原有 React 身份。 */
   const keys = [...views.current.keys()];

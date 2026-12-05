@@ -152,12 +152,13 @@ export function useConversationPreload(options: {
         /** 慢预览不阻塞可读正文入缓存；只有已准备的同一版本才能接收预览回填。 */
         const saved = cache.get(choice.id);
         if (!saved || (!dirtyPreviews.delete(choice.id) && previous?.state.snapshot && previous.state.activeTurnId === state.activeTurnId)) return;
-        /** 只准备首屏附近已知的正文，闭合图表提前加载其语法模块。 */
+        /** 只准备首屏附近已知的正文，空闲期预渲染末尾闭合图表入缓存，前台切换时立即让位。 */
         const prepareDiagram = preloadConversationDiagram(
           snapshot.items
             .slice(-16)
             .map((item) => item.text)
             .join('\n\n'),
+          signal,
         ).catch(() => undefined);
         if (snapshot.v2Paging?.resources.hasMore && client.loadNativeConversationResourcesV2) {
           /** 最近资源与历史资源目录使用同一个授权入口。 */

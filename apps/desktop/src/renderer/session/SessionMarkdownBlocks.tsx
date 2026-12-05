@@ -95,8 +95,45 @@ export function resolveCodeHighlightLanguage(rawLanguage: string | null | undefi
   return detectSourceLanguage(`snippet.${token}`);
 }
 
-/** 使用 Lezer classHighlighter 生成与 CodeEditor 同源的 .tok-* 语法节点。 */
-function renderHighlightedCode(code: string, parser: Parser, runtime: CodeHighlightRuntime): ReactNode {
+/** 代码高亮结果进程级 LRU 缓存上限，避免未命中 DOM 槽位时重复同步解析长代码块。 */
+const MAX_CODE_HIGHLIGHT_CACHE_ENTRIES = 128;
+const MAX_CODE_HIGHLIGHT_CACHE_BYTES = 2 * 1024 * 1024;
+const MAX_CACHED_CODE_HIGHLIGHT_CHARACTERS = 24_000;
+const codeHighlightCache = new Map<string, { node: ReactNode; bytes: number }>();
+let codeHighlightCacheBytes = 0;
+
+function readCachedHighlightedCode(key: string): ReactNode | undefined {
+  const cached = codeHighlightCache.get(key);
+  if (!cached) return undefined;
+  codeHighlightCache.delete(key);
+  codeHighlightCache.set(key, cached);
+  return cached.node;
+}
+
+function writeCachedHighlightedCode(key: string, node: ReactNode, codeLength: number): void {
+  if (codeLength > MAX_CACHED_CODE_HIGHLIGHT_CHARACTERS) return;
+  const bytes = codeLength * 4;
+  const existing = codeHighlightCache.get(key);
+  if (existing) {
+    codeHighlightCacheBytes -= existing.bytes;
+    codeHighlightCache.delete(key);
+  }
+  codeHighlightCache.set(key, { node, bytes });
+  codeHighlightCacheBytes += bytes;
+  while (codeHighlightCache.size > MAX_CODE_HIGHLIGHT_CACHE_ENTRIES || codeHighlightCacheBytes > MAX_CODE_HIGHLIGHT_CACHE_BYTES) {
+    const oldestKey = codeHighlightCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = codeHighlightCache.get(oldestKey);
+    codeHighlightCache.delete(oldestKey);
+    if (oldest) codeHighlightCacheBytes -= oldest.bytes;
+  }
+}
+
+/** 使用 Lezer classHighlighter 生成与 CodeEditor 同源的 .tok-* 语法节点并写入进程级 LRU。 */
+function renderHighlightedCode(code: string, languageId: SourceLanguageId, parser: Parser, runtime: CodeHighlightRuntime): ReactNode {
+  const key = `${languageId}\0${code}`;
+  const cached = readCachedHighlightedCode(key);
+  if (cached !== undefined) return cached;
   try {
     const tree = parser.parse(code);
     const parts: ReactNode[] = [];
@@ -115,7 +152,9 @@ function renderHighlightedCode(code: string, parser: Parser, runtime: CodeHighli
       cursor = to;
     });
     if (cursor < code.length) parts.push(code.slice(cursor));
-    return parts.length > 0 ? parts : code;
+    const result = parts.length > 0 ? parts : code;
+    writeCachedHighlightedCode(key, result, code.length);
+    return result;
   } catch {
     // 任意解析异常静默回退纯文本，避免不完整流式片段中断渲染。
     return code;
@@ -144,9 +183,12 @@ export const SessionCodeHighlight = memo(function SessionCodeHighlight(props: { 
   }, [languageId, parser]);
 
   const content = useMemo(() => {
-    if (!props.code || !parser || !runtime) return props.code;
-    return renderHighlightedCode(props.code, parser, runtime);
-  }, [loadedRevision, parser, props.code, runtime]);
+    if (!props.code || !languageId) return props.code;
+    const cached = readCachedHighlightedCode(`${languageId}\0${props.code}`);
+    if (cached !== undefined) return cached;
+    if (!parser || !runtime) return props.code;
+    return renderHighlightedCode(props.code, languageId, parser, runtime);
+  }, [languageId, loadedRevision, parser, props.code, runtime]);
 
   return <>{content}</>;
 });
