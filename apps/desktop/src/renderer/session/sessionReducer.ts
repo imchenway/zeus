@@ -1,4 +1,4 @@
-import { classifyAssistantMessage, isReportedTokenFields, type AsyncQuestionAnswer, type AsyncQuestionResponse, type TurnChangeSet } from '@zeus/shared';
+import { classifyAssistantMessage, isReportedTokenFields, parseConversationRouteSwitch, type AsyncQuestionAnswer, type AsyncQuestionResponse, type TurnChangeSet } from '@zeus/shared';
 import { reasoningTextSource, userFacingErrorCause } from '@zeus/shared';
 import type {
   ConversationState,
@@ -1128,11 +1128,13 @@ function reduceNativeEvent(state: NativeSessionState, event: NativeConversationE
       const submissionId = stringValue(payload.submissionId);
       const existingTurn = turnBase.turnsByProviderId[turnId];
       const startedAt = stringValue(payload.startedAt) ?? existingTurn?.startedAt ?? event.createdAt;
+      const routeSwitch = parseConversationRouteSwitch(payload.routeSwitch) ?? existingTurn?.routeSwitch;
       const turn: NativeTurnSnapshot = {
         id: existingTurn?.id ?? turnId,
         providerTurnId: existingTurn?.providerTurnId ?? turnId,
         submissionId: existingTurn?.submissionId ?? submissionId,
         status: stringValue(payload.status) ?? 'running',
+        ...(routeSwitch ? { routeSwitch } : {}),
         error: existingTurn?.error ?? null,
         plan: existingTurn?.plan ?? null,
         startedAt,
@@ -1156,7 +1158,7 @@ function reduceNativeEvent(state: NativeSessionState, event: NativeConversationE
       let items = turnBase.items;
       if (openingUserEntry) {
         const [key, item] = openingUserEntry;
-        const nextPayload = { ...item.payload };
+        const nextPayload = { ...item.payload, ...(routeSwitch ? { routeSwitch } : {}) };
         delete nextPayload.pausedReason;
         delete nextPayload.error;
         items = {
@@ -1169,6 +1171,14 @@ function reduceNativeEvent(state: NativeSessionState, event: NativeConversationE
             updatedAt: event.createdAt,
           },
         };
+      } else if (routeSwitch) {
+        const acceptedUserEntry = Object.entries(turnBase.items).find(
+          ([, item]) => isUserMessageItem(item) && ((submissionId && stringValue(item.payload.submissionId) === submissionId) || item.turnId === turnId),
+        );
+        if (acceptedUserEntry) {
+          const [key, item] = acceptedUserEntry;
+          items = { ...items, [key]: { ...item, payload: { ...item.payload, routeSwitch } } };
+        }
       }
       return {
         ...turnBase,
@@ -1197,6 +1207,7 @@ function reduceNativeEvent(state: NativeSessionState, event: NativeConversationE
         submissionId: existingTurn?.submissionId ?? stringValue(payload.submissionId),
         status,
         ...(payload.operationHandoff === true || existingTurn?.operationHandoff === true ? { operationHandoff: true } : {}),
+        ...(existingTurn?.routeSwitch ? { routeSwitch: existingTurn.routeSwitch } : {}),
         error: nativeTurnFailureFrom(payload.error) ?? existingTurn?.error ?? null,
         plan: existingTurn?.plan ?? null,
         startedAt: existingTurn?.startedAt ?? stringValue(payload.startedAt),
@@ -1793,6 +1804,7 @@ function mergeStableUserMessagePresentation(previous: Record<string, unknown> | 
     ...(next.questionAnswer === undefined && previous.questionAnswer !== undefined ? { questionAnswer: previous.questionAnswer } : {}),
     ...(next.taskPushLayout === undefined && previous.taskPushLayout !== undefined ? { taskPushLayout: previous.taskPushLayout } : {}),
     ...(next.attachments === undefined && previous.attachments !== undefined ? { attachments: previous.attachments } : {}),
+    ...(next.routeSwitch === undefined && previous.routeSwitch !== undefined ? { routeSwitch: previous.routeSwitch } : {}),
   };
 }
 

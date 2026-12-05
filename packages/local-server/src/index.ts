@@ -3454,10 +3454,19 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         (mappedType === 'conversation.submission.accepted' || mappedType === 'conversation.queue.changed' || mappedType === 'conversation.turn.started' || mappedType === 'conversation.turn.completed')
           ? automationAgentContextFromRelation(conversationRuntime.getSubagent(conversationId))?.ownerConversationId
           : undefined;
+      /** 仅在轮次已由运行时正式接纳时查询跨分段模型切换事实，避免未接纳或失败切换误出分割线。 */
+      const routeSwitch =
+        mappedType === 'conversation.turn.started'
+          ? conversationSnapshotV2.readRouteSwitchForTurn(conversationId, {
+              submissionId: typeof payload.submissionId === 'string' ? payload.submissionId : null,
+              providerTurnId: typeof payload.turnId === 'string' ? payload.turnId : null,
+            })
+          : null;
       const eventPayload = {
         ...payload,
         ...(operationOwnerConversationId ? { operationOwnerConversationId } : {}),
         ...(transcript ? { transcript } : {}),
+        ...(routeSwitch ? { routeSwitch } : {}),
         ...(mappedType === 'conversation.tokenUsage.changed' ? { unifiedUsage: conversationExecution.usageSnapshot(conversationId) } : {}),
         ...(mappedType === 'conversation.sessionMetrics.changed' ? { sessionMetrics: conversationExecution.sessionMetrics(conversationId) } : {}),
         // 轮次终态同时交付结算后的队列，避免失败卡仍被已结束的提交阻止重试。

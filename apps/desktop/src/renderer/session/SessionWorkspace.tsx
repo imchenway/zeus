@@ -3838,6 +3838,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     navigationId={navigationId}
                     searchTurnNavigation={contextCoversConversation ? undefined : mainSearchNavigation}
                     language={props.language}
+                    models={props.capabilities?.models}
                     assistantLabel={assistantLabel}
                     historyOnly={props.historyOnly}
                     composerQueueVisible={!props.historyOnly && !props.suppressComposer}

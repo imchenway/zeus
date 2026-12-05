@@ -59,6 +59,9 @@ struct ConversationView: View {
     /// 系统列表保留滚动位置；不会因后台消息到来强制跳到结尾。
     var body: some View {
         let messages = mobileMessages(snapshot: snapshot, history: history, liveItems: progress.visibleItems, answeredRequests: answeredRequests, placements: placements)
+        let firstUserMessageIdByTurn = messages.reduce(into: [String: String]()) { map, item in
+            if item.role == "user" && !item.turnId.isEmpty && map[item.turnId] == nil { map[item.turnId] = item.id }
+        }
         let handoffs = Dictionary(grouping: messages.filter { $0.metadata["operationHandoff"].flag }, by: \.turnId)
         let linkedTurns = Set(turns.flatMap { [$0.id, $0["providerTurnId"].text] } + messages.filter { $0.role != "user" && $0.kind != "reasoning" && !$0.metadata["operationHandoff"].flag }.map(\.turnId))
         let activeTurnIds = Set([activeTurn.id, activeTurn["providerTurnId"].text].filter { !$0.isEmpty })
@@ -101,6 +104,13 @@ struct ConversationView: View {
                             }
                         } else {
                             let providerTurnId = message.providerTurnId.isEmpty ? turns.first { $0.id == message.turnId }?["providerTurnId"].text ?? "" : message.providerTurnId
+                            let liveSwitch = message.role == "user" && firstUserMessageIdByTurn[message.turnId] == message.id
+                                ? (turns.first { ($0.id == message.turnId || $0["providerTurnId"].text == message.turnId) && $0["routeSwitch"] != .null }?["routeSwitch"] ?? .null)
+                                : .null
+                            let routeSwitch = message.routeSwitch != .null ? message.routeSwitch : liveSwitch
+                            if message.role == "user" && !routeSwitch["from"]["modelId"].text.isEmpty && !routeSwitch["to"]["modelId"].text.isEmpty {
+                                ModelSwitchDividerView(routeSwitch: routeSwitch)
+                            }
                             MessageView(message: message, path: path, providerTurnId: providerTurnId, active: activeTurnIds.contains(message.turnId) || activeTurnIds.contains(providerTurnId), liveThinking: liveThinking == message.id, handoffs: handoffs[message.turnId] ?? handoffs[providerTurnId] ?? []) { await reload() }
                         }
                     }
@@ -822,5 +832,69 @@ struct ContentPageView: View {
             self.offset = next == .null ? nil : next.integer
             error = ""
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// 会话中途切换模型时的轻量分割线，点击信息图标弹出统一提示。
+struct ModelSwitchDividerView: View {
+    let routeSwitch: JSONValue
+    @State private var showInfo = false
+
+    private static let noticeCopy = "中途切换模型可能会影响回复质量，并需要重新建立上下文。"
+
+    var body: some View {
+        let fromModel = routeSwitch["from"]["modelId"].text
+        let toModel = routeSwitch["to"]["modelId"].text
+        let fromSource = routeSwitch["from"]["sourceId"].text.isEmpty ? routeSwitch["from"]["runtimeKind"].text : routeSwitch["from"]["sourceId"].text
+        let toSource = routeSwitch["to"]["sourceId"].text.isEmpty ? routeSwitch["to"]["runtimeKind"].text : routeSwitch["to"]["sourceId"].text
+        let disambiguate = fromModel == toModel && fromSource != toSource
+        let fromText = disambiguate && !fromSource.isEmpty ? "\(providerDisplayName(fromSource)) / \(fromModel)" : fromModel
+        let toText = disambiguate && !toSource.isEmpty ? "\(providerDisplayName(toSource)) / \(toModel)" : toModel
+
+        HStack(spacing: 8) {
+            Rectangle().fill(Color(uiColor: .separator)).frame(height: 0.5)
+            HStack(spacing: 5) {
+                Text(fromText).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                Image(systemName: "arrow.right").font(.system(size: 10, weight: .medium)).foregroundStyle(.tertiary)
+                Text(toText).foregroundStyle(.primary.opacity(0.85)).fontWeight(.medium).lineLimit(1).truncationMode(.tail)
+                Button { showInfo = true } label: {
+                    Image(systemName: "info.circle").font(.system(size: 13)).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Self.noticeCopy)
+                .popover(isPresented: $showInfo) {
+                    Text(Self.noticeCopy)
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 260, alignment: .leading)
+                        .padding(12)
+                        .presentationCompactAdaptation(.popover)
+                }
+            }
+            .font(.caption)
+            .layoutPriority(1)
+            Rectangle().fill(Color(uiColor: .separator)).frame(height: 0.5)
+        }
+        .padding(.vertical, 2)
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("模型已从 \(fromText) 切换为 \(toText)")
+    }
+
+    private func providerDisplayName(_ sourceId: String) -> String {
+        switch sourceId {
+        case "codex": return "Codex"
+        case "copilot": return "GitHub Copilot"
+        case "antigravity": return "Google Antigravity"
+        case "grok": return "Grok Build"
+        case "deepseek": return "DeepSeek"
+        case "bailian": return "阿里云百炼"
+        case "kilo": return "Kilo"
+        case "kimi": return "Kimi"
+        case "zai": return "Z.ai"
+        default: return sourceId
+        }
     }
 }

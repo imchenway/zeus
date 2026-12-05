@@ -7,6 +7,7 @@ import type {
   ConversationContextDraft,
   ConversationResource,
   ConversationReasoningTextProjection,
+  ConversationRouteSwitch,
   conversationSnapshotV2StructureGeneration,
   ConversationSnapshotV2BoundedContent,
   ConversationSnapshotV2Page as SharedConversationSnapshotV2Page,
@@ -124,6 +125,8 @@ export interface NativeTurnSnapshot {
   status: string;
   /** 轮次已交接操作任务，摘要沿用任务进度语义。 */
   operationHandoff?: true;
+  /** 新分段首轮已接纳的模型切换事实。 */
+  routeSwitch?: ConversationRouteSwitch;
   error?: NativeTurnFailureSnapshot | null;
   plan?: NativeTurnPlanSnapshot | null;
   startedAt: string | null;
@@ -833,6 +836,8 @@ export interface NativeConversationModelHistoryV2Item {
     projectionTruncated: boolean;
     redacted: boolean;
   } | null;
+  /** 新分段首条用户消息携带的模型切换事实。 */
+  routeSwitch?: ConversationRouteSwitch;
   /** 确认历史的持久显示位置和来源修订。 */
   transcript: ConversationTranscriptEnvelope;
 }
@@ -1802,6 +1807,8 @@ type NativeTurnEventPayload = NativeEventIdentity & {
   hasUnreadAttention?: boolean;
   /** 无交接正文时也由轮次终态标记操作交接。 */
   operationHandoff?: true;
+  /** 实时接纳新分段时随轮次开始事件交付的模型切换事实。 */
+  routeSwitch?: ConversationRouteSwitch;
   /** 轮次终态携带结算后的权威队列，与失败状态同时接管界面。 */
   queue?: NativeQueueSnapshot;
 };

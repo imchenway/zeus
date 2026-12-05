@@ -23,6 +23,9 @@ import {
 import { userFacingErrorCause, type UserFacingErrorCause } from '@zeus/shared';
 import {
   conversationSnapshotV2StructureGeneration,
+  parseModelRef,
+  type ConversationRouteSwitch,
+  type ConversationRouteSwitchEndpoint,
   type ConversationSnapshotV2BoundedContent,
   type ConversationSnapshotV2Page as ConversationSnapshotV2WirePage,
   type ConversationSnapshotV2PageKind,
@@ -557,6 +560,8 @@ export interface ConversationModelHistoryPageItem {
   expertExecutionId: string | null;
   content: BoundedContentProjection;
   toolResult: ConversationToolResultDescriptor | null;
+  /** 新分段首条用户消息携带已接纳的模型切换事实，供首屏与历史分页无跳动渲染。 */
+  routeSwitch?: ConversationRouteSwitch;
   /** 跨快照、实时与分页保持不变的显示身份和位置。 */
   transcript: ConversationTranscriptEnvelope;
 }
@@ -2656,58 +2661,134 @@ export class ConversationSnapshotV2Repository {
     return this.db.get<{ maximum_sequence: number | null }>(`SELECT MAX(${column}) AS maximum_sequence FROM ${table} WHERE conversation_id = ?`, [conversationId])?.maximum_sequence ?? 0;
   }
 
+  /** 供实时 turn.started 事件复用同一切换事实查询，避免多引擎重复拼接。 */
+  readRouteSwitchForTurn(conversationId: string, input: { submissionId?: string | null; providerTurnId?: string | null }): ConversationRouteSwitch | null {
+    const submissionId =
+      input.submissionId?.trim() ||
+      (input.providerTurnId?.trim()
+        ? this.db.get<{ client_submission_id: string | null }>(
+            `SELECT client_submission_id
+               FROM conversation_turns
+              WHERE conversation_id = ? AND (provider_turn_id = ? OR id = ?)
+              LIMIT 1`,
+            [conversationId, input.providerTurnId.trim(), input.providerTurnId.trim()],
+          )?.client_submission_id
+        : null);
+    if (!submissionId) return null;
+    return this.routeSwitchesBySubmission(conversationId, [submissionId]).get(submissionId) ?? null;
+  }
+
+  /** 批量查询已接纳的跨分段切换事实；仅当模型或来源真实变化时返回。 */
+  private routeSwitchesBySubmission(conversationId: string, submissionIds: readonly (string | null)[]): Map<string, ConversationRouteSwitch> {
+    const ids = [...new Set(submissionIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
+    if (ids.length === 0) return new Map();
+    const placeholders = ids.map(() => '?').join(', ');
+    const rows = this.db.select<{
+      submission_id: string;
+      from_runtime_kind: string;
+      from_connection_id: string | null;
+      from_model_id: string | null;
+      from_provider_id: string | null;
+      from_provider_model: string | null;
+      to_runtime_kind: string;
+      to_connection_id: string | null;
+      to_model_id: string | null;
+      to_provider_id: string | null;
+      to_provider_model: string | null;
+    }>(
+      `SELECT sw.submission_id,
+              source_seg.runtime_kind AS from_runtime_kind,
+              source_snap.connection_id AS from_connection_id,
+              source_snap.model_id AS from_model_id,
+              source_seg.provider_id AS from_provider_id,
+              source_seg.provider_model AS from_provider_model,
+              target_seg.runtime_kind AS to_runtime_kind,
+              target_snap.connection_id AS to_connection_id,
+              target_snap.model_id AS to_model_id,
+              target_seg.provider_id AS to_provider_id,
+              target_seg.provider_model AS to_provider_model
+         FROM conversation_switch_operations AS sw
+         JOIN conversation_runtime_segments AS source_seg ON source_seg.id = sw.source_segment_id
+         JOIN conversation_runtime_segments AS target_seg ON target_seg.id = sw.target_segment_id
+         LEFT JOIN conversation_execution_snapshots AS source_snap ON source_snap.id = source_seg.execution_snapshot_id
+         LEFT JOIN conversation_execution_snapshots AS target_snap ON target_snap.id = target_seg.execution_snapshot_id
+        WHERE sw.conversation_id = ?
+          AND sw.state = 'accepted'
+          AND sw.source_segment_id IS NOT NULL
+          AND sw.submission_id IN (${placeholders})`,
+      [conversationId, ...ids],
+    );
+    const switches = new Map<string, ConversationRouteSwitch>();
+    for (const row of rows) {
+      const from = routeSwitchEndpoint(row.from_runtime_kind, row.from_connection_id, row.from_model_id, row.from_provider_id, row.from_provider_model);
+      const to = routeSwitchEndpoint(row.to_runtime_kind, row.to_connection_id, row.to_model_id, row.to_provider_id, row.to_provider_model);
+      if (!from || !to) continue;
+      if (from.modelId === to.modelId && from.sourceId === to.sourceId) continue;
+      switches.set(row.submission_id, { from, to });
+    }
+    return switches;
+  }
+
   private mapModelHistoryRows(conversationId: string, rows: ModelHistoryProjectionRow[]): ConversationModelHistoryPageItem[] {
     const toolResults = this.toolResultsByPair(
       conversationId,
       rows.map((row) => row.tool_pair_id),
     );
-    return rows.map((row) => ({
-      id: row.id,
-      sequence: row.sequence,
-      turnId: row.turn_id,
-      submissionId: row.submission_id,
-      clientUserMessageId: row.client_user_message_id,
-      providerItemId: row.provider_item_id,
-      reasoningSummary: row.reasoning_summary === 1,
-      phase: row.assistant_phase,
-      ...(row.role === 'assistant' && row.assistant_phase !== 'plan' && row.reasoning_summary !== 1 ? { assistantMessage: assistantMessageMetadata(parseJsonRecordOrNull(row.assistant_metadata_json) ?? {}, row.assistant_phase) } : {}),
-      ...(row.question_answer_json ? { questionAnswer: this.questionAnswer(conversationId, row.question_answer_json) } : {}),
-      ...(row.role === 'assistant' && row.provider_item_id && parseJsonRecordOrNull(row.assistant_metadata_json)?.delivery === 'async' ? { questionResponse: this.questionResponse(conversationId, row.provider_item_id, row.turn_id) } : {}),
-      protocolFamily: row.protocol_family,
-      stageId: row.stage_id,
-      formalPlan: row.formal_plan === 1,
-      segmentId: row.segment_id,
-      role: row.role,
-      toolPairId: row.tool_pair_id,
-      confirmedAt: row.confirmed_at,
-      ...(row.message_created_at ? { messageCreatedAt: row.message_created_at } : {}),
-      actorKind: row.actor_kind,
-      actorId: row.actor_id,
-      actor: parseJsonRecordOrNull(row.actor_snapshot_json),
-      expertExecutionId: row.expert_execution_id,
-      content: boundedProjection(
-        row.content_preview,
-        row.content_bytes,
-        this.contentHandle({
-          kind: 'model_content',
+    const routeSwitches = this.routeSwitchesBySubmission(
+      conversationId,
+      rows.filter((row) => row.role === 'user').map((row) => row.submission_id),
+    );
+    return rows.map((row) => {
+      const routeSwitch = row.role === 'user' && row.submission_id ? routeSwitches.get(row.submission_id) : undefined;
+      return {
+        id: row.id,
+        sequence: row.sequence,
+        turnId: row.turn_id,
+        submissionId: row.submission_id,
+        clientUserMessageId: row.client_user_message_id,
+        providerItemId: row.provider_item_id,
+        reasoningSummary: row.reasoning_summary === 1,
+        phase: row.assistant_phase,
+        ...(row.role === 'assistant' && row.assistant_phase !== 'plan' && row.reasoning_summary !== 1 ? { assistantMessage: assistantMessageMetadata(parseJsonRecordOrNull(row.assistant_metadata_json) ?? {}, row.assistant_phase) } : {}),
+        ...(row.question_answer_json ? { questionAnswer: this.questionAnswer(conversationId, row.question_answer_json) } : {}),
+        ...(row.role === 'assistant' && row.provider_item_id && parseJsonRecordOrNull(row.assistant_metadata_json)?.delivery === 'async' ? { questionResponse: this.questionResponse(conversationId, row.provider_item_id, row.turn_id) } : {}),
+        protocolFamily: row.protocol_family,
+        stageId: row.stage_id,
+        formalPlan: row.formal_plan === 1,
+        segmentId: row.segment_id,
+        role: row.role,
+        toolPairId: row.tool_pair_id,
+        confirmedAt: row.confirmed_at,
+        ...(row.message_created_at ? { messageCreatedAt: row.message_created_at } : {}),
+        actorKind: row.actor_kind,
+        actorId: row.actor_id,
+        actor: parseJsonRecordOrNull(row.actor_snapshot_json),
+        expertExecutionId: row.expert_execution_id,
+        content: boundedProjection(
+          row.content_preview,
+          row.content_bytes,
+          this.contentHandle({
+            kind: 'model_content',
+            conversationId,
+            identity: String(row.sequence),
+            turnId: row.turn_id,
+            revision: row.confirmed_at,
+            totalCharacters: row.content_characters,
+            totalBytes: row.content_bytes,
+          }),
+          false,
+        ),
+        toolResult: row.tool_pair_id ? (toolResults.get(row.tool_pair_id) ?? null) : null,
+        ...(routeSwitch ? { routeSwitch } : {}),
+        transcript: this.requiredTranscriptEnvelope({
           conversationId,
-          identity: String(row.sequence),
-          turnId: row.turn_id,
-          revision: row.confirmed_at,
-          totalCharacters: row.content_characters,
-          totalBytes: row.content_bytes,
+          sourceDomain: 'model_history',
+          sourceScope: row.segment_id,
+          sourceId: row.id,
+          facet: row.tool_pair_id ? 'tool_activity' : row.reasoning_summary === 1 ? 'reasoning_block' : 'body',
         }),
-        false,
-      ),
-      toolResult: row.tool_pair_id ? (toolResults.get(row.tool_pair_id) ?? null) : null,
-      transcript: this.requiredTranscriptEnvelope({
-        conversationId,
-        sourceDomain: 'model_history',
-        sourceScope: row.segment_id,
-        sourceId: row.id,
-        facet: row.tool_pair_id ? 'tool_activity' : row.reasoning_summary === 1 ? 'reasoning_block' : 'body',
-      }),
-    }));
+      };
+    });
   }
 
   /** 缺少位置身份说明写入链路未接入，不能再以时间戳静默猜测顺序。 */
@@ -3834,4 +3915,20 @@ function takeCodePointPrefixByBytes(value: string, byteLimit: number): { text: s
 
 function snapshotError(code: ConversationSnapshotV2ErrorCode, message: string, statusCode: 400 | 404 | 409 | 413): ConversationSnapshotV2Error {
   return new ConversationSnapshotV2Error(code, message, statusCode);
+}
+
+/** 优先从冻结执行快照还原模型和连接来源，缺失时按旧分段字段回退。 */
+function routeSwitchEndpoint(
+  runtimeKind: string,
+  snapshotConnectionId: string | null,
+  snapshotModelId: string | null,
+  segmentProviderId: string | null,
+  segmentProviderModel: string | null,
+): ConversationRouteSwitchEndpoint | null {
+  const parsedRef = segmentProviderModel ? parseModelRef(segmentProviderModel) : null;
+  const modelId = snapshotModelId?.trim() || parsedRef?.modelId || segmentProviderModel?.trim() || '';
+  if (!modelId) return null;
+  const providerSourceId = segmentProviderId?.startsWith('pi:') ? segmentProviderId.slice(3).trim() : null;
+  const sourceId = snapshotConnectionId?.trim() || parsedRef?.sourceId || providerSourceId || runtimeKind || null;
+  return { runtimeKind, sourceId, modelId };
 }

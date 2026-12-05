@@ -942,6 +942,7 @@
   .session-transcript
   > :where(
     .session-thread-item,
+    .session-model-switch-divider,
     .session-activity-group,
     .session-plan-summary,
     .session-question-panel,
@@ -975,6 +976,143 @@
 .session-codex-parity-v1 .session-service-tier-notice .session-markdown {
   color: inherit;
   font-size: 12px;
+}
+
+/* 会话中途切换模型分割线：常态静默不抢正文，悬停或聚焦时微亮，窄窗安全截断并允许折行。 */
+.session-codex-parity-v1 .session-model-switch-divider {
+  align-items: center;
+  color: var(--session-text-muted);
+  display: flex;
+  font-size: 12px;
+  gap: 12px;
+  line-height: 1.45;
+  margin-block: 4px 2px;
+  min-inline-size: 0;
+  user-select: none;
+}
+
+.session-codex-parity-v1 .session-model-switch-divider::before,
+.session-codex-parity-v1 .session-model-switch-divider::after {
+  background: var(--session-line-soft);
+  block-size: 1px;
+  content: '';
+  flex: 1 1 20px;
+  min-inline-size: 12px;
+  transition: background-color 160ms ease;
+}
+
+.session-codex-parity-v1 .session-model-switch-divider:is(:hover, :focus-within)::before,
+.session-codex-parity-v1 .session-model-switch-divider:is(:hover, :focus-within)::after {
+  background: var(--session-divider);
+}
+
+.session-codex-parity-v1 .session-model-switch-center {
+  align-items: center;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  justify-content: center;
+  max-inline-size: calc(100% - 44px);
+  min-inline-size: 0;
+  text-align: center;
+}
+
+.session-codex-parity-v1 .session-model-switch-token {
+  align-items: center;
+  display: inline-flex;
+  gap: 5px;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  transition: opacity 150ms ease;
+}
+
+.session-codex-parity-v1 .session-model-switch-token.is-source {
+  opacity: 0.78;
+}
+
+.session-codex-parity-v1 .session-model-switch-divider:is(:hover, :focus-within) .session-model-switch-token.is-source {
+  opacity: 0.96;
+}
+
+.session-codex-parity-v1 .session-model-switch-token .model-provider-badge {
+  --model-provider-size: 14px;
+}
+
+.session-codex-parity-v1 .session-model-switch-name {
+  color: var(--session-text-muted);
+  font-weight: 460;
+  max-inline-size: min(215px, 42vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-codex-parity-v1 .session-model-switch-token.is-target .session-model-switch-name {
+  color: color-mix(in srgb, var(--session-text) 86%, var(--session-text-muted));
+  font-weight: 530;
+}
+
+.session-codex-parity-v1 .session-model-switch-source {
+  color: var(--session-message-action);
+  font-weight: 420;
+}
+
+.session-codex-parity-v1 .session-model-switch-arrow {
+  align-items: center;
+  color: var(--session-message-action);
+  display: inline-flex;
+  flex: none;
+  opacity: 0.75;
+}
+
+.session-codex-parity-v1 .session-model-switch-arrow svg {
+  block-size: 11px;
+  inline-size: 11px;
+}
+
+.session-codex-parity-v1 .session-model-switch-info {
+  align-items: center;
+  background: transparent;
+  block-size: 20px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--session-message-action);
+  cursor: pointer;
+  display: inline-flex;
+  flex: none;
+  inline-size: 20px;
+  justify-content: center;
+  padding: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.session-codex-parity-v1 .session-model-switch-info svg {
+  block-size: 14px;
+  inline-size: 14px;
+}
+
+.session-codex-parity-v1 .session-model-switch-info:is(:hover, :focus-visible) {
+  background: var(--session-control-hover);
+  color: var(--session-text);
+}
+
+.session-codex-parity-v1 .session-model-switch-info:focus-visible {
+  outline: 2px solid var(--session-focus-outline);
+  outline-offset: 2px;
+}
+
+@container (max-width: 480px) {
+  .session-codex-parity-v1 .session-model-switch-divider {
+    gap: 8px;
+  }
+
+  .session-codex-parity-v1 .session-model-switch-center {
+    max-inline-size: calc(100% - 32px);
+  }
+
+  .session-codex-parity-v1 .session-model-switch-name {
+    max-inline-size: 140px;
+  }
 }
 
 .session-codex-parity-v1 .session-queued-thread-actions {
@@ -3577,6 +3715,7 @@
   .session-transcript-window-row
   > :where(
     .session-thread-item,
+    .session-model-switch-divider,
     .session-activity-group,
     .session-reasoning-summary,
     .session-plan-summary,
@@ -5214,6 +5353,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   .session-transcript
   > :where(
     .session-thread-item,
+    .session-model-switch-divider,
     .session-activity-group,
     .session-reasoning-summary,
     .session-plan-summary,

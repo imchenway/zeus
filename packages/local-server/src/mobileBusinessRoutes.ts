@@ -465,7 +465,7 @@ export function projectMobileConversationEvent(type: string, payload: Record<str
             turn: {
               id: options.localTurnId?.(conversationId, typeof threadId === 'string' ? threadId : '', turnId) ?? turnId,
               providerTurnId: turnId,
-              ...select(payload, ['status', 'startedAt', 'completedAt', 'submissionId']),
+              ...select(payload, ['status', 'startedAt', 'completedAt', 'submissionId', 'routeSwitch']),
             },
           }
         : {}),

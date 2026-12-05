@@ -70,6 +70,8 @@ struct MobileMessage: Identifiable {
     var content: JSONValue
     var metadata: JSONValue
     var questionResponse: JSONValue
+    /// 新分段首条用户消息携带的模型切换事实。
+    var routeSwitch: JSONValue = .null
     /// 活动条目的状态以 Mac 的投影为准。
     var status = ""
     var phase = ""
@@ -136,7 +138,7 @@ func mobileMessages(snapshot: JSONValue, history: [JSONValue], liveItems: [JSONV
         let id = mobileMessageId(row)
         if !providerId.isEmpty { providerKeys["\(row["turnId"].text):\(providerId)"] = id }
         if messages[id] == nil { order.append(id) }
-        messages[id] = MobileMessage(id: id, position: mobileMessagePosition(row), turnId: row["turnId"].text, providerItemId: providerId, providerTurnId: row["providerTurnId"].text, role: row["role"].text, kind: row["reasoningSummary"].flag ? "reasoning" : row["phase"].text == "plan" ? "plan" : "message", content: row["content"], metadata: row["assistantMessage"], questionResponse: row["questionResponse"], phase: row["phase"].text)
+        messages[id] = MobileMessage(id: id, position: mobileMessagePosition(row), turnId: row["turnId"].text, providerItemId: providerId, providerTurnId: row["providerTurnId"].text, role: row["role"].text, kind: row["reasoningSummary"].flag ? "reasoning" : row["phase"].text == "plan" ? "plan" : "message", content: row["content"], metadata: row["assistantMessage"], questionResponse: row["questionResponse"], routeSwitch: row["routeSwitch"], phase: row["phase"].text)
     }
     for original in snapshot["activeTurn"]["activeItems"].values + liveItems {
         guard let row = placed(original) else { continue }
@@ -160,7 +162,7 @@ func mobileMessages(snapshot: JSONValue, history: [JSONValue], liveItems: [JSONV
             if payload["liveTail"] == .null { metadata.removeValue(forKey: "liveTail") }
         }
         let providerTurnId = row["providerTurnId"].text.isEmpty ? (previous?.providerTurnId ?? snapshot["activeTurn"]["providerTurnId"].text) : row["providerTurnId"].text
-        messages[id] = MobileMessage(id: id, position: mobileMessagePosition(row) ?? previous?.position, turnId: row["turnId"].text, providerItemId: row["providerItemId"].text, providerTurnId: providerTurnId, role: type == "userMessage" ? "user" : "assistant", kind: reasoning ? "reasoning" : type == "plan" ? "plan" : "message", content: content, metadata: .object(metadata), questionResponse: row["questionResponse"] == .null ? previous?.questionResponse ?? .null : row["questionResponse"], status: row["status"].text, phase: row["phase"].text)
+        messages[id] = MobileMessage(id: id, position: mobileMessagePosition(row) ?? previous?.position, turnId: row["turnId"].text, providerItemId: row["providerItemId"].text, providerTurnId: providerTurnId, role: type == "userMessage" ? "user" : "assistant", kind: reasoning ? "reasoning" : type == "plan" ? "plan" : "message", content: content, metadata: .object(metadata), questionResponse: row["questionResponse"] == .null ? previous?.questionResponse ?? .null : row["questionResponse"], routeSwitch: row["routeSwitch"] == .null ? previous?.routeSwitch ?? .null : row["routeSwitch"], status: row["status"].text, phase: row["phase"].text)
     }
     for original in answeredRequests {
         guard let request = placed(original) else { continue }

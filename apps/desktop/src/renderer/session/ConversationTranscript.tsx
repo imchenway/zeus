@@ -28,6 +28,7 @@ import {
   SessionTurnProcessDisclosure,
 } from './SessionActivity.js';
 import { itemRole, type SessionUiLanguage, ThreadItemView, transcriptItemText, visibleThreadItemError } from './ThreadItemView.js';
+import { ModelSwitchDivider, routeSwitchForTranscriptItem } from './ModelSwitchDivider.js';
 import { PlanSummary } from './PlanSummary.js';
 import { SubagentAvatarStack, subagentSummary } from './SubagentAvatar.js';
 import { ArrowDownIcon } from '@phosphor-icons/react/dist/csr/ArrowDown';
@@ -35,6 +36,7 @@ import { WifiHighIcon } from '@phosphor-icons/react/dist/csr/WifiHigh';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { ClockIcon } from '@phosphor-icons/react/dist/csr/Clock';
 import type {
+  CodexTaskPushModelCapability,
   ConversationResource,
   ConversationResourcePreview,
   NativeConversationToolResultPage,
@@ -93,6 +95,8 @@ export interface ConversationTranscriptProps {
   onLoadNavigationTurn?: (turnId: string) => Promise<void>;
   state: NativeSessionState;
   language: SessionUiLanguage;
+  /** 模型目录用于还原切换分割线中的模型展示名与来源名称；缺省时回退快照原始标识。 */
+  models?: readonly CodexTaskPushModelCapability[];
   /** 创建期与持久会话交接共用导航身份，只有真正切换会话才重建正文。 */
   navigationId?: string;
   assistantLabel?: string;
@@ -3243,8 +3247,10 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
       />
     );
   }
+  const routeSwitch = options.activityPresentation === 'detail' ? routeSwitchForTranscriptItem(row.item, options.props.state.turnsByProviderId) : null;
   return (
     <TranscriptV2ContentBoundary item={row.item} onLoadContent={options.props.onLoadV2Content}>
+      {routeSwitch ? <ModelSwitchDivider routeSwitch={routeSwitch} language={options.props.language} models={options.props.models} /> : null}
       <ThreadItemView
         item={row.item}
         activeReasoning={!options.props.historyOnly && options.liveReasoning && row.item.status === 'in_progress' && normalizeItemType(row.item.type) === 'reasoning' && reasoningSummaryStatus(row.item, options.props.state) === 'active'}

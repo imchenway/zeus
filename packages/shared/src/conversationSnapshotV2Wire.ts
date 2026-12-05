@@ -112,6 +112,41 @@ export interface ConversationNavigationSnapshot {
   processGroups?: ConversationProcessGroup[];
 }
 
+/** 会话中途切换模型时，单侧运行分段的模型与来源身份。 */
+export interface ConversationRouteSwitchEndpoint {
+  /** 运行时种类（如 codex / pi / copilot / antigravity / grok）。 */
+  runtimeKind: string;
+  /** 供应商连接身份；内置订阅与 runtimeKind 一致，用于图标与同名消歧。 */
+  sourceId: string | null;
+  /** 该分段冻结的模型标识。 */
+  modelId: string;
+}
+
+/** 运行时正式接纳新分段后，附着在新分段首条用户消息上的模型切换事实。 */
+export interface ConversationRouteSwitch {
+  from: ConversationRouteSwitchEndpoint;
+  to: ConversationRouteSwitchEndpoint;
+}
+
+/** 校验并规范化模型切换载荷，仅接受同时具备起止模型身份的记录。 */
+export function parseConversationRouteSwitch(value: unknown): ConversationRouteSwitch | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const from = parseRouteSwitchEndpoint(record.from);
+  const to = parseRouteSwitchEndpoint(record.to);
+  return from && to ? { from, to } : null;
+}
+
+function parseRouteSwitchEndpoint(value: unknown): ConversationRouteSwitchEndpoint | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const runtimeKind = typeof record.runtimeKind === 'string' ? record.runtimeKind.trim() : '';
+  const modelId = typeof record.modelId === 'string' ? record.modelId.trim() : '';
+  if (!runtimeKind || !modelId) return null;
+  const sourceId = typeof record.sourceId === 'string' && record.sourceId.trim() ? record.sourceId.trim() : null;
+  return { runtimeKind, sourceId, modelId };
+}
+
 /** 为 Snapshot V2 可见条目附加稳定位置和来源修订。 */
 export interface ConversationSnapshotV2TranscriptItem {
   /** 条目当前持久位置和来源修订。 */
