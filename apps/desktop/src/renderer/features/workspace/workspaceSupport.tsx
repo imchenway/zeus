@@ -85,6 +85,7 @@ import {
 } from '../../apiClient.js';
 import { Form } from '../../ui/Form.js';
 import { ResourceLoading } from '../../ui/ResourceLoading.js';
+import { workspaceSectionFromHash, type WorkspaceNavigation } from './workspaceNavigation.js';
 
 /** 全局数字员工与数字团队均从首页独立进入。 */
 export type MainNavTarget = 'projects' | 'conversations' | 'automations' | 'skills' | 'digital-employees' | 'digital-teams' | 'settings';
@@ -1317,8 +1318,8 @@ export function formatRuntimeAdapterDisplayName(adapterId: string, adapters: AiR
 export function normalizeMainNavTarget(hash: string | undefined): MainNavTarget {
   const target = hash?.replace(/^#/, '');
   if (!target) return 'conversations';
-  if (target === 'dashboard' || target === 'tasks' || target === 'runtime' || target === 'conversations') return 'conversations';
-  if (target === 'git-diff' || target === 'projects' || target === 'project-commands' || target.startsWith('project-code')) return 'projects';
+  if (target === 'dashboard' || target === 'tasks' || target === 'runtime' || target === 'conversations' || target === 'project-sessions') return 'conversations';
+  if (target === 'git-diff' || target === 'projects' || target === 'project-tasks' || target === 'project-git' || target === 'project-commands' || target.startsWith('project-code')) return 'projects';
   if (target === 'skills') return 'skills';
   if (target === 'digital-employees') return 'digital-employees';
   if (target === 'digital-teams') return 'digital-teams';
@@ -1332,12 +1333,15 @@ export function readCurrentMainNavTarget(): MainNavTarget {
 }
 
 export function readSettingsCategoryFromHash(): SettingsCategory | undefined {
-  if (typeof window === 'undefined') return undefined;
-  const target = window.location.hash.replace(/^#settings-/, '');
-  if (target === 'telegram') {
-    window.history.replaceState(null, '', '#settings-im');
-    return 'im';
-  }
+  return typeof window === 'undefined' ? undefined : settingsCategoryFromHash(window.location.hash);
+}
+
+/** 设置深链接与历史导航使用同一映射，旧 IM 地址统一进入当前分类。 */
+export function settingsCategoryFromHash(hash: string): SettingsCategory | undefined {
+  if (hash === '#telegram' || hash === '#settings-telegram') return 'im';
+  if (hash === '#settings') return 'general';
+  if (!hash.startsWith('#settings-')) return undefined;
+  const target = hash.slice('#settings-'.length);
   return SETTINGS_CATEGORIES.includes(target as SettingsCategory) ? (target as SettingsCategory) : undefined;
 }
 
@@ -1424,6 +1428,7 @@ export function inferInitialMainNavTarget(props: {
 /** 源码保持整页，Git 与命令入口保留任务或会话背景。 */
 export function inferInitialProjectSection(props: {
   initialMainNavTarget?: LegacyMainNavTarget;
+  initialWorkspaceNavigation?: WorkspaceNavigation;
   initialTaskEvents?: TaskEventRecord[];
   initialTaskTemplates?: TaskTemplateRecord[];
   initialRuntimeStatus?: RuntimeStatusSnapshot;
@@ -1440,12 +1445,15 @@ export function inferInitialProjectSection(props: {
   initialArchivedProjects?: ProjectRecord[];
   snapshot?: WorkspaceSnapshot;
 }): ProjectWorkspaceSection {
-  if (props.snapshot?.projects[0]?.id === temporaryWorkspaceId) return 'sessions';
-  if (typeof window !== 'undefined' && ['#project-code-source', '#project-code'].includes(window.location.hash)) return 'code';
-  if (props.initialMainNavTarget === 'tasks') return 'tasks';
-  if (props.initialMainNavTarget === 'git-diff') return 'tasks';
+  if (props.initialMainNavTarget === 'tasks' || props.initialMainNavTarget === 'git-diff') return 'tasks';
   if (props.initialMainNavTarget === 'projects') return 'code';
   if (props.initialMainNavTarget === 'conversations' || props.initialMainNavTarget === 'runtime' || props.initialMainNavTarget === 'dashboard') return 'sessions';
+  if (props.initialWorkspaceNavigation) return props.initialWorkspaceNavigation.section;
+  if (typeof window !== 'undefined') {
+    const section = workspaceSectionFromHash(window.location.hash);
+    if (section) return section;
+  }
+  if (props.snapshot?.projects[0]?.id === temporaryWorkspaceId) return 'sessions';
   if (
     props.initialTaskEvents?.length ||
     props.initialTaskTemplates?.length ||

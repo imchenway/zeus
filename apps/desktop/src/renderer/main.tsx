@@ -1,10 +1,10 @@
 import { describeUserFacingError } from '@zeus/shared';
-import { Profiler, useEffect } from 'react';
+import { type ComponentProps, Profiler, useEffect, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { RendererErrorBoundary } from './ErrorBoundary.js';
 import { ModelProviderAppearanceScope } from './modelProviderAppearance.js';
 import './modelProviderAppearance.css';
-import { createDashboardClient, type DashboardClient, type WorkspaceSnapshot, type ExecutionHostTransition, type ReadOnlyValidationIdentity, ZeusApiError } from './apiClient.js';
+import { createDashboardClient, type DashboardClient, type WorkspaceSnapshot, type ReadOnlyValidationIdentity, ZeusApiError } from './apiClient.js';
 import { openSourceInMain, revealProjectInFinderInMain } from './appShellBridge.js';
 import { initializeNativeCloseLayerRouting } from './ui/nativeCloseLayer.js';
 import { ApplicationErrorDialogHost, reportApplicationError } from './ui/ApplicationErrorDialog.js';
@@ -12,6 +12,7 @@ import { RendererPerformanceCollector } from './rendererPerformanceObservability
 import { installIconTooltips } from '../preload/iconTooltip.js';
 import { installFilePathActions } from './ui/filePathActions.js';
 import { installMarkdownListInput } from '../preload/markdownListInput.js';
+import { loadWorkspaceSelection, readWorkspaceNavigation } from './features/workspace/workspaceNavigation.js';
 // 启动失败可能早于工作台模块加载，恢复页样式必须随入口就绪。
 import './styles.css';
 
@@ -29,6 +30,14 @@ window.addEventListener('pagehide', disposeFilePathActions, { once: true });
 const disposeMarkdownListInput = installMarkdownListInput(document);
 window.addEventListener('pagehide', disposeMarkdownListInput, { once: true });
 const rendererPerformance = new RendererPerformanceCollector();
+/** 每个工作窗口独立接管新宿主，启动读取与通知交错时补读一次。 */
+let desktopClient: ReturnType<typeof createDashboardClient> | undefined;
+let localServerGeneration = 0;
+const unsubscribeRestart = window.zeus?.onLocalServerRestarted?.(() => {
+  localServerGeneration += 1;
+  void desktopClient?.reconnectLocalServer().catch((error: unknown) => console.warn('本地服务连接更新失败。', error));
+});
+if (unsubscribeRestart) window.addEventListener('pagehide', unsubscribeRestart, { once: true });
 const rendererHydrationStartedAt = performance.now();
 rendererPerformance.install();
 Object.defineProperty(window, '__zeusPerformanceSnapshot', {
@@ -39,25 +48,43 @@ Object.defineProperty(window, '__zeusPerformanceSnapshot', {
 });
 
 async function renderWithClient(
-  client: DashboardClient,
-  executionHostTransition?: ExecutionHostTransition,
+  client: ReturnType<typeof createDashboardClient>,
   readOnlyValidation?: ReadOnlyValidationIdentity,
   bootstrap?: {
     appModule: Promise<typeof import('./App.js')>;
   },
 ): Promise<void> {
-  const [appModule, snapshot, appShellSettings] = await Promise.all([
+  /** 重载前的会话可能已超出目录首页，按真实身份与工作区基础数据并行读取。 */
+  const navigation = readWorkspaceNavigation();
+  /** 任务和项目恢复共用同一次首页读取。 */
+  const startedAt = performance.now();
+  const home = client.loadHome().then((snapshot) => {
+    window.zeus?.reportStartupSpan?.({ stage: 'home_query', durationMs: performance.now() - startedAt });
+    return snapshot;
+  });
+  const [appModule, homeSnapshot, appShellSettings, recovery] = await Promise.all([
     bootstrap?.appModule ?? import('./App.js'),
-    (() => {
-      const startedAt = performance.now();
-      return client.loadHome().then((home) => {
-        window.zeus?.reportStartupSpan?.({ stage: 'home_query', durationMs: performance.now() - startedAt });
-        return home;
-      });
-    })(),
+    home,
     window.zeus?.getStartupSettings?.().then((settings) => settings ?? client.settings.loadAppShellSettings()) ?? client.settings.loadAppShellSettings(),
+    navigation &&
+      loadWorkspaceSelection(client, navigation, home).then(
+        (selection) => ({ selection, failure: undefined }),
+        (error: unknown) => ({ selection: undefined, failure: { error } }),
+      ),
   ]);
-  const { App, buildProjectDirectoryResolution, buildTemplateTaskDraft } = appModule;
+  /** 恢复只补入身份仍匹配的服务端记录。 */
+  const selection = recovery?.selection;
+  const snapshot = {
+    ...homeSnapshot,
+    projects: selection && !homeSnapshot.projects.some((project) => project.id === selection.project.id) ? [...homeSnapshot.projects, selection.project] : homeSnapshot.projects,
+    tasks: selection?.task && !homeSnapshot.tasks.some((task) => task.id === selection.task?.id) ? [...homeSnapshot.tasks, selection.task] : homeSnapshot.tasks,
+  };
+  const { App: WorkspaceApp, buildProjectDirectoryResolution, buildTemplateTaskDraft } = appModule;
+  /** 交接后原位更新当前宿主支持的会话操作，保留 React 工作区状态。 */
+  function App(props: ComponentProps<typeof WorkspaceApp>) {
+    const transition = useSyncExternalStore(client.subscribeHostTransition, client.getHostTransition);
+    return <WorkspaceApp {...props} executionHostTransition={transition} />;
+  }
   /** 命令回执提供精确变更，工作台自己维护已经加载的项目和分页。 */
   const changed = (change: Partial<Pick<WorkspaceSnapshot, 'projects' | 'tasks' | 'removedProjectIds' | 'removedTaskIds'>>): WorkspaceSnapshot => ({ ...snapshot, kind: 'change', projects: [], tasks: [], ...change });
   const root = document.getElementById('root');
@@ -105,9 +132,13 @@ async function renderWithClient(
           <App
             initialAppShellSettings={appShellSettings}
             snapshot={snapshot}
-            executionHostTransition={executionHostTransition}
             nativeConversationClient={client}
             commandClient={client}
+            initialWorkspaceNavigation={navigation}
+            initialSelectedNativeConversationId={selection?.conversation?.id}
+            initialRestoredConversation={selection?.conversation}
+            initialRestoredLegacyConversation={selection?.legacyConversation}
+            initialWorkspaceRestoreFailure={recovery?.failure}
             onChooseProjectDirectory={async () => {
               const selectedPath = await window.zeus?.chooseProjectDirectory?.();
               // 选择真实仓库失败或取消时保留现有列表；开源分发包不能内置维护者本机路径。
@@ -566,6 +597,7 @@ async function hydrateRenderer(): Promise<void> {
     window.zeus.reportRendererBootstrapReady?.();
     return;
   }
+  const generation = localServerGeneration;
   const config = await window.zeus.getLocalServerConfig();
   const client = createDashboardClient({
     ...config,
@@ -590,6 +622,8 @@ async function hydrateRenderer(): Promise<void> {
         }
       : {}),
   });
+  desktopClient = client;
+  if (localServerGeneration !== generation) await client.reconnectLocalServer();
   if (surface === 'menu-bar-usage') {
     showStartupStatus('正在加载用量窗口', 'Loading the usage window');
     await renderMenuBarUsageWithClient(client);
@@ -606,7 +640,7 @@ async function hydrateRenderer(): Promise<void> {
     return;
   }
   showStartupStatus('正在加载工作区', 'Loading your workspace');
-  await renderWithClient(client, config.executionHostTransition, config.readOnlyValidation, mainWindowBootstrap);
+  await renderWithClient(client, config.readOnlyValidation, mainWindowBootstrap);
 }
 
 function renderExecutionHostMaintenance(status: NonNullable<Awaited<ReturnType<NonNullable<Window['zeus']>['getExecutionHostMaintenanceStatus']>>>): void {

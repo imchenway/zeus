@@ -936,13 +936,22 @@ function isAllowedRendererNavigation(targetUrl: string, rendererUrl: string): bo
 
 /** 统一安装各类工作窗口的启动监控、导航限制和权限策略。 */
 function configureWindowSecurity(window: BrowserWindow, rendererUrl: string): void {
+  /** 文档被替换时一并释放原生网页和旧文档的快捷键目标。 */
+  const releaseDocumentViews = (): void => {
+    browserHost?.hideWindowTab(window);
+    sessionContextActivityByWindow.delete(window.id);
+    terminalActivityByWindow.delete(window.id);
+    appCloseLayerActivityByWindow.delete(window.id);
+  };
   // 各类工作窗口共用启动监控，页面或 preload 失败时不能依赖 Renderer 自己绘制错误页。
   rendererBootstrapMonitor.watch(window);
   window.webContents.once('preload-error', (_event, preloadPath, error) => {
     rendererBootstrapMonitor.fail(window, new Error(`Renderer preload failed (${preloadPath}): ${error.message}`));
   });
   window.webContents.on('render-process-gone', (_event, details) => {
-    if (details.reason === 'clean-exit' || window.isDestroyed()) return;
+    if (window.isDestroyed()) return;
+    releaseDocumentViews();
+    if (details.reason === 'clean-exit') return;
     const error = new Error(`Renderer process exited (${details.reason}, exit ${details.exitCode})`);
     if (rendererBootstrapMonitor.fail(window, error)) return;
     if (windows.has(window) && !hasReadyPeerWindow(window)) desktopFaultMonitor?.fault('renderer_crashed', window, error.message);
@@ -953,8 +962,13 @@ function configureWindowSecurity(window: BrowserWindow, rendererUrl: string): vo
   });
   window.on('responsive', () => desktopFaultMonitor?.responsive(window, true));
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) desktopFaultMonitor?.loading(window);
+    if (isMainFrame && !isInPlace) {
+      releaseDocumentViews();
+      desktopFaultMonitor?.loading(window);
+    }
   });
+  // 导航提交前旧文档仍可能发送最后一帧布局，提交时再清一次。
+  window.webContents.on('did-navigate', releaseDocumentViews);
   window.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return;
     rendererBootstrapMonitor.fail(window, new Error(`Renderer failed to load ${validatedUrl}: ${errorDescription} (${errorCode})`));
@@ -4677,14 +4691,13 @@ async function initializeApplication(): Promise<void> {
       readOnlyValidation: readOnlyValidationDescriptor,
       onRestarted: async (config) => {
         startupSettings = undefined;
+        // 保留各窗口的页面和草稿，连接凭据仍由 Renderer 经原有 IPC 主动取得。
+        for (const window of [...windows, ...taskGitDeliveryWindows.values(), ...projectGitDiffWindows, menuBarUsageWindow]) {
+          if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('zeus:local-server-restarted');
+        }
         await initializeNetworkProxy(config);
         // 本地服务异常重启后，依赖旧 WebSocket 的系统通知桥必须重建，避免继续挂在旧端口。
         if (!readOnlyValidationDescriptor) applySystemNotificationBridge();
-        for (const window of [...windows, ...taskGitDeliveryWindows.values()]) {
-          if (window.isDestroyed() || window.webContents.isDestroyed()) continue;
-          // 宿主端点完成交接后由 Main 刷新真实 BrowserWindow，避免 Renderer 自导航留下空白页。
-          window.webContents.reloadIgnoringCache();
-        }
       },
     });
     localServerRuntime = await localServerStartup;

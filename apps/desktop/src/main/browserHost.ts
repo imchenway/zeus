@@ -331,15 +331,21 @@ export class BrowserHost implements BrowserAutomationPort {
     this.windows.set(window.id, window);
   }
 
+  /** 工作台文档离开或崩溃时移除原生网页，标签内容保留到下次打开。 */
+  hideWindowTab(window: BrowserWindow): void {
+    const tabId = this.visibleTabByWindow.get(window.id);
+    if (!tabId) return;
+    this.detachTab(tabId);
+    this.visibleTabByWindow.delete(window.id);
+  }
+
   unregisterWindow(window: BrowserWindow): void {
     this.options.passwords.cancel(window.id);
     for (const tab of this.tabs.values()) {
       if (tab.ownerWindowId === window.id) void this.cua.releaseTab(tab.snapshot.id).catch((error) => console.warn('CUA browser window cleanup failed', error));
     }
+    this.hideWindowTab(window);
     this.windows.delete(window.id);
-    const visibleTabId = this.visibleTabByWindow.get(window.id);
-    if (visibleTabId) this.detachTab(visibleTabId);
-    this.visibleTabByWindow.delete(window.id);
     for (const tab of this.tabs.values()) {
       if (tab.ownerWindowId === window.id) tab.ownerWindowId = undefined;
     }
@@ -555,6 +561,7 @@ export class BrowserHost implements BrowserAutomationPort {
     });
     ipcMain.handle('zeus:browser:set-layout', async (event, input: unknown) => {
       const window = this.requireRendererWindow(event);
+      if (event.senderFrame !== window.webContents.mainFrame) return { applied: false };
       const value = asRecord(input);
       const conversationId = requireNonEmptyString(value.conversationId, 'conversationId');
       const tabId = requireNonEmptyString(value.tabId, 'tabId');

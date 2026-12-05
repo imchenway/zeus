@@ -193,12 +193,14 @@ export class InputSuggestionJobRepository {
 
   /** 宿主独占同一数据根，启动时把未收到回执的领取恢复为待生成。 */
   recover(now: string): void {
-    this.db.commitCriticalFactSync(() => this.db.execute("UPDATE input_suggestion_jobs SET state='pending', attempt_id=NULL, next_attempt_at=?, updated_at=? WHERE state IN ('running','blocked')", [now, now]));
+    this.db.commitCriticalFactSync(() => this.db.execute("UPDATE input_suggestion_jobs SET state='pending', attempt_id=NULL, next_attempt_at=?, updated_at=? WHERE state='running'", [now, now]));
   }
 
   /** 用户更新模型配置或凭证后重新尝试明确阻塞的任务。 */
-  retryBlocked(now: string): void {
-    this.db.commitCriticalFactSync(() => this.db.execute("UPDATE input_suggestion_jobs SET state='pending', next_attempt_at=?, updated_at=? WHERE state='blocked'", [now, now]));
+  retryBlocked(now: string, sourceId?: string): void {
+    this.db.commitCriticalFactSync(() =>
+      this.db.execute(`UPDATE input_suggestion_jobs SET state='pending', next_attempt_at=?, updated_at=? WHERE state='blocked'${sourceId ? ' AND instr(model_ref, ?) = 1' : ''}`, [now, now, ...(sourceId ? [`${sourceId}:`] : [])]),
+    );
   }
 
   /** JSON 字段是由同一生成服务写入的回执快照，不解析用户草稿。 */

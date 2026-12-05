@@ -132,11 +132,13 @@ export function readNativeConversationSkills(submissions: readonly ZeusConversat
   return [];
 }
 
-/** 旧网页批注首发只记录模型输入，纯批注可以从空正文或完整的批注原文还原空草稿。 */
-export function readSubmissionComposerDraft(input: Record<string, unknown>): string | undefined {
-  if (typeof input.composerDraft === 'string') return input.composerDraft;
-  if (!Array.isArray(input.browserComments) || !input.browserComments.length || typeof input.text !== 'string') return undefined;
-  return !input.text.trim() || input.text === input.browserCommentContent ? '' : undefined;
+/** 队列事件只携带有定义的草稿，旧纯网页批注还原为空字符串。 */
+export function projectSubmissionComposerDraft(input: Record<string, unknown>): { composerDraft?: string } {
+  if (typeof input.composerDraft === 'string') return { composerDraft: input.composerDraft };
+  if (Array.isArray(input.browserComments) && input.browserComments.length && typeof input.text === 'string' && (!input.text.trim() || input.text === input.browserCommentContent)) {
+    return { composerDraft: '' };
+  }
+  return {};
 }
 
 /** 两条链路共用批注与引用正文，防止只保存界面元数据却没有交给模型。 */

@@ -63,7 +63,7 @@ export interface ConversationDispatchCommandRouteOperations {
   queueRetry(input: { params: SubmissionParams }): unknown;
   prepareQueueReroute(input: { params: SubmissionParams; settings: QueueRerouteInput }): Promise<unknown>;
   queueReroute(input: { params: SubmissionParams; prepared: unknown }): unknown;
-  queueDelete(input: { params: SubmissionParams }): unknown;
+  queueDelete(input: { params: SubmissionParams; returnToDraft?: boolean }): unknown;
   /** 队首校验不代表外部写入，实际引导调用通过生命周期标记写出。 */
   queueSendNow(input: {
     params: SubmissionParams;
@@ -209,15 +209,15 @@ export function registerConversationDispatchCommandRoutes(options: {
     }
   });
 
-  server.delete('/api/projects/:projectId/conversations/:conversationId/queue/:submissionId', async (request: FastifyRequest<{ Params: SubmissionParams; Body: ConversationDispatchMutationRequest<EmptyInput> }>, reply) => {
+  server.delete('/api/projects/:projectId/conversations/:conversationId/queue/:submissionId', async (request: FastifyRequest<{ Params: SubmissionParams; Body: ConversationDispatchMutationRequest<{ returnToDraft?: true }> }>, reply) => {
     try {
       const parsed = parseSubmissionCommand(request, conversationDispatchCommandTypes.queueDelete);
-      assertExactInputKeys(parsed.input, [], parsed.command.commandType);
+      assertExactInputKeys(parsed.input, parsed.input.returnToDraft === true ? ['returnToDraft'] : [], parsed.command.commandType);
       const executed = application.executeCore({
         parsed,
         destinationId: 'conversation-queue-application',
         resourceId: request.params.submissionId,
-        mutateBusinessState: () => operations.queueDelete({ params: request.params }),
+        mutateBusinessState: () => operations.queueDelete({ params: request.params, returnToDraft: parsed.input.returnToDraft }),
       });
       afterCore(executed.replayed, 'queue_delete', request.params, executed.result);
       return operations.readQueueState(request.params);

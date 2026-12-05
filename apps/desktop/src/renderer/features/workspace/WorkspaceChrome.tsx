@@ -617,6 +617,8 @@ export const SidebarNav = memo(function SidebarNav(props: {
   conversationGroups: ProjectConversationGroup[];
   selectedConversationId?: string | null;
   conversationStates: Record<string, ConversationTreeRuntimeState>;
+  /** 会话目录仍显示最后一次同步数据时，在列表内提示正在恢复。 */
+  conversationListRecovering?: boolean;
   appLanguage: AppLanguage;
   canCreateProject: boolean;
   createProjectBusy: boolean;
@@ -989,6 +991,11 @@ export const SidebarNav = memo(function SidebarNav(props: {
       )}
       {/* 项目分组始终保留新建入口，空列表也可直接创建项目。 */}
       <section className="project-sidebar-list zeus-source-list" role="navigation" data-source-list-keyboard="vertical" aria-label={copy.projectListLabel} onKeyDown={handleSourceListKeyboardNavigation} onScroll={handleSidebarScroll}>
+        {projectsExpanded && showConversationNavigation && props.conversationListRecovering && visibleProjects.some((project) => filteredGroupEntriesByProjectId.get(project.id)?.hasConversations) ? (
+          <output className="conversation-status-sync-indicator" role="status" aria-live="polite" aria-atomic="true">
+            {props.appLanguage === 'zh-CN' ? '会话列表正在恢复，可能不是最新状态' : 'The conversation list is recovering and may be outdated.'}
+          </output>
+        ) : null}
         {/* 整栏切换分组，筛选和新建作为独立按钮覆盖在右侧。 */}
         <div className="project-quick-actions codex-source-list-quick-actions project-sidebar-group-header">
           <Button

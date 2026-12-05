@@ -28,7 +28,7 @@ import { ConversationComposerAttachments } from './ConversationComposerAttachmen
 import { ContextUsageIndicator } from './ContextUsageIndicator.js';
 import { IconTooltip } from '../ui/IconTooltip.js';
 import { ServiceTierSelect } from './ServiceTierSelect.js';
-import { resolveModelCapability } from './modelSelection.js';
+import { conversationSuggestionModelRef, resolveModelCapability } from './modelSelection.js';
 import { useConversationInputResources } from './useConversationInputResources.js';
 import { normalizeServiceTierSelection, selectionFromEffectiveServiceTier, serviceTierSelectionValue, serviceTierWireOverride } from './serviceTierSelection.js';
 import { browserProjectModelPreferenceStorage, readProjectModelPreferences } from './projectModelPreferences.js';
@@ -78,6 +78,8 @@ export interface ConversationComposerProps {
   taskId?: string;
   onLoadExtensions?: (projectId?: string, forceReload?: boolean) => Promise<import('../features/codex/codexContracts.js').SkillCatalog>;
   onLoadEmployees?: (projectId: string) => Promise<import('../features/digital-employees/digitalEmployeeContracts.js').DigitalEmployeeRecord[]>;
+  /** 输入建议使用专用配置时直达通用设置。 */
+  onOpenSuggestionSettings?: () => void;
   onOpenComputerSettings?: () => void;
   runtimeSettings?: ComposerRuntimeSettings | null;
   onRuntimeSettingsChange?: (settings: ComposerRuntimeSettings) => void;
@@ -151,6 +153,8 @@ export function ConversationComposer(props: ConversationComposerProps) {
   const initialServiceTier = selectionFromEffectiveServiceTier(props.runtimeSettings && Object.prototype.hasOwnProperty.call(props.runtimeSettings, 'serviceTier') ? props.runtimeSettings.serviceTier : null);
   const fallbackRef = useRef<ComposerInputHandle | null>(null);
   const textareaRef = props.textareaRef ?? fallbackRef;
+  /** 输入建议跟随会话时沿用原模型选择框。 */
+  const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
   const composingRef = useRef(false);
   const structuredSelectionRef = useRef<StructuredComposerSelection>({ displayText: props.state.draft, promptText: props.state.draft, expertMentions: [], skillReferences: [], pluginReferences: [], computerUseRequested: false });
   const [isComposing, setIsComposing] = useState(false);
@@ -201,7 +205,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
   const goalOperationBusy = goalSubmitting || props.goalBusy === true;
   const modelPresentation = useMemo(() => presentModelOptions(props.capabilities?.models ?? [], selectedModel, props.language, { preserveMissingSelection: true }), [props.capabilities?.models, props.language, selectedModel]);
   const effectiveModel = settingsLoading && !selectedModel ? '' : modelPresentation.selectedId || selectedModel;
-  const selectedCapability = resolveModelCapability(modelPresentation.models, effectiveModel);
+  const selectedCapability = effectiveModel ? modelPresentation.selectedModel : null;
   const providerLabel = selectedCapability?.sourceName?.trim() || (({ grok: 'Grok Build', antigravity: 'Google Antigravity', copilot: 'GitHub Copilot', pi: 'Pi' } as Record<string, string>)[selectedCapability?.agentKind ?? ''] ?? 'Codex');
   const inputLabel = copy.input(providerLabel);
   const settingsWritable = !settingsLoading && props.readOnly !== true && props.inputBlocked !== true && Boolean(selectedCapability);
@@ -242,7 +246,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
   /** 正文为空且没有网页提交或批注时，普通附件可以与自动建议共存。 */
   const suggestion = useInputSuggestion({
     state: props.state,
-    conversationModelRef: effectiveModel,
+    conversationModelRef: conversationSuggestionModelRef(selectedCapability) ?? effectiveModel,
     draft: editorValue,
     // 待处理问题由后台读取权威状态；这里仅报告即时输入限制，避免落后的会话投影漏掉完成事件。
     automaticEligible: inputWritable && !hasContextDraft && editorValue.length === 0 && !goalInputActive && !goalOperationBusy && !isComposing && !inputResources.processing,
@@ -485,6 +489,8 @@ export function ConversationComposer(props: ConversationComposerProps) {
             {props.onGenerateInputSuggestion ? (
               <InputSuggestionButton
                 suggestion={suggestion}
+                onOpenSettings={props.onOpenSuggestionSettings}
+                onChooseModel={modelSelectionWritable ? () => modelTriggerRef.current?.click() : undefined}
                 draft={editorValue}
                 inputRef={textareaRef}
                 language={props.language}
@@ -636,6 +642,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                 // 当前选择暂时没有目录选项时，用通用图标保留模型入口。
                 triggerIcon={<ModelBrainIcon />}
                 className="session-composer-model-dropdown"
+                triggerRef={modelTriggerRef}
                 value={effectiveModel}
                 options={modelOptions}
                 pinning={modelPresentation.pinning}
@@ -915,9 +922,9 @@ export function canSteerActiveTurn(state: NativeSessionState): boolean {
 
 function resolveComposerModel(capabilities: CodexConversationCapabilities | null | undefined, providerModel: string | undefined): string {
   const normalized = providerModel?.trim();
-  const availableModels = capabilities?.models.filter((model) => model.available !== false);
-  if (normalized) return resolveModelCapability(availableModels, normalized)?.id ?? normalized;
-  return resolveModelCapability(availableModels, capabilities?.preferredModel)?.id ?? availableModels?.[0]?.id ?? '';
+  const requested = normalized || capabilities?.preferredModel;
+  if (requested) return resolveModelCapability(capabilities?.models, requested)?.id ?? requested;
+  return capabilities?.models.find((model) => model.available !== false)?.id ?? '';
 }
 
 function resolveComposerEffort(capabilities: CodexConversationCapabilities | null | undefined, model: string, providerEffort: string | undefined): string {

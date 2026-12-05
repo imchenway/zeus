@@ -1,6 +1,6 @@
 import type { FilePreviewSourceWorkspace } from '@zeus/shared';
 import { formatVisibleApplicationError, modelSetupRequestedEvent } from '../../ui/ApplicationErrorDialog.js';
-import { useCallback, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { startTransition, useCallback, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { temporaryWorkspaceId, cloneTaskManagementStatusConfig, type TaskManagementStatusConfig } from '@zeus/shared';
 import { notifyMainAppShellSettingsChanged, recordManualUpdateCheckInMain } from '../../appShellBridge.js';
 import { ConnectedSessionWorkspace, SessionWorkspace, readCachedCodexConversationCapabilities, refreshCodexConversationCapabilities, type NewConversationDraftStore } from '../../session/SessionWorkspace.js';
@@ -1463,16 +1463,20 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
   }
 
   function handleMainNavigate(target: WorkspaceViewId): void {
-    const navigate = () => {
-      setDigitalTeamTask(undefined);
-      setDigitalTeamEntrySelection(undefined);
-      setActiveNavTarget(target);
-      if (typeof window !== 'undefined') {
-        // 只更新地址栏语义，不触发浏览器原生锚点滚动，避免左栏和主工作区一起跳到底部。
-        window.history.replaceState(null, '', `#${target}`);
-      }
-      workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-    };
+    /** 保留当前工作面，直到惰性加载的设置或扩展页面可以显示。 */
+    const navigate = () =>
+      startTransition(() => {
+        if (target !== 'settings' && activeNavTarget !== 'settings') {
+          setDigitalTeamTask(undefined);
+          setDigitalTeamEntrySelection(undefined);
+        }
+        setActiveNavTarget(target);
+        if (!props.shellNavigation && typeof window !== 'undefined') {
+          // 只更新地址栏语义，不触发浏览器原生锚点滚动，避免左栏和主工作区一起跳到底部。
+          window.history.replaceState(null, '', `#${target}`);
+        }
+        workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      });
     if (target === activeNavTarget) {
       navigate();
       return;
@@ -1511,26 +1515,27 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
       return;
     }
     /** 统一导航状态和地址，不把命令弹窗作为页面模式。 */
-    const navigate = () => {
-      activeProjectIdRef.current = project.id;
-      setProjectDetail(project);
-      setConversationDraftOpen(false);
-      setActiveNavTarget(section === 'sessions' ? 'conversations' : 'projects');
-      setActiveProjectSection(section);
-      setSourceWorkspaceTarget(section === 'code' ? sourceTarget : null);
-      if (sourceTarget) {
-        // 原生源码页接管显示后关闭当前审阅层，避免旧弹层遮挡编辑器。
-        setTaskGitReviewState(null);
-        setTaskGitMergeTaskId(null);
-      }
-      if (section === 'code' && !options?.keepGitOpen) setProjectGitOpen(false);
-      setProjectCommandsProjectId(null);
-      // 项目设置直接进入数字员工，不再自动打开旧项目配置抽屉。
-      setProjectPanel(undefined);
-      if (typeof window !== 'undefined') window.history.replaceState(null, '', section === 'code' ? `#project-code-${codeMode}` : `#project-${section}`);
-      workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-      options?.onNavigated?.();
-    };
+    const navigate = () =>
+      startTransition(() => {
+        activeProjectIdRef.current = project.id;
+        setProjectDetail(project);
+        setConversationDraftOpen(false);
+        setActiveNavTarget(section === 'sessions' ? 'conversations' : 'projects');
+        setActiveProjectSection(section);
+        setSourceWorkspaceTarget(section === 'code' ? sourceTarget : null);
+        if (sourceTarget) {
+          // 原生源码页接管显示后关闭当前审阅层，避免旧弹层遮挡编辑器。
+          setTaskGitReviewState(null);
+          setTaskGitMergeTaskId(null);
+        }
+        if (section === 'code' && !options?.keepGitOpen) setProjectGitOpen(false);
+        setProjectCommandsProjectId(null);
+        // 项目设置直接进入数字员工，不再自动打开旧项目配置抽屉。
+        setProjectPanel(undefined);
+        if (!props.shellNavigation && typeof window !== 'undefined') window.history.replaceState(null, '', section === 'code' ? `#project-code-${codeMode}` : `#project-${section}`);
+        workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        options?.onNavigated?.();
+      });
     if (
       project.id === activeProjectId &&
       activeNavTarget === (section === 'sessions' ? 'conversations' : 'projects') &&
@@ -1807,6 +1812,11 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
   const stableChooseNativeConversationAttachments = useCallback(() => sessionActionSourcesRef.current.chooseNativeConversationAttachments(), []);
   const stableStartNativeConversation = useCallback((...args: Parameters<typeof startNativeConversation>) => sessionActionSourcesRef.current.startNativeConversation(...args), []);
   const stableStartProjectConversation = useCallback((...args: Parameters<typeof startProjectConversation>) => sessionActionSourcesRef.current.startProjectConversation(...args), []);
+  /** 模型或生成档位失效时，回到实际保存输入建议偏好的通用设置。 */
+  const stableOpenSuggestionSettings = useCallback(() => {
+    sessionActionSourcesRef.current.setSettingsCategory('general');
+    sessionActionSourcesRef.current.handleMainNavigate('settings');
+  }, []);
   const stableOpenComputerSettings = useCallback(() => {
     sessionActionSourcesRef.current.setSettingsCategory('browser');
     sessionActionSourcesRef.current.handleMainNavigate('settings');
@@ -1821,13 +1831,14 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
       /** 完整任务可能尚未进入列表，缺少时读取真实任务，不能让可见入口静默失效。 */
       const task = current.tasksById.get(taskRecord.id) ?? (await current.commandClient.loadTask(taskRecord.id));
       /** 任务入口保留准确运行选择；全局导航会清除该选择，不能复用。 */
-      current.requestWorkspaceLeave(() => {
-        current.setDigitalTeamTask(task);
-        current.setDigitalTeamEntrySelection({ kind: 'run', runId });
-        current.setActiveNavTarget('digital-teams');
-        window.history.replaceState(null, '', '#digital-teams');
-        current.workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-      });
+      current.requestWorkspaceLeave(() =>
+        startTransition(() => {
+          current.setDigitalTeamTask(task);
+          current.setDigitalTeamEntrySelection({ kind: 'run', runId });
+          current.setActiveNavTarget('digital-teams');
+          current.workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        }),
+      );
     } catch (cause) {
       current.recordLocalError('open-task-digital-team-run', cause);
     }
@@ -1935,6 +1946,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           onLoadSkills={props.nativeConversationClient.loadSkills}
           onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
           onOpenAiSettings={openSessionAiSettings}
+          onOpenSuggestionSettings={stableOpenSuggestionSettings}
           onOpenComputerSettings={stableOpenComputerSettings}
           onOpenTaskDetail={onOpenTaskDetail}
           onTaskManagementStatusChange={stableUpdateTaskManagementStatus}
@@ -1993,6 +2005,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           onLoadSkills={props.nativeConversationClient.loadSkills}
           onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
           onOpenAiSettings={openSessionAiSettings}
+          onOpenSuggestionSettings={stableOpenSuggestionSettings}
           onOpenComputerSettings={stableOpenComputerSettings}
           onOpenTaskDetail={onOpenTaskDetail}
           onTaskManagementStatusChange={stableUpdateTaskManagementStatus}
@@ -2046,6 +2059,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           onLoadSkills: props.nativeConversationClient?.loadSkills,
           onLoadDigitalEmployees: props.commandClient?.loadProjectDigitalEmployees,
           onOpenAiSettings: openSessionAiSettings,
+          onOpenSuggestionSettings: stableOpenSuggestionSettings,
           onOpenComputerSettings: () => {
             setSettingsCategory('browser');
             handleMainNavigate('settings');

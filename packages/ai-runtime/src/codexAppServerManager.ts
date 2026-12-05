@@ -710,7 +710,10 @@ function resolveBeforeTimeout(promise: Promise<void>, timeoutMs: number): Promis
   });
 }
 
-export function createCodexAppServerManager(options: CreateCodexAppServerManagerOptions = {}): CodexAppServerManager {
+export function createCodexAppServerManager(options: CreateCodexAppServerManagerOptions = {}): CodexAppServerManager & {
+  /** 调度器完成世代切换后，发布本连接已读取的初始目录。 */
+  publishCurrentModelCatalog(): void;
+} {
   const spawn = options.spawn ?? spawnNodeCodexAppServer;
   const now = options.now ?? (() => new Date().toISOString());
   const makeGenerationId = options.generationId ?? randomUUID;
@@ -1555,6 +1558,9 @@ export function createCodexAppServerManager(options: CreateCodexAppServerManager
   }
 
   return {
+    publishCurrentModelCatalog() {
+      if (state.type === 'ready') emitEvent(state.generationId, 'zeus/models/updated', { checkedAt: state.capabilities.initializedAt, modelCount: state.capabilities.models.length });
+    },
     refreshModels,
     ensureReady(input) {
       if (state.type === 'closed' || preparingForShutdown) return Promise.reject(managerError('ZEUS_CODEX_CLOSED', 'Codex app-server manager is closing.'));
@@ -2380,8 +2386,10 @@ function spawnRemoteControlCodexAppServer(
 const codexDaemonStartTimeoutMs = 30_000;
 /** 官方 restart 最长允许 300 秒等待旧进程，另留退出确认和启动时间，单位毫秒。 */
 const codexDaemonRestartTimeoutMs = 330_000;
-/** Windows Main 读取当前 Core 代理与执行两条生命周期命令的总预算，单位毫秒。 */
-export const codexRemoteControlBootstrapTimeoutMs = 20_000 + codexDaemonStartTimeoutMs + codexDaemonRestartTimeoutMs;
+/** 官方 daemon version 读取同一受管目录的本地套接字，最多等待五秒。 */
+const codexDaemonProbeTimeoutMs = 5_000;
+/** 包含代理读取、启动、已有 daemon 的本地探测及代理交接，单位毫秒。 */
+export const codexRemoteControlBootstrapTimeoutMs = 20_000 + codexDaemonStartTimeoutMs + codexDaemonProbeTimeoutMs + codexDaemonRestartTimeoutMs;
 /** 官方命令 stdout 和 stderr 的合计上限，单位字节。 */
 const codexDaemonOutputMaximumBytes = 128 * 1024;
 
@@ -2418,9 +2426,19 @@ export async function waitForCodexDaemonCommands(home: string): Promise<void> {
 /** 通过官方生命周期命令，让受管 daemon 有序退出后用当前 Zeus 回环代理启动。 */
 export async function ensureCodexRemoteControlDaemon(env: NodeJS.ProcessEnv, spawn: (args: string[]) => ChildProcessWithoutNullStreams, signal?: AbortSignal, retryProxyHandoff = false): Promise<{ socketPath: string }> {
   /** 官方 remote-control start 将生命周期回执放在 daemon 字段中。 */
-  const start = async () => {
+  const start = async (): Promise<Record<string, unknown>> => {
     signal?.throwIfAborted();
-    return asRecord((await runCodexDaemonCommand(spawn, ['remote-control', 'start', '--json'], codexDaemonStartTimeoutMs)).daemon);
+    try {
+      return asRecord((await runCodexDaemonCommand(spawn, ['remote-control', 'start', '--json'], codexDaemonStartTimeoutMs)).daemon);
+    } catch (error) {
+      // 官方 CLI 在云端接管报错时丢弃已就绪的 daemon 回执；本地 RPC 可用性由同一 CODEX_HOME 单独确认。
+      if (!home || !isAbsolute(home) || !(error instanceof Error) || !/Remote control is enabled on [^\r\n]+ but the connection is errored\./u.test(error.message)) throw error;
+      signal?.throwIfAborted();
+      const local = await runCodexDaemonCommand(spawn, ['app-server', 'daemon', 'version'], codexDaemonProbeTimeoutMs).catch(() => null);
+      signal?.throwIfAborted();
+      if (!local || local.status !== 'running' || local.backend !== 'pid' || typeof local.socketPath !== 'string' || !isAbsolute(local.socketPath)) throw error;
+      return { ...local, status: 'alreadyRunning' };
+    }
   };
   /** 只管理 Zeus 创建的认证回环代理，独立 CLI 和其他代理沿用原有启动方式。 */
   const proxy = URL.parse(env.https_proxy ?? env.HTTPS_PROXY ?? '');

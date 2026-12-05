@@ -13095,24 +13095,19 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
 
 /* 全局会话状态连接断开时保留最后已知投影，同时明确告知用户正在恢复权威快照。 */
 .macos-ai-app .conversation-status-sync-indicator {
-  align-items: center;
-  background: color-mix(in oklch, var(--zeus-product-panel) 94%, transparent);
-  border: 1px solid var(--zeus-product-line);
-  border-radius: 8px;
-  box-shadow: 0 8px 22px color-mix(in oklch, var(--zeus-product-shadow, black) 12%, transparent);
   color: var(--zeus-product-muted);
-  display: inline-flex;
+  display: block;
   font-size: 11px;
-  font-weight: 580;
-  gap: 7px;
-  inset-block-start: 44px;
-  inset-inline-start: 50%;
-  line-height: 16px;
-  padding: 5px 9px;
-  pointer-events: none;
-  position: fixed;
-  transform: translateX(-50%);
-  z-index: 120;
+  line-height: 1.4;
+  padding: 5px 10px;
+}
+
+/* 惰性工作面尚未加载时沿用资源骨架，占用工作面自身的布局。 */
+.workspace-route-loading {
+  position: relative;
+  min-block-size: 6rem;
+  margin: 12px;
+  border-radius: 8px;
 }
 
 /* 存储故障使用工作区内联恢复条，不遮罩页面，也不暴露内部错误码。 */

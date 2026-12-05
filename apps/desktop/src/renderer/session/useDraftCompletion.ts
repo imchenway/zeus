@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { InputSuggestionRequest, InputSuggestionResult } from '@zeus/shared';
+import { inputSuggestionNeedsModelSettings, type InputSuggestionRequest, type InputSuggestionResult } from '@zeus/shared';
+import { modelCatalogGeneration } from '../features/integrations/modelCatalogEvents.js';
 import { getInputSuggestionSession } from './inputSuggestionStore.js';
 import type { ComposerInputHandle } from './MarkdownComposerEditor.js';
 
@@ -9,6 +10,8 @@ export function useDraftCompletion(options: {
   sessionKey: string;
   /** 配置身份包含模型、深度和速度。 */
   modelKey: string;
+  /** 主动生成或后台建议也可能确认当前模型配置已失效。 */
+  modelOutcome: Pick<InputSuggestionResult, 'reason' | 'text'> | null;
   /** 已启用自动建议且输入可编辑时才发送草稿。 */
   enabled: boolean;
   /** 未提交的当前原文，最多沿用服务端允许的一万六千字符。 */
@@ -35,15 +38,27 @@ export function useDraftCompletion(options: {
   const result = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   /** 回调是否存在属于请求条件，函数身份本身不属于。 */
   const available = Boolean(options.generate);
+  /** 模型或目录变化后允许重新生成；仅编辑文字不会重试已知无效的配置。 */
+  const identity = JSON.stringify([options.sessionKey, options.modelKey, options.modelRef, modelCatalogGeneration()]);
+  const blockedIdentity = useRef<string | null>(null);
+  const observedOutcome = useRef<typeof options.modelOutcome>(null);
+  useEffect(() => {
+    const outcome = options.modelOutcome;
+    if (!outcome || observedOutcome.current === outcome) return;
+    observedOutcome.current = outcome;
+    if (inputSuggestionNeedsModelSettings(outcome.reason)) blockedIdentity.current = identity;
+    else if (outcome.text && blockedIdentity.current === identity) blockedIdentity.current = null;
+  }, [options.modelOutcome, identity]);
   /** 主动润色、发送及 Escape 都可以清理尚未触发的计时器。 */
   const timerRef = useRef<number | null>(null);
   useEffect(() => {
     session.dismiss();
-    if (!active || !options.enabled || !available || !options.draft.trim() || options.draft.length > 16_000) return;
+    if (!active || !options.enabled || !available || blockedIdentity.current === identity || !options.draft.trim() || options.draft.length > 16_000) return;
     /** 停顿时间为一千毫秒，每次文字、配置或输入状态变化重新计时。 */
     const timer = window.setTimeout(() => {
       timerRef.current = null;
-      if (!generate.current) return;
+      const generateRequest = generate.current;
+      if (!generateRequest) return;
       session.start({
         key: options.sessionKey,
         modelKey: options.modelKey,
@@ -57,7 +72,11 @@ export function useDraftCompletion(options: {
           ...(options.conversationId ? { conversationId: options.conversationId } : {}),
           ...(options.draftModelRef ? { draftModelRef: options.draftModelRef } : {}),
         },
-        generate: generate.current,
+        generate: async (request, signal, diagnosticId) => {
+          const response = await generateRequest(request, signal, diagnosticId);
+          if (!signal.aborted && inputSuggestionNeedsModelSettings(response.reason)) blockedIdentity.current = identity;
+          return response;
+        },
       });
     }, 1_000);
     timerRef.current = timer;
@@ -66,7 +85,7 @@ export function useDraftCompletion(options: {
       timerRef.current = null;
       session.dismiss();
     };
-  }, [session, active, available, options.enabled, options.sessionKey, options.modelKey, options.modelRef, options.draft, options.projectId, options.conversationId, options.draftModelRef]);
+  }, [session, active, available, identity, options.modelOutcome, options.enabled, options.sessionKey, options.modelKey, options.modelRef, options.draft, options.projectId, options.conversationId, options.draftModelRef]);
 
   /** 即时编辑和 Escape 直接清理候选，迟到响应由请求控制器丢弃。 */
   const dismiss = useCallback(() => {

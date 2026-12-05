@@ -88,6 +88,8 @@ export type NativeSessionAction =
   | { type: 'attachments_changed'; attachments: NativeConversationAttachment[] }
   | { type: 'browser_submission_changed'; browserSubmission: ZeusBrowserPreparedSubmission | null }
   | { type: 'context_draft_changed'; contextDraft: ConversationContextDraft }
+  /** 草稿取回仅在收到原删除命令回执后进入编辑器。 */
+  | { type: 'draft_return_pending'; pending: NativeSessionState['pendingDraftReturn'] }
   | {
       type: 'send_started';
       clientUserMessageId: string;
@@ -325,6 +327,8 @@ export function sessionReducer(state: NativeSessionState, action: NativeSessionA
       return { ...state, browserSubmission: action.browserSubmission };
     case 'context_draft_changed':
       return { ...state, contextDraft: action.contextDraft };
+    case 'draft_return_pending':
+      return { ...state, pendingDraftReturn: action.pending, transcriptRevision: state.transcriptRevision + 1 };
     case 'send_started':
       return addOptimisticUserItem(state, action);
     case 'send_reconcile_progress': {
@@ -2059,6 +2063,7 @@ function submissionUserMessagePayload(submission: NativeQueuedSubmission): Recor
   return {
     delivery: submission.delivery ?? 'queue',
     ...(submission.questionAnswer ? { questionAnswer: submission.questionAnswer } : {}),
+    ...(submission.taskPushSubmission ? { taskPushSubmission: true } : {}),
     submissionId: submission.id,
     attachments: submission.attachments ?? [],
     ...(submission.browserComments?.length ? { browserComments: submission.browserComments } : {}),

@@ -3,7 +3,7 @@ import { mergeTaskProjection } from '../tasks/taskQueryStore.js';
 import { compareConversationWorkStartedDesc, cloneTaskManagementStatusConfig, defaultTaskManagementStatusConfig, matchesTaskDeadline, projectTerminalOutput, type TaskDeadlineFilter, temporaryWorkspaceId } from '@zeus/shared';
 import type { ConversationSearchTarget } from '../../session/ConversationNavigation.js';
 import type { DigitalTeamEntrySelection } from '../digital-teams/DigitalTeamWorkspace.js';
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { reuseConversationQueryValue } from '../conversations/conversationQueryReuse.js';
 import type { GlobalAgentSettingsHandle } from '../../settings/GlobalAgentSettingsPane.js';
 import { type AutomaticUpdateIndicatorState, loadAutomaticUpdateIndicatorFromMain } from '../../appShellBridge.js';
@@ -138,6 +138,7 @@ import {
   type TrackedTaskModelPushState,
 } from './workspaceSupport.js';
 import type { WorkspacePageProps } from './workspaceContracts.js';
+import { loadWorkspaceSelection, shouldRetryWorkspaceSelection, writeWorkspaceNavigation } from './workspaceNavigation.js';
 
 export function useWorkspaceQueryState(props: WorkspacePageProps) {
   /** 异步失败发生时使用最新界面语言，避免早期创建的回调固定中文。 */
@@ -217,7 +218,9 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     [setGitQuery],
   );
   const setPatchExportStatus = useCallback((updater: string | ((current: string) => string)) => setGitQuery('patchExportStatus', updater), [setGitQuery]);
-  const [nativeLegacyConversationDetails, setNativeLegacyConversationDetails] = useState<Record<string, ConversationHistoryItem>>({});
+  const [nativeLegacyConversationDetails, setNativeLegacyConversationDetails] = useState<Record<string, ConversationHistoryItem>>(() =>
+    props.initialRestoredLegacyConversation ? { [props.initialRestoredLegacyConversation.sourceId]: props.initialRestoredLegacyConversation.detail } : {},
+  );
   const [nativeLegacyMessageLoadState, setNativeLegacyMessageLoadState] = useState<'empty' | 'loading' | 'error'>('empty');
   const [nativeLegacyMessageError, setNativeLegacyMessageError] = useState<string | null>(null);
   const {
@@ -258,6 +261,10 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     updateNativeConversationChoiceProjectStates((current) => reuseConversationQueryValue(current, typeof update === 'function' ? update(current) : update));
   }, []);
   const [selectedNativeConversationId, setSelectedNativeConversationId] = useState<string | null>(() => props.initialSelectedNativeConversationId ?? null);
+  /** 已确认的会话可以来自恢复直读，暂时失败时由同一入口补齐。 */
+  const [restoredConversation, setRestoredConversation] = useState(props.initialRestoredConversation);
+  /** 只有当前窗口的初始地址可以通过后台读取恢复。 */
+  const [workspaceRestoreFailure, setWorkspaceRestoreFailure] = useState(props.initialWorkspaceRestoreFailure);
   /** 会话接管前保留目标问题或搜索结果的身份。 */
   const [pendingConversationDestination, setPendingConversationDestination] = useState<AsyncQuestionNotification | ConversationSearchTarget | null>(null);
   const selectedNativeConversationIdRef = useRef<string | null>(props.initialSelectedNativeConversationId ?? null);
@@ -348,9 +355,25 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   const [taskEvents, setTaskEvents] = useState<TaskEventRecord[]>(() => props.initialTaskEvents ?? []);
   const [taskTemplates, setTaskTemplates] = useState<TaskTemplateRecord[]>(() => props.initialTaskTemplates ?? []);
   const [archivedProjects, setArchivedProjects] = useState<ProjectRecord[]>(() => props.initialArchivedProjects ?? []);
-  const [conversationDraftOpen, setConversationDraftOpen] = useState(false);
-  const [projectDetail, setProjectDetail] = useState<ProjectRecord | undefined>(() => props.snapshot?.projects[0]);
-  const [taskDetail, updateTaskDetail] = useState<TaskRecord | undefined>(() => props.snapshot?.tasks[0]);
+  /** 重载必须先核对原编辑入口的项目与任务，不能把默认任务当作草稿归属。 */
+  const draftNavigation = props.initialWorkspaceNavigation?.draft;
+  const draftProjectId = props.initialWorkspaceNavigation?.projectId;
+  const [conversationDraftOpen, setConversationDraftOpen] = useState(
+    () =>
+      !props.initialWorkspaceRestoreFailure &&
+      Boolean(
+        draftNavigation &&
+        props.snapshot?.projects.some((project) => project.id === draftProjectId) &&
+        (!draftNavigation.taskId || props.snapshot.tasks.some((task) => task.projectId === draftProjectId && task.id === draftNavigation.taskId)),
+      ),
+  );
+  /** 重载时仍使用当前窗口的项目，已移除项目退回现有默认项目。 */
+  const [projectDetail, setProjectDetail] = useState<ProjectRecord | undefined>(() => props.snapshot?.projects.find((project) => project.id === props.initialWorkspaceNavigation?.projectId) ?? props.snapshot?.projects[0]);
+  const [taskDetail, updateTaskDetail] = useState<TaskRecord | undefined>(() =>
+    draftNavigation
+      ? props.snapshot?.tasks.find((task) => task.projectId === draftProjectId && task.id === draftNavigation.taskId)
+      : (props.snapshot?.tasks.find((task) => task.id === props.initialRestoredConversation?.taskId) ?? props.snapshot?.tasks[0]),
+  );
   /** 详情、实时事件与写回执统一比较修订，旧读取不能覆盖同一任务的新内容。 */
   const setTaskDetail = useCallback((value: SetStateAction<TaskRecord | undefined>): void => {
     updateTaskDetail((current) => {
@@ -864,7 +887,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     if (!activeProjectId || typeof window === 'undefined') return;
     if (window.location.hash === '#project-commands') {
       setProjectCommandsProjectId(activeProjectId);
-      window.history.replaceState(null, '', `#project-${activeProjectSection}`);
     }
   }, [activeProjectId]);
   useEffect(() => {
@@ -1125,10 +1147,109 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     if (focusedArchivedConversation) choicesById.set(focusedArchivedConversation.navigationId ?? focusedArchivedConversation.id, focusedArchivedConversation);
     return [...choicesById.values()].sort(compareConversationWorkStartedDesc);
   }, [focusedArchivedConversation, nativeConversationChoicesByProject, projectedTaskConversationChoices]);
-  const selectedNativeConversation = useMemo(
-    () => resolveSelectedNativeConversationForProject(nativeConversationChoices, selectedNativeConversationId, activeProjectId),
-    [activeProjectId, nativeConversationChoices, selectedNativeConversationId],
-  );
+  const selectedNativeConversation = useMemo(() => {
+    const choice = resolveSelectedNativeConversationForProject(nativeConversationChoices, selectedNativeConversationId, activeProjectId);
+    /** 精确读取的会话可能超出侧栏当前分页。 */
+    return choice ?? (restoredConversation && restoredConversation.id === selectedNativeConversationId && restoredConversation.projectId === activeProjectId ? restoredConversation : null);
+  }, [activeProjectId, nativeConversationChoices, restoredConversation, selectedNativeConversationId]);
+  const settingsReturnTarget = props.shellNavigation?.settingsReturnTarget;
+  const addressNavigationRevision = props.shellNavigation?.addressNavigationRevision;
+  const visibleConversationId = selectedNativeConversation?.id;
+  /** 补读原项目失败时可以先显示已有侧栏；主动切走后不接受迟到恢复。 */
+  const initialVisibleProject = useRef(activeProjectId);
+  const initialNavigation = props.initialWorkspaceNavigation;
+  const workspaceTarget = activeNavTarget === 'settings' ? settingsReturnTarget : activeNavTarget;
+  const pendingNavigation =
+    workspaceRestoreFailure &&
+    initialNavigation &&
+    !conversationDraftOpen &&
+    !selectedNativeConversationId &&
+    activeProjectId === initialVisibleProject.current &&
+    activeProjectSection === initialNavigation.section &&
+    workspaceTarget === (initialNavigation.target === 'settings' ? initialNavigation.settingsReturnTarget : initialNavigation.target)
+      ? initialNavigation
+      : undefined;
+  /** 保留可操作的导航栏，只有连接与临时 HTTP 错误继续重读。 */
+  const workspaceRestoreRetryable = Boolean(workspaceRestoreFailure && shouldRetryWorkspaceSelection(workspaceRestoreFailure.error));
+  useLayoutEffect(() => {
+    if (!workspaceRestoreFailure) return;
+    if (!pendingNavigation) {
+      setWorkspaceRestoreFailure(undefined);
+      return;
+    }
+    const client = props.commandClient;
+    if (!client || !workspaceRestoreRetryable) return;
+    let stopped = false;
+    /** 仅等待临时不可用的记录，无需重载窗口或阻止其它页面。 */
+    const retry = async (): Promise<void> => {
+      try {
+        const selection = await loadWorkspaceSelection(client, pendingNavigation, snapshotRef.current);
+        if (stopped) return;
+        if (selection) {
+          const { project, task, conversation, legacyConversation } = selection;
+          setSnapshot({
+            ...snapshotRef.current,
+            kind: 'change',
+            projects: [project],
+            tasks: task ? [task] : [],
+          });
+          setProjectDetail(project);
+          setTaskDetail(task);
+          if (conversation) {
+            setRestoredConversation(conversation);
+            setSelectedNativeConversationId(conversation.id);
+            setSelectedNativeConversationPresentation('history');
+          }
+          if (pendingNavigation.draft && (!pendingNavigation.draft.taskId || pendingNavigation.draft.taskId === task?.id)) {
+            setConversationDraftOpen(true);
+            setNewConversationFocusRequest((current) => current + 1);
+          }
+          if (legacyConversation) setNativeLegacyConversationDetails((current) => ({ ...current, [legacyConversation.sourceId]: legacyConversation.detail }));
+        }
+        setWorkspaceRestoreFailure(undefined);
+      } catch (error) {
+        if (stopped) return;
+        if (shouldRetryWorkspaceSelection(error)) timer = window.setTimeout(() => void retry(), 3_000);
+        else setWorkspaceRestoreFailure({ error });
+      }
+    };
+    let timer = window.setTimeout(() => void retry(), 1_000);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [pendingNavigation, props.commandClient, setSnapshot, setTaskDetail, workspaceRestoreFailure, workspaceRestoreRetryable]);
+  useLayoutEffect(() => {
+    if (!settingsReturnTarget || typeof window === 'undefined') return;
+    /** 页面身份和已显示的内容同时提交，避免保留其他项目或已关闭会话的 URL。 */
+    const isProjectView = workspaceTarget === 'projects' || workspaceTarget === 'conversations';
+    const conversationId = isProjectView && activeProjectSection === 'sessions' && !conversationDraftOpen ? (visibleConversationId ?? pendingNavigation?.conversationId) : undefined;
+    const draft = isProjectView && activeProjectSection === 'sessions' && conversationDraftOpen ? (taskDetail?.projectId === activeProjectId && taskDetail ? { taskId: taskDetail.id } : {}) : pendingNavigation?.draft;
+    let hash = `#${activeNavTarget}`;
+    if (activeNavTarget === 'settings') {
+      hash = `#settings-${settingsCategory}`;
+    } else if (isProjectView && activeProjectId) {
+      /** 尚未消费的命令地址和打开的 Git 深链接交给各自现有的入口。 */
+      const explicitToolAddress = (window.location.hash === '#project-commands' && !projectCommandsProjectId) || (projectGitOpen && ['#project-git', '#project-code-git', '#git-diff'].includes(window.location.hash));
+      const sectionAddress = activeProjectSection === 'code' ? '#project-code-source' : `#project-${activeProjectSection}`;
+      hash = explicitToolAddress ? window.location.hash : sectionAddress;
+    }
+    writeWorkspaceNavigation({ target: activeNavTarget, settingsReturnTarget, section: activeProjectSection, projectId: pendingNavigation?.projectId ?? activeProjectId, conversationId, draft }, hash);
+  }, [
+    activeNavTarget,
+    activeProjectId,
+    activeProjectSection,
+    addressNavigationRevision,
+    conversationDraftOpen,
+    pendingNavigation,
+    projectCommandsProjectId,
+    projectGitOpen,
+    settingsCategory,
+    settingsReturnTarget,
+    taskDetail,
+    visibleConversationId,
+    workspaceTarget,
+  ]);
   const selectedNativeConversationResolvedPresentation = selectedNativeConversation
     ? resolveNativeConversationSelectionPresentation(
         selectedNativeConversation,
@@ -1642,6 +1763,9 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     props,
     actionState,
     activeNavTarget,
+    /** 已打开的会话正在恢复时，工作面不应误显示为新会话。 */
+    workspaceConversationRestorePending: Boolean(pendingNavigation?.conversationId),
+    workspaceRestoreFailure: pendingNavigation && !workspaceRestoreRetryable ? workspaceRestoreFailure : undefined,
     activeProjectId,
     activeProjectIdRef,
     activeProjectSection,

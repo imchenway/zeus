@@ -1687,6 +1687,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       /** 分列保存的模型 ID 可能含冒号，先与连接组合再作为完整身份使用。 */
       const selected = snapshot.conversation.nextTurnSettings?.model ?? (conversation.modelId && sourceId ? modelRef(sourceId, conversation.modelId) : conversation.providerModel);
       if (!selected) return null;
+      if (sourceId && selected === conversation.modelId) return modelRef(sourceId, selected);
       if (parseModelRef(selected)) return selected;
       return sourceId ? modelRef(sourceId, selected) : null;
     },
@@ -1697,8 +1698,9 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     antigravity,
     recordDiagnostic: inputSuggestionDiagnostics?.record,
     flushDiagnostics: inputSuggestionDiagnostics?.flush,
-    loadModels: (scope) => loadTextGenerationModels({ scope }),
-    loadModel: async (selectedModelRef) => (await loadTextGenerationModels({ selectedModelRef })).items.find((model) => model.id === selectedModelRef),
+    codexEnabled: codexNativeEnabled,
+    loadModels: (scope) => loadTextGenerationModels({ scope, purpose: scope === 'automation' ? 'agent' : 'text' }),
+    loadModel: async (selectedModelRef) => (await loadTextGenerationModels({ selectedModelRef, purpose: 'text' })).items.find((model) => model.id === selectedModelRef),
     readSources: async (projectId, conversationId) => {
       /** 项目规则使用登记的项目根，与正常会话一致；新草稿不猜测项目归属。 */
       const project = projectId ? projects.getById(projectId) : undefined;
@@ -2236,9 +2238,9 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       },
       prepareQueueReroute: prepareConversationQueueReroute,
       queueReroute: ({ params, prepared }) => applyConversationQueueReroute(params, prepared as Parameters<typeof applyConversationQueueReroute>[1]),
-      queueDelete: ({ params }) => {
+      queueDelete: ({ params, returnToDraft }) => {
         requireNativeQueueConversation(params);
-        return conversationQueueCoreMutations.delete({ conversationId: params.conversationId, submissionId: params.submissionId });
+        return conversationQueueCoreMutations.delete({ conversationId: params.conversationId, submissionId: params.submissionId, returnToDraft });
       },
       /** 从同一入口把指定轮次交给当前会话的 Provider。 */
       queueSendNow: async ({ params, expectedTurnId, operationIdentity, providerWriteLifecycle }) => {

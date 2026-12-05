@@ -519,7 +519,7 @@ export async function startDesktopLocalServer(options: StartDesktopLocalServerOp
       try {
         await heartbeat();
       } catch {
-        // 恢复可能包含重新发现、启动与窗口 reload；不能让它占住心跳单飞，
+        // 恢复可能包含重新发现、启动和端点切换；不能让它占住心跳单飞，
         // attach 更新 client 后下一轮心跳必须能立即给新宿主续租。
         void recover(false).catch(() => undefined);
       }

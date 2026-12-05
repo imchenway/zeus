@@ -279,6 +279,8 @@ export function createDesktopApi(transport: DesktopTransport) {
     getStartupSettings: () => transport.invoke('zeus:startup-settings:get'),
     /** 读取当前界面获准使用的本地服务配置。 */
     getLocalServerConfig: () => transport.invoke('zeus:get-local-server-config'),
+    /** 宿主已完成交接，工作窗口可以重新取得端点并续接事件。 */
+    onLocalServerRestarted: (listener: () => void) => transport.subscribe('zeus:local-server-restarted', listener),
     /** 按项目与会话身份读取界面缓存。 */
     loadSessionViewCache: (identity: { projectId: string; conversationId: string }) => transport.invoke('zeus:session-view-cache:load', identity),
     /** 请求保存当前会话的界面缓存。 */

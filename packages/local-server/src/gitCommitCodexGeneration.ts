@@ -1,4 +1,4 @@
-import type { CodexServiceTierId } from '@zeus/shared';
+import { lowestTextReasoningEffort, parseModelRef, redactUserFacingErrorDetails, type CodexServiceTierId } from '@zeus/shared';
 import { createCodexAppServerManager, type CodexAppServerManager } from '@zeus/ai-runtime';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -144,6 +144,8 @@ export interface CodexTextGenerationInput {
   preserveWhitespace?: boolean;
   /** 可选的目录推理档位；调用前再次核对支持范围。 */
   effort?: string;
+  /** 输入建议没有指定档位时，从实际生成进程的目录中选择最低推理深度。 */
+  useLowestEffort?: boolean;
   /** 不传时使用标准速度，调用方可按模型目录选择加速档位。 */
   serviceTier?: CodexServiceTierId | null;
 }
@@ -194,7 +196,8 @@ export async function generateCodexCommitMessage(input: GitCommitMessageInput, o
 /** 使用独立临时会话生成文本；工具或交互请求立即判失败并关闭进程。 */
 export async function generateCodexText(input: CodexTextGenerationInput, options: CodexTextGenerationOptions): Promise<{ text: string; model: string }> {
   /** 完整模型身份不能隐式降级到其他模型。 */
-  const modelId = input.modelRef.startsWith('codex:') ? input.modelRef.slice('codex:'.length) : '';
+  const reference = parseModelRef(input.modelRef);
+  const modelId = reference?.sourceId === 'codex' ? reference.modelId : null;
   if (!modelId) throw new Error('请选择可用的 Codex 模型。');
   /** 建议和提交说明均采用已有轻量传输管理器。 */
   const manager = options.manager ?? textManager(options.codexHome);
@@ -217,7 +220,7 @@ export async function generateCodexText(input: CodexTextGenerationInput, options
     clearTimeout(timer);
     timer = setTimeout(() => {
       cancelled = true;
-      rejectWait(new Error(`Codex ${stage}超时，请重试。`));
+      rejectWait(Object.assign(new Error(`Codex ${stage}超时，请重试。`), { code: 'ZEUS_CODEX_RPC_TIMEOUT' }));
     }, ms);
   };
   try {
@@ -235,15 +238,17 @@ export async function generateCodexText(input: CodexTextGenerationInput, options
       progress('初始化服务');
       const capabilities = await manager.ensureReady({ commandPath: options.commandPath, ...(options.externalAgentHome ? { externalAgentHome: options.externalAgentHome } : {}) });
       if (cancelled) throw new Error('提交说明生成已取消。');
-      const model = capabilities.models.find((item) => item.model === modelId && item.raw.hidden !== true);
-      if (!model) throw new Error('所选 Codex 模型已不可用，请刷新模型列表。');
+      const catalog = capabilities.models.filter((item) => item.raw.hidden !== true);
+      const model = catalog.find((item) => item.id === modelId) ?? catalog.find((item) => item.model === modelId);
+      if (!model) throw Object.assign(new Error(`所选 Codex 模型 ${modelId} 已不可用，请刷新模型列表。`), { code: 'ZEUS_CODEX_MODEL_UNAVAILABLE' });
       /** 显式设置优先；旧入口未选档位时保持低档位并尊重模型目录默认值。 */
-      const effort = input.effort || (['low', 'minimal', 'none'] as const).find((value) => model.supportedReasoningEfforts.includes(value)) || model.defaultReasoningEffort || model.supportedReasoningEfforts[0];
-      if (effort && !model.supportedReasoningEfforts.includes(effort)) throw new Error('所选模型不支持此推理深度，请重新选择。');
+      const defaultEffort = input.useLowestEffort ? lowestTextReasoningEffort(model.supportedReasoningEfforts) : (['low', 'minimal', 'none'] as const).find((value) => model.supportedReasoningEfforts.includes(value));
+      const effort = input.effort || defaultEffort || model.defaultReasoningEffort || model.supportedReasoningEfforts[0];
+      if (effort && !model.supportedReasoningEfforts.includes(effort)) throw Object.assign(new Error('所选模型不支持此推理深度，请重新选择。'), { code: 'ZEUS_CODEX_EFFORT_UNAVAILABLE' });
       progress('读取账户');
       const account = await manager.readAccount();
       if (cancelled) throw new Error('提交说明生成已取消。');
-      if (!account.signedIn && account.requiresOpenaiAuth) throw new Error('请先在 Zeus 中登录 Codex。');
+      if (!account.signedIn && account.requiresOpenaiAuth) throw Object.assign(new Error('请先在 Zeus 中登录 Codex。'), { code: 'ZEUS_CODEX_LOGIN_REQUIRED' });
       progress('创建临时会话');
       const thread = await manager.startThread({
         model: model.model,
@@ -264,7 +269,7 @@ export async function generateCodexText(input: CodexTextGenerationInput, options
         unsubscribe = manager.subscribe((event) => {
           const params = asRecord(event.params);
           if (['transport/process_exit', 'transport/process_error', 'transport/protocol_error'].includes(event.method)) {
-            reject(new Error('Codex 生成连接中断，请重新生成。'));
+            reject(Object.assign(new Error('Codex 生成连接中断。'), { code: event.method === 'transport/protocol_error' ? 'ZEUS_NATIVE_PROVIDER_EVENT_INVALID' : 'ZEUS_CODEX_GENERATION_EXITED' }));
             return;
           }
           if (params.threadId !== threadId) return;
@@ -277,7 +282,7 @@ export async function generateCodexText(input: CodexTextGenerationInput, options
             options.onText?.([...streamed.values()].join('\n').slice(0, 10_000));
           }
           if (event.method === 'error' && (params.willRetry !== true || options.stopOnRetry)) {
-            reject(new Error('Codex 模型请求失败，请检查网络、登录状态或额度后重试。'));
+            reject(codexTextProviderError(params.error));
             return;
           }
           if (event.requestId !== undefined || (event.method === 'item/started' && !['userMessage', 'agentMessage', 'reasoning'].includes(String(item.type)))) {
@@ -288,7 +293,7 @@ export async function generateCodexText(input: CodexTextGenerationInput, options
           if (event.method === 'turn/completed') {
             const turn = asRecord(params.turn);
             if (turn.status !== 'completed') {
-              reject(new Error('Codex 未完成生成，请检查登录状态或额度后重试。'));
+              reject(codexTextProviderError(turn.error));
               return;
             }
             for (const entry of Array.isArray(turn.items) ? turn.items : []) {
@@ -333,6 +338,17 @@ export async function generateCodexText(input: CodexTextGenerationInput, options
     }
   }
 }
+/** 保留官方错误分类；连接异常携带 HTTP 状态时按该状态决定能否重试。 */
+function codexTextProviderError(value: unknown): Error {
+  const error = asRecord(value);
+  const info = error.codexErrorInfo;
+  const [variant, detail] = Object.entries(asRecord(info))[0] ?? [];
+  const status = asRecord(detail).httpStatusCode;
+  const code = typeof info === 'string' ? info : typeof status === 'number' ? `ZEUS_MODEL_HTTP_${status}` : variant;
+  const message = typeof error.message === 'string' && error.message ? redactUserFacingErrorDetails(error.message) : 'Codex 未完成文本生成。';
+  return Object.assign(new Error(message), { code: code || 'ZEUS_CODEX_TURN_FAILED' });
+}
+
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }

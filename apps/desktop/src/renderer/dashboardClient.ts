@@ -51,27 +51,41 @@ export interface DashboardClient
 }
 
 /** Renderer API client：只组合 bounded-context client 与统一本机 transport。 */
-export function createDashboardClient(options: DashboardClientOptions): DashboardClient {
+export function createDashboardClient(options: DashboardClientOptions): DashboardClient & {
+  reconnectLocalServer: () => Promise<void>;
+  getHostTransition: () => DashboardClientOptions['executionHostTransition'];
+  subscribeHostTransition: (listener: () => void) => () => void;
+} {
   /** HTTP 与事件流共用最近一次由 Main 确认的连接。 */
   let currentOptions = options;
   /** 同一客户端只保留一个连接刷新，避免并发交接和迟到配置相互覆盖。 */
   let refreshingConnection: Promise<DashboardClientOptions> | null = null;
+  let hostGeneration = 0;
+  let configuredGeneration = 0;
+  const hostTransitionListeners = new Set<() => void>();
   /** 所有恢复入口合流到 Main 的真实宿主恢复，不在业务客户端创建重试循环。 */
-  const refreshConnection = options.refreshLocalServerConfig
+  const refreshLocalServerConfig = options.refreshLocalServerConfig;
+  const refreshConnection = refreshLocalServerConfig
     ? () => {
         if (refreshingConnection) return refreshingConnection;
         refreshingConnection = (async () => {
-          /** 刷新期间保留 Renderer 专用端口与观察器。 */
-          const refreshLocalServerConfig = currentOptions.refreshLocalServerConfig;
-          if (!refreshLocalServerConfig) return currentOptions;
-          /** Main 会等待真实交接并确认心跳，不能提前用旧端口重试。 */
-          const refreshed = await refreshLocalServerConfig();
+          // 读取期间若再次交接，丢弃旧回执，新请求继续等待当前宿主。
+          let generation: number;
+          let refreshed: DashboardClientOptions;
+          do {
+            generation = hostGeneration;
+            refreshed = await refreshLocalServerConfig();
+          } while (generation !== hostGeneration);
+          const changedHost = configuredGeneration !== generation || refreshed.baseUrl !== currentOptions.baseUrl || refreshed.apiToken !== currentOptions.apiToken;
           currentOptions = {
             ...refreshed,
             refreshLocalServerConfig,
             projectGitWorkbench: currentOptions.projectGitWorkbench,
             onPerformanceSpan: currentOptions.onPerformanceSpan,
           };
+          configuredGeneration = generation;
+          if (changedHost) transport.disconnectEvents();
+          for (const listener of hostTransitionListeners) listener();
           return currentOptions;
         })().finally(() => {
           refreshingConnection = null;
@@ -81,6 +95,7 @@ export function createDashboardClient(options: DashboardClientOptions): Dashboar
     : undefined;
   const transport = createLocalApiTransport({
     getConnection: () => currentOptions,
+    getRequestConnection: () => (configuredGeneration !== hostGeneration && refreshConnection ? refreshConnection() : currentOptions),
     refreshConnection,
     onPerformanceSpan: (span) => currentOptions.onPerformanceSpan?.(span),
   });
@@ -99,6 +114,17 @@ export function createDashboardClient(options: DashboardClientOptions): Dashboar
   const remoteControl = createRemoteControlApiClient(transport);
 
   return {
+    reconnectLocalServer: async () => {
+      hostGeneration += 1;
+      // 旧宿主可能仍在退出；先让订阅进入重连，首次读取新端点失败也能继续恢复。
+      transport.disconnectEvents();
+      await refreshConnection?.();
+    },
+    getHostTransition: () => currentOptions.executionHostTransition,
+    subscribeHostTransition: (listener) => {
+      hostTransitionListeners.add(listener);
+      return () => hostTransitionListeners.delete(listener);
+    },
     memory,
     ...automations,
     ...notifications,

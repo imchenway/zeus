@@ -177,6 +177,8 @@ export type NativeSubmissionRecoveryKind = 'interaction_response';
 export interface NativeQueuedSubmission {
   /** 内部提交保留队列与恢复能力，展示为系统操作而非用户发言。 */
   internalOperation?: boolean;
+  /** 任务推送保留冻结任务输入，不能恢复为普通文本消息。 */
+  taskPushSubmission?: boolean;
   /** 明确关联被取消的原提交，实时与重新加载均可清理其临时气泡。 */
   replacementOfSubmissionId?: string;
   /** 绑定原始异步问题，沿用现有提交及确认链路。 */

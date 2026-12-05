@@ -5,7 +5,7 @@ import { CircleNotchIcon } from '@phosphor-icons/react/dist/csr/CircleNotch';
 import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { WarningCircleIcon } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import { CheckIcon } from '@phosphor-icons/react/dist/csr/Check';
-import type { InputSuggestionResult } from '@zeus/shared';
+import { inputSuggestionNeedsModelSettings, type InputSuggestionResult } from '@zeus/shared';
 import { IconTooltip } from '../ui/IconTooltip.js';
 import { formatVisibleApplicationError, reportApplicationError } from '../ui/ApplicationErrorDialog.js';
 import type { ComposerInputHandle } from './MarkdownComposerEditor.js';
@@ -65,7 +65,15 @@ function CompletionSparkle() {
 }
 
 /** 星光按钮固定在输入区右上角，忙碌时同一个入口取消生成。 */
-export function InputSuggestionButton(props: { suggestion: SuggestionState; draft: string; inputRef: RefObject<ComposerInputHandle | null>; language: SessionUiLanguage; configured: boolean }) {
+export function InputSuggestionButton(props: {
+  suggestion: SuggestionState;
+  draft: string;
+  inputRef: RefObject<ComposerInputHandle | null>;
+  language: SessionUiLanguage;
+  configured: boolean;
+  onOpenSettings?: () => void;
+  onChooseModel?: () => void;
+}) {
   /** 每个输入框独立关联图标和浮层，不与其他会话共用 DOM 身份。 */
   const previewId = useId();
   /** 浮层关闭后键盘焦点可返回原图标。 */
@@ -86,8 +94,12 @@ export function InputSuggestionButton(props: { suggestion: SuggestionState; draf
   }, [hasPreview, previewRef, props.suggestion.requestId, props.suggestion.claimPreview]);
   /** 配置、超时和生成失败仍占用原图标区域，不在输入框下方增加错误行。 */
   const failed = ['failed', 'timed_out', 'model_unavailable', 'effort_unavailable', 'service_tier_unavailable'].includes(props.suggestion.reason ?? '');
-  /** 失败不锁定入口；允许输入时，同一按钮直接重试生成。 */
-  const canRetry = failed && props.suggestion.available;
+  /** 只有可能从重试恢复的生成失败才使用重试入口。 */
+  const canRetry = failed && !props.suggestion.permanentFailure && props.suggestion.available;
+  /** 已知配置故障直接打开能修正它的入口，其余故障展示诊断。 */
+  const chooseConversationModel = props.suggestion.reason === 'model_unavailable' && props.suggestion.followsConversation && Boolean(props.onChooseModel);
+  const configurationFailure = inputSuggestionNeedsModelSettings(props.suggestion.reason);
+  const configure = chooseConversationModel ? props.onChooseModel : configurationFailure || !props.configured ? props.onOpenSettings : undefined;
   /** 自动补全复用星光状态，等待中的输入建议与失败操作优先。 */
   const completing = props.suggestion.completionPending && !props.suggestion.pending && !failed;
   /** 加载、无需改写和错误只进入提示及读屏说明，不进入用户草稿。 */
@@ -103,11 +115,15 @@ export function InputSuggestionButton(props: { suggestion: SuggestionState; draf
       ? props.language === 'zh-CN'
         ? '正在补全…'
         : 'Completing your draft…'
-      : props.suggestion.reason === 'failed' && props.suggestion.cause
-        ? formatVisibleApplicationError(props.suggestion.cause, props.language === 'zh-CN' ? 'zh-CN' : 'en')
-        : props.suggestion.reason
-          ? feedback[props.suggestion.reason][props.language]
-          : '';
+      : props.suggestion.reason === 'model_unavailable'
+        ? props.language === 'zh-CN'
+          ? `输入建议模型 ${props.suggestion.modelRef} 不可用。${chooseConversationModel ? '请在输入框的模型菜单中选择可用模型。' : '请在「设置 → 通用 → 输入建议」中选择可用模型。'}`
+          : `Suggestion model ${props.suggestion.modelRef} is unavailable. ${chooseConversationModel ? 'Choose an available model in the composer.' : 'Choose an available model in Settings → General → Input suggestions.'}`
+        : props.suggestion.reason === 'failed' && props.suggestion.cause
+          ? formatVisibleApplicationError(props.suggestion.cause, props.language === 'zh-CN' ? 'zh-CN' : 'en')
+          : props.suggestion.reason
+            ? feedback[props.suggestion.reason][props.language]
+            : '';
   /** 自动建议持续重试；手动操作显示原有两次重试上限。 */
   const retryProgress = `${props.suggestion.retryAttempt}${props.suggestion.trigger === 'automatic' ? '' : '/2'}`;
   /** 重试进度仍使用同一个图标和提示，等待期间允许取消且不闪现错误。 */
@@ -123,31 +139,39 @@ export function InputSuggestionButton(props: { suggestion: SuggestionState; draf
         ? `${props.language === 'zh-CN' ? '自动重试后仍未成功。' : 'Automatic retry did not succeed. '}${outcomeMessage}`
         : outcomeMessage;
   /** 提示说明点击时将执行的操作，图标不代替名称。 */
-  const actionLabel = failed
-    ? canRetry
+  const actionLabel = configure
+    ? chooseConversationModel
       ? props.language === 'zh-CN'
-        ? '点击重试生成'
-        : 'Retry generation'
+        ? '选择会话模型'
+        : 'Choose conversation model'
       : props.language === 'zh-CN'
-        ? '查看详情'
-        : 'View details'
-    : !props.configured
-      ? props.language === 'zh-CN'
-        ? '请先在通用设置选择输入建议模型'
-        : 'Choose a suggestion model in General settings'
-      : props.suggestion.pending
+        ? '打开输入建议设置'
+        : 'Open input suggestion settings'
+    : failed
+      ? canRetry
         ? props.language === 'zh-CN'
-          ? '取消生成'
-          : 'Cancel generation'
-        : readyToUse
-          ? useLabel
-          : hasPreview
-            ? props.language === 'zh-CN'
-              ? '重新生成输入建议'
-              : 'Regenerate input suggestion'
-            : props.language === 'zh-CN'
-              ? '生成输入建议'
-              : 'Generate input suggestion';
+          ? '点击重试生成'
+          : 'Retry generation'
+        : props.language === 'zh-CN'
+          ? '查看详情'
+          : 'View details'
+      : !props.configured
+        ? props.language === 'zh-CN'
+          ? '请先在通用设置选择输入建议模型'
+          : 'Choose a suggestion model in General settings'
+        : props.suggestion.pending
+          ? props.language === 'zh-CN'
+            ? '取消生成'
+            : 'Cancel generation'
+          : readyToUse
+            ? useLabel
+            : hasPreview
+              ? props.language === 'zh-CN'
+                ? '重新生成输入建议'
+                : 'Regenerate input suggestion'
+              : props.language === 'zh-CN'
+                ? '生成输入建议'
+                : 'Generate input suggestion';
   /** 读屏名称保留实际动作和状态，不重复解释快捷键操作。 */
   const label = [message, actionLabel].filter(Boolean).join(' ');
   /** 生成期间统一显示简短状态，常态保留名称和快捷键，故障保留具体反馈。 */
@@ -172,15 +196,16 @@ export function InputSuggestionButton(props: { suggestion: SuggestionState; draf
           type="button"
           className="session-suggestion-button"
           aria-label={label}
-          data-error={failed || undefined}
+          data-error={(failed && props.suggestion.trigger === 'manual') || undefined}
           data-ready={hasPreview || readyToUse || undefined}
           aria-haspopup={hasPreview ? 'dialog' : undefined}
           aria-expanded={hasPreview ? previewOpen : undefined}
           aria-controls={hasPreview ? previewId : undefined}
-          disabled={!props.suggestion.available && !props.suggestion.pending && !failed}
+          disabled={!props.suggestion.available && !props.suggestion.pending && !failed && !configure}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             if (props.suggestion.pending) props.suggestion.dismiss(props.suggestion.requestId ?? undefined);
+            else if (configure) configure();
             else if (canRetry) {
               // 复用主动生成入口，立即进入加载状态；错误原因仍可在重试前悬停或聚焦查看。
               event.preventDefault();
@@ -189,6 +214,7 @@ export function InputSuggestionButton(props: { suggestion: SuggestionState; draf
               reportApplicationError(props.suggestion.cause ?? message, {
                 language: props.language === 'zh-CN' ? 'zh-CN' : 'en',
                 title: props.language === 'zh-CN' ? '输入建议生成失败' : 'Input suggestion failed',
+                summary: outcomeMessage,
                 showDetails: true,
               });
             else if (readyToUse) {

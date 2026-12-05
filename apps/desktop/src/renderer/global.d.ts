@@ -127,6 +127,7 @@ declare global {
       reportHomeInteractive: () => void;
       getStartupSettings: () => Promise<import('./features/settings/settingsContracts.js').AppShellSettings | null>;
       getLocalServerConfig: () => Promise<DashboardClientOptions>;
+      onLocalServerRestarted?: (listener: () => void) => () => void;
       loadSessionViewCache: (identity: { projectId: string; conversationId: string }) => Promise<unknown | null>;
       persistSessionViewCache: (value: import('./session/sessionHotCache.js').PersistedSessionViewCache) => void;
       runStorageRecoveryPreflightAndRestart: () => Promise<{

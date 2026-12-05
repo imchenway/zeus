@@ -608,11 +608,11 @@ export function resolveTaskModelPushInitialForm(
 ): TaskModelPushForm {
   /** 未读取仓库时不猜测工作区方式，完整查询会继续执行原有协调。 */
   const repositories = capabilities.repositories ?? [];
-  const availableModels = capabilities.models.filter((model) => model.available !== false);
-  const rememberedModel = resolveModelCapability(availableModels, remembered?.model);
+  const rememberedModel = resolveModelCapability(capabilities.models, remembered?.model);
   // 已记住或已配置的模型失效时等待用户明确选择。
   const requestedModel = remembered?.model || capabilities.preferredModel;
-  const selectedModel = requestedModel ? resolveModelCapability(availableModels, requestedModel) : availableModels[0];
+  const candidate = requestedModel ? resolveModelCapability(capabilities.models, requestedModel) : capabilities.models.find((model) => model.available !== false);
+  const selectedModel = candidate?.available !== false ? candidate : null;
   const effort = rememberedModel && remembered && selectedModel?.supportedReasoningEfforts.includes(remembered.effort) ? remembered.effort : (selectedModel?.defaultReasoningEffort ?? selectedModel?.supportedReasoningEfforts[0] ?? '');
   // 模型目录未就绪不能阻断本地仓库表单，模型到达后由既有选择器补齐模型能力。
   const normalizedServiceTier = selectedModel ? normalizeServiceTierSelection(remembered?.serviceTier ?? { type: 'standard' }, selectedModel) : { selection: remembered?.serviceTier ?? { type: 'standard' as const }, downgraded: false };
@@ -798,7 +798,7 @@ export function TaskModelPushModal(props: {
   const requestedModel = resolveModelCapability(runtimeCapabilities?.models, props.form.model);
   /** 目录选项使用稳定引用，历史型号已解析时也用它匹配选中项。 */
   const modelValue = requestedModel?.id ?? props.form.model;
-  const modelPresentation = useMemo(() => presentModelOptions(runtimeCapabilities?.models ?? [], modelValue, props.language), [modelValue, props.language, runtimeCapabilities?.models]);
+  const modelPresentation = useMemo(() => presentModelOptions(runtimeCapabilities?.models ?? [], modelValue, props.language, { preserveMissingSelection: Boolean(modelValue) }), [modelValue, props.language, runtimeCapabilities?.models]);
   // 目录变化不能静默替换用户选中的模型；失效时保留原选择并请求处理。
   const selectedModel = requestedModel?.available === false ? undefined : requestedModel;
   if (!props.open || !props.task) return null;
@@ -974,7 +974,7 @@ export function TaskModelPushModal(props: {
                   value={modelValue}
                   options={modelPresentation.options}
                   pinning={modelPresentation.pinning}
-                  triggerLabel={selectedModel ? modelPresentation.triggerLabel : props.form.model || (zh ? '选择或接入模型' : 'Choose or connect a model')}
+                  triggerLabel={modelValue ? modelPresentation.triggerLabel : zh ? '选择或接入模型' : 'Choose or connect a model'}
                   triggerIcon={modelValue ? modelProviderOptionForRef(modelValue).icon : undefined}
                   onChange={onModelChange}
                   disabled={!runtimeCapabilities || modelPresentation.options.length === 0 || busy || Boolean(props.form.stageId)}

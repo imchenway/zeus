@@ -10,6 +10,13 @@ export function interruptedSubmissionDelivery(deliveries: CommandDeliveryReposit
   return hasUnwrittenSubmissionEvidence(deliveries, submission, 'turn') ? 'not_sent' : 'outcome_unknown';
 }
 
+/** 退出记录必须以当前历史和外发证据确认原消息未送达，才能改动。 */
+export function isUnsentInterruptedSubmission(submissions: ConversationSubmissionRepository, deliveries: CommandDeliveryRepository, submission: ZeusConversationSubmissionRecord): boolean {
+  if (submission.status !== 'cancelled') return false;
+  const interrupted = submissions.listInterruptedSubmissionsByConversation(submission.conversationId).find((candidate) => candidate.id === submission.id);
+  return Boolean(interrupted && interruptedSubmissionDelivery(deliveries, interrupted) === 'not_sent');
+}
+
 const nonBlockingFailedPausedReasons = new Set(['preflight_failed', 'route_switch_failed', 'runtime_rejected', 'semantic_route_changed', 'upgrade_interrupted', 'configuration_mismatch', 'conflict_preparation_failed']);
 
 /** 结果未知、退出待确认或停止待确认属于安全闸机，自动排空不得越过。 */
@@ -127,14 +134,25 @@ export class ConversationQueueCoreMutationApplication {
     return this.options.snapshot(input.conversationId);
   }
 
-  delete(input: { conversationId: string; submissionId: string }): unknown {
+  /** 取回草稿必须与删除原提交在同一事务内核对未发送证据。 */
+  delete(input: { conversationId: string; submissionId: string; returnToDraft?: boolean }): unknown {
     const submission = this.requireOwnedSubmission(input.conversationId, input.submissionId);
     if (planControlModeForSubmission(submission)) throw mutationError('ZEUS_PLAN_CONTROL_SUBMISSION_IMMUTABLE', 'Plan control submissions cannot be deleted.');
     if (submission.providerTurnId) {
       throw mutationError('ZEUS_NATIVE_SUBMISSION_NOT_EDITABLE', 'Submissions that already entered a Provider turn cannot be deleted.');
     }
-    if (!isQueueMemberStatus(submission.status)) {
+    const restartInterrupted = isUnsentInterruptedSubmission(this.options.submissions, this.options.commandDeliveries, submission);
+    if (!isQueueMemberStatus(submission.status) && !restartInterrupted) {
       throw mutationError('ZEUS_NATIVE_SUBMISSION_NOT_EDITABLE', 'Only queued, paused, or failed submissions can be deleted.');
+    }
+    if (input.returnToDraft) {
+      const persisted = parseJsonRecord(submission.inputJson);
+      if (persisted.internalOperation === true || isRecord(persisted.taskPushLayout) || isRecord(persisted.questionAnswer) || typeof persisted.requestAnswerId === 'string') {
+        throw mutationError('ZEUS_CONVERSATION_STRUCTURED_SUBMISSION_NOT_DRAFT', '此消息包含结构化操作，不能退回普通草稿。');
+      }
+      if (!restartInterrupted && !hasUnwrittenSubmissionEvidence(this.options.commandDeliveries, submission, 'turn')) {
+        throw mutationError('ZEUS_NATIVE_SUBMISSION_DELIVERY_UNCONFIRMED', '尚未确认这条消息未发送，不能退回草稿。');
+      }
     }
     const queuedBeforeDelete = this.queueEntries(input.conversationId);
     const deletedAt = this.options.now();
@@ -154,8 +172,7 @@ export class ConversationQueueCoreMutationApplication {
   retry(input: { conversationId: string; submissionId: string }): unknown {
     const submission = this.requireOwnedSubmission(input.conversationId, input.submissionId);
     /** 退出后只有仍保留原输入、且能证明未送达的记录可由用户明确恢复。 */
-    const interrupted = submission.status === 'cancelled' ? this.options.submissions.listInterruptedSubmissionsByConversation(input.conversationId).find((candidate) => candidate.id === submission.id) : undefined;
-    const restartInterrupted = interrupted && interruptedSubmissionDelivery(this.options.commandDeliveries, interrupted) === 'not_sent';
+    const restartInterrupted = isUnsentInterruptedSubmission(this.options.submissions, this.options.commandDeliveries, submission);
     // 多条恢复消息由用户逐条点选；显式选择本身就是越过其他 recovered_unsent 的授权。
     // 其他暂停/失败原因仍必须保持队首闸机，禁止借普通重试绕过真实阻塞。
     if (!restartInterrupted && !canRecoverQueueSubmission(submission, this.queueEntries(input.conversationId)) && submission.pausedReason !== 'recovered_unsent') {

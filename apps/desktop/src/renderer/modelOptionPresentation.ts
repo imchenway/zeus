@@ -1,5 +1,5 @@
 import { createElement } from 'react';
-import { compareModelNames, compareModelOptions, parseModelRef } from '@zeus/shared';
+import { compareModelNames, compareModelOptions, parseModelRef, resolveModelCapability } from '@zeus/shared';
 export { compareModelNames, compareModelOptions } from '@zeus/shared';
 import type { ZeusSelectOption, ZeusSelectPinning } from './ZeusSelect.js';
 import { ModelProviderBadge } from './modelProviderAppearance.js';
@@ -48,6 +48,8 @@ export interface ModelOptionPresentation<Model extends ModelOptionSource> {
   groups: readonly PresentedModelGroup<Model>[];
   options: readonly PresentedModelOption[];
   selectedId: string;
+  /** 可执行的唯一目录项；缺失或歧义时只能保留原引用。 */
+  selectedModel: Model | null;
   triggerLabel: string;
   showProviderGroups: boolean;
   /** 所有运行模型入口共享本机置顶身份。 */
@@ -62,19 +64,19 @@ function modelName(model: ModelOptionSource): string {
   return model.displayName?.trim() || model.model;
 }
 
+/** 模型名称已带有规格时，菜单和触发器都不重复附加同一标签。 */
+function modelHasBadge(name: string, badge: string): boolean {
+  return name
+    .toLowerCase()
+    .split(/[\s·/()_-]+/u)
+    .includes(badge.toLowerCase());
+}
+
 function speedLabel(model: ModelOptionSource, zh: boolean): string | null {
   if (!model.speedLabel || model.speedLabel === 'standard') return null;
   if (model.speedLabel === 'high_speed') return zh ? '高速' : 'High-speed';
   if (model.speedLabel === 'flash') return 'Flash';
   return 'Turbo';
-}
-
-function resolveSelectedId<Model extends ModelOptionSource>(models: readonly Model[], selectedId: string, preserveMissingSelection: boolean): string {
-  if (models.some((model) => model.id === selectedId)) return selectedId;
-  const legacyMatches = models.filter((model) => model.model === selectedId);
-  if (legacyMatches.length === 1) return legacyMatches[0]!.id;
-  if (preserveMissingSelection && selectedId) return selectedId;
-  return models[0]?.id ?? '';
 }
 
 /**
@@ -88,7 +90,9 @@ export function presentModelOptions<Model extends ModelOptionSource>(
 ): ModelOptionPresentation<Model> {
   const zh = language === 'zh-CN';
   const availableModels = models.filter((model) => model.available !== false);
-  const resolvedSelectedId = resolveSelectedId(availableModels, selectedId, presentationOptions.preserveMissingSelection === true);
+  /** 先按完整目录消歧，避免旧会话在原模型禁用后误选其他供应商的同名模型。 */
+  const savedModel = resolveModelCapability(models, selectedId);
+  const resolvedSelectedId = savedModel && savedModel.available !== false ? savedModel.id : presentationOptions.preserveMissingSelection && selectedId ? selectedId : (availableModels[0]?.id ?? '');
   const providerModels = new Map<string, Model[]>();
 
   for (const model of availableModels) {
@@ -110,7 +114,7 @@ export function presentModelOptions<Model extends ModelOptionSource>(
       const displayName = modelName(model);
       const speed = speedLabel(model, zh);
       const contextBadge = model.supports1MContext ? '1M' : null;
-      const badges = [speed, contextBadge].filter((item): item is string => Boolean(item));
+      const badges = [speed, contextBadge].filter((item): item is string => Boolean(item && !modelHasBadge(displayName, item)));
       return {
         value: model.id,
         ...modelProviderOption(model),
@@ -122,18 +126,20 @@ export function presentModelOptions<Model extends ModelOptionSource>(
     }),
   );
   const resolvedSelectedModel = sortedModels.find((model) => model.id === resolvedSelectedId);
+  /** 目录缺失也保留原选择，待可以确认不可用时再标出状态。 */
+  const missingName = savedModel ? `${providerName(savedModel, zh)} / ${modelName(savedModel)}` : resolvedSelectedId;
+  const missingLabel = savedModel?.available === false ? `${missingName} · ${zh ? '不可用' : 'Unavailable'}` : models.length ? `${missingName} · ${zh ? '目录未确认' : 'Unconfirmed in catalog'}` : missingName;
 
   return {
     models: sortedModels,
     groups,
     options,
     selectedId: resolvedSelectedId,
+    selectedModel: resolvedSelectedModel ?? null,
     triggerLabel: resolvedSelectedModel
-      ? `${providerName(resolvedSelectedModel, zh)} / ${modelName(resolvedSelectedModel)}${resolvedSelectedModel.supports1MContext ? ' · 1M' : ''}`
+      ? `${providerName(resolvedSelectedModel, zh)} / ${modelName(resolvedSelectedModel)}${resolvedSelectedModel.supports1MContext && !modelHasBadge(modelName(resolvedSelectedModel), '1M') ? ' · 1M' : ''}`
       : resolvedSelectedId
-        ? zh
-          ? '当前选择不可用'
-          : 'Current selection unavailable'
+        ? missingLabel
         : zh
           ? '没有可运行模型'
           : 'No runnable models',

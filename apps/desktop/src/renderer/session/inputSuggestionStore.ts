@@ -37,7 +37,7 @@ export function inputSuggestionIdentity(options: {
 }
 
 /** 请求和结果属于会话，输入框只订阅当前会话的快照。 */
-interface InputSuggestionSnapshot extends Pick<InputSuggestionResult, 'text' | 'reason' | 'cause' | 'modelRef'> {
+interface InputSuggestionSnapshot extends Pick<InputSuggestionResult, 'text' | 'reason' | 'cause' | 'modelRef' | 'retryable'> {
   /** 持久自动任务的原轮次，手动请求可以为空。 */
   completedTurnId: string | null;
   /** 每次主动或自动生成的稳定身份，重试不创建另一份候选。 */
@@ -182,6 +182,7 @@ class InputSuggestionSession {
       text: state.text,
       reason: pending ? null : state.reason,
       cause: state.cause,
+      retryable: state.retryable,
       retryAttempt: Math.max(0, state.attemptCount - (state.state === 'pending' ? 0 : 1)),
       retryAt: state.nextAttemptAt ? Date.parse(state.nextAttemptAt) : null,
       waitingForNetwork: pending && state.waitingForNetwork,
@@ -348,7 +349,7 @@ class InputSuggestionSession {
           /** 有效候选不重复生成，剩余失败按明确原因决定是否等待。 */
           const retryDelay = response.text ? null : inputSuggestionRetryDelay(response, retryAttempt, options.request.trigger);
           if (retryDelay === null) {
-            this.publish({ ...snapshot, modelRef: response.modelRef, text: response.text, reason: response.reason, cause: response.cause, pending: false, retryAttempt });
+            this.publish({ ...snapshot, modelRef: response.modelRef, text: response.text, reason: response.reason, cause: response.cause, retryable: response.retryable, pending: false, retryAttempt });
             record('ui_result_stored', response.reason ?? 'generated', response.text?.length ?? 0);
             return;
           }

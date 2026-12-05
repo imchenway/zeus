@@ -11,6 +11,7 @@ import { completeNativeConversationChoiceTaskLoad, executionHostSupportsConversa
 import type { WorkspaceQueryState } from './useWorkspaceQueryState.js';
 import type { WorkspaceDomainActions } from './useWorkspaceDomainActions.js';
 import type { WorkspaceOperations } from './useWorkspaceOperations.js';
+import { workspaceSectionFromHash } from './workspaceNavigation.js';
 
 export function useWorkspaceLifecycle(state: WorkspaceQueryState, domainActions: WorkspaceDomainActions, operations: WorkspaceOperations): void {
   const {
@@ -30,6 +31,7 @@ export function useWorkspaceLifecycle(state: WorkspaceQueryState, domainActions:
     recoveringNativeConversationStartsRef,
     selectedNativeConversation,
     selectedProject,
+    setActiveProjectSection,
     setConversationDraftOpen,
     setNativeConversationChoiceTaskStates,
     setNativeConversationChoicesByTask,
@@ -81,6 +83,14 @@ export function useWorkspaceLifecycle(state: WorkspaceQueryState, domainActions:
     register?.((leave, cancel) => requestWorkspaceLeaveRef.current(leave, cancel));
     return () => register?.(null);
   }, [props.shellNavigation?.onRegisterLeaveGuard, requestWorkspaceLeaveRef]);
+  useEffect(() => {
+    const register = props.shellNavigation?.onRegisterAddressNavigation;
+    register?.((hash) => {
+      const section = workspaceSectionFromHash(hash);
+      if (section) setActiveProjectSection(section);
+    });
+    return () => register?.(null);
+  }, [props.shellNavigation?.onRegisterAddressNavigation, setActiveProjectSection]);
   useEffect(() => {
     const client = props.nativeConversationClient;
     if (!client || !executionHostSupportsConversationSource(props.executionHostTransition, 'code_review')) return;

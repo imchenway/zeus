@@ -16,7 +16,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { resolveCliSearchPath } from './cliSearchPath.js';
 
 interface RuntimeEntry {
-  manager: CodexAppServerManager;
+  manager: ReturnType<typeof createCodexAppServerManager>;
   commandPath: string;
   externalAgentHome: string | null;
   remoteControl: boolean;
@@ -130,7 +130,9 @@ export function createCodexRuntimeGenerationManager(
   let resolveMaintenanceReady: (() => void) | null = null;
   /** 关闭运行管理器时结束仍在等待的维护请求。 */
   let rejectMaintenanceReady: ((error: Error) => void) | null = null;
-  /** 只有当前连接定期读取目录，旧连接继续完成既有任务。 */
+  /** 仅在活动世代变化后重新通知窗口，保留相同目录内的读取缓存。 */
+  let publishedModelGeneration: string | null = null;
+  /** 下一次后台目录检查的定时器。 */
   let modelCatalogTimer: ReturnType<typeof setTimeout> | null = null;
   /** 后台每五分钟检查一次；登录和账号变化仍触发及时检查。 */
   const modelCatalogRefreshIntervalMs = Math.max(100, options.modelCatalogRefreshIntervalMs ?? 5 * 60_000);
@@ -265,6 +267,10 @@ export function createCodexRuntimeGenerationManager(
     activeEntry = entry;
     entry.activationSequence = ++activationSequence;
     if (requestedRemoteControl) remoteControlEnabled = true;
+    if (publishedModelGeneration !== entry.capabilities.generationId) {
+      publishedModelGeneration = entry.capabilities.generationId;
+      entry.manager.publishCurrentModelCatalog();
+    }
     if (previous && previous !== entry) void tryDrain(previous);
     if (previous !== entry || !modelCatalogTimer) scheduleModelCatalogRefresh(1_000);
   }

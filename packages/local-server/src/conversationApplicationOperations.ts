@@ -13,7 +13,7 @@ import { resolveConversationGitWorkspace } from './conversationGitWorkspace.js';
 import { prepareProjectConversationWorkspace } from './projectConversationWorkspace.js';
 import { localConversationPlaceholderTitle, localConversationTitle } from './nativeConversationTitle.js';
 import { routeFingerprint } from './conversationExecutionCoordinator.js';
-import { canRecoverQueueSubmission, interruptedSubmissionDelivery, isNonBlockingFailedSubmission } from './conversationQueueCoreMutationApplication.js';
+import { canRecoverQueueSubmission, interruptedSubmissionDelivery, isNonBlockingFailedSubmission, isUnsentInterruptedSubmission } from './conversationQueueCoreMutationApplication.js';
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import { restrictToolPermission } from './conversationToolPolicy.js';
 import type { ConversationSubagentSummary } from './codexSubagentQueryApplication.js';
@@ -100,7 +100,14 @@ import { type ConversationCapabilitiesSnapshot, type ConversationCapabilityModel
 import { ConversationChoiceQueryApplication } from './conversationChoiceQueryApplication.js';
 import { ConversationExecutionCoordinator, type ConversationExecutionRoute } from './conversationExecutionCoordinator.js';
 import type { NativeConversationSkillInput } from './codexNativeConversationContracts.js';
-import { appendConversationResourceContext, failedTurnRetryPrompt, conversationTurnHasCompletedOutput, readNativeConversationSkills, readNativeSubmissionSkills, readSubmissionComposerDraft } from './nativeConversationSubmissionInputs.js';
+import {
+  appendConversationResourceContext,
+  failedTurnRetryPrompt,
+  conversationTurnHasCompletedOutput,
+  projectSubmissionComposerDraft,
+  readNativeConversationSkills,
+  readNativeSubmissionSkills,
+} from './nativeConversationSubmissionInputs.js';
 import type { CreateConversationMessageBody, NativeConversationAttachment, ProjectConversationAcceptanceReservation, StartProjectConversationBody, StartTaskConversationBody, TaskConversationAcceptanceReservation } from './index.js';
 import { createModelConnectionService } from './modelConnectionService.js';
 import { resolveWritableNonCodexLegacyConversation, type WritableNonCodexLegacyConversationContext } from './nonCodexLegacyRuntime.js';
@@ -1470,10 +1477,11 @@ export function createConversationApplicationOperations(dependencies: Conversati
     return {
       // 内部操作的原始模型指令不能进入正常会话展示。
       ...(input.internalOperation === true ? { internalOperation: true } : {}),
+      ...(isNativeApiRecord(input.taskPushLayout) ? { taskPushSubmission: true } : {}),
       id: submission.id,
       conversationId: submission.conversationId,
       content: typeof input.displayText === 'string' && input.displayText.trim() ? input.displayText : input.internalOperation === true ? '系统操作' : typeof input.text === 'string' ? input.text : '',
-      ...(options.includeRecoveryPayload ? { composerDraft: readSubmissionComposerDraft(input) } : {}),
+      ...(options.includeRecoveryPayload ? projectSubmissionComposerDraft(input) : {}),
       status: submission.status,
       delivery: submission.targetProviderTurnId || input.delivery === 'steer_now' ? 'steer_now' : 'queue',
       attachments: Array.isArray(input.attachments) ? input.attachments : [],
@@ -1864,10 +1872,13 @@ export function createConversationApplicationOperations(dependencies: Conversati
     const conversation = requireNativeQueueConversation(input.params);
     if (!project) throw Object.assign(nativeApiError('ZEUS_PROJECT_NOT_FOUND', 'Project not found'), { statusCode: 404 });
     const original = conversationSubmissions.getById(input.params.submissionId);
-    if (!original || original.conversationId !== conversation.id || !canRecoverQueueSubmission(original, conversationSubmissions.listReorderableByConversation(conversation.id))) {
+    if (!original || original.conversationId !== conversation.id) throw nativeApiError('ZEUS_NATIVE_SUBMISSION_NOT_FOUND', '原提交不存在。');
+    const restartInterrupted = isUnsentInterruptedSubmission(conversationSubmissions, commandDeliveries, original);
+    if (!restartInterrupted && original.pausedReason !== 'recovered_unsent' && !canRecoverQueueSubmission(original, conversationSubmissions.listReorderableByConversation(conversation.id))) {
       throw nativeApiError('ZEUS_NATIVE_QUEUE_HEAD_REQUIRED', '只能改路由替换当前暂停的队首提交。');
     }
-    if ((original.status !== 'paused' && original.status !== 'failed') || original.providerTurnId) throw nativeApiError('ZEUS_NATIVE_SUBMISSION_NOT_REROUTABLE', '只有 Provider 写入前失败且未产生 turn 的队首可以改路由。');
+    if ((!restartInterrupted && original.status !== 'paused' && original.status !== 'failed') || original.providerTurnId)
+      throw nativeApiError('ZEUS_NATIVE_SUBMISSION_NOT_REROUTABLE', '只有 Provider 写入前失败且未产生 turn 的队首可以改路由。');
     if (original.pausedReason === 'outcome_unknown' || original.submissionOutcome === 'outcome_unknown') throw nativeApiError('ZEUS_NATIVE_SUBMISSION_OUTCOME_UNKNOWN', '接纳结果未知的提交禁止改路由，必须先完成恢复核对或取消。');
     const requestedModel = typeof input.settings.model === 'string' ? input.settings.model.trim() : '';
     if (!requestedModel) throw nativeApiError('ZEUS_INVALID_CONVERSATION_SETTINGS', '改路由必须指定输入框当前模型。');
@@ -1897,6 +1908,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     /** 预算证据绑定当前实际引擎版本。 */
     const budgetTransport = codexAppServerManager.getState();
     const previousInput = parseJsonObject(original.inputJson);
+    if (restartInterrupted && previousInput.internalOperation === true) throw nativeApiError('ZEUS_NATIVE_SUBMISSION_NOT_REROUTABLE', '退出中止的内部操作不能作为消息重试。');
     const previousContext = isNativeApiRecord(previousInput.context) ? previousInput.context : {};
     return {
       conversationId: conversation.id,
@@ -1932,22 +1944,31 @@ export function createConversationApplicationOperations(dependencies: Conversati
   function applyConversationQueueReroute(params: { projectId: string; conversationId: string; submissionId: string }, prepared: PreparedConversationQueueReroute) {
     const conversation = requireNativeQueueConversation(params);
     const current = conversationSubmissions.getById(prepared.originalId);
+    /** 模型目录读取期间，退出中止记录可能已取得送达证据。 */
+    const restartInterrupted = current && isUnsentInterruptedSubmission(conversationSubmissions, commandDeliveries, current);
     if (
       prepared.conversationId !== conversation.id ||
       !current ||
       current.id !== params.submissionId ||
       current.updatedAt !== prepared.originalUpdatedAt ||
       current.inputJson !== prepared.originalInputJson ||
-      (current.status !== 'paused' && current.status !== 'failed') ||
       current.providerTurnId ||
-      !canRecoverQueueSubmission(current, conversationSubmissions.listReorderableByConversation(conversation.id))
+      (!restartInterrupted &&
+        ((current.status !== 'paused' && current.status !== 'failed') || (current.pausedReason !== 'recovered_unsent' && !canRecoverQueueSubmission(current, conversationSubmissions.listReorderableByConversation(conversation.id)))))
     ) {
       throw Object.assign(nativeApiError('ZEUS_NATIVE_QUEUE_REROUTE_STALE', '队首提交在改路由准备后已经变化，请刷新后重试。'), { statusCode: 409 });
     }
-    if (!hasUnwrittenSubmissionEvidence(commandDeliveries, current, current.pausedReason === 'route_switch_failed' || current.pausedReason === 'preflight_failed' ? 'turn' : undefined)) {
+    if (
+      !restartInterrupted &&
+      !hasUnwrittenSubmissionEvidence(commandDeliveries, current, current.pausedReason === 'route_switch_failed' || current.pausedReason === 'preflight_failed' || current.pausedReason === 'recovered_unsent' ? 'turn' : undefined)
+    ) {
       throw nativeApiError('ZEUS_NATIVE_SUBMISSION_DELIVERY_UNCONFIRMED', '尚未确认这条消息未发送，不能安全改路由。');
     }
     const replacedAt = now().toISOString();
+    if (restartInterrupted) {
+      conversationExecution.cancelOpenSwitchForSubmission({ conversationId: conversation.id, submissionId: current.id, reason: 'submission_cancelled', occurredAt: replacedAt });
+      conversationSubmissions.updateStatus(current.id, 'failed', { pausedReason: 'recovered_unsent', preserveError: true, updatedAt: replacedAt });
+    }
     const replacement = conversationSubmissions.createReplacement(current.id, {
       requestHash: createHash('sha256').update(JSON.stringify(prepared.nextInput)).digest('hex'),
       input: prepared.nextInput,

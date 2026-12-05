@@ -32,6 +32,7 @@ import {
   type NativeGoalResponse,
   type NativeNextTurnSettings,
   type NativeOperationAcceptance,
+  type NativePendingDraftReturn,
   type NativePendingInteractionsSnapshot,
   type NativePendingRequest,
   type NativePermissionMode,
@@ -369,7 +370,9 @@ export interface SessionControllerClient {
   editNativeQueuedSubmission(projectId: string, conversationId: string, submissionId: string, content: string, attachments?: NativeConversationAttachment[]): Promise<NativeQueueSnapshot>;
   retryNativeQueuedSubmission(projectId: string, conversationId: string, submissionId: string): Promise<NativeQueueSnapshot>;
   rerouteNativeQueuedSubmission(projectId: string, conversationId: string, submissionId: string, settings: NativeNextTurnSettings): Promise<NativeQueueSnapshot>;
-  deleteNativeQueuedSubmission(projectId: string, conversationId: string, submissionId: string): Promise<NativeQueueSnapshot>;
+  deleteNativeQueuedSubmission(projectId: string, conversationId: string, submissionId: string, returnToDraft?: boolean): Promise<NativeQueueSnapshot>;
+  /** 草稿已持久保存后，才释放原删除命令的重放身份。 */
+  forgetNativeDraftReturnCommand?(submissionId: string): void;
   reorderNativeQueue(projectId: string, conversationId: string, orderedSubmissionIds: string[]): Promise<NativeQueueSnapshot>;
   /** 原提交与点击时的轮次一起交由服务端核对。 */
   sendNativeQueuedNow(projectId: string, conversationId: string, submissionId: string, expectedTurnId: string): Promise<NativeOperationAcceptance>;
@@ -456,13 +459,13 @@ export interface SessionController {
   retryPendingSend(clientUserMessageId: string, intent: 'check' | 'continue'): Promise<NativeOperationAcceptance | void>;
   /** 已失败轮次显式续跑，保留草稿与原轮次的发送事实。 */
   retryFailedTurn(providerTurnId: string): Promise<NativeOperationAcceptance | void>;
-  cancelPendingSend(clientUserMessageId: string): Promise<void>;
+  cancelPendingSend(clientUserMessageId: string, returnToDraft?: boolean): Promise<void>;
   /** 临时卡片保存前需取得服务端提交身份。 */
   editQueuedSubmission(submissionId: string, content: string, attachments?: NativeConversationAttachment[], localOnly?: boolean): Promise<NativeQueueSnapshot>;
-  retryQueuedSubmission(submissionId: string, rerouteSettings?: NativeNextTurnSettings): Promise<NativeQueueSnapshot>;
+  retryQueuedSubmission(submissionId: string, rerouteSettings?: NativeNextTurnSettings, intent?: 'check' | 'continue'): Promise<NativeQueueSnapshot>;
   rerouteQueuedSubmission(submissionId: string, settings: NativeNextTurnSettings): Promise<NativeQueueSnapshot>;
   /** 删除仅作用于原消息对应的服务端提交。 */
-  deleteQueuedSubmission(submissionId: string, localOnly?: boolean): Promise<NativeQueueSnapshot>;
+  deleteQueuedSubmission(submissionId: string, localOnly?: boolean, returnToDraft?: boolean): Promise<NativeQueueSnapshot>;
   /** 调序保留完整队列，并等待被移动的本地消息接纳。 */
   reorderQueue(orderedSubmissionIds: string[], localMessageIds?: ReadonlySet<string>): Promise<NativeQueueSnapshot>;
   /** 接纳本地队列身份后，将原提交引导到指定轮次。 */
@@ -554,6 +557,9 @@ interface PendingSendEnvelope {
   browserCommentsMarked?: boolean;
 }
 
+/** 失败输入的完整编辑内容，删除确认前不进入可发送的草稿。 */
+type FailedDraftInput = Omit<NativePendingDraftReturn, 'submission'>;
+
 interface PendingBrowserCommentMark {
   id: string;
   groups: Array<{
@@ -577,6 +583,7 @@ interface PersistedDraft {
   /** 已由服务端接纳、但尚未被持久正文接管的本地显示记录。 */
   acceptedDisplaySends?: PendingSendEnvelope[];
   pendingBrowserCommentMarks?: PendingBrowserCommentMark[];
+  pendingDraftReturn?: NativePendingDraftReturn;
 }
 
 interface SocketLifecycle {
@@ -690,6 +697,7 @@ export function createSessionController(options: CreateSessionControllerOptions)
     attachments: persisted.attachments.length > 0 ? persisted.attachments : (options.initialOptimisticState?.attachments ?? []),
     browserSubmission: persisted.browserSubmission ?? options.initialOptimisticState?.browserSubmission ?? null,
     contextDraft: persisted.contextDraft ?? options.initialOptimisticState?.contextDraft ?? structuredClone(emptyConversationContextDraft),
+    pendingDraftReturn: persisted.pendingDraftReturn ?? null,
     busyOperation: null,
     error: initialCachedState?.error?.recoveryRequired ? null : (initialCachedState?.error ?? null),
   };
@@ -1017,11 +1025,13 @@ export function createSessionController(options: CreateSessionControllerOptions)
     /** 连接就绪不能等待正文位置，否则续发会读到旧连接状态并失去唤醒；本地输入同样不依赖持久位置。 */
     const immediateAction =
       action.type === 'transport_changed' ||
+      ((action.type === 'operation_started' || action.type === 'operation_finished') && action.operation.startsWith('queue:return-to-draft:')) ||
       action.type === 'reasoning_text_page' ||
       action.type === 'draft_changed' ||
       action.type === 'attachments_changed' ||
       action.type === 'browser_submission_changed' ||
       action.type === 'context_draft_changed' ||
+      action.type === 'draft_return_pending' ||
       action.type === 'send_started' ||
       action.type === 'send_failed' ||
       action.type === 'send_reconcile_progress' ||
@@ -1107,13 +1117,14 @@ export function createSessionController(options: CreateSessionControllerOptions)
   function persistDraft(): void {
     if (disposed || (!storage && typeof window === 'undefined')) return;
     /** 正文、附件和评论作为同一份草稿写入，不能只保存其中一部分。 */
-    const { draft, attachments, browserSubmission, contextDraft } = state;
+    const { draft, attachments, browserSubmission, contextDraft, pendingDraftReturn } = state;
     try {
       if (!storage) throw new Error('本地草稿存储不可用。');
       if (
         !draft &&
         attachments.length === 0 &&
         !browserSubmission &&
+        !pendingDraftReturn &&
         !hasConversationContext(contextDraft) &&
         recoverableSends.length === 0 &&
         deferredSends.length === 0 &&
@@ -1130,6 +1141,7 @@ export function createSessionController(options: CreateSessionControllerOptions)
           attachments,
           ...(browserSubmission ? { browserSubmission } : {}),
           ...(hasConversationContext(contextDraft) ? { contextDraft } : {}),
+          ...(pendingDraftReturn ? { pendingDraftReturn } : {}),
           ...(recoverableSends.length > 0 ? { recoverableSends } : {}),
           ...(deferredSends.length > 0 ? { deferredSends } : {}),
           ...(acceptedDisplaySends.length > 0 ? { acceptedDisplaySends } : {}),
@@ -1192,6 +1204,31 @@ export function createSessionController(options: CreateSessionControllerOptions)
     dispatch({ type: 'attachments_changed', attachments: [] });
     dispatch({ type: 'browser_submission_changed', browserSubmission: null });
     dispatch({ type: 'context_draft_changed', contextDraft: structuredClone(emptyConversationContextDraft) });
+  }
+
+  /** 当前编辑内容与本次取回不同时，原消息仍留在队列。 */
+  function requireFailedDraftSlot(input: FailedDraftInput): void {
+    if ((state.draft.trim() && state.draft !== input.draft) || (hasConversationContext(state.contextDraft) && !sameContextDraft(state.contextDraft, input.contextDraft))) {
+      throw Object.assign(new Error('请先处理输入框中的草稿，再取回这条消息。'), { code: 'ZEUS_CONVERSATION_COMPOSER_DRAFT_OCCUPIED' });
+    }
+  }
+
+  /** 确认原提交已退出发送后，一起恢复正文与附件。 */
+  function restoreFailedInput(input: FailedDraftInput): void {
+    dispatch({ type: 'draft_changed', draft: input.draft });
+    dispatch({ type: 'attachments_changed', attachments: mergeAttachments(state.attachments, input.composerAttachments) });
+    if (input.browserSubmission) dispatch({ type: 'browser_submission_changed', browserSubmission: mergeBrowserSubmissions(state.browserSubmission, input.browserSubmission) });
+    /** 取回期间新增的引用保留，按原身份合并引用与改动批注。 */
+    const currentContext = state.contextDraft;
+    dispatch({
+      type: 'context_draft_changed',
+      contextDraft: {
+        ...input.contextDraft,
+        ...(currentContext.sourceConversation ? { sourceConversation: currentContext.sourceConversation } : {}),
+        responseAnnotations: dedupeById([...input.contextDraft.responseAnnotations, ...currentContext.responseAnnotations]),
+        codeComments: dedupeById([...input.contextDraft.codeComments, ...currentContext.codeComments]),
+      },
+    });
   }
 
   /** 用权威替代提交更新同一条本地显示记录，旧提交身份不会在冷恢复中复活。 */
@@ -2994,8 +3031,11 @@ export function createSessionController(options: CreateSessionControllerOptions)
     if (!envelope || envelope.deliveryState === 'accepted') {
       throw new Error('这条本地消息已经不在待发送状态。');
     }
+    /** 未知送达只查原消息，网络恢复不构成再次写入的证据。 */
     if (intent === 'check') {
-      schedulePendingSendReconcile(envelope);
+      if (!(await reconcilePendingSendOnce(envelope)) && recoverableSend(clientUserMessageId)?.deliveryState === 'uncertain') {
+        throw Object.assign(new Error('仍无法确认消息是否送达。请稍后再核对。'), { code: 'ZEUS_CONVERSATION_SEND_DELIVERY_UNCONFIRMED' });
+      }
       return;
     }
     /** 重试只复用目标消息自己的在途请求。 */
@@ -3008,19 +3048,20 @@ export function createSessionController(options: CreateSessionControllerOptions)
     delete retry.deliveryError;
     recoverableSends = recoverableSends.filter((candidate) => candidate.clientUserMessageId !== clientUserMessageId);
     // 用户明确重试原消息时，它必须先于此前等待它的后续输入重新接纳。
-    if (state.transportState === 'ready' && realtimeSubscribed && state.snapshot?.id === options.conversationId) return submitEnvelope(retry);
+    if (state.snapshot?.id === options.conversationId && (retry.delivery === 'queue' || (state.transportState === 'ready' && realtimeSubscribed))) return submitEnvelope(retry);
     deferredSends = [retry, ...deferredSends.filter((candidate) => candidate.clientUserMessageId !== clientUserMessageId)];
     persistDraft();
     void ensureRealtimeConnection().catch(() => undefined);
     void flushDeferredSends();
   }
 
-  async function cancelPendingSend(clientUserMessageId: string): Promise<void> {
+  async function cancelPendingSend(clientUserMessageId: string, returnToDraft?: boolean): Promise<void> {
     /** 取消只清理明确失败的目标消息；在途、未知和已接收消息不能伪装成未发送。 */
     const envelope = recoverableSend(clientUserMessageId);
     if (!envelope || envelope.deliveryState !== 'failed') {
       throw new Error('这条本地消息已经不在可取消状态。');
     }
+    if (returnToDraft && !envelope.questionAnswer) requireFailedDraftSlot(envelope);
     recoverableSends = recoverableSends.filter((candidate) => candidate.clientUserMessageId !== clientUserMessageId);
     dispatch({
       type: 'queued_submission_deleted',
@@ -3029,6 +3070,7 @@ export function createSessionController(options: CreateSessionControllerOptions)
       queue: state.queue ?? emptyQueueWhileHydrating(),
     });
     options.client.forgetNativeMessageCommand?.(options.projectId, options.conversationId, envelope.idempotencyKey);
+    if (returnToDraft && !envelope.questionAnswer) restoreFailedInput(envelope);
     persistDraft();
   }
 
@@ -4113,15 +4155,21 @@ export function createSessionController(options: CreateSessionControllerOptions)
         return queue;
       });
     },
-    retryQueuedSubmission(submissionId, rerouteSettings) {
+    retryQueuedSubmission(submissionId, rerouteSettings, intent = 'continue') {
       return runOperation(
-        `queue:retry:${submissionId}`,
+        `queue:${intent === 'check' ? 'check' : 'retry'}:${submissionId}`,
         async () => {
           /** 旧消息的核对和重试是两个动作，只有明确点击重试才允许重新提交。 */
+          if (intent === 'check') {
+            const queue = await options.client.recoverNativeQueue(options.projectId, options.conversationId, 'check');
+            await applyAuthoritativeQueue(queue);
+            return queue;
+          }
           const recoveredStatus = state.queue?.recoveredSubmissions?.find((entry) => entry.id === submissionId)?.status;
+          const deliveryUnknown = state.queue?.submissions.some((entry) => entry.id === submissionId && entry.pausedReason === 'outcome_unknown');
           const queue = recoveredStatus === 'failed' && state.queue ? state.queue : await options.client.recoverNativeQueue(options.projectId, options.conversationId, 'check');
           await applyAuthoritativeQueue(queue);
-          if (recoveredStatus === 'unconfirmed' || recoveredStatus === 'completed') return queue;
+          if (deliveryUnknown || recoveredStatus === 'unconfirmed' || recoveredStatus === 'completed') return queue;
           /** 仅核对当前被点击的提交，不能借重试恢复其他失败消息。 */
           const submission = queue.submissions.find((entry) => entry.id === submissionId);
           // 核对尚无结论时保留原气泡及恢复入口，不把同一状态再次抛成操作失败，更不能自动重发。
@@ -4133,9 +4181,19 @@ export function createSessionController(options: CreateSessionControllerOptions)
           // 服务端在同一事务内再次核对未发送证据和队首身份，防止检查后的竞态。
           /** 写前失败的普通提交按当前输入框模型改路由重建，避免切模型后重试仍沿用失效快照。 */
           const shouldReroute = Boolean(recoveredStatus !== 'failed' && submission && !submission.internalOperation && submission.pausedReason !== 'recovered_unsent' && rerouteSettings?.model.trim());
+          /** 老版本在冻结模型前失败的首发，仍能用已明确选择的模型取回原提交。 */
+          const reroute = () => options.client.rerouteNativeQueuedSubmission(options.projectId, options.conversationId, submissionId, pickRerouteSettings(rerouteSettings!));
           const replacementQueue = shouldReroute
-            ? await options.client.rerouteNativeQueuedSubmission(options.projectId, options.conversationId, submissionId, pickRerouteSettings(rerouteSettings!))
-            : await options.client.retryNativeQueuedSubmission(options.projectId, options.conversationId, submissionId);
+            ? await reroute()
+            : await options.client.retryNativeQueuedSubmission(options.projectId, options.conversationId, submissionId).catch((error: unknown) => {
+                if (
+                  (recoveredStatus === 'failed' || (submission?.pausedReason === 'recovered_unsent' && !submission.internalOperation)) &&
+                  rerouteSettings?.model.trim() &&
+                  toSessionError(error, false).code === 'ZEUS_NATIVE_SUBMISSION_REROUTE_REQUIRED'
+                )
+                  return reroute();
+                throw error;
+              });
           await applyAuthoritativeQueue(replacementQueue, submissionId);
           return replacementQueue;
         },
@@ -4150,17 +4208,55 @@ export function createSessionController(options: CreateSessionControllerOptions)
         (queue) => applyAuthoritativeQueue(queue, submissionId),
       );
     },
-    deleteQueuedSubmission(id, localOnly) {
+    deleteQueuedSubmission(id, localOnly, returnToDraft) {
       return enqueueQueueMutation([id], localOnly ? new Set([id]) : undefined, async (ids) => {
-        /** 删除回执可能晚于队列事件，提前保存原题身份和本地卡片身份。 */
         const submissionId = ids[0]!;
-        const submission = state.queue?.submissions.find((candidate) => candidate.id === submissionId);
-        const clientUserMessageId = submission?.clientUserMessageId;
-        const queue = await options.client.deleteNativeQueuedSubmission(options.projectId, options.conversationId, submissionId);
-        dispatch({ type: 'queued_submission_deleted', submissionId, ...(clientUserMessageId ? { clientUserMessageId } : {}), ...(submission?.questionAnswer ? { questionAnswer: submission.questionAnswer } : {}), queue });
-        removeAcceptedDisplay(submissionId, clientUserMessageId);
-        persistDraft();
-        return queue;
+        /** 回执可能晚于队列事件，先捕获原提交，期间用会话操作占用保护输入框。 */
+        const remove = async (): Promise<NativeQueueSnapshot> => {
+          const submission = state.queue?.submissions.find((candidate) => candidate.id === submissionId) ?? state.queue?.recoveredSubmissions?.find((candidate) => candidate.id === submissionId);
+          const previousDraftReturn = state.pendingDraftReturn;
+          if (returnToDraft && previousDraftReturn && previousDraftReturn.submission.id !== submissionId) {
+            throw Object.assign(new Error('请先确认上一次草稿取回。'), { code: 'ZEUS_CONVERSATION_DRAFT_RETURN_PENDING' });
+          }
+          const pending = returnToDraft ? (previousDraftReturn ?? failedDraftFromSubmission(submission)) : null;
+          if (pending) {
+            requireFailedDraftSlot(pending);
+            if (!previousDraftReturn) {
+              dispatch({ type: 'draft_return_pending', pending });
+              persistDraft();
+            }
+          }
+          /** 结果未知保留原输入和同一命令身份，直到取得明确回执。 */
+          let queue: NativeQueueSnapshot;
+          try {
+            queue = await options.client.deleteNativeQueuedSubmission(options.projectId, options.conversationId, submissionId, returnToDraft);
+          } catch (error) {
+            const failure = toSessionError(error, false);
+            /** 只有原删除事务明确拒绝时才清理待取回记录，连接和认证错误无此证据。 */
+            if (
+              pending &&
+              !disposed &&
+              ['ZEUS_CONVERSATION_STRUCTURED_SUBMISSION_NOT_DRAFT', 'ZEUS_NATIVE_SUBMISSION_DELIVERY_UNCONFIRMED', 'ZEUS_NATIVE_SUBMISSION_NOT_EDITABLE', 'ZEUS_PLAN_CONTROL_SUBMISSION_IMMUTABLE'].includes(failure.code ?? '')
+            ) {
+              dispatch({ type: 'draft_return_pending', pending: null });
+              persistDraft();
+              options.client.forgetNativeDraftReturnCommand?.(submissionId);
+            }
+            throw error;
+          }
+          if (disposed) return queue;
+          if (pending) {
+            restoreFailedInput(pending);
+            dispatch({ type: 'draft_return_pending', pending: null });
+          }
+          const clientUserMessageId = pending?.submission.clientUserMessageId ?? submission?.clientUserMessageId;
+          dispatch({ type: 'queued_submission_deleted', submissionId, ...(clientUserMessageId ? { clientUserMessageId } : {}), ...(submission?.questionAnswer ? { questionAnswer: submission.questionAnswer } : {}), queue });
+          removeAcceptedDisplay(submissionId, clientUserMessageId);
+          persistDraft();
+          if (pending) options.client.forgetNativeDraftReturnCommand?.(submissionId);
+          return queue;
+        };
+        return returnToDraft ? runOperation(`queue:return-to-draft:${submissionId}`, remove, () => undefined) : remove();
       });
     },
     reorderQueue(orderedSubmissionIds, localMessageIds) {
@@ -4525,6 +4621,7 @@ function readPersistedDraft(storage: SessionDraftStorage | undefined, key: strin
       ...(deferredSends.length > 0 ? { deferredSends } : {}),
       ...(acceptedDisplaySends.length > 0 ? { acceptedDisplaySends } : {}),
       ...(pendingBrowserCommentMarks.length > 0 ? { pendingBrowserCommentMarks } : {}),
+      ...(isPendingDraftReturn(parsed.pendingDraftReturn) ? { pendingDraftReturn: parsed.pendingDraftReturn } : {}),
     };
   } catch {
     onReadError?.();
@@ -4620,6 +4717,20 @@ function isNativeSessionError(value: unknown): value is NativeSessionError {
   );
 }
 
+/** 本地保留的待确认草稿须带有原提交身份和完整可编辑资源。 */
+function isPendingDraftReturn(value: unknown): value is NativePendingDraftReturn {
+  if (!value || typeof value !== 'object') return false;
+  const pending = value as Partial<NativePendingDraftReturn>;
+  return (
+    Boolean(pending.submission && typeof pending.submission.id === 'string' && typeof pending.submission.content === 'string') &&
+    typeof pending.draft === 'string' &&
+    Array.isArray(pending.composerAttachments) &&
+    pending.composerAttachments.every(isNativeAttachment) &&
+    (pending.browserSubmission === null || isBrowserPreparedSubmission(pending.browserSubmission)) &&
+    isConversationContextDraft(pending.contextDraft)
+  );
+}
+
 function isBrowserPreparedSubmission(value: unknown): value is ZeusBrowserPreparedSubmission {
   if (typeof value !== 'object' || value === null) return false;
   const submission = value as Partial<ZeusBrowserPreparedSubmission>;
@@ -4706,6 +4817,29 @@ function mergeAttachments(left: NativeConversationAttachment[], right: NativeCon
     if (!merged.has(key)) merged.set(key, attachment);
   }
   return [...merged.values()];
+}
+
+/** 按持久队列输入还原批注、截图与普通附件，不从渲染的消息正文猜测。 */
+function failedDraftFromSubmission(submission: NativeQueuedSubmission | undefined): NativePendingDraftReturn {
+  if (!submission) throw new Error('原提交状态已变化，请刷新会话后重试。');
+  if (submission.internalOperation || submission.taskPushSubmission || submission.questionAnswer || submission.recoveryKind) {
+    throw Object.assign(new Error('此消息包含结构化操作，不能退回普通草稿。'), { code: 'ZEUS_CONVERSATION_STRUCTURED_SUBMISSION_NOT_DRAFT' });
+  }
+  const comments = submission.browserComments ?? [];
+  const allAttachments = submission.attachments ?? [];
+  const screenshotPaths = new Set(comments.map((comment) => comment.screenshotPath));
+  const screenshots = allAttachments.flatMap((attachment) =>
+    attachment.localPath && attachment.mime === 'image/png' && screenshotPaths.has(attachment.localPath) ? [{ name: attachment.name, mime: 'image/png' as const, size: attachment.size, localPath: attachment.localPath }] : [],
+  );
+  return {
+    submission: { id: submission.id, clientUserMessageId: submission.clientUserMessageId, content: submission.content, createdAt: submission.createdAt },
+    draft: submission.composerDraft ?? submission.content,
+    composerAttachments: allAttachments.filter((attachment) => !screenshots.some((screenshot) => screenshot.localPath === attachment.localPath)),
+    contextDraft: submission.conversationContext ?? emptyConversationContextDraft,
+    browserSubmission: comments[0]
+      ? { tabId: comments[0].tabId, commentIds: comments.map((comment) => comment.id), comments, attachments: screenshots, content: submission.browserCommentContent ?? serializeBrowserComments(comments) }
+      : null,
+  };
 }
 
 function eventRequestId(event: NativeConversationEvent): string | null {

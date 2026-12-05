@@ -152,10 +152,10 @@ export interface ConversationTranscriptProps {
   onRetryFailedTurn?: (providerTurnId: string) => void | Promise<void>;
   onReconnectCodex?: () => void | Promise<void>;
   onInterrupt?: (turnId: string) => void | Promise<void>;
-  onRetryQueuedSubmission?: (submissionId: string) => void | Promise<void>;
+  onRetryQueuedSubmission?: (submissionId: string, intent?: 'check' | 'continue') => void | Promise<void>;
   onRetryPendingSend?: (clientUserMessageId: string, intent: 'check' | 'continue') => void | Promise<void>;
-  onCancelPendingSend?: (clientUserMessageId: string) => void | Promise<void>;
-  onCancelQueuedSubmission?: (submissionId: string) => void | Promise<void>;
+  onCancelPendingSend?: (clientUserMessageId: string, returnToDraft?: boolean) => void | Promise<void>;
+  onCancelQueuedSubmission?: (submissionId: string, returnToDraft?: boolean) => void | Promise<void>;
   /** 时间线入口只打开底部答题区，不在历史中展开表单。 */
   onOpenAsyncQuestion?: (item: NativeSessionItemBuffer) => void;
   /** 当前会话工作面每次本地提交或编辑重发后递增；不依赖异步 Provider 投影推断用户发送。 */
@@ -537,10 +537,25 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   /** 客户端消息身份覆盖首次提交后尚未取得本地提交身份的乐观消息。 */
   const composerQueueClientUserMessageIds = useMemo(() => new Set(composerQueue.map((submission) => submission.clientUserMessageId).filter((value): value is string => Boolean(value))), [composerQueue]);
   /** 引导、失败和恢复项仍由时间线承载，只有普通等待项进入输入框卡片。 */
-  const transcriptQueuedSubmissions = useMemo(
-    () => [...queuedSubmissions.filter((submission) => !composerQueueSubmissionIds.has(submission.id)), ...(props.state.queue?.recoveredSubmissions ?? [])],
-    [composerQueueSubmissionIds, props.state.queue?.recoveredSubmissions, queuedSubmissions],
-  );
+  const transcriptQueuedSubmissions = useMemo(() => {
+    const entries = [...queuedSubmissions.filter((submission) => !composerQueueSubmissionIds.has(submission.id)), ...(props.state.queue?.recoveredSubmissions ?? [])];
+    const pending = props.state.pendingDraftReturn;
+    if (!pending || entries.some((submission) => submission.id === pending.submission.id)) return entries;
+    /** 队列先消失只说明快照较新，本地取回条目仍显示直到原命令回执到达。 */
+    return [
+      ...entries,
+      {
+        ...pending.submission,
+        position: entries.length + 1,
+        status: 'failed',
+        pausedReason: null,
+        composerDraft: pending.draft,
+        attachments: [...pending.composerAttachments, ...(pending.browserSubmission?.attachments ?? [])],
+        ...(pending.browserSubmission ? { browserComments: pending.browserSubmission.comments } : {}),
+        conversationContext: pending.contextDraft,
+      },
+    ];
+  }, [composerQueueSubmissionIds, props.state.pendingDraftReturn, props.state.queue?.recoveredSubmissions, queuedSubmissions]);
   /** 新沟通消息形成过程边界；工具增量和旧历史补页不重复读取目录。 */
   const latestNavigationMessage = props.state.itemOrder.map((key) => props.state.items[key]).findLast((item) => item && ['user', 'assistant', 'commentary'].includes(itemRole(item)) && normalizeItemType(item.type) !== 'reasoning');
   /** 只观察最新发言的身份与结束状态，活动轮次同时跟进模型请求计数以补齐阶段账单。 */
@@ -588,6 +603,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     props.state.activeTurnId,
     props.state.conversationState,
     props.state.queue,
+    props.state.pendingDraftReturn,
     props.state.pendingRequests,
     props.state.planImplementationRequests,
     props.state.terminalTurnIds,
@@ -3209,8 +3225,11 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
   }
   /** 任务首发的失败也使用原消息反馈，重试期间由连接状态接管。 */
   const taskCreation = row.item.payload.taskPushLayout ? options.props.creationStatus : undefined;
-  const showPendingDeliveryFeedback = row.item.optimistic && (!taskCreation || taskCreation.state === 'failed') && shouldShowPendingMessageDeliveryFeedback(row.item, options.showActiveStatus);
   const queuedSubmission = queuedSubmissionForItem(row.item, options.props.state.queue);
+  const pendingDraft = options.props.state.pendingDraftReturn?.submission;
+  const draftReturn =
+    pendingDraft && (transcriptPayloadString(row.item, 'submissionId') === pendingDraft.id || (pendingDraft.clientUserMessageId && transcriptUserMessageClientIds(row.item).includes(pendingDraft.clientUserMessageId))) ? pendingDraft : null;
+  const showPendingDeliveryFeedback = Boolean(draftReturn) || (row.item.optimistic && (!taskCreation || taskCreation.state === 'failed') && shouldShowPendingMessageDeliveryFeedback(row.item, options.showActiveStatus));
   if (row.item.payload.internalOperation === true) {
     return (
       <MessageDeliveryOutcomeFeedback
@@ -3254,7 +3273,8 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
       {showPendingDeliveryFeedback ? (
         <MessageDeliveryOutcomeFeedback
           item={row.item}
-          submissionId={queuedSubmission?.id ?? (row.item.payload.recoveredAfterQuit ? transcriptPayloadString(row.item, 'submissionId') : undefined)}
+          submissionId={draftReturn?.id ?? queuedSubmission?.id ?? (row.item.payload.recoveredAfterQuit ? transcriptPayloadString(row.item, 'submissionId') : undefined)}
+          draftReturnState={draftReturn ? (options.props.state.busyOperation === `queue:return-to-draft:${draftReturn.id}` ? 'running' : 'unconfirmed') : undefined}
           language={options.props.language}
           onOpenAiSettings={options.props.onOpenAiSettings}
           onReconnectCodex={options.props.onReconnectCodex}
@@ -3610,23 +3630,25 @@ function InteractionAuthorityMissingNotice(props: { language: SessionUiLanguage;
 export function MessageDeliveryOutcomeFeedback(props: {
   item: NativeSessionItemBuffer;
   submissionId?: string;
+  /** 回执未确认时保留原消息和核对入口，过期队列不能把它变成可发草稿。 */
+  draftReturnState?: 'running' | 'unconfirmed';
   language: SessionUiLanguage;
   /** 打开现有登录或模型设置页，不代替用户修改配置。 */
   onOpenAiSettings?: (section: 'runtime' | 'models') => void;
   onReconnectCodex?: () => void | Promise<void>;
-  onRetryQueuedSubmission?: (submissionId: string) => void | Promise<void>;
-  onCancelQueuedSubmission?: (submissionId: string) => void | Promise<void>;
+  onRetryQueuedSubmission?: (submissionId: string, intent?: 'check' | 'continue') => void | Promise<void>;
+  onCancelQueuedSubmission?: (submissionId: string, returnToDraft?: boolean) => void | Promise<void>;
   clientUserMessageId?: string;
   onRetryPendingSend?: (clientUserMessageId: string, intent: 'check' | 'continue') => void | Promise<void>;
-  onCancelPendingSend?: (clientUserMessageId: string) => void | Promise<void>;
+  onCancelPendingSend?: (clientUserMessageId: string, returnToDraft?: boolean) => void | Promise<void>;
 }): ReactNode {
   /** 同一失败消息一次只执行一个恢复动作，失败原因仍留在原消息旁。 */
-  const [pendingAction, setPendingAction] = useState<'retry' | 'cancel' | null>(null);
+  const [pendingAction, setPendingAction] = useState<'retry' | 'replay' | 'cancel' | null>(null);
   /** 保留本次重试或核对的错误，不覆盖原消息的持久送达记录。 */
   const [actionError, setActionError] = useState<unknown>(null);
   /** 次数由发送控制器的真实只读核对循环提供，结束后恢复既有错误操作。 */
   const deliveryReconnectAttempt = Number(props.item.payload.deliveryReconnectAttempt) || 0;
-  const reconnecting = props.item.status === 'unconfirmed' && deliveryReconnectAttempt > 0;
+  const reconnecting = !props.draftReturnState && props.item.status === 'unconfirmed' && deliveryReconnectAttempt > 0;
   const reconnectVisible = useDelayedReconnectStatus(reconnecting, props.item.key);
   if (reconnecting) {
     return (
@@ -3636,9 +3658,6 @@ export function MessageDeliveryOutcomeFeedback(props: {
     );
   }
   const pausedReason = props.item.payload.pausedReason;
-  const recoveredAfterQuit = props.item.payload.recoveredAfterQuit === true;
-  /** 退出记录的核对按钮只读取原送达结果。 */
-  const checkingDelivery = recoveredAfterQuit && props.item.status === 'unconfirmed';
   const interactionResponseRecovery = props.item.payload.recoveryKind === 'interaction_response';
   if (interactionResponseRecovery && props.item.status === 'queued') {
     return (
@@ -3656,51 +3675,62 @@ export function MessageDeliveryOutcomeFeedback(props: {
   }
   const deliveryError = nativeSessionErrorFrom(props.item.payload.deliveryError) ?? nativeSessionErrorFrom(props.item.payload.error);
   /** 运行内核和发送前检查明确拒绝时，持久暂停状态也表示未发送。 */
-  const failed = props.item.status === 'failed' || isPreDispatchFailedPausedReason(pausedReason);
+  const failed = !props.draftReturnState && (props.item.status === 'failed' || pausedReason === 'recovered_unsent' || isPreDispatchFailedPausedReason(pausedReason));
   /** 只有尚无明确拒绝事实的暂停或未知状态才显示待确认。 */
-  const unconfirmed = !failed && (props.item.status === 'unconfirmed' || props.item.status === 'paused');
+  const unconfirmed = !failed && (Boolean(props.draftReturnState) || props.item.status === 'unconfirmed' || props.item.status === 'paused');
+  /** 未知送达使用只读核对，明确未发送时才提供重试。 */
+  const checkingDelivery = unconfirmed && (props.item.status === 'unconfirmed' || pausedReason === 'outcome_unknown');
   // 正常内部续接由底部运行状态承载，不再额外显示带感叹号的系统操作横条。
   if (!failed && !unconfirmed) return null;
   const feedbackState = failed ? 'failed' : 'unconfirmed';
   /** 最新错误接管同一处提示，原始诊断只在用户打开详情时展示。 */
-  const feedbackError = actionError ?? deliveryError;
+  const feedbackError = actionError ?? (props.draftReturnState ? null : deliveryError);
   /** 错误摘要和操作使用同一语言。 */
   const zh = props.language === 'zh-CN';
-  /** 复用统一错误解释，仅将内部送达核对说明替换为用户可理解的结果获取失败。 */
-  const explanation = feedbackError ? describeUserFacingError(feedbackError, zh ? 'zh-CN' : 'en') : null;
-  /** 退出记录沿用对应的送达标签，操作出错时仍可在当前提示查看原因。 */
-  const quitMessage = checkingDelivery ? (zh ? '送达待核对' : 'Delivery unconfirmed') : recoveredAfterQuit && props.item.status === 'failed' ? (zh ? '未发送' : 'Not sent') : undefined;
-  /** 没有送达结论时不能声称消息未发送，更不能声称模型仍在回复。 */
-  const message =
-    quitMessage ??
-    (explanation && explanation.action !== 'check'
-      ? explanation.message
-      : (unconfirmed && pausedReason !== 'recovered_unsent') || explanation?.action === 'check'
+  /** 已知失败用业务提示，诊断原文在「查看原因」中。 */
+  const fallback =
+    props.draftReturnState === 'running'
+      ? zh
+        ? '正在取回草稿…'
+        : 'Returning to draft…'
+      : props.draftReturnState === 'unconfirmed'
         ? zh
-          ? '无法获取请求结果，请重试。'
-          : 'Unable to retrieve the request result. Please retry.'
-        : zh
-          ? '消息尚未发送。'
-          : 'This message has not been sent.');
+          ? '草稿取回待确认。'
+          : 'Draft return is unconfirmed.'
+        : unconfirmed
+          ? zh
+            ? '消息送达状态待核对。'
+            : 'Message delivery is unconfirmed.'
+          : zh
+            ? '消息未发送。'
+            : 'Message not sent.';
+  const message = feedbackError ? describeUserFacingError(feedbackError, zh ? 'zh-CN' : 'en', fallback).message : fallback;
   /** 核对和重试使用当前消息对应的动作名称。 */
   const retryLabel = checkingDelivery ? (zh ? '核对状态' : 'Check status') : zh ? '重试' : 'Retry';
   const pendingRetryLabel = checkingDelivery ? (zh ? '正在核对…' : 'Checking…') : zh ? '正在重试…' : 'Retrying…';
   /** 已落库消息沿用提交身份，本地发送失败沿用原客户端消息身份。 */
-  const canRetry = props.submissionId ? Boolean(props.onRetryQueuedSubmission) : Boolean(props.clientUserMessageId && props.onRetryPendingSend);
-  /** 只有明确未发送的失败消息可以取消；结果未知和退出恢复记录不能直接删除。 */
-  const canCancelQueued = failed && !recoveredAfterQuit && Boolean(props.submissionId && props.onCancelQueuedSubmission);
+  const canRetry = !props.draftReturnState && (props.submissionId ? Boolean(props.onRetryQueuedSubmission) : Boolean(props.clientUserMessageId && props.onRetryPendingSend));
+  /** 退出后也只有确认未发送的消息可以取消。 */
+  const canCancelQueued = (failed || props.draftReturnState === 'unconfirmed') && Boolean(props.submissionId && props.onCancelQueuedSubmission);
   const canCancelLocalSend = failed && !props.submissionId && Boolean(props.clientUserMessageId && props.onCancelPendingSend);
   const canCancel = canCancelQueued || canCancelLocalSend;
+  /** 普通消息退回原输入，结构化回答仍使用取消动作。 */
+  const returnToDraft =
+    Boolean(props.draftReturnState) || (!props.item.payload.internalOperation && !props.item.payload.questionAnswer && !props.item.payload.taskPushLayout && !props.item.payload.taskPushSubmission && !interactionResponseRecovery);
+  /** 未知本地命令完成核对后可显式重放原命令，服务端仍核对同一账本身份。 */
+  const canReplay = checkingDelivery && !props.submissionId && canRetry && (pendingAction === 'replay' || nativeSessionErrorFrom(actionError)?.code === 'ZEUS_CONVERSATION_SEND_DELIVERY_UNCONFIRMED');
   /** 现有重试先读取原请求，只有确认未发送才发送；组件不创建新的恢复或重发流程。 */
-  async function retryDelivery(): Promise<void> {
+  async function retryDelivery(replay = false): Promise<void> {
     if (pendingAction || !canRetry) return;
-    setPendingAction('retry');
+    setPendingAction(replay ? 'replay' : 'retry');
     setActionError(null);
+    /** 核对和重试的用户意图随动作传递，状态变化不能把核对改成发送。 */
+    const intent = checkingDelivery && !replay ? 'check' : 'continue';
     try {
       if (props.submissionId) {
-        await props.onRetryQueuedSubmission?.(props.submissionId);
+        await props.onRetryQueuedSubmission?.(props.submissionId, intent);
       } else if (props.clientUserMessageId) {
-        await props.onRetryPendingSend?.(props.clientUserMessageId, 'continue');
+        await props.onRetryPendingSend?.(props.clientUserMessageId, intent);
       }
     } catch (error) {
       setActionError(error);
@@ -3716,9 +3746,9 @@ export function MessageDeliveryOutcomeFeedback(props: {
     setActionError(null);
     try {
       if (canCancelQueued && props.submissionId) {
-        await props.onCancelQueuedSubmission?.(props.submissionId);
+        await props.onCancelQueuedSubmission?.(props.submissionId, returnToDraft);
       } else if (props.clientUserMessageId) {
-        await props.onCancelPendingSend?.(props.clientUserMessageId);
+        await props.onCancelPendingSend?.(props.clientUserMessageId, returnToDraft);
       }
     } catch (error) {
       setActionError(error);
@@ -3742,9 +3772,14 @@ export function MessageDeliveryOutcomeFeedback(props: {
               {pendingAction === 'retry' ? pendingRetryLabel : retryLabel}
             </Button>
           ) : null}
+          {canReplay ? (
+            <Button unstyled type="button" disabled={pendingAction !== null} onClick={() => retryDelivery(true)}>
+              {pendingAction === 'replay' ? (zh ? '正在重试…' : 'Retrying…') : zh ? '重试原请求' : 'Retry original request'}
+            </Button>
+          ) : null}
           {canCancel ? (
             <Button unstyled type="button" disabled={pendingAction !== null} onClick={() => cancelDelivery()}>
-              {pendingAction === 'cancel' ? (zh ? '正在取消…' : 'Cancelling…') : zh ? '取消发送' : 'Cancel send'}
+              {pendingAction === 'cancel' ? (zh ? '正在取消…' : 'Cancelling…') : props.draftReturnState ? (zh ? '确认取回' : 'Check draft return') : returnToDraft ? (zh ? '退回草稿' : 'Return to draft') : zh ? '取消发送' : 'Cancel send'}
             </Button>
           ) : null}
         </div>
@@ -4612,6 +4647,7 @@ export function projectQueuedSubmissionItems(state: NativeSessionState, submissi
           pausedReason: submission.pausedReason,
           // 冷开与实时发送使用同一份题目和答案，不能把结构化回答恢复成普通引导消息。
           ...(submission.questionAnswer ? { questionAnswer: submission.questionAnswer } : {}),
+          ...(submission.taskPushSubmission ? { taskPushSubmission: true } : {}),
           ...(submission.attachments?.length ? { attachments: submission.attachments } : {}),
           ...(submission.browserComments?.length ? { browserComments: submission.browserComments } : {}),
           ...(submission.browserComments?.length && submission.composerDraft !== undefined ? { composerDraft: submission.composerDraft } : {}),

@@ -102,7 +102,14 @@ class LocalApiReadTimeoutError extends Error {
   }
 }
 
-export function createLocalApiTransport(options: { getConnection(): LocalApiConnection; refreshConnection?: () => Promise<LocalApiConnection>; onPerformanceSpan?: (span: ZeusClientPerformanceSpan) => void }): LocalApiTransport {
+export function createLocalApiTransport(options: {
+  getConnection(): LocalApiConnection;
+  getRequestConnection?: () => LocalApiConnection | Promise<LocalApiConnection>;
+  refreshConnection?: () => Promise<LocalApiConnection>;
+  onPerformanceSpan?: (span: ZeusClientPerformanceSpan) => void;
+}): LocalApiTransport & { disconnectEvents: () => void } {
+  const getRequestConnection = options.getRequestConnection ?? options.getConnection;
+  const sockets = new Set<WebSocket>();
   const request = async <T>(path: string, init?: LocalApiRequestInit): Promise<T> => {
     /** 诊断属性只映射到既有 trace 头，不进入业务正文或 fetch 扩展参数。 */
     const { traceId: suppliedTraceId, commandEnvelope, waitForLateReceipt, ...rawRequestInit } = init ?? {};
@@ -113,7 +120,7 @@ export function createLocalApiTransport(options: { getConnection(): LocalApiConn
     let completedSuccessfully = false;
     try {
       try {
-        const result = await requestOnce<T>(options.getConnection(), path, requestInit, traceId, 1, options.onPerformanceSpan, waitForLateReceipt);
+        const result = await requestOnce<T>(await getRequestConnection(), path, requestInit, traceId, 1, options.onPerformanceSpan, waitForLateReceipt);
         await settleRendererCommandRequest(idempotencyKey);
         completedSuccessfully = true;
         return result;
@@ -140,7 +147,7 @@ export function createLocalApiTransport(options: { getConnection(): LocalApiConn
 
   const requestBlob = async (path: string): Promise<Blob> => {
     const traceId = createClientTraceId(path);
-    let connection = options.getConnection();
+    let connection = await getRequestConnection();
     let attempt = 1;
     while (true) {
       const startedAt = performance.now();
@@ -184,6 +191,8 @@ export function createLocalApiTransport(options: { getConnection(): LocalApiConn
     if (eventOptions?.afterSequence !== undefined) wsUrl.searchParams.set('afterSequence', String(eventOptions.afterSequence));
     if (eventOptions?.syncStreamGeneration) wsUrl.searchParams.set('syncStreamGeneration', eventOptions.syncStreamGeneration);
     const socket = new WebSocket(wsUrl.toString(), buildZeusWebSocketProtocol(connection.apiToken));
+    sockets.add(socket);
+    socket.addEventListener('close', () => sockets.delete(socket), { once: true });
     socket.addEventListener('message', (message) => {
       void decodeWebSocketMessage(message.data).then((text) => {
         if (!text) return;
@@ -194,7 +203,7 @@ export function createLocalApiTransport(options: { getConnection(): LocalApiConn
   };
 
   const requestStream = async <T>(path: string, init: RequestInit, onEvent: (event: T) => void): Promise<void> => {
-    const connection = options.getConnection();
+    const connection = await getRequestConnection();
     /** 流式请求与普通请求一样保留可关联的故障身份。 */
     const traceId = createClientTraceId(path);
     const headers = new Headers(init.headers);
@@ -234,7 +243,17 @@ export function createLocalApiTransport(options: { getConnection(): LocalApiConn
       reader.releaseLock();
     }
   };
-  return { protocol: 'zeus-local-api-v1', request, requestBlob, requestStream, connectEvents };
+  return {
+    protocol: 'zeus-local-api-v1',
+    request,
+    requestBlob,
+    requestStream,
+    connectEvents,
+    disconnectEvents: () => {
+      // 会话和工作台各自由原有订阅者按游标续接。
+      for (const socket of sockets) socket.close();
+    },
+  };
 }
 
 /** 将受耐久回执保护的命令身份传给公共传输层；普通写请求不获得自动重放资格。 */

@@ -77,10 +77,10 @@ export interface ConversationApiClient {
   searchConversationPage: (projectId: string, query: string, options: { view: 'groups' | 'messages'; conversationId?: string; cursor?: string; signal: AbortSignal }) => Promise<ConversationSearchPage<ConversationSearchChoice>>;
   /** 关闭或替换查询时释放 Core 暂存的匹配结果。 */
   releaseConversationSearch: (projectId: string, cursor: string) => Promise<void>;
-  startProjectConversation: (projectId: string, input: StartProjectConversationRequest) => Promise<NativeConversationStartDispatchResult>;
+  startProjectConversation: (projectId: string, input: StartProjectConversationRequest, onDispatch?: () => void) => Promise<NativeConversationStartDispatchResult>;
   loadTaskConversationChoices: (taskId: string) => Promise<NativeConversationChoicesSnapshot>;
   loadCodexConversationCapabilities: (projectId: string) => Promise<CodexConversationCapabilities>;
-  startNativeConversation: (taskId: string, input: StartNativeConversationRequest) => Promise<NativeConversationStartDispatchResult>;
+  startNativeConversation: (taskId: string, input: StartNativeConversationRequest, onDispatch?: () => void) => Promise<NativeConversationStartDispatchResult>;
   /** 一次取得同一事件进度下的会话结构与消息尾页。 */
   loadNativeConversationReadableSnapshot: (projectId: string, conversationId: string, options?: { signal?: AbortSignal }) => Promise<NativeConversationReadableSnapshot>;
   loadNativeConversationSessionMetrics: (projectId: string, conversationId: string) => Promise<NativeSessionMetricsSnapshot>;
@@ -160,7 +160,9 @@ export interface ConversationApiClient {
   editNativeQueuedSubmission: (projectId: string, conversationId: string, submissionId: string, content: string, attachments?: NativeConversationAttachment[]) => Promise<NativeQueueSnapshot>;
   retryNativeQueuedSubmission: (projectId: string, conversationId: string, submissionId: string) => Promise<NativeQueueSnapshot>;
   rerouteNativeQueuedSubmission: (projectId: string, conversationId: string, submissionId: string, settings: NativeNextTurnSettings) => Promise<NativeQueueSnapshot>;
-  deleteNativeQueuedSubmission: (projectId: string, conversationId: string, submissionId: string) => Promise<NativeQueueSnapshot>;
+  deleteNativeQueuedSubmission: (projectId: string, conversationId: string, submissionId: string, returnToDraft?: boolean) => Promise<NativeQueueSnapshot>;
+  /** 输入和附件恢复后清理稳定删除命令。 */
+  forgetNativeDraftReturnCommand?: (submissionId: string) => void;
   /** 提交编号和指定轮次共同限定本次引导。 */
   sendNativeQueuedNow: (projectId: string, conversationId: string, submissionId: string, expectedTurnId: string) => Promise<NativeOperationAcceptance>;
   interruptNativeTurn: (projectId: string, conversationId: string, turnId: string) => Promise<NativeOperationAcceptance>;
@@ -204,7 +206,7 @@ export function createConversationApiClient(transport: LocalApiTransport): Conve
       return transport.request(`/api/projects/${encodeURIComponent(projectId)}/conversation-content-search?${params}`, { signal });
     },
     releaseConversationSearch: (projectId, cursor) => transport.request(`/api/projects/${encodeURIComponent(projectId)}/conversation-content-search?${new URLSearchParams({ cursor })}`, { method: 'DELETE' }),
-    startProjectConversation: async (projectId, input) => {
+    startProjectConversation: async (projectId, input, onDispatch) => {
       const { idempotencyKey, ...body } = input;
       const commandBody = await buildConversationStartCommandRequest({
         commandType: conversationStartClientCommandTypes.projectConversationCreate,
@@ -214,14 +216,15 @@ export function createConversationApiClient(transport: LocalApiTransport): Conve
         reconnectIdentity: idempotencyKey,
         value: body,
       });
-      const acceptance = await transport.request<NativeOperationAcceptance>(`${conversationCollectionPath(projectId)}`, {
-        ...jsonRequest('POST', commandBody),
-      });
+      const path = conversationCollectionPath(projectId);
+      const request = jsonRequest('POST', commandBody);
+      onDispatch?.();
+      const acceptance = await transport.request<NativeOperationAcceptance>(path, request);
       return { acceptance, operationIdentity: commandBody.command.payload.operationIdentity };
     },
     loadTaskConversationChoices: (taskId) => transport.request(`/api/tasks/${encodeURIComponent(taskId)}/conversation-choices`),
     loadCodexConversationCapabilities: async (projectId) => normalizeCapabilities(await transport.request<CodexConversationCapabilities>(`/api/projects/${encodeURIComponent(projectId)}/codex-conversation-capabilities`)),
-    startNativeConversation: async (taskId, input) => {
+    startNativeConversation: async (taskId, input, onDispatch) => {
       const { idempotencyKey, ...body } = input;
       const commandBody = await buildConversationStartCommandRequest({
         commandType: conversationStartClientCommandTypes.taskConversationCreate,
@@ -231,10 +234,10 @@ export function createConversationApiClient(transport: LocalApiTransport): Conve
         reconnectIdentity: idempotencyKey,
         value: body,
       });
-      const acceptance = await transport.request<NativeOperationAcceptance>(`/api/tasks/${encodeURIComponent(taskId)}/conversations`, {
-        ...jsonRequest('POST', commandBody),
-        waitForLateReceipt: true,
-      });
+      const path = `/api/tasks/${encodeURIComponent(taskId)}/conversations`;
+      const request = { ...jsonRequest('POST', commandBody), waitForLateReceipt: true };
+      onDispatch?.();
+      const acceptance = await transport.request<NativeOperationAcceptance>(path, request);
       return { acceptance, operationIdentity: commandBody.command.payload.operationIdentity };
     },
     // 会话恢复只读取组合结果，不再让两个独立请求碰运气对齐事件进度。
@@ -409,10 +412,19 @@ export function createConversationApiClient(transport: LocalApiTransport): Conve
       const body = await buildConversationDispatchCommandRequest({ commandType: conversationDispatchClientCommandTypes.queueReroute, scopeKind: 'submission', scopeId: submissionId, value: settings });
       return transport.request<NativeQueueSnapshot>(`${queueSubmissionPath(projectId, conversationId, submissionId)}/reroute`, jsonRequest('POST', body));
     },
-    deleteNativeQueuedSubmission: async (projectId, conversationId, submissionId) => {
-      const body = await buildConversationDispatchCommandRequest({ commandType: conversationDispatchClientCommandTypes.queueDelete, scopeKind: 'submission', scopeId: submissionId, value: {} });
+    deleteNativeQueuedSubmission: async (projectId, conversationId, submissionId, returnToDraft) => {
+      /** 取回动作要等同一删除命令的回执，重连不能新建另一条命令。 */
+      const body = await buildConversationDispatchCommandRequest({
+        commandType: conversationDispatchClientCommandTypes.queueDelete,
+        scopeKind: 'submission',
+        scopeId: submissionId,
+        ...(returnToDraft ? { reconnectIdentity: 'return-to-draft' } : {}),
+        value: returnToDraft ? { returnToDraft: true } : {},
+      });
       return transport.request<NativeQueueSnapshot>(queueSubmissionPath(projectId, conversationId, submissionId), jsonRequest('DELETE', body));
     },
+    forgetNativeDraftReturnCommand: (submissionId) =>
+      forgetConversationDispatchCommandRequest({ commandType: conversationDispatchClientCommandTypes.queueDelete, scopeKind: 'submission', scopeId: submissionId, reconnectIdentity: 'return-to-draft' }),
     /** 引导目标参与命令身份计算，重试保持同一条消息和轮次。 */
     sendNativeQueuedNow: async (projectId, conversationId, submissionId, expectedTurnId) => {
       const body = await buildConversationDispatchCommandRequest({ commandType: conversationDispatchClientCommandTypes.queueSendNow, scopeKind: 'submission', scopeId: submissionId, value: { expectedTurnId } });

@@ -80,7 +80,7 @@ async function generateSuggestionText(options: {
   /** 所有 Provider 共用准备三十秒、生成六十秒的分阶段取消信号。 */
   signal: AbortSignal;
   /** 只解析用户选中的模型，不等待无关供应商的目录。 */
-  selected: InputSuggestionModelOption;
+  selected?: InputSuggestionModelOption;
   /** 建议专用池与提交说明分别拥有自己的进程。 */
   codexPool: ReturnType<typeof createCodexTextPool>;
   /** 只有真正开始请求模型时才结束准备计时。 */
@@ -91,7 +91,7 @@ async function generateSuggestionText(options: {
   /** 模型失效时不改用其他模型产生用量。 */
   const selected = options.selected;
   /** 生成档位与会话本身的推理设置分开。 */
-  const effort = options.effort ?? lowestTextReasoningEffort(selected.supportedReasoningEfforts ?? []);
+  const effort = options.effort ?? lowestTextReasoningEffort(selected?.supportedReasoningEfforts ?? []);
   /** 三种操作共用材料与模型通路，各自明确输出整条消息或草稿后缀。 */
   const system = options.mode === 'complete' ? inputCompletionInstructions : options.mode === 'polish' ? inputPolishInstructions : inputSuggestionInstructions;
   /** 独立生成共用一份材料，规则和草稿不会提升为系统指令。 */
@@ -102,7 +102,7 @@ async function generateSuggestionText(options: {
     const codexOptions = options.codexOptions();
     /** Codex 复用提交说明的租用实现，每次创建独立临时线程。 */
     const result = await options.codexPool.generate(
-      { modelRef: options.selectedModelRef, system, prompt: material, effort, serviceTier: options.serviceTier, preserveWhitespace: options.mode === 'complete' },
+      { modelRef: options.selectedModelRef, system, prompt: material, effort, useLowestEffort: true, serviceTier: options.serviceTier, preserveWhitespace: options.mode === 'complete' },
       {
         ...codexOptions,
         signal: options.signal,
@@ -207,6 +207,8 @@ export function registerInputSuggestionRoutes(options: {
   modelConnections: ModelConnectionService;
   /** 由当前 Core 提供 Antigravity 纯文本能力。 */
   antigravity?: Pick<AntigravityRuntimeDriver, 'generateText'> | null;
+  /** 宿主禁用 Codex 时，独立文本池也不允许启动。 */
+  codexEnabled?: boolean;
   /** 建议和提交说明共用完整模型目录。 */
   loadModels: (scope?: 'automation') => Promise<{ items: InputSuggestionModelOption[]; warning: string }>;
   /** 生成只查选中模型；设置页面仍可读取完整目录。 */
@@ -233,7 +235,7 @@ export function registerInputSuggestionRoutes(options: {
   /** 专用 Codex 预热独立连接；跟随模式在领取任务时才确定模型。 */
   const warmConfiguredModel = () => {
     const settings = normalizeInputSuggestionSettings(options.readSettings());
-    if (settings.enabled && !settings.followConversationModel && settings.modelRef?.startsWith('codex:')) void codexPool.warm(options.codexOptions()).catch(() => {});
+    if (options.codexEnabled !== false && settings.enabled && !settings.followConversationModel && settings.modelRef?.startsWith('codex:')) void codexPool.warm(options.codexOptions()).catch(() => {});
   };
   options.server.addHook('onReady', async () => {
     warmConfiguredModel();
@@ -412,15 +414,17 @@ export function registerInputSuggestionRoutes(options: {
           return currentContext;
         };
         advanceStage('model');
-        /** 生成只解析选中模型，API 请求不等待 Codex 目录或账户读取。 */
-        const selected = await options.loadModel(settings.modelRef!);
+        /** 纯文本 Codex 进程在自身目录验证模型、推理档位和速度，避免先启动远程会话守护进程。 */
+        const useCodexPool = settings.modelRef!.startsWith('codex:');
+        if (useCodexPool && options.codexEnabled === false) throw Object.assign(new Error('Codex 尚未启用。'), { code: 'ZEUS_CODEX_NATIVE_DISABLED' });
+        const selected = useCodexPool ? undefined : await options.loadModel(settings.modelRef!);
         signal.throwIfAborted();
         if (!(await isCurrent())) return cancelledResult();
         /** 显式档位失效必须说明原因，不能悄悄换成更深或更浅的档位。 */
-        if (!selected) return { ...result, reason: 'model_unavailable' };
-        if (settings.effort && !selected.supportedReasoningEfforts?.includes(settings.effort)) return { ...result, reason: 'effort_unavailable' };
+        if (!selected && !useCodexPool) return { ...result, reason: 'model_unavailable' };
+        if (selected && settings.effort && !selected.supportedReasoningEfforts?.includes(settings.effort)) return { ...result, reason: 'effort_unavailable' };
         // 能力失效时保留明确错误，不把已选档位 静默改成标准速度。
-        if (settings.serviceTier && !selected.serviceTiers?.some((tier) => tier.id === settings.serviceTier)) return { ...result, reason: 'service_tier_unavailable' };
+        if (selected && settings.serviceTier && !selected.serviceTiers?.some((tier) => tier.id === settings.serviceTier)) return { ...result, reason: 'service_tier_unavailable' };
         /** 纯文本生成不注册执行工具，也不进入任务或提交队列。 */
         const text = await generateSuggestionText({
           context: context.text,
@@ -459,7 +463,11 @@ export function registerInputSuggestionRoutes(options: {
         const cause = userFacingErrorCause(error);
         record({ event: 'generation_failed', stage, errorCode: cause.code ?? cause.cause?.code ?? 'unclassified' });
         // 可选功能失败不影响正文；沿用统一脱敏边界保留真实原因，供用户按需查看。
-        return signal.aborted ? cancelledResult() : { ...result, reason: 'failed', cause, ...(cause.code === 'ZEUS_INPUT_SUGGESTION_OUTPUT_INVALID' ? { retryable: true } : {}) };
+        if (signal.aborted) return cancelledResult();
+        if (cause.code === 'ZEUS_CODEX_MODEL_UNAVAILABLE') return { ...result, reason: 'model_unavailable', cause };
+        if (cause.code === 'ZEUS_CODEX_EFFORT_UNAVAILABLE') return { ...result, reason: 'effort_unavailable', cause };
+        if (cause.code === 'ZEUS_CODEX_SERVICE_TIER_UNAVAILABLE') return { ...result, reason: 'service_tier_unavailable', cause };
+        return { ...result, reason: 'failed', cause, ...(cause.code === 'ZEUS_INPUT_SUGGESTION_OUTPUT_INVALID' ? { retryable: true } : {}) };
       }
     };
     /** 将真实调用与宿主清理绑定，不另建任务安排。 */
@@ -528,7 +536,7 @@ export function registerInputSuggestionRoutes(options: {
     });
     unsubscribeAutomatic = options.subscribeEvents?.((event) => {
       if ((event.type === 'codex.models.changed' && event.payload.succeeded === true) || (event.type === 'antigravity.models.changed' && event.payload.ready === true)) {
-        automatic?.availabilityChanged();
+        automatic?.availabilityChanged(event.type === 'codex.models.changed' ? 'codex' : 'antigravity');
         return;
       }
       const conversationId = event.payload.conversationId;

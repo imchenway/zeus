@@ -134,8 +134,9 @@ import { conversationDisplayTitle } from './conversationDisplayTitle.js';
 import { conversationRuntimePreferenceKind, readConversationRuntimePreferences, writeConversationRuntimePreferences } from './conversationRuntimePreferences.js';
 import { readProjectModelPreferences, singleConversationSkill, writeProjectConversationPreferences, writeProjectModelPreferences } from './projectModelPreferences.js';
 import { readProjectConversationCreationPreferences, writeProjectConversationCreationPreferences, type ProjectConversationCreationPreferences } from './projectConversationCreationPreferences.js';
+import { clearWindowConversationDraft, readWindowConversationDraft, writeWindowConversationDraft } from './newConversationDraftStorage.js';
 import { contextCapacitySelectionAllowed } from './contextCapacitySelection.js';
-import { hasAvailableConversationModel, resolveModelCapability } from './modelSelection.js';
+import { conversationSuggestionModelRef, hasAvailableConversationModel, resolveModelCapability } from './modelSelection.js';
 import { GoalPanel, GoalRail } from './GoalPanel.js';
 import { presentModelOptions } from '../modelOptionPresentation.js';
 import { NewConversationExecutionContext } from './NewConversationExecutionContext.js';
@@ -246,6 +247,8 @@ export interface SessionWorkspaceActions {
   onLoadDigitalEmployees?: (projectId: string) => Promise<import('../features/digital-employees/digitalEmployeeContracts.js').DigitalEmployeeRecord[]>;
   /** 解释失败原因后可直接打开对应的现有设置页。 */
   onOpenAiSettings?: (section: 'runtime' | 'models') => void;
+  /** 输入建议的模型或档位需要用户修改时打开通用设置。 */
+  onOpenSuggestionSettings?: () => void;
   onOpenComputerSettings?: () => void;
   onSelectNewConversationProject?: (projectId: string) => void | Promise<void>;
   /** 新对话使用当前项目的共享 Git 快照。 */
@@ -265,14 +268,14 @@ export interface SessionWorkspaceActions {
   onRemoveAttachment?: (attachment: NativeConversationAttachment) => void;
   /** 队列编辑携带提交或客户端消息身份。 */
   onEditQueuedSubmission?: QueuedConversationMessagesProps['onEdit'];
-  onRetryQueuedSubmission?: (submissionId: string, rerouteSettings?: NativeNextTurnSettings) => void | Promise<void>;
+  onRetryQueuedSubmission?: (submissionId: string, rerouteSettings?: NativeNextTurnSettings, intent?: 'check' | 'continue') => void | Promise<void>;
   /** 网络失败停止后，只续跑用户明确选择的最新轮次。 */
   onRetryFailedTurn?: (providerTurnId: string) => void | Promise<void>;
   onRetryPendingSend?: (clientUserMessageId: string, intent: 'check' | 'continue') => void | Promise<void>;
-  onCancelPendingSend?: (clientUserMessageId: string) => void | Promise<void>;
+  onCancelPendingSend?: (clientUserMessageId: string, returnToDraft?: boolean) => void | Promise<void>;
   onRerouteQueuedSubmission?: (submissionId: string, settings: NativeNextTurnSettings) => void | Promise<void>;
   /** 正文与卡片共用队列删除入口。 */
-  onDeleteQueuedSubmission?: QueuedConversationMessagesProps['onDelete'];
+  onDeleteQueuedSubmission?: (submissionId: string, localOnly?: boolean, returnToDraft?: boolean) => void | Promise<void>;
   /** 引导已排队的消息，并保留卡片显示的当前轮次。 */
   onSendQueuedNow?: QueuedConversationMessagesProps['onSendNow'];
   /** 异步问题答复与普通 Composer 消息分开取草稿，共用提交通道。 */
@@ -334,6 +337,8 @@ export interface NativeConversationStartPreparation {
 }
 
 export interface NativeConversationStartFailure {
+  /** 本地校验或准备失败时，首发命令尚未交给传输层。 */
+  beforeDispatch?: true;
   /** 服务端错误码用于原地打开接入引导。 */
   code?: string;
   /** 发送结果和网络原因在本地化前保留，供输入区判断是否需要故障记录。 */
@@ -466,6 +471,7 @@ export interface ConnectedSessionWorkspaceProps {
   onLoadSkills?: SessionWorkspaceActions['onLoadSkills'];
   onLoadDigitalEmployees?: SessionWorkspaceActions['onLoadDigitalEmployees'];
   onOpenAiSettings?: SessionWorkspaceActions['onOpenAiSettings'];
+  onOpenSuggestionSettings?: SessionWorkspaceActions['onOpenSuggestionSettings'];
   onOpenComputerSettings?: SessionWorkspaceActions['onOpenComputerSettings'];
   onOpenTaskDetail?: SessionWorkspaceActions['onOpenTaskDetail'];
   onTaskManagementStatusChange?: SessionWorkspaceActions['onTaskManagementStatusChange'];
@@ -965,6 +971,7 @@ export const ConnectedSessionWorkspace = memo(function ConnectedSessionWorkspace
       onLoadSkills: props.onLoadSkills,
       onLoadDigitalEmployees: props.onLoadDigitalEmployees,
       onOpenAiSettings: props.onOpenAiSettings,
+      onOpenSuggestionSettings: props.onOpenSuggestionSettings,
       onOpenComputerSettings: props.onOpenComputerSettings,
       onChooseStartAttachments: props.onChooseAttachments,
     };
@@ -984,6 +991,7 @@ export const ConnectedSessionWorkspace = memo(function ConnectedSessionWorkspace
     props.onLoadSkills,
     props.onLoadDigitalEmployees,
     props.onOpenAiSettings,
+    props.onOpenSuggestionSettings,
     props.onOpenComputerSettings,
     props.onOpenTaskDetail,
     props.onOpenTaskGitDelivery,
@@ -1217,20 +1225,20 @@ export function createConnectedSessionActions(input: { controller: SessionContro
       await input.controller.editQueuedSubmission(submissionId, content, attachments, localOnly);
     },
     // 重试失败必须回到原消息旁，不能吞掉拒绝原因或重复弹出全局错误。
-    onRetryQueuedSubmission: async (submissionId, rerouteSettings) => {
-      await input.controller.retryQueuedSubmission(submissionId, rerouteSettings);
+    onRetryQueuedSubmission: async (submissionId, rerouteSettings, intent) => {
+      await input.controller.retryQueuedSubmission(submissionId, rerouteSettings, intent);
     },
     // 本地未接受消息的重试/取消必须把拒绝原因返回给气泡，不能像全局状态操作一样静默吞掉。
     onRetryPendingSend: async (clientUserMessageId, intent) => {
       await input.controller.retryPendingSend(clientUserMessageId, intent);
     },
-    onCancelPendingSend: async (clientUserMessageId) => {
-      await input.controller.cancelPendingSend(clientUserMessageId);
+    onCancelPendingSend: async (clientUserMessageId, returnToDraft) => {
+      await input.controller.cancelPendingSend(clientUserMessageId, returnToDraft);
     },
     onRerouteQueuedSubmission: (submissionId, settings) => settle(input.controller.rerouteQueuedSubmission(submissionId, settings)),
     // 删除未进入 provider turn 的内容是本地软删除；失败必须回到气泡，不得静默制造“点了没反应”。
-    onDeleteQueuedSubmission: async (submissionId, localOnly) => {
-      await input.controller.deleteQueuedSubmission(submissionId, localOnly);
+    onDeleteQueuedSubmission: async (submissionId, localOnly, returnToDraft) => {
+      await input.controller.deleteQueuedSubmission(submissionId, localOnly, returnToDraft);
     },
     // 引导失败由队列气泡给出可重试结果，技术细节同时写入统一运行日志。
     onSendQueuedNow: async (submissionId, expectedTurnId, localOnly) => {
@@ -1934,6 +1942,8 @@ export interface NewConversationDraft {
   serviceTierSelection: NativeServiceTierSelection;
   goalInputOpen: boolean;
   tokenDraft: { current: import('./StructuredComposerInput.js').StructuredToken[] };
+  /** 已交给首发命令的输入只由当前页面及原命令恢复。 */
+  submitted?: boolean;
 }
 
 /** 新对话的可编辑草稿和已离开页面的失败草稿各自保留。 */
@@ -3316,7 +3326,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     setLocalSubmissionRevision((revision) => revision + 1);
     return sessionHandlersRef.current.actions.onEditUserItem?.(item, content);
   }, []);
-  const stableRetryQueuedSubmission = useCallback((submissionId: string) => sessionHandlersRef.current.actions.onRetryQueuedSubmission?.(submissionId, sessionHandlersRef.current.composerRuntimeSettings ?? undefined), []);
+  const stableRetryQueuedSubmission = useCallback(
+    (submissionId: string, intent?: 'check' | 'continue') => sessionHandlersRef.current.actions.onRetryQueuedSubmission?.(submissionId, sessionHandlersRef.current.composerRuntimeSettings ?? undefined, intent),
+    [],
+  );
+  /** 消息取消与取回草稿沿用同一队列动作，并保留独立意图。 */
+  const stableCancelQueuedSubmission = useCallback((submissionId: string, returnToDraft?: boolean) => sessionHandlersRef.current.actions.onDeleteQueuedSubmission?.(submissionId, false, returnToDraft), []);
   const stableOpenAsyncQuestion = useCallback((...args: Parameters<typeof asyncQuestionDock.open>) => sessionHandlersRef.current.asyncQuestionOpen(...args), []);
   const stableSelectPlan = useCallback((item: NativeSessionItemBuffer | null, trigger: HTMLButtonElement | null) => {
     const current = sessionHandlersRef.current;
@@ -3431,6 +3446,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         onLoadExtensions={actions.onLoadSkills}
         onLoadEmployees={actions.onLoadDigitalEmployees}
         taskId={props.conversation?.taskId ?? undefined}
+        onOpenSuggestionSettings={actions.onOpenSuggestionSettings}
         onOpenComputerSettings={actions.onOpenComputerSettings}
         readOnly={composerReadOnly || interactionAuthorityMissing || props.state.queue?.submissions.some((submission) => submission.pausedReason === 'recovered_unsent')}
         inputBlocked={recoveredInputBlocked}
@@ -3846,7 +3862,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     onRetryQueuedSubmission={transcriptInteractionsEnabled && actions.onRetryQueuedSubmission ? stableRetryQueuedSubmission : undefined}
                     onRetryPendingSend={transcriptInteractionsEnabled ? actions.onRetryPendingSend : undefined}
                     onCancelPendingSend={transcriptInteractionsEnabled ? actions.onCancelPendingSend : undefined}
-                    onCancelQueuedSubmission={transcriptInteractionsEnabled ? actions.onDeleteQueuedSubmission : undefined}
+                    onCancelQueuedSubmission={transcriptInteractionsEnabled && actions.onDeleteQueuedSubmission ? stableCancelQueuedSubmission : undefined}
                     onOpenAsyncQuestion={transcriptInteractionsEnabled && !props.suppressComposer && actions.onAnswerAsyncQuestion ? stableOpenAsyncQuestion : undefined}
                     openPlanItem={contextOpen ? planWorkspaceItem : null}
                     onSelectPlan={stableSelectPlan}
@@ -4094,7 +4110,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         taskReadOnlyAction
       ) : (
         <NewConversationComposer
-          key={owner?.kind === 'task' ? `task:${props.task?.id}` : 'project'}
+          key={owner?.kind === 'task' ? `task:${owner.taskId}` : 'project'}
           inputSuggestionSettings={props.inputSuggestionSettings}
           onGenerateInputSuggestion={props.onGenerateInputSuggestion}
           drafts={props.newConversationDrafts}
@@ -4112,6 +4128,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
           onLoadCapabilities={actions.onLoadCapabilities}
           onLoadSkills={actions.onLoadSkills}
           onLoadDigitalEmployees={actions.onLoadDigitalEmployees}
+          onOpenSuggestionSettings={actions.onOpenSuggestionSettings}
           onOpenComputerSettings={actions.onOpenComputerSettings}
           onSelectProject={actions.onSelectNewConversationProject}
           projectGitClient={actions.newConversationProjectGitClient}
@@ -4297,6 +4314,7 @@ export function NewConversationComposer(props: {
   onLoadCapabilities?: SessionWorkspaceActions['onLoadCapabilities'];
   onLoadSkills?: SessionWorkspaceActions['onLoadSkills'];
   onLoadDigitalEmployees?: SessionWorkspaceActions['onLoadDigitalEmployees'];
+  onOpenSuggestionSettings?: SessionWorkspaceActions['onOpenSuggestionSettings'];
   onOpenComputerSettings?: SessionWorkspaceActions['onOpenComputerSettings'];
   onSelectProject?: SessionWorkspaceActions['onSelectNewConversationProject'];
   /** 分支选择器从此客户端的项目缓存读取已有数据。 */
@@ -4307,14 +4325,18 @@ export function NewConversationComposer(props: {
 }) {
   const copy = labels[props.language];
   const textareaRef = useRef<ComposerInputHandle | null>(null);
+  /** 建议跟随会话模型时，直接打开当前草稿的模型选择框。 */
+  const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
   /** 项目入口在切换执行项目后仍保留当前未发送的内容。 */
-  const draftKey = props.owner?.kind === 'task' ? `task:${props.task?.id}` : 'project';
+  const draftKey = props.owner?.kind === 'task' ? `task:${props.owner.taskId}` : 'project';
   /** 离开页面的失败只在原执行项目或原任务恢复。 */
   const failureKey = props.owner?.kind === 'project' ? `project:${props.owner.projectId}` : draftKey;
   /** 当前未发送的内容优先，空入口可恢复最早的一条失败草稿。 */
   const [restored] = useState(() => {
     const active = props.drafts?.active.get(draftKey);
+    const saved = props.drafts && props.owner ? readWindowConversationDraft(draftKey, props.owner.projectId) : undefined;
     if (!active?.content && !active?.attachments.length && !active?.browserDraft?.submission && !active?.browserOpen && !active?.goalInputOpen && props.drafts) {
+      if (saved) return { draft: saved };
       for (const [draft, ownerKey] of props.drafts.failed) {
         if (ownerKey === failureKey) return { draft, failed: true };
       }
@@ -4323,6 +4345,8 @@ export function NewConversationComposer(props: {
   });
   /** 初始化编辑器时使用的草稿快照。 */
   const restoredDraft = restored.draft;
+  /** 已提交输入不能经由窗口重载重新成为可发送草稿。 */
+  const submittedToCore = useRef(restoredDraft?.submitted === true);
   /** 已离开的发送回执不再写入当前输入框。 */
   const composerMounted = useRef(false);
   useLayoutEffect(() => {
@@ -4487,8 +4511,16 @@ export function NewConversationComposer(props: {
   useLayoutEffect(() => {
     if (startingTranscript) return;
     if (restoredSubmission) props.drafts?.failed.delete(restoredSubmission);
-    props.drafts?.active.set(draftKey, {
-      firstSubmission,
+    /** 清空原消息后的编辑属于新草稿，仍由持久首发记录核对原请求。 */
+    const clearedSubmittedDraft = submittedToCore.current && !submitting && !content.trim() && !attachments.length && !browserDraft.submission;
+    if (clearedSubmittedDraft) {
+      submittedToCore.current = false;
+      setFirstSubmission(undefined);
+      setOfflineSubmission(null);
+      if (!browserOpen) setBrowserDraft({ conversationId: `browser-draft-${crypto.randomUUID()}`, submission: null });
+    }
+    const active: NewConversationDraft = {
+      firstSubmission: clearedSubmittedDraft ? undefined : firstSubmission,
       browserDraft,
       browserOpen,
       runtimeProjectId: runtimeProjectId ?? undefined,
@@ -4504,12 +4536,17 @@ export function NewConversationComposer(props: {
       contextCapacityTokens,
       goalInputOpen,
       tokenDraft,
-    });
+      ...(submittedToCore.current ? { submitted: true } : {}),
+    };
+    props.drafts?.active.set(draftKey, active);
+    if (props.drafts && props.owner) writeWindowConversationDraft(draftKey, props.owner.projectId, active);
   }, [
     props.drafts,
+    props.owner?.projectId,
     draftKey,
     restoredSubmission,
     startingTranscript,
+    submitting,
     firstSubmission,
     browserDraft,
     browserOpen,
@@ -4703,7 +4740,7 @@ export function NewConversationComposer(props: {
     () => presentModelOptions(activeCapabilities?.models ?? [], selectedModelId || activeCapabilities?.preferredModel || '', props.language, { preserveMissingSelection: Boolean(selectedModelId) }),
     [activeCapabilities, props.language, selectedModelId],
   );
-  const selectedModel = resolveModelCapability(modelPresentation.models, modelPresentation.selectedId);
+  const selectedModel = modelPresentation.selectedModel;
   const selectedModelLabel = modelPresentation.triggerLabel;
   /** 空目录和未登录的订阅目录都需要先连接模型。 */
   const needsModelSetup = Boolean(activeCapabilities && !hasAvailableConversationModel(activeCapabilities));
@@ -4850,6 +4887,14 @@ export function NewConversationComposer(props: {
     let submittedDraft: NewConversationDraft | undefined;
     /** 已受理的提交无需再恢复为草稿。 */
     let restoreAfterSend = true;
+    /** 重试前的未知结果不能由新的本地校验错误覆盖。 */
+    const hadSubmittedDraft = submittedToCore.current;
+    function commitSubmittedDraft(): void {
+      if (!props.owner) return;
+      if (props.drafts) clearWindowConversationDraft(draftKey, props.owner.projectId);
+      props.drafts?.active.delete(draftKey);
+      submittedToCore.current = true;
+    }
     setSubmitting(true);
     setLocalError(null);
     try {
@@ -4880,11 +4925,11 @@ export function NewConversationComposer(props: {
       if (submittedDraft) submittedDraft = { ...submittedDraft, firstSubmission: submission };
       // 直接提交 /goal 时，保存去掉命令后的目标草稿以供失败恢复。
       if (submittedDraft && goalDraft !== undefined && !goalInputActive) submittedDraft = { ...submittedDraft, content: goalDraft, goalInputOpen: true };
-      props.drafts?.active.delete(draftKey);
       const submittedBrowserDraft = { ...browserDraft, readOpenPanelFullWidth: () => (browserClosePendingRef.current ? undefined : openPanelFullWidthRef.current) };
       let accepted: void | boolean | NativeConversationStartPreparation | NativeConversationStartFailure;
       if (props.owner.kind === 'project') {
         if (!props.onStartProject) throw new Error('Project conversation start is unavailable.');
+        commitSubmittedDraft();
         accepted = await props.onStartProject({
           owner: props.owner,
           createTask,
@@ -4908,6 +4953,7 @@ export function NewConversationComposer(props: {
         });
       } else {
         if (!props.task || !props.onStartTask) throw new Error('Task conversation start is unavailable.');
+        commitSubmittedDraft();
         accepted = await props.onStartTask({
           mode: 'create',
           task: props.task,
@@ -4931,6 +4977,7 @@ export function NewConversationComposer(props: {
       }
       if (accepted === false) return;
       if (accepted && typeof accepted === 'object' && accepted.state === 'failed') {
+        if (accepted.beforeDispatch) submittedToCore.current = hadSubmittedDraft;
         showSubmissionFailure(accepted);
         return;
       }
@@ -4956,6 +5003,7 @@ export function NewConversationComposer(props: {
         }
       }
       if (!restoreAfterSend && composerMounted.current) {
+        submittedToCore.current = false;
         setContent('');
         setAttachments([]);
         /** 原浏览器已迁移到受理会话，后续空草稿使用独立归属。 */
@@ -4981,6 +5029,7 @@ export function NewConversationComposer(props: {
         error,
       );
     } finally {
+      if (submittedDraft) submittedDraft = { ...submittedDraft, submitted: submittedToCore.current };
       if (restoreAfterSend && submittedDraft) props.drafts?.failed.set(submittedDraft, failureKey);
       if (composerMounted.current) {
         if (restoreAfterSend) setRestoredSubmission(submittedDraft);
@@ -4994,7 +5043,7 @@ export function NewConversationComposer(props: {
   /** 新草稿支持停顿补全与主动润色，按项目和任务隔离请求结果。 */
   const suggestion = useInputSuggestion({
     scopeKey: `new:${props.owner?.kind === 'task' ? props.owner.taskId : (props.owner?.projectId ?? '')}`,
-    conversationModelRef: selectedModel?.id,
+    conversationModelRef: conversationSuggestionModelRef(selectedModel) ?? undefined,
     projectId: props.owner?.projectId,
     draft: content,
     eligible: Boolean(props.owner) && !submitting && !goalInputActive && !isComposing && !inputResources.processing,
@@ -5092,6 +5141,8 @@ export function NewConversationComposer(props: {
             {props.onGenerateInputSuggestion ? (
               <InputSuggestionButton
                 suggestion={suggestion}
+                onOpenSettings={props.onOpenSuggestionSettings}
+                onChooseModel={modelPresentation.options.length && !submitting && props.owner ? () => modelTriggerRef.current?.click() : undefined}
                 draft={composerState.draft}
                 inputRef={textareaRef}
                 language={props.language}
@@ -5109,6 +5160,7 @@ export function NewConversationComposer(props: {
               }}
               onSelectionChange={(selection) => {
                 structuredSelectionRef.current = selection;
+                if (!startingTranscript && selection.composerTokens) tokenDraft.current = selection.composerTokens;
               }}
               textareaRef={textareaRef}
               projectId={props.owner?.projectId}
@@ -5239,6 +5291,7 @@ export function NewConversationComposer(props: {
                   // 新建会话与已有会话共用窄输入框的模型图标布局。
                   triggerIcon={<ModelBrainIcon />}
                   className="session-composer-model-dropdown"
+                  triggerRef={modelTriggerRef}
                   value={modelPresentation.selectedId}
                   options={modelPresentation.options}
                   pinning={modelPresentation.pinning}

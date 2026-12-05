@@ -6,7 +6,7 @@ import { OPENCODE_MODELS } from '@earendil-works/pi-ai/providers/opencode.models
 import { QWEN_TOKEN_PLAN_CN_MODELS } from '@earendil-works/pi-ai/providers/qwen-token-plan-cn.models';
 import { ZAI_MODELS } from '@earendil-works/pi-ai/providers/zai.models';
 import { readOfficialModelVersion } from './modelVersionNames.js';
-import { parseModelPricingProfile } from '@zeus/shared';
+import { modelRef, parseModelPricingProfile } from '@zeus/shared';
 
 export type ModelConnectionTemplateId = 'custom' | 'deepseek' | 'bailian' | 'kimi' | 'zai' | 'kilo';
 
@@ -273,11 +273,7 @@ export const modelConnectionTemplates: Record<Exclude<ModelConnectionTemplateId,
   },
 };
 
-export function modelRef(sourceId: string, modelId: string): string {
-  return `${encodeURIComponent(sourceId)}:${encodeURIComponent(modelId)}`;
-}
-
-export { parseModelRef } from '@zeus/shared';
+export { modelRef, parseModelRef } from '@zeus/shared';
 
 /** 仅接受有尺寸和体积上限的内嵌 PNG，旧配置中的无效图标回退到默认。 */
 export function normalizeModelConnectionIcon(value: unknown): string | undefined {

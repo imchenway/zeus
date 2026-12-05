@@ -52,6 +52,7 @@ import { SettingsPagination, settingsPage, settingsPageSize } from '../../settin
 import { defaultTaskTableEnumSortOrders, normalizeTaskTableEnumSortOrders } from '../../task/taskWorkspaceModel.js';
 import { ZeusSelect } from '../../ZeusSelect.js';
 import { Button } from '../../ui/Button.js';
+import { ResourceLoading } from '../../ui/ResourceLoading.js';
 import { ModalPortal } from '../../ui/ModalPortal.js';
 import { GitDeliveryCommandRunContext } from '../../git/GitDeliveryProgress.js';
 import { taskAgentRunStatusLabels } from '../../task/TaskRunStatusChip.js';
@@ -755,6 +756,18 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
 
   /** 项目工具与源码工作区共用应用语言。 */
   const codeWorkspaceZh = appShellSettings.appLanguage === 'zh-CN';
+  /** 工作区模块尚未就绪时沿用主题已有的骨架和读屏状态。 */
+  const routeLoading = (
+    <div className="workspace-route-loading">
+      <ResourceLoading label={codeWorkspaceZh ? '正在加载页面' : 'Loading page'} />
+    </div>
+  );
+  /** 读取被拒绝时沿用工作区错误样式，侧栏导航仍可使用。 */
+  const workspaceRestoreNotice = state.workspaceRestoreFailure ? (
+    <div className="workspace-query-status" role="status">
+      <VisibleApplicationError error={state.workspaceRestoreFailure.error} language={codeWorkspaceZh ? 'zh-CN' : 'en'} />
+    </div>
+  ) : null;
   /** 旧项目的工作树目标不能覆盖新项目源码，目录身份始终跟随所属项目。 */
   const activeSourceTarget = sourceWorkspaceTarget?.ownerProjectId === selectedProject?.id && activeProjectSection === 'code' && (activeNavTarget === 'projects' || activeNavTarget === 'conversations') ? sourceWorkspaceTarget : null;
   /** 工具只绑定当前选中的真实项目，临时会话不提供项目操作。 */
@@ -1238,12 +1251,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       <output className="sr-only" aria-live="polite" aria-atomic="true">
         {taskModelPushAnnouncement}
       </output>
-      {/* 常规连接和同步不占用全局提示；只有列表可能过期时说明数据新鲜度。 */}
-      {nativeConversationStatusSyncState === 'stale' || nativeConversationStatusSyncState === 'reconnecting' ? (
-        <output className="conversation-status-sync-indicator" data-state={nativeConversationStatusSyncState} role="status" aria-live="polite" aria-atomic="true">
-          <span>{appShellSettings.appLanguage === 'zh-CN' ? '会话列表可能不是最新状态，正在自动恢复' : 'The conversation list may be outdated. Recovering automatically.'}</span>
-        </output>
-      ) : null}
       {storageRecoveryFault ? (
         <InlineRecoveryPrompt
           className="storage-recovery-prompt"
@@ -1411,6 +1418,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           conversationGroups={nativeConversationGroups}
           selectedConversationId={selectedNativeConversationId}
           conversationStates={nativeConversationRuntimeStates}
+          conversationListRecovering={nativeConversationStatusSyncState === 'stale' || nativeConversationStatusSyncState === 'reconnecting'}
           appLanguage={appShellSettings.appLanguage}
           canCreateProject={projectCreationReady && !creatingProjectBusy}
           createProjectBusy={creatingProjectBusy}
@@ -1467,11 +1475,12 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
           onOpenGit={stableOpenCurrentProjectGit}
           onClose={stableCloseProjectGit}
         >
+          {activeNavTarget !== 'settings' && (!state.workspaceConversationRestorePending || snapshot.projects.length === 0) ? workspaceRestoreNotice : null}
           {sourceVisible && selectedProject ? (
             <section className="workspace-view workspace-view-project-code project-code-workspace" aria-label={codeWorkspaceZh ? '项目源码' : 'Project source'}>
               <div className="project-code-mode-host">
                 <div className="project-code-mode-pane">
-                  <Suspense key={activeSourceTarget?.project.localPath ?? selectedProject.localPath} fallback={null}>
+                  <Suspense key={activeSourceTarget?.project.localPath ?? selectedProject.localPath} fallback={routeLoading}>
                     <ProjectSourceWorkspace
                       key={activeSourceTarget?.project.id ?? selectedProject.id}
                       ref={setSourceRef}
@@ -1517,7 +1526,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
               </Button>
             </div>
           ) : null}
-          <Suspense fallback={null}>
+          <Suspense fallback={routeLoading}>
             {activeNavTarget === 'projects' && snapshot.projects.length === 0 ? (
               <ProjectStartGuide language={appShellSettings.appLanguage} busy={projectDirectoryChoosing || creatingProjectBusy} available={Boolean(props.onCreateCurrentProject)} onChooseFolder={() => chooseProjectDirectoryForCreate()} />
             ) : null}
@@ -1700,7 +1709,9 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                         onClose={() => setZentaoImportOpen(false)}
                       />
                     </>
-                  ) : sessionDrawerTarget ? null : (
+                  ) : sessionDrawerTarget ? null : state.workspaceConversationRestorePending ? (
+                    (workspaceRestoreNotice ?? routeLoading)
+                  ) : (
                     // 任务详情抽屉打开时保留会话正文和滚动位置，供关闭后继续阅读。
                     renderNativeConversationWorkspace(stableOpenTaskDetailFromSession)
                   )}
@@ -2275,7 +2286,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
             {activeNavTarget === 'settings' ? (
               <section className="workspace-view workspace-view-settings settings-reference-shell" aria-label={settingsWorkspaceCopy.viewAria}>
                 <aside className="settings-sidebar-shell" aria-label={settingsWorkspaceCopy.categoryListAria}>
-                  <Button unstyled type="button" className="settings-return-button" onClick={() => handleMainNavigate('projects')}>
+                  <Button unstyled type="button" className="settings-return-button" onClick={() => handleMainNavigate(props.shellNavigation?.settingsReturnTarget ?? 'projects')}>
                     <span aria-hidden="true">←</span>
                     <span>{settingsWorkspaceCopy.returnToApp}</span>
                   </Button>

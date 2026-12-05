@@ -105,7 +105,7 @@ import {
   readNativeSubmissionRecoveryKind,
   readNativeSubmissionSkills,
   readNativeSubmissionTaskPushLayout,
-  readSubmissionComposerDraft,
+  projectSubmissionComposerDraft,
   releaseHeldConversationSubmissions,
 } from './nativeConversationSubmissionInputs.js';
 import { inferNativeConversationRunState } from './codexNativeRunStateProjection.js';
@@ -631,13 +631,14 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
           conversationId: submission.conversationId,
           // 内部动作仍参与调度和恢复，但不冒充用户发言。
           ...(input.internalOperation === true ? { internalOperation: true } : {}),
+          ...(isRecord(input.taskPushLayout) ? { taskPushSubmission: true } : {}),
           content:
             (typeof input.displayText === 'string' ? input.displayText.trim() : '') ||
             (input.internalOperation === true ? '系统操作' : submissionText(submission)) ||
             submissionAttachments(submission)
               .map((attachment) => attachment.name)
               .join('、'),
-          composerDraft: readSubmissionComposerDraft(input),
+          ...projectSubmissionComposerDraft(input),
           status: submission.status as 'queued' | 'paused',
           delivery: isSteeringSubmission(submission) || input.delivery === 'steer_now' ? ('steer_now' as const) : ('queue' as const),
           attachments: submissionAttachments(submission),

@@ -1991,7 +1991,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     setTaskDetailPaneTaskId(undefined);
     setSessionDrawerTarget(undefined);
     setConversationDrawer(undefined);
-    if (typeof window !== 'undefined') {
+    if (!props.shellNavigation && typeof window !== 'undefined') {
       window.history.replaceState(null, '', '#project-sessions');
     }
     workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2073,7 +2073,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     setTaskDetailPaneTaskId(undefined);
     setSessionDrawerTarget(undefined);
     setConversationDrawer(undefined);
-    if (typeof window !== 'undefined') window.history.replaceState(null, '', '#project-sessions');
+    if (!props.shellNavigation && typeof window !== 'undefined') window.history.replaceState(null, '', '#project-sessions');
     workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -2154,10 +2154,11 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   }
 
   /** 保留原始请求身份，展示文字仍由现有错误解释器生成。 */
-  function conversationStartFailure(error: unknown): NativeConversationStartFailure {
+  function conversationStartFailure(error: unknown, beforeDispatch = false): NativeConversationStartFailure {
     const cause = userFacingErrorCause(error);
     return {
       state: 'failed',
+      ...(beforeDispatch ? { beforeDispatch: true } : {}),
       message: redactLocalUiErrorMessage(errorToLocalUiMessage(error, appShellSettings.appLanguage)),
       code: cause.code,
       cause,
@@ -2172,7 +2173,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     const client = props.nativeConversationClient;
     if (!client) {
       const message = 'Codex native app-server client is unavailable.';
-      return { state: 'failed', message };
+      return { state: 'failed', message, beforeDispatch: true };
     }
     setNativeConversationChoiceTaskStates((current) => ({ ...current, [input.task.id]: beginNativeConversationChoiceTaskLoad(current[input.task.id]) }));
     if (input.source === 'code_review' && !executionHostSupportsConversationSource(props.executionHostTransition, 'code_review')) {
@@ -2187,15 +2188,20 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         };
       } catch (error) {
         setNativeConversationChoiceTaskStates((current) => ({ ...current, [input.task.id]: completeNativeConversationChoiceTaskLoad(current[input.task.id]) }));
-        return conversationStartFailure(error);
+        return conversationStartFailure(error, true);
       }
     }
     let refreshError: unknown | null = null;
+    /** 命令构建完成并交给传输层后，失败仍可能已写入。 */
+    let dispatched = false;
     try {
       const result = await startNativeConversationWithDurableAcceptance({
         input,
         envelopeManager: nativeConversationStartEnvelopeManager,
-        dispatch: (taskId, request) => client.startNativeConversation(taskId, request),
+        dispatch: (taskId, request) =>
+          client.startNativeConversation(taskId, request, () => {
+            dispatched = true;
+          }),
         onAccepted: async (choice, displayState) => {
           setNativeConversationStartState(displayState);
           reconcileNativeConversationProjectionStates([choice]);
@@ -2233,7 +2239,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     } catch (error) {
       if (input.source === 'code_review') {
         setNativeConversationChoiceTaskStates((current) => ({ ...current, [input.task.id]: completeNativeConversationChoiceTaskLoad(current[input.task.id]) }));
-        return conversationStartFailure(error);
+        return conversationStartFailure(error, !dispatched);
       }
       if (isDefinitiveNativeConversationStartRejection(error)) {
         const rejectedRequest = nativeConversationStartEnvelopeManager.pending(input.task);
@@ -2243,7 +2249,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         ...current,
         [input.task.id]: completeNativeConversationChoiceTaskLoad(current[input.task.id]),
       }));
-      return conversationStartFailure(error);
+      return conversationStartFailure(error, !dispatched);
     }
     if (refreshError && !isLocalNetworkOffline(refreshError)) {
       setNativeConversationChoiceTaskStates((current) => ({
@@ -2261,17 +2267,22 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     const client = props.nativeConversationClient;
     const projectId = input.owner.projectId;
     if (!client) {
-      return { state: 'failed', message: 'Project conversation client is unavailable.' };
+      return { state: 'failed', message: 'Project conversation client is unavailable.', beforeDispatch: true };
     }
     setNativeConversationChoiceProjectStates((current) => ({ ...current, [projectId]: beginNativeConversationChoiceTaskLoad(current[projectId]) }));
     let refreshError: unknown | null = null;
+    /** 命令构建完成并交给传输层后，失败仍可能已写入。 */
+    let dispatched = false;
     /** 回执中的真实归属决定列表写入和后续刷新。 */
     let acceptedTaskId: string | null = null;
     try {
       const result = await startProjectConversationWithDurableAcceptance({
         input,
         envelopeManager: projectConversationStartEnvelopeManager,
-        dispatch: (acceptedProjectId, request) => client.startProjectConversation(acceptedProjectId, request),
+        dispatch: (acceptedProjectId, request) =>
+          client.startProjectConversation(acceptedProjectId, request, () => {
+            dispatched = true;
+          }),
         onAccepted: async (choice, displayState) => {
           setNativeConversationStartState(displayState);
           reconcileNativeConversationProjectionStates([choice]);
@@ -2308,7 +2319,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         ...current,
         [projectId]: completeNativeConversationChoiceTaskLoad(current[projectId]),
       }));
-      return conversationStartFailure(error);
+      return conversationStartFailure(error, !dispatched);
     }
     if (refreshError && !isLocalNetworkOffline(refreshError)) {
       setNativeConversationChoiceProjectStates((current) => ({
@@ -2366,7 +2377,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
       setTaskSearchQuery('');
       setTaskTagFilter('');
       setTaskDetail(undefined);
-      if (typeof window !== 'undefined') {
+      if (!props.shellNavigation && typeof window !== 'undefined') {
         window.history.replaceState(null, '', '#project-sessions');
       }
       workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2399,7 +2410,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     setConversationDraftOpen(true);
     setActiveNavTarget('conversations');
     setActiveProjectSection('sessions');
-    if (typeof window !== 'undefined') window.history.replaceState(null, '', '#project-sessions');
+    if (!props.shellNavigation && typeof window !== 'undefined') window.history.replaceState(null, '', '#project-sessions');
   };
 
   const executeNewConversationProjectGit = useCallback(
@@ -2995,7 +3006,7 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         if (!navigated) return;
         setTaskDetailPaneTaskId(undefined);
         setConversationDrawer(undefined);
-        if (typeof window !== 'undefined') window.history.replaceState(null, '', '#project-sessions');
+        if (!props.shellNavigation && typeof window !== 'undefined') window.history.replaceState(null, '', '#project-sessions');
         workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
       })
       .catch((error: unknown) => recordLocalError('task-model-push-navigation', error));

@@ -127,6 +127,11 @@ const transientInputSuggestionErrors = new Set([
   'UND_ERR_HEADERS_TIMEOUT',
   'ZEUS_EXECUTION_HOST_DRAINING',
   'ZEUS_CODEX_RPC_TIMEOUT',
+  'ZEUS_CODEX_GENERATION_EXITED',
+  'httpConnectionFailed',
+  'responseStreamConnectionFailed',
+  'responseStreamDisconnected',
+  'internalServerError',
   'ZEUS_CODEX_MODEL_AT_CAPACITY',
   'ZEUS_AGY_TIMEOUT',
   'ZEUS_AGY_QUOTA',
@@ -144,14 +149,24 @@ const transientInputSuggestionErrors = new Set([
   'ZEUS_MODEL_TEXT_INCOMPLETE',
 ]);
 
+/** 已确认配置不满足模型能力时，编辑草稿无法解除阻塞。 */
+export function inputSuggestionNeedsModelSettings(reason: InputSuggestionResult['reason']): boolean {
+  return reason === 'model_unavailable' || reason === 'effort_unavailable' || reason === 'service_tier_unavailable';
+}
+
 /** 自动建议持续退避，最长间隔三十秒；手动操作仍最多重试两次。 */
 export function inputSuggestionRetryDelay(result: Pick<InputSuggestionResult, 'reason' | 'cause' | 'retryable'>, retries: number, trigger: InputSuggestionRequest['trigger'] = 'manual'): number | null {
   if (result.retryable === false || (trigger !== 'automatic' && retries >= 2)) return null;
   if (result.retryable !== true) {
     if (result.reason !== 'timed_out' && result.reason !== 'failed') return null;
+    let transient = result.reason === 'timed_out';
     for (let cause = result.cause; cause; cause = cause.cause) {
-      if (cause.code && !transientInputSuggestionErrors.has(cause.code)) return null;
+      if (!cause.code) continue;
+      if (!transientInputSuggestionErrors.has(cause.code)) return null;
+      transient = true;
     }
+    // 没有可恢复原因时不反复耗用模型配额，用户仍可查看详情。
+    if (!transient) return null;
   }
   return retries === 0 ? 2_000 : Math.min(5_000 * 2 ** Math.min(retries - 1, 3), 30_000);
 }

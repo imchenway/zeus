@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
-import type { InputSuggestionRequest, InputSuggestionResult, InputSuggestionSettings } from '@zeus/shared';
+import { inputSuggestionNeedsModelSettings, inputSuggestionRetryDelay, type InputSuggestionRequest, type InputSuggestionResult, type InputSuggestionSettings } from '@zeus/shared';
 import type { NativeSessionState } from './sessionTypes.js';
+import { codexCapabilitiesChangedEvent } from '../features/integrations/modelCatalogEvents.js';
 import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 import { getAutomaticInputSuggestionSession, getInputSuggestionSession, inputSuggestionIdentity, synchronizeInputSuggestionSettings } from './inputSuggestionStore.js';
 import { useDraftCompletion } from './useDraftCompletion.js';
@@ -83,6 +84,15 @@ export function useInputSuggestion(options: {
     }
     previousModel.current = { session, modelRef: options.conversationModelRef };
   }, [session, automaticSession, options.conversationModelRef, options.settings?.followConversationModel]);
+  /** 目录更新可能恢复用户原先选择的型号；重新允许主动生成并保留用户草稿。 */
+  useEffect(() => {
+    function resetModelFailure(): void {
+      const failed = session.getSnapshot();
+      if (failed && (inputSuggestionNeedsModelSettings(failed.reason) || failed.cause?.code === 'ZEUS_CODEX_LOGIN_REQUIRED')) session.dismiss(failed.requestId);
+    }
+    window.addEventListener(codexCapabilitiesChangedEvent, resetModelFailure);
+    return () => window.removeEventListener(codexCapabilitiesChangedEvent, resetModelFailure);
+  }, [session]);
   /** 主动请求与自动请求使用同一会话归属。 */
   const projectId = options.state?.projectId ?? options.projectId;
   /** 新草稿没有会话身份。 */
@@ -91,6 +101,7 @@ export function useInputSuggestion(options: {
   /** 草稿补全使用独立请求，输入法、只读和目标模式沿用当前输入限制。 */
   const completion = useDraftCompletion({
     sessionKey,
+    modelOutcome: result?.modelKey === modelKey && !result.pending && (result.text || inputSuggestionNeedsModelSettings(result.reason)) ? result : null,
     modelKey,
     enabled: enabled && hasModel && options.eligible && !(result?.mode === 'polish' && result.sourceDraft === options.draft),
     draft: options.draft,
@@ -154,6 +165,12 @@ export function useInputSuggestion(options: {
   const preview = result?.mode === 'polish' || options.draft.length > 0 || Boolean(result?.sourceDraft.length);
   /** 主动操作仅使用已配置的模型与当前可编辑状态。 */
   const available = Boolean(hasModel && options.eligible && generate.current);
+  /** 永久失败等待修正配置，键盘与按钮都不会重发相同请求。 */
+  const permanentFailure = Boolean(
+    visible &&
+    result?.reason &&
+    (inputSuggestionNeedsModelSettings(result.reason) || (result.reason === 'failed' && (result.retryable === false || Boolean(result.cause?.code || result.cause?.cause?.code)) && inputSuggestionRetryDelay(result, 0) === null)),
+  );
 
   /** 润色以实际打开的预览为准，空输入的建议以灰字为准。 */
   function isSuggestionShown(): boolean {
@@ -189,7 +206,7 @@ export function useInputSuggestion(options: {
     /** 浮层或空输入灰字一旦可见，先接管按键再核对当前候选。 */
     const suggestionShown = isSuggestionShown();
     /** 空输入可用 Tab 起草，Escape 后的一次 Tab 用于焦点导航。 */
-    const canStartSuggestion = options.draft.length === 0 && !navigate && available;
+    const canStartSuggestion = options.draft.length === 0 && !navigate && available && !permanentFailure;
     suggestionHandledTab.current = (event.repeat && suggestionHandledTab.current) || suggestionShown || Boolean(completion.text) || canStartSuggestion;
     if (!suggestionHandledTab.current) return false;
     event.preventDefault();
@@ -222,6 +239,9 @@ export function useInputSuggestion(options: {
     reason: visible ? result!.reason : null,
     cause: visible ? (result?.cause ?? null) : null,
     available,
+    permanentFailure,
+    modelRef: result?.modelRef ?? modelRef ?? options.conversationModelRef ?? '',
+    followsConversation: options.settings?.followConversationModel === true,
     accept,
     handleKeyDown,
     requestManual,

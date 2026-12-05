@@ -168,8 +168,8 @@ export function createAutomaticInputSuggestions(options: {
       kick();
     },
     /** 目录或登录恢复只唤醒阻塞任务，不中断其他正在生成的请求。 */
-    availabilityChanged(): void {
-      options.jobs.retryBlocked(new Date().toISOString());
+    availabilityChanged(sourceId?: string): void {
+      options.jobs.retryBlocked(new Date().toISOString(), sourceId);
       kick();
     },
     /** Main 的系统离线报告暂停新领取，并释放尚未完成的尝试。 */

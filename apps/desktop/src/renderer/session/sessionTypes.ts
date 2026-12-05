@@ -288,6 +288,8 @@ export type NativeSubmissionReceipt = Pick<NativeQueuedSubmission, 'id' | 'conve
 export interface NativeQueuedSubmission {
   /** 内部提交只显示系统状态，仍保留送达核对和错误反馈。 */
   internalOperation?: boolean;
+  /** 任务推送使用冻结的任务输入，不进入普通草稿。 */
+  taskPushSubmission?: boolean;
   /** 明确关联被取消的原提交，实时与重新加载均可清理其临时气泡。 */
   replacementOfSubmissionId?: string;
   /** 绑定原始异步问题，沿用现有提交及确认链路。 */
@@ -318,6 +320,15 @@ export interface NativeQueuedSubmission {
   } | null;
   createdAt?: string;
   updatedAt?: string;
+}
+
+/** 已发出取回请求的原输入，等待删除回执时与可发送草稿隔离。 */
+export interface NativePendingDraftReturn {
+  submission: Pick<NativeQueuedSubmission, 'id' | 'clientUserMessageId' | 'content' | 'createdAt'>;
+  draft: string;
+  composerAttachments: NativeConversationAttachment[];
+  browserSubmission: ZeusBrowserPreparedSubmission | null;
+  contextDraft: ConversationContextDraft;
 }
 
 export type NativeConversationRunState =
@@ -2051,6 +2062,8 @@ export interface NativeSessionState {
   attachments: NativeConversationAttachment[];
   browserSubmission: ZeusBrowserPreparedSubmission | null;
   contextDraft: ConversationContextDraft;
+  /** 删除回执丢失时仍保留取回动作及原附件。 */
+  pendingDraftReturn?: NativePendingDraftReturn | null;
   transcriptRevision: number;
   /** 最近内容批次的有界变更记录；结构变化会中断连续修订。 */
   /** 明确删除的显示身份及其修订，避免迟到页复活旧条目。 */

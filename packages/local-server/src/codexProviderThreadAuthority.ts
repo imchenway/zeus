@@ -1,5 +1,5 @@
 import type { CodexAppServerManager, CodexDynamicToolSpec, CodexThreadRuntimeStatus, CodexThreadSnapshot } from '@zeus/ai-runtime';
-import type { ConversationSubmissionRepository, ZeusConversationWithMessagesRecord } from '@zeus/storage';
+import { ConversationSyncEventStoreError, ZeusStorageWriteFaultError, type ConversationSubmissionRepository, type ZeusConversationWithMessagesRecord } from '@zeus/storage';
 import type { ConversationDispatchContext } from './codexNativeConversationContracts.js';
 import type { NativeConversationRunState } from './codexNativeConversationContracts.js';
 import { coordinatorError, isRecord, requireString, serializeError, snapshotConfirmsIdleProviderThread } from './codexNativeConversationPolicy.js';
@@ -131,7 +131,10 @@ export function createCodexProviderThreadAuthorityApplication(options: CodexProv
     const delay = observerDelaysMs[Math.min(observer.delayIndex, observerDelaysMs.length - 1)]!;
     observer.timer = setTimeout(() => {
       observer.timer = null;
-      void pollActiveTurn(observer);
+      void pollActiveTurn(observer).catch((error: unknown) => {
+        if (activeObservers.get(observer.conversationId) === observer) stopObserver(observer.conversationId);
+        console.error('Codex 队列观察失败。', serializeError(error));
+      });
     }, delay);
     observer.timer.unref();
   }
@@ -178,8 +181,29 @@ export function createCodexProviderThreadAuthorityApplication(options: CodexProv
     }
     observer.polling = true;
     try {
-      const context = await options.prepareContext(conversation.id);
-      const authority = await inspect(options.requireConversation(conversation.id), context, { observeActive: false });
+      /** 仅把 Provider 核对失败计入观察重试。持久化失败交给计时器错误边界。 */
+      let authority: ProviderThreadAuthority;
+      try {
+        const context = await options.prepareContext(conversation.id);
+        authority = await inspect(options.requireConversation(conversation.id), context, { observeActive: false });
+      } catch (error) {
+        if (error instanceof ConversationSyncEventStoreError || error instanceof ZeusStorageWriteFaultError) throw error;
+        if (activeObservers.get(observer.conversationId) !== observer) return;
+        observer.consecutiveFailures += 1;
+        observer.delayIndex = Math.min(observer.delayIndex + 1, observerDelaysMs.length - 1);
+        if (isTerminalAuthorityError(error) || observer.consecutiveFailures >= 3) {
+          stopObserver(observer.conversationId);
+          options.markConversationRecoveryRequired(observer.conversationId, error);
+          await options.persist();
+          options.broadcast('conversation.native.recovery_failed', {
+            conversationId: observer.conversationId,
+            providerThreadId: observer.providerThreadId,
+            error: serializeError(error),
+          });
+          options.broadcast('conversation.queue.changed', { conversationId: observer.conversationId, providerThreadId: observer.providerThreadId });
+        }
+        return;
+      }
       observer.consecutiveFailures = 0;
       if (authority.type === 'active') {
         observer.delayIndex = Math.min(observer.delayIndex + 1, observerDelaysMs.length - 1);
@@ -193,21 +217,6 @@ export function createCodexProviderThreadAuthorityApplication(options: CodexProv
         providerState: 'ready',
       });
       options.requestQueueDrain();
-    } catch (error) {
-      if (activeObservers.get(observer.conversationId) !== observer) return;
-      observer.consecutiveFailures += 1;
-      observer.delayIndex = Math.min(observer.delayIndex + 1, observerDelaysMs.length - 1);
-      if (isTerminalAuthorityError(error) || observer.consecutiveFailures >= 3) {
-        stopObserver(observer.conversationId);
-        options.markConversationRecoveryRequired(observer.conversationId, error);
-        await options.persist();
-        options.broadcast('conversation.native.recovery_failed', {
-          conversationId: observer.conversationId,
-          providerThreadId: observer.providerThreadId,
-          error: serializeError(error),
-        });
-        options.broadcast('conversation.queue.changed', { conversationId: observer.conversationId, providerThreadId: observer.providerThreadId });
-      }
     } finally {
       observer.polling = false;
       if (activeObservers.get(observer.conversationId) === observer) scheduleObserver(observer);
@@ -323,14 +332,14 @@ export function createCodexProviderThreadAuthorityApplication(options: CodexProv
       return inspectUnserialized(options.requireConversation(conversation.id), context);
     });
     authorityChains.set(conversation.id, authority);
+    /** 前台调用保留核对错误，后台清理独立记录事件写入失败。 */
+    const clearAuthority = () => {
+      if (authorityChains.get(conversation.id) !== authority) return;
+      authorityChains.delete(conversation.id);
+      if (!closing) options.broadcast('conversation.queue.changed', { conversationId: conversation.id, queueDispatchRequested: false });
+    };
+    void authority.then(clearAuthority, clearAuthority).catch((error: unknown) => console.error('Codex 队列核对状态未能发布。', serializeError(error)));
     if (!previous) options.broadcast('conversation.queue.changed', { conversationId: conversation.id, queueDispatchRequested: false });
-    void authority
-      .finally(() => {
-        if (authorityChains.get(conversation.id) !== authority) return;
-        authorityChains.delete(conversation.id);
-        if (!closing) options.broadcast('conversation.queue.changed', { conversationId: conversation.id, queueDispatchRequested: false });
-      })
-      .catch(() => undefined);
     return authority.then((result) => {
       assertOpen();
       if (input.readOnly) return result;

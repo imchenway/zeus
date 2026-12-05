@@ -235,6 +235,12 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
   ],
   [['Secret-like provider field rejected: snapshot.reportedTokenFields'], ['本轮用量保存失败。你的对话已保留。', 'Usage for this turn could not be saved. Your conversation was kept.']],
   [['ZEUS_CONVERSATION_EVENT_PERSIST_FAILED'], ['本轮记录保存失败。', 'This turn could not be saved.']],
+  [['ZEUS_CONVERSATION_SYNC_EVENT_INVALID_ARGUMENT'], ['Zeus 无法同步消息队列。请查看详情。', 'Zeus could not sync the message queue. See the error details.']],
+  [['ZEUS_CONVERSATION_SEND_DELIVERY_UNCONFIRMED'], ['仍无法确认消息是否送达。请稍后再核对。', 'Message delivery is still unconfirmed. Check the status again later.', 'check']],
+  [['ZEUS_CONVERSATION_COMPOSER_DRAFT_OCCUPIED'], ['请先处理输入框中的草稿，再取回这条消息。', 'Set aside your current draft before restoring this message.']],
+  [['ZEUS_CONVERSATION_STRUCTURED_SUBMISSION_NOT_DRAFT'], ['这条操作不能退回普通草稿。', 'This action cannot be returned to a regular draft.']],
+  [['ZEUS_CONVERSATION_DRAFT_RETURN_PENDING'], ['请先确认上一次草稿取回。', 'Check the previous draft return first.']],
+  [['ZEUS_NATIVE_SUBMISSION_REROUTE_REQUIRED'], ['请在输入框选择可用模型，再重试这条消息。', 'Choose an available model in the composer, then retry this message.', 'choose_model']],
   [
     ['ZEUS_PROJECT_CONVERSATION_START_PERSIST_FAILED', 'ZEUS_NATIVE_CONVERSATION_START_PERSIST_FAILED', 'ZEUS_CONVERSATION_COMMAND_PERSIST_FAILED', 'ZEUS_CONVERSATION_COMMAND_STORAGE_UNAVAILABLE'],
     ['Zeus 无法记录这次操作，已停止继续执行。请查看本机存储错误详情。', 'Zeus could not record this action and stopped further execution. See the local storage error details.'],
@@ -1317,10 +1323,14 @@ export function describeUserFacingError(error: unknown, language: UserFacingErro
       const message = unwrapZeusErrorMessage(item.message);
       return explanations.filter(([codes]) => codes.includes(message) || (item.code && codes.includes(item.code)));
     })[0]?.[1] ?? translated;
-  const details = chain
-    .map((item) => [[item.code, item.message].filter(Boolean).join(': '), item.details].filter(Boolean).join('\n'))
-    .filter(Boolean)
-    .join('\n');
+  // HTTP 包装错误可能沿用底层错误码和原文，详情只列一次并保留各层附加信息。
+  const diagnosticEntries = new Set<string>();
+  for (const item of chain) {
+    const reason = [item.code, item.message].filter(Boolean).join(': ');
+    if (reason) diagnosticEntries.add(reason);
+    if (item.details) diagnosticEntries.add(item.details);
+  }
+  const details = [...diagnosticEntries].join('\n');
   const zh = language === 'zh-CN';
   const unknownOutcome = chain.some((item) => /OUTCOME_UNKNOWN|DELIVERY_UNCONFIRMED|REPLAY_BLOCKED|ACCEPTANCE_HYDRATION_PENDING|^ZEUS_CODEX_RPC_PROTOCOL_ERROR$|^ZEUS_GIT_TIMEOUT$/u.test(item.code ?? ''));
   return {

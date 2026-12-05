@@ -1,5 +1,6 @@
 import { type ThirdPartyTaskExtract } from '@zeus/shared';
-import type { NativeConversationAttachment, NativeConversationChoicesSnapshot, NativeProjectConversationChoicesSnapshot } from '../../session/sessionTypes.js';
+import type { NativeConversationAttachment, NativeConversationChoice, NativeConversationChoicesSnapshot, NativeProjectConversationChoicesSnapshot } from '../../session/sessionTypes.js';
+import type { WorkspaceNavigation } from './workspaceNavigation.js';
 import { type TaskResourceAuthorizationResult, type TaskResourcePayload } from '../../task/taskAttachments.js';
 import {
   type AiRuntimeAdapterDescriptor,
@@ -81,6 +82,14 @@ export type WorkspacePageProps = {
   initialNativeConversationChoices?: NativeConversationChoicesSnapshot[];
   initialNativeProjectConversationChoices?: NativeProjectConversationChoicesSnapshot[];
   initialSelectedNativeConversationId?: string;
+  /** 重载时从当前窗口恢复的页面和已经确认归属的真实会话。 */
+  initialWorkspaceNavigation?: WorkspaceNavigation;
+  /** 工作面读取失败仍保留原导航，避免以不存在代替临时或权限错误。 */
+  initialWorkspaceRestoreFailure?: { error: unknown };
+  /** 为重载后的会话首屏保留直接取得的目录记录。 */
+  initialRestoredConversation?: NativeConversationChoice;
+  /** 历史会话的正文按原始会话 ID 存储。 */
+  initialRestoredLegacyConversation?: { sourceId: string; detail: ConversationHistoryItem };
   onSubscribeRealtimeEvents?: (onEvent: (event: ZeusRealtimeEvent) => void, onConnectionState: (state: ZeusRealtimeConnectionState) => void) => (() => void) | void;
   onChooseProjectDirectory?: () => Promise<string | null>;
   onCreateCurrentProject?: (request: CreateProjectRequest) => Promise<WorkspaceSnapshot>;
@@ -246,9 +255,15 @@ export type WorkspacePageProps = {
   shellNavigation?: {
     activeNavTarget: MainNavTarget;
     settingsCategory: SettingsCategory;
+    /** 从设置返回的最近一次实际工作面。 */
+    settingsReturnTarget: Exclude<MainNavTarget, 'settings'>;
+    /** 同一页面的 URL 别名也要在地址导航结束后重新确认。 */
+    addressNavigationRevision: number;
     onNavigate: (target: MainNavTarget) => void;
     onSettingsCategoryChange: (category: SettingsCategory) => void;
     /** 外部地址变化进入工作区已有的未保存保护。 */
     onRegisterLeaveGuard?: (guard: ((leave: () => void, cancel?: () => void) => void) | null) => void;
+    /** 地址导航通过离开保护后更新工作区的子页面。 */
+    onRegisterAddressNavigation?: (navigate: ((hash: string) => void) | null) => void;
   };
 };
