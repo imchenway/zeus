@@ -82,8 +82,8 @@ export function SideQuestionWorkspace(props: {
   onClose: () => void;
   /** 首发沿用正式会话的持久回执。 */
   onStart: (input: SideQuestionStartInput, onAccepted: (choice: NativeConversationChoice) => void) => Promise<void>;
-  /** 接纳后挂载完整会话页并交付后续选区。 */
-  renderConversation: (conversation: NativeConversationChoice, annotations: ConversationResponseAnnotation[], onStaged: (ids: string[]) => void) => ReactNode;
+  /** 接纳后挂载完整会话页并交付后续选区与顶栏信息槽位。 */
+  renderConversation: (conversation: NativeConversationChoice, annotations: ConversationResponseAnnotation[], onStaged: (ids: string[]) => void, informationHost: HTMLElement | null) => ReactNode;
 }) {
   /** 文案跟随主会话语言。 */
   const zh = props.language === 'zh-CN';
@@ -97,6 +97,8 @@ export function SideQuestionWorkspace(props: {
   const settings = props.state.settings ?? props.initialSettings;
   /** 打开后将键盘焦点交给右侧问题输入框。 */
   const inputRef = useRef<ComposerInputHandle | null>(null);
+  /** 侧栏会话信息入口挂入当前顶栏标题旁，收起后随顶栏自动卸载。 */
+  const [informationHost, setInformationHost] = useState<HTMLSpanElement | null>(null);
   /** 只有未创建的会话使用本地草稿，不伪造后端会话身份。 */
   const state = useMemo(
     () => ({
@@ -190,7 +192,10 @@ export function SideQuestionWorkspace(props: {
   /** 与其他右侧工作面一样，标题挂入主会话的顶栏槽位。 */
   const header = (
     <header className="session-side-question-header">
-      <strong>{zh ? '侧边栏提问' : 'Ask in sidebar'}</strong>
+      <span className="session-side-question-title">
+        <strong>{zh ? '侧边栏提问' : 'Ask in sidebar'}</strong>
+        <span ref={setInformationHost} className="session-side-question-info-host" />
+      </span>
       <nav aria-label={zh ? '侧边栏会话操作' : 'Sidebar conversation actions'}>
         <Button unstyled type="button" aria-label={props.fullWidth ? (zh ? '恢复分栏' : 'Restore split') : zh ? '扩展为全宽' : 'Expand full width'} onClick={() => props.onFullWidthChange(!props.fullWidth)}>
           {props.fullWidth ? <ArrowsInIcon /> : <ArrowsOutIcon />}
@@ -206,7 +211,12 @@ export function SideQuestionWorkspace(props: {
     <section className="session-side-question" hidden={!props.visible} inert={!props.visible} aria-label={zh ? '侧边栏会话' : 'Sidebar conversation'}>
       {props.visible ? (props.toolbarHost ? createPortal(header, props.toolbarHost) : header) : null}
       {props.state.conversation ? (
-        props.renderConversation(props.state.conversation, props.state.annotations, (ids) => props.onStateChange((current) => current && { ...current, annotations: current.annotations.filter((annotation) => !ids.includes(annotation.id)) }))
+        props.renderConversation(
+          props.state.conversation,
+          props.state.annotations,
+          (ids) => props.onStateChange((current) => current && { ...current, annotations: current.annotations.filter((annotation) => !ids.includes(annotation.id)) }),
+          informationHost,
+        )
       ) : (
         <div className="session-side-question-draft">
           <div className="session-side-question-space" />

@@ -3368,7 +3368,8 @@ body:has(.macos-ai-app.zeus-shell) {
   grid-row: 1;
 }
 
-.macos-ai-app.zeus-shell[data-session-topbar='true'] .workspace-view-project-sessions .session-thread-header {
+/* 仅顶层会话顶栏继承主窗口顶栏高度与底线，避免嵌套在右侧分栏内的会话串样式。 */
+.macos-ai-app.zeus-shell[data-session-topbar='true'] .workspace-view-project-sessions .session-thread-header:not(.session-context-sidecar .session-thread-header) {
   border-block-end: 1px solid var(--zeus-product-line-soft);
   box-sizing: border-box;
   min-block-size: var(--zeus-session-topbar-height);
@@ -3377,8 +3378,8 @@ body:has(.macos-ai-app.zeus-shell) {
 /* 分栏时只有标签和按钮让位，顶栏与正文之间的分栏线仍然对齐。 */
 .macos-ai-app.zeus-shell[data-session-topbar='true']
   :is(
-    .workspace-view-project-sessions .session-thread-header:not([data-context-toolbar='true']),
-    .workspace-view-project-sessions .session-context-toolbar-host,
+    .workspace-view-project-sessions .session-thread-header:not([data-context-toolbar='true'], .session-context-sidecar .session-thread-header),
+    .workspace-view-project-sessions .session-context-toolbar-host:not(.session-context-sidecar .session-context-toolbar-host),
     .session-terminal-panel[data-position='right'] > .zeus-terminal-toolbar,
     .task-digital-team-progress,
     .project-tools-layout[data-tool-full-width='true'] .project-tools-header

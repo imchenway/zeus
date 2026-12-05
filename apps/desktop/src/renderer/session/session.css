@@ -15780,11 +15780,31 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   padding: 0 12px 0 16px;
 }
 
-.session-side-question-header > strong {
+/* 标题与侧栏会话信息入口同排展示；窄侧栏优先截断标题，保持图标可点击。 */
+.session-side-question-title {
+  align-items: center;
+  display: flex;
+  flex: 1 1 auto;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.session-side-question-title > strong {
   font-size: 13px;
+  min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.session-side-question-info-host {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.session-side-question-info-host:empty {
+  display: none;
 }
 
 .session-side-question-header > nav {

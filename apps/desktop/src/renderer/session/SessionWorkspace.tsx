@@ -33,6 +33,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { ArrowCounterClockwiseIcon as ArrowCounterClockwise } from '@phosphor-icons/react/dist/csr/ArrowCounterClockwise';
 import { ArrowUpIcon as ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
@@ -480,6 +481,10 @@ export interface ConnectedSessionWorkspaceProps {
   taskManagementStatusChangeBusy?: boolean;
   /** 任务内已展示标题与状态，会话只保留自身操作栏。 */
   embeddedInTask?: boolean;
+  /** 外部容器已自绘顶栏时隐藏内层会话顶栏，避免重复占位。 */
+  headerHidden?: boolean;
+  /** 隐藏内层顶栏时将当前会话信息入口挂载到外部顶栏槽位。 */
+  informationHost?: HTMLElement | null;
   quickActionsSuppressed?: boolean;
   readOnlyGate?: SessionReadOnlyGate;
   onOpenTaskGitDelivery?: SessionWorkspaceActions['onOpenTaskGitDelivery'];
@@ -1086,7 +1091,7 @@ export const ConnectedSessionWorkspace = memo(function ConnectedSessionWorkspace
                   collaborationMode: displayedState.snapshot?.nextTurnSettings?.collaborationMode ?? displayedState.snapshot?.collaborationMode ?? 'default',
                 }}
                 onStart={startSideQuestion}
-                renderConversation={(conversation, annotations, onStaged) => (
+                renderConversation={(conversation, annotations, onStaged, informationHost) => (
                   <ConnectedSessionWorkspace
                     {...props}
                     conversation={props.choices?.find((choice) => choice.id === conversation.id) ?? conversation}
@@ -1112,7 +1117,9 @@ export const ConnectedSessionWorkspace = memo(function ConnectedSessionWorkspace
                     onExplanationsHandled={(ids) => onChange((current) => current && { ...current, pendingExplanations: current.pendingExplanations?.filter((entry) => !ids.includes(entry.id)) })}
                     onResponseAnnotationsStaged={onStaged}
                     onArchivedSideQuestion={(state) => onChange((current) => replaceArchivedSideQuestion(current, conversation.id, state))}
-                    embeddedInTask
+                    embeddedInTask={false}
+                    headerHidden
+                    informationHost={informationHost}
                     quickActionsSuppressed
                     contentVisible={effectiveContentVisible && visible}
                   />
@@ -1143,6 +1150,8 @@ export const ConnectedSessionWorkspace = memo(function ConnectedSessionWorkspace
       historyOnly={historySnapshotOnly}
       projectPersistedPlans
       embeddedInTask={props.embeddedInTask}
+      headerHidden={props.headerHidden}
+      informationHost={props.informationHost}
       quickActionsSuppressed={props.quickActionsSuppressed}
       taskManagementStatusChangeBusy={props.taskManagementStatusChangeBusy}
       readOnlyGate={props.readOnlyGate}
@@ -2000,6 +2009,10 @@ export interface SessionWorkspaceProps {
   projectPersistedPlans?: boolean;
   /** 任务内已展示标题与状态，会话只保留自身操作栏。 */
   embeddedInTask?: boolean;
+  /** 外部容器已自绘顶栏时隐藏内层会话顶栏，避免重复占位。 */
+  headerHidden?: boolean;
+  /** 隐藏内层顶栏时将当前会话信息入口挂载到外部顶栏槽位。 */
+  informationHost?: HTMLElement | null;
   quickActionsSuppressed?: boolean;
   taskManagementStatusChangeBusy?: boolean;
   readOnlyGate?: SessionReadOnlyGate;
@@ -3621,7 +3634,11 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const primaryPane = (
     <>
       <MotionPresence>{imagePreviewRequest ? <FilePreviewDialog request={imagePreviewRequest} zh={props.language === 'zh-CN'} onClose={() => setImagePreviewRequest(null)} /> : null}</MotionPresence>
-      {displayedHeader ? (
+      {props.headerHidden ? (
+        props.informationHost && conversationInformation ? (
+          createPortal(conversationInformation, props.informationHost)
+        ) : null
+      ) : displayedHeader ? (
         <header className="session-thread-header" data-context-toolbar={contextToolbarPresent || undefined} data-quick-actions-popover-open={quickActionsPopoverOpen || undefined}>
           {!props.embeddedInTask ? (
             <div key={navigationId} className="session-thread-title-copy" data-conversation-transition="true" inert={contextCoversConversation && contextToolbarPresent}>
@@ -3678,7 +3695,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
           <div className="session-context-header-tools">
             <div className="session-thread-header-actions">
               {props.embeddedInTask ? conversationInformation : null}
-              {!legacy && props.conversation && props.state ? (
+              {!legacy && props.conversation && props.state && !props.quickActionsSuppressed ? (
                 <SessionQuickActionsCard
                   gitContext={props.gitContext}
                   language={props.language}
