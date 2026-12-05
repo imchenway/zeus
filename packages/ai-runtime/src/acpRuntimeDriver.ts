@@ -193,6 +193,9 @@ export abstract class AcpRuntimeDriver {
   protected abstract readTurnUsage(result: Record<string, unknown>, modelId: string | null): AgentTurnUsage | undefined;
   protected abstract markAuthRequired(error: Error): void;
 
+  /** 目录异步到达的运行时可用同一进程的官方通知确认目标模型。 */
+  protected waitForSessionModel?(connection: AcpConnection, modelId: string): Promise<boolean>;
+
   /** 只有通过账号检查的目录可供模型选择器使用。 */
   readAvailableModels(): AcpModel[] {
     const account = this.readAccount();
@@ -573,18 +576,17 @@ export abstract class AcpRuntimeDriver {
     const connection = session.connection;
     const sessionId = session.identity.nativeSessionId;
     const config = selectConfig(session.config, 'model');
-    if (input.model && config) {
-      if (!config.options.some((model) => model.id === input.model?.modelId)) throw this.error('MODEL_UNAVAILABLE', `当前 ${this.name} 账号无法使用所选模型。`);
-      if (config.current !== input.model.modelId) {
-        await this.setConfig(connection, session, config.id, input.model.modelId);
-        if (selectConfig(session.config, 'model')?.current !== input.model.modelId) throw this.error('MODEL_UNCONFIRMED', `${this.name} 未确认所选模型。`);
-      }
-    } else if (input.model) {
+    if (input.model) {
+      const modelId = input.model.modelId;
       const models = record(session.config.models);
-      if (models.currentModelId !== input.model.modelId) {
-        if (!legacyModels(models).some((model) => model.id === input.model?.modelId)) throw this.error('MODEL_UNAVAILABLE', `当前 ${this.name} 账号无法使用所选模型。`);
-        await connection.request('session/set_model', { sessionId, modelId: input.model.modelId });
-        models.currentModelId = input.model.modelId;
+      const available = (!config && models.currentModelId === modelId) || (config?.options ?? legacyModels(models)).some((model) => model.id === modelId);
+      if (!available && !(await this.waitForSessionModel?.(connection, modelId))) throw this.error('MODEL_UNAVAILABLE', `当前 ${this.name} 账号无法使用所选模型。`);
+      if (config && (!available || config.current !== modelId)) {
+        await this.setConfig(connection, session, config.id, modelId);
+        if (selectConfig(session.config, 'model')?.current !== modelId) throw this.error('MODEL_UNCONFIRMED', `${this.name} 未确认所选模型。`);
+      } else if (!config && models.currentModelId !== modelId) {
+        await connection.request('session/set_model', { sessionId, modelId });
+        models.currentModelId = modelId;
       }
     }
     await this.configureMode(session, input);

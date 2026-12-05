@@ -164,8 +164,17 @@ export function createConversationExecutionContextOperations(dependencies: Conve
     return null;
   }
 
-  /** 明确恢复时可定位已回收的原环境；普通只读操作仍要求原仓库可读。 */
-  function resolveNativeConversationExecutionRoot(conversation: ZeusConversationRecord, restoreWorkspace = false): string | null {
+  /** 首发绑定到环境内某个仓库时，续发沿用该仓库的登记位置。 */
+  function resolveTaskConversationCwd(conversationId: string, workspace: ZeusTaskWorkspaceRecord | undefined, environmentRoot: string): string {
+    if (!workspace?.environmentId || !workspace.repositoryRelativePath || workspace.repositoryRelativePath === '.') return environmentRoot;
+    const memberRoot = resolve(environmentRoot, workspace.repositoryRelativePath);
+    const first = conversationSubmissions.getEarliestCreatedByConversation(conversationId);
+    const context = first ? parseJsonObject(first.inputJson).context : undefined;
+    return isNativeApiRecord(context) && typeof context.projectLocalPath === 'string' && resolve(context.projectLocalPath) === memberRoot && isPathInsideRoot(memberRoot, environmentRoot) ? memberRoot : environmentRoot;
+  }
+
+  /** 重建使用环境根目录；派发和快照使用会话自己的执行目录。 */
+  function resolveNativeConversationExecutionRoot(conversation: ZeusConversationRecord, environmentRootOnly = false): string | null {
     const contextualSubmission = conversationSubmissions.listByConversation(conversation.id).find((submission) => {
       const context = parseJsonObject(submission.inputJson).context;
       return isNativeApiRecord(context) && typeof context.projectLocalPath === 'string' && Boolean(context.projectLocalPath.trim());
@@ -193,10 +202,11 @@ export function createConversationExecutionContextOperations(dependencies: Conve
       /** 目录暂时不存在仍保留隔离身份，不能把排队快照冻结到项目主目录。 */
       const task = conversation.taskId ? tasks.getById(conversation.taskId) : undefined;
       if (!project || !task || !workspace || executionMode !== 'worktree') return null;
-      if (conversation.permissionMode === 'read-only' && !restoreWorkspace) return resolveTaskReadOnlyWorkspacePath(project, task.id, workspace, environment);
+      if (conversation.permissionMode === 'read-only' && !environmentRootOnly) return resolveTaskReadOnlyWorkspacePath(project, task.id, workspace, environment);
       /** 和实际恢复采用同一原路径或确定性重建路径。 */
       const executionRoot = resolve(environment?.rootPath || (!environment ? workspace.worktreePath : null) || buildTaskEnvironmentRootPath(project.localPath, project.slug, task.taskCode, environment?.id ?? workspace.id));
-      return executionRoot !== resolve(project.localPath) && isPathInsideRoot(executionRoot, join(dirname(resolve(project.localPath)), '.zeus-worktrees')) ? executionRoot : null;
+      if (executionRoot === resolve(project.localPath) || !isPathInsideRoot(executionRoot, join(dirname(resolve(project.localPath)), '.zeus-worktrees'))) return null;
+      return environmentRootOnly ? executionRoot : resolveTaskConversationCwd(conversation.id, workspace, executionRoot);
     }
     return isNativeApiRecord(persistedContext) && typeof persistedContext.projectLocalPath === 'string' && persistedContext.projectLocalPath.trim()
       ? persistedContext.projectLocalPath
@@ -364,7 +374,7 @@ export function createConversationExecutionContextOperations(dependencies: Conve
       const projectRoot = resolve(project.localPath);
       const worktreeContainerRoot = resolve(join(dirname(projectRoot), '.zeus-worktrees'));
       /** 与入队时冻结的路径一致，旧式单仓会话也优先沿用登记的工作区。 */
-      const environmentRoot = resolveNativeConversationExecutionRoot(conversation, input.mode === 'restore');
+      const environmentRoot = resolveNativeConversationExecutionRoot(conversation, true);
       if (!environmentRoot || environmentRoot === projectRoot || !isPathInsideRoot(environmentRoot, worktreeContainerRoot)) {
         throw nativeApiError('ZEUS_NATIVE_CONVERSATION_WORKTREE_UNAVAILABLE', 'The recorded task workspace path is unsafe; Zeus will not use the project root as a fallback.');
       }
@@ -479,6 +489,10 @@ export function createConversationExecutionContextOperations(dependencies: Conve
         const cwd = project ? resolveTaskReadOnlyWorkspacePath(project, readOnlyTask.taskId, workspace, environment) : null;
         if (!cwd) throw nativeApiError('ZEUS_NATIVE_CONVERSATION_WORKTREE_UNAVAILABLE', '原任务工作目录无法恢复，无法进行只读审查。');
         return { projectLocalPath: cwd, writableRoots: [], executionWorkspaceMode: 'worktree' as const };
+      }
+      if (context?.executionWorkspaceMode === 'worktree' && lockConversation.workspaceId) {
+        const workspace = taskWorkspaces.getById(lockConversation.workspaceId);
+        return { ...context, projectLocalPath: resolveTaskConversationCwd(lockConversation.id, workspace, context.projectLocalPath) };
       }
       return context;
     } finally {

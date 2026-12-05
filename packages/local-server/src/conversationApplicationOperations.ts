@@ -4380,7 +4380,8 @@ export function createConversationApplicationOperations(dependencies: Conversati
             )
               throw nativeApiError('ZEUS_TASK_EXECUTION_CONTEXT_INVALID', '源任务工作区归属或状态已变化。');
             /** 新会话后续恢复也会使用此目录，首发前先校验两者一致。 */
-            const targetCwd = permissionMode === 'read-only' ? resolveTaskReadOnlyWorkspacePath(project, task.id, workspace, environment) : (environment?.rootPath ?? workspace.worktreePath);
+            const repositoryCwd = resolveTaskReadOnlyWorkspacePath(project, task.id, workspace, environment);
+            const targetCwd = permissionMode === 'read-only' || (repositoryCwd && realpathSync(repositoryCwd) === inheritedCwd) ? repositoryCwd : (environment?.rootPath ?? workspace.worktreePath);
             if (!targetCwd || realpathSync(targetCwd) !== inheritedCwd) throw nativeApiError('ZEUS_TASK_EXECUTION_CONTEXT_INVALID', '当前权限选择会改变执行目录，请保持源会话的权限模式。');
             /** 可写会话只能继承仍处于开发状态的环境成员。 */
             const members: ZeusTaskWorkspaceRecord[] = environment ? taskWorkspaces.listByEnvironment(environment.id) : [workspace];

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, delimiter, join } from 'node:path';
@@ -9,6 +10,7 @@ import { acpRecord as record } from './acpInteractions.js';
 import {
   AcpRuntimeDriver,
   describeAcpRuntime,
+  legacyModels,
   type AcpInteraction,
   type AcpModel,
   type AcpQuestionExtension,
@@ -57,6 +59,8 @@ export class GrokRuntimeDriver extends AcpRuntimeDriver implements PiSdkRuntimeD
   private disposed = false;
   private revision = 0;
   private readonly accountHome: string;
+  /** 模型目录通知属于发出通知的 CLI 进程。 */
+  private readonly processCatalogs = new WeakMap<AcpConnection, { models: AcpModel[]; changes: EventTarget }>();
 
   constructor(
     probeDirectory: string,
@@ -280,6 +284,7 @@ export class GrokRuntimeDriver extends AcpRuntimeDriver implements PiSdkRuntimeD
       }
     }
     args.push('--no-leader', 'stdio');
+    const catalog = { models: [] as AcpModel[], changes: new EventTarget() };
     let connection: AcpConnection;
     try {
       connection = await launchAcpConnection({
@@ -302,8 +307,18 @@ export class GrokRuntimeDriver extends AcpRuntimeDriver implements PiSdkRuntimeD
             return Object.assign(failure, { promptUsage: data.promptUsage });
           },
         },
-        onMessage: options.onMessage ?? ((source, message) => this.onMessage(source, message)),
-        onClose: (source) => this.releaseConnection(source),
+        onMessage: (source, message) => {
+          if ('method' in message && !('id' in message) && (message.method === '_x.ai/models/update' || message.method === 'x.ai/models/update')) {
+            const params = record(message.params);
+            catalog.models = legacyModels(record(params.params ?? params));
+            catalog.changes.dispatchEvent(new Event('update'));
+          } else if (options.onMessage) options.onMessage(source, message);
+          else this.onMessage(source, message);
+        },
+        onClose: (source) => {
+          catalog.changes.dispatchEvent(new Event('update'));
+          this.releaseConnection(source);
+        },
       });
     } catch (error) {
       cleanupPlugin();
@@ -321,7 +336,23 @@ export class GrokRuntimeDriver extends AcpRuntimeDriver implements PiSdkRuntimeD
       throw authRequired();
     }
     this.processes.add(connection);
+    this.processCatalogs.set(connection, catalog);
     return connection;
+  }
+
+  /** 冷启动可能先返回内置模型；仅为账号已提供的目标等待本进程刷新，最长 15 秒。 */
+  protected override async waitForSessionModel(connection: AcpConnection, modelId: string): Promise<boolean> {
+    const catalog = this.processCatalogs.get(connection);
+    if (!catalog || !this.readAvailableModels().some((model) => model.id === modelId)) return false;
+    const deadline = AbortSignal.timeout(15_000);
+    while (!connection.isClosed) {
+      if (catalog.models.some((model) => model.id === modelId)) return true;
+      if (deadline.aborted) return false;
+      await once(catalog.changes, 'update', { signal: deadline }).catch((error: unknown) => {
+        if (!deadline.aborted) throw error;
+      });
+    }
+    throw this.error('EXIT', 'Grok Build CLI 已断开。');
   }
 
   protected async requireAccount(): Promise<void> {
