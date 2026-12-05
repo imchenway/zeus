@@ -53,10 +53,10 @@ export async function prepareProjectConversationWorkspace(
   const environmentRoot = buildTaskEnvironmentRootPath(project.localPath, project.slug, task?.taskCode ?? 'conversation', identity.slice(-16));
   /** 项目模式要求完整仓库选择，避免漏仓后悄悄使用原项目目录。 */
   const selections = isConversationWorktreeOptions(options) && 'repositories' in options ? options.repositories : null;
-  /** 所有分支检查完成前不创建任何工作树。 */
-  const preparations: ConversationRepositoryPreparation[] = [];
+  /** 待校验仓库清单，先汇总全部 Git 上下文以便多仓任务分支联合避让。 */
+  const targets: Array<{ repositoryPath: string; worktreePath: string; requested: ConversationWorktreeBranchOptions; context: GitRepositoryContext }> = [];
   /** 准备和镜像容器必须使用同一份已核对目录。 */
-  let repositories: Array<Pick<ZeusProjectRepositoryRecord, 'id' | 'localPath' | 'relativePath'>> = [];
+  let repositories: Array<Pick<ZeusProjectRepositoryRecord, 'id' | 'localPath' | 'relativePath'> & { context?: GitRepositoryContext }> = [];
   if (selections) {
     /** 桌面 Git 直接发现仓库，不要求先登记为任务仓库。 */
     const discovered = (await discoverGitRepositories(project.localPath)).map((repository) => ({ ...repository, id: projectGitRepositoryId(project.id, repository.relativePath) }));
@@ -69,23 +69,33 @@ export async function prepareProjectConversationWorkspace(
       const target = resolve(environmentRoot, repository.relativePath);
       const child = relative(environmentRoot, target);
       if (isAbsolute(child) || child === '..' || child.startsWith(`..${sep}`)) throw workspaceError('仓库相对路径不属于当前项目。');
-      preparations.push(
-        await prepareSelection(
-          repository.localPath,
-          target,
-          selections.find((selection) => selection.repositoryId === repository.id)!,
-          taskBranchPrefix,
-          undefined,
-          task,
-        ),
-      );
+      const context = repository.context ?? (await getGitRepositoryContext(repository.localPath));
+      if (!context.isRepository || resolve(context.topLevel) !== resolve(repository.localPath)) throw workspaceError('仓库目录已不可用，请刷新后重试。');
+      targets.push({ repositoryPath: repository.localPath, worktreePath: target, requested: selections.find((selection) => selection.repositoryId === repository.id)!, context });
     }
   } else {
     /** 单根仓历史请求继续恢复原有环境和分支身份。 */
     const context = await getGitRepositoryContext(project.localPath);
     if (!context.isRepository || resolve(context.topLevel) !== resolve(project.localPath)) throw workspaceError('请为项目内各 Git 仓库选择来源分支。', 'ZEUS_GIT_REPOSITORY_REQUIRED');
     const selection = isConversationWorktreeOptions(options) && !('repositories' in options) ? options : { sourceKind: 'local' as const, sourceRef: context.branch, branchName: `${taskBranchPrefix}/conversation-${identity}` };
-    preparations.push(await prepareSelection(project.localPath, environmentRoot, selection, taskBranchPrefix, context, task));
+    targets.push({ repositoryPath: project.localPath, worktreePath: environmentRoot, requested: selection, context });
+  }
+  /** 任务模式按全部仓库联合避让同名分支，重试优先沿用当前环境已登记的工作树分支。 */
+  const registeredEntries = targets.map((target) => ({ target, registered: target.context.worktrees.find((entry) => resolve(entry.path) === resolve(target.worktreePath)) }));
+  const registeredBranch = registeredEntries.find(({ registered }) => registered?.branch && !registered.prunable && !registered.bare)?.registered?.branch;
+  const occupiedInUnregistered = (name: string) =>
+    registeredEntries.some(({ target, registered }) => !registered && (target.context.localBranches.includes(name) || target.context.worktrees.some((entry) => entry.branch === name)));
+  const sharedTaskBranchName = task
+    ? registeredBranch && !occupiedInUnregistered(registeredBranch)
+      ? registeredBranch
+      : buildTaskBranchName(task.taskCode, task.title, 1, taskBranchPrefix, (name) =>
+          targets.some(({ context }) => context.localBranches.includes(name) || context.worktrees.some((entry) => entry.branch === name)),
+        )
+    : undefined;
+  /** 所有分支检查完成前不创建任何工作树。 */
+  const preparations: ConversationRepositoryPreparation[] = [];
+  for (const { target, registered } of registeredEntries) {
+    preparations.push(await prepareSelection(target.repositoryPath, target.worktreePath, target.requested, taskBranchPrefix, target.context, registered, sharedTaskBranchName));
   }
   /** 只有本次新环境才允许整理父仓内的嵌套仓目录。 */
   const newEnvironment = !existsSync(environmentRoot);
@@ -167,15 +177,13 @@ async function prepareSelection(
   worktreePath: string,
   requested: ConversationWorktreeBranchOptions,
   prefix: string,
-  loaded?: GitRepositoryContext,
-  task?: Pick<ZeusTaskRecord, 'taskCode' | 'title'>,
+  context: GitRepositoryContext,
+  registered: GitRepositoryContext['worktrees'][number] | undefined,
+  sharedTaskBranchName?: string,
 ): Promise<ConversationRepositoryPreparation> {
-  const context = loaded ?? (await getGitRepositoryContext(repositoryPath));
-  if (!context.isRepository || resolve(context.topLevel) !== resolve(repositoryPath)) throw workspaceError('仓库目录已不可用，请刷新后重试。');
   const selection = { ...requested, sourceRef: requested.sourceRef.trim(), branchName: requested.branchName.trim() };
-  const registered = context.worktrees.find((entry) => resolve(entry.path) === resolve(worktreePath));
-  // 任务分支复用推送命名；重试优先使用该目录已登记的名称。
-  if (task) selection.branchName = registered?.branch || buildTaskBranchName(task.taskCode, task.title, 1, prefix, (name) => context.localBranches.includes(name) || context.worktrees.some((entry) => entry.branch === name));
+  // 任务分支复用全仓联合避让后的统一名称；重试优先使用该目录已登记的名称。
+  if (sharedTaskBranchName) selection.branchName = registered?.branch || sharedTaskBranchName;
   const branchExists = context.localBranches.includes(selection.branchName);
   const existingBranch = Boolean(registered?.branch === selection.branchName && !registered.prunable && !registered.bare);
   if (registered && (!existingBranch || !existsSync(join(worktreePath, '.git')))) throw workspaceError('会话工作树登记已失效，请检查目录后重试。');

@@ -2808,7 +2808,8 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         const primary = current.git.primaryWorkspacePath === repository.localPath;
         return {
           ...current,
-          repositories: current.repositories.map((candidate) => (candidate.id === repository.id ? repository : candidate)),
+          // 单仓远端刷新只更新远端引用，保留全仓已统一的建议分支名与本地任务分支列表。
+          repositories: current.repositories.map((candidate) => (candidate.id === repository.id ? { ...candidate, ...repository, suggestedBranchName: candidate.suggestedBranchName } : candidate)),
           git: primary
             ? {
                 ...current.git,
@@ -2817,7 +2818,6 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
                 primaryClean: repository.clean,
                 defaultRemoteName: repository.defaultRemoteName,
                 sourceRefs: repository.sourceRefs,
-                suggestedBranchName: repository.suggestedBranchName,
               }
             : current.git,
         };

@@ -215,10 +215,27 @@ export class ConversationCapabilityQueryApplication {
     // 状态与仓库清单在同一同步读取段冻结，避免扫描完成后拼出前后不一致的能力。
     const repositoryDiscovery = readProjectRepositoryDiscovery(this.ports.settings, project);
     // GUI 查询把账号与 Git 并行读取；服务端内部调用继续跳过账号通道，避免增加命令路径延迟。
-    const [capabilities, repositoryCapabilities] = await Promise.all([
+    const [capabilities, loadedRepositories] = await Promise.all([
       this.readExisting(project, { readProviderAccount: options.readProviderAccount === true }),
       mapWithConcurrency(registeredRepositories, (repository) => this.readRepositoryCapability(project, task, repository, taskBranchPrefix)),
     ]);
+    /** 汇总全部仓库的本地分支、工作树和历史工作区占用，确保多仓共享同一建议分支名。 */
+    const sequence = this.ports.environments.listByTask(task.id).length + 1;
+    const suggestedBranchName = buildTaskBranchName(
+      task.taskCode,
+      task.title,
+      sequence,
+      taskBranchPrefix,
+      (branchName) =>
+        loadedRepositories.some(({ capability, context }) =>
+          Boolean(
+            context?.localBranches.includes(branchName) ||
+            context?.worktrees.some((worktree) => worktree.branch === branchName) ||
+            this.ports.workspaces.getByRepositoryBranch(capability.id, branchName),
+          ),
+        ),
+    );
+    const repositoryCapabilities = loadedRepositories.map(({ capability }) => ({ ...capability, suggestedBranchName }));
     const primaryRepository = repositoryCapabilities[0];
     const existingEnvironments = this.ports.environments.listByTask(task.id).flatMap((environment) => {
       if (environment.state === 'reclaimed') return [];
@@ -275,7 +292,7 @@ export class ConversationCapabilityQueryApplication {
         primaryClean: primaryRepository?.clean ?? true,
         defaultRemoteName: primaryRepository?.defaultRemoteName ?? '',
         sourceRefs: primaryRepository?.sourceRefs ?? [],
-        suggestedBranchName: primaryRepository?.suggestedBranchName ?? buildTaskBranchName(task.taskCode, task.title, this.ports.environments.listByTask(task.id).length + 1, taskBranchPrefix),
+        suggestedBranchName,
         worktreeRoot: join(dirname(project.localPath), '.zeus-worktrees'),
       },
     };
@@ -391,39 +408,36 @@ export class ConversationCapabilityQueryApplication {
           };
         });
       return {
-        ...registered,
-        branch: repository.branch,
-        headSha: repository.headSha,
-        clean,
-        defaultRemoteName,
-        remoteRefreshStatus: 'not_requested' as const,
-        remoteRefreshError: null,
-        unavailableReason: null,
-        sourceRefs,
-        localTaskBranches,
-        // 已删除任务的工作区仍保留分支占用，不能仅按当前任务的环境数量生成建议。
-        suggestedBranchName: buildTaskBranchName(
-          task.taskCode,
-          task.title,
-          this.ports.environments.listByTask(task.id).length + 1,
-          taskBranchPrefix,
-          (branchName) => repository.localBranches.includes(branchName) || repository.worktrees.some((worktree) => worktree.branch === branchName) || Boolean(this.ports.workspaces.getByRepositoryBranch(registered.id, branchName)),
-        ),
+        capability: {
+          ...registered,
+          branch: repository.branch,
+          headSha: repository.headSha,
+          clean,
+          defaultRemoteName,
+          remoteRefreshStatus: 'not_requested' as const,
+          remoteRefreshError: null,
+          unavailableReason: null,
+          sourceRefs,
+          localTaskBranches,
+        },
+        context: repository,
       };
     } catch {
       // 单仓被移除或失去访问权限时，其他仓库和任务表单仍可读取；不得伪造可选分支。
       return {
-        ...registered,
-        branch: '',
-        headSha: '',
-        clean: false,
-        defaultRemoteName: '',
-        remoteRefreshStatus: 'not_requested' as const,
-        remoteRefreshError: null,
-        unavailableReason: '仓库暂时无法读取，请检查项目目录或刷新本地仓库。',
-        sourceRefs: [],
-        localTaskBranches: [],
-        suggestedBranchName: buildTaskBranchName(task.taskCode, task.title, this.ports.environments.listByTask(task.id).length + 1, taskBranchPrefix),
+        capability: {
+          ...registered,
+          branch: '',
+          headSha: '',
+          clean: false,
+          defaultRemoteName: '',
+          remoteRefreshStatus: 'not_requested' as const,
+          remoteRefreshError: null,
+          unavailableReason: '仓库暂时无法读取，请检查项目目录或刷新本地仓库。',
+          sourceRefs: [],
+          localTaskBranches: [],
+        },
+        context: undefined,
       };
     }
   }

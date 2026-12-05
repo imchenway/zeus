@@ -217,13 +217,15 @@ export function NewConversationExecutionContext(props: NewConversationExecutionC
       }
       return;
     }
-    /** 未手选的仓库始终跟随实时 HEAD，已手选仓库保留原来源，各仓已编辑分支名均保留。 */
+    /** 未手选的仓库始终跟随实时 HEAD，已手选仓库保留原来源，各仓已编辑分支名均保留；后就绪仓库优先复用已有统一分支名。 */
     const previous = props.worktree && 'repositories' in props.worktree ? props.worktree.repositories : [];
+    const sharedPreviousBranch = previous.length > 0 && previous.every((entry) => entry.branchName === previous[0]?.branchName) ? previous[0]!.branchName : null;
+    const defaultBranchName = sharedPreviousBranch?.startsWith(`${props.taskBranchPrefix}/`) ? sharedPreviousBranch : branchName;
     const nextRepositories = repositories.flatMap((repository) => {
       const saved = previous.find((entry) => entry.repositoryId === repository.id);
       if (saved && pinnedSources.has(repository.id)) return [saved];
       const source = defaultWorktreeSource(repository.snapshot);
-      return source ? [{ repositoryId: repository.id, sourceKind: source.kind, sourceRef: source.ref, branchName: saved?.branchName ?? branchName }] : [];
+      return source ? [{ repositoryId: repository.id, sourceKind: source.kind, sourceRef: source.ref, branchName: saved?.branchName ?? defaultBranchName }] : [];
     });
     if (
       props.worktree &&

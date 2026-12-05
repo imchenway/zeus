@@ -8,6 +8,7 @@ import { type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEff
 import { createPortal } from 'react-dom';
 import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 import { FileTypeIcon } from '../code/FileTypeIcon.js';
+import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { ShareNetworkIcon as ShareNetwork } from '@phosphor-icons/react/dist/csr/ShareNetwork';
 import { conversationAttachmentIdentity } from './ConversationComposerAttachments.js';
@@ -94,30 +95,114 @@ const DEFAULT_VISIBLE_SOURCE_COUNT = 3;
 /** 只保留最近 32 个范围的显示结果，打开时仍重新读取真实 Git 状态。 */
 const environmentStatusCache = new WeakMap<DashboardClient, Map<string, GitEnvironmentStatus>>();
 
-/** 分支引用一致时提供单键复制，存在差异时按仓库展示。 */
-function SessionBranchCard(props: { kind: 'source' | 'current'; reclaimed?: boolean; zh: boolean; branches?: GitEnvironmentStatus['sourceBranches']; branch: string | null; emptyLabel: string; error?: unknown }) {
+/** 分支引用一致时提供单键复制；多仓存在差异时支持原地展开并逐仓复制。 */
+function SessionBranchCard(props: {
+  kind: 'source' | 'current';
+  reclaimed?: boolean;
+  zh: boolean;
+  resetKey: string;
+  branches?: GitEnvironmentStatus['sourceBranches'];
+  branch: string | null;
+  emptyLabel: string;
+  error?: unknown;
+}) {
+  const listId = useId();
+  const [expanded, setExpanded] = useState(false);
   /** 来源是工作树创建时的引用；已回收后展示任务分支名，活跃态展示实际签出的当前分支。 */
   const label = props.kind === 'source' ? (props.zh ? '来源分支' : 'Source branch') : props.reclaimed ? (props.zh ? '任务分支' : 'Task branch') : props.zh ? '当前分支' : 'Current branch';
+  /** 活跃当前分支为 null 表示分离 HEAD；来源分支或已回收任务分支缺项表示未记录。 */
+  const missingEntryLabel = props.kind === 'source' || props.reclaimed ? (props.zh ? '未记录' : 'Not recorded') : props.zh ? '分离 HEAD' : 'Detached HEAD';
+  const branches = props.branches ?? [];
   /** 同名判断以首仓真实分支为起点。 */
-  const firstBranch = props.branches?.[0]?.branch;
+  const firstBranch = branches[0]?.branch;
   /** 多仓只有分支全部已知且一致时才复制单个名称。 */
-  const copyableBranch = props.branches?.length ? (firstBranch && props.branches.every((entry) => entry.branch === firstBranch) ? firstBranch : null) : props.branch;
-  /** 多仓异名时优先显示分支名，完整的仓库映射可悬停查看。 */
-  const value = copyableBranch ?? (props.branches?.some((entry) => entry.branch) ? props.branches.map((entry) => `${entry.branch ?? (props.zh ? '未记录' : 'Not recorded')} (${entry.repositoryRelativePath})`).join(' · ') : props.emptyLabel);
+  const copyableBranch = branches.length ? (firstBranch && branches.every((entry) => entry.branch === firstBranch) ? firstBranch : null) : props.branch;
+  /** 仅在多仓存在异名或部分缺项时支持展开，单仓和全仓同名保持单行。 */
+  const expandable = !props.error && branches.length > 1 && !copyableBranch && branches.some((entry) => entry.branch);
+  const isExpanded = expandable && expanded;
+
+  useEffect(() => {
+    setExpanded(false);
+  }, [props.resetKey, expandable]);
+
+  if (!expandable) {
+    /** 活跃单仓或全仓均无分支名时准确标明分离 HEAD，其余缺项沿用上下文提示。 */
+    const value = copyableBranch ?? (branches.length > 0 && props.kind === 'current' && !props.reclaimed ? missingEntryLabel : props.emptyLabel);
+    return (
+      <div className="session-quick-actions-row is-static session-quick-actions-branch">
+        <HugeiconsIcon name={props.kind === 'source' ? 'sourceBranch' : 'branch'} />
+        <span className="session-quick-actions-copy">
+          <small>{label}</small>
+          {props.error ? (
+            <span role="alert">
+              <VisibleApplicationError error={props.error} summary={props.emptyLabel} language={props.zh ? 'zh-CN' : 'en'} />
+            </span>
+          ) : (
+            <strong title={value}>{value}</strong>
+          )}
+        </span>
+        {copyableBranch ? <RuntimeCopyButton text={copyableBranch} label={props.zh ? `复制${label}` : `Copy ${label.toLowerCase()}`} copiedLabel={props.zh ? `${label}已复制` : `${label} copied`} icon={<HugeiconsIcon name="copy" />} /> : null}
+      </div>
+    );
+  }
+
+  /** 收起态展示去重后的首分支与差异数，悬停提示保留完整仓库映射。 */
+  const distinctBranches = [...new Set(branches.flatMap((entry) => (entry.branch ? [entry.branch] : [])))];
+  const hasMissing = branches.some((entry) => !entry.branch);
+  const distinctCount = distinctBranches.length + (hasMissing ? 1 : 0);
+  const summary = props.zh
+    ? hasMissing
+      ? `${distinctBranches[0]} 等 ${distinctCount} 项`
+      : `${distinctBranches[0]} 等 ${distinctBranches.length} 个分支`
+    : `${distinctBranches[0]} +${distinctCount - 1} more`;
+  const tooltip = branches.map((entry) => `${entry.branch ?? missingEntryLabel} (${entry.repositoryRelativePath})`).join(' · ');
+
   return (
-    <div className="session-quick-actions-row is-static session-quick-actions-branch">
-      <HugeiconsIcon name={props.kind === 'source' ? 'sourceBranch' : 'branch'} />
-      <span className="session-quick-actions-copy">
-        <small>{label}</small>
-        {props.error ? (
-          <span role="alert">
-            <VisibleApplicationError error={props.error} summary={props.emptyLabel} language={props.zh ? 'zh-CN' : 'en'} />
-          </span>
-        ) : (
-          <strong title={value}>{value}</strong>
-        )}
-      </span>
-      {copyableBranch ? <RuntimeCopyButton text={copyableBranch} label={props.zh ? `复制${label}` : `Copy ${label.toLowerCase()}`} copiedLabel={props.zh ? `${label}已复制` : `${label} copied`} icon={<HugeiconsIcon name="copy" />} /> : null}
+    <div className="session-quick-actions-branch-group" data-expanded={isExpanded || undefined}>
+      <Button
+        unstyled
+        type="button"
+        className="session-quick-actions-row session-quick-actions-branch session-quick-actions-branch-trigger"
+        aria-expanded={isExpanded}
+        aria-controls={listId}
+        title={tooltip}
+        onClick={() => setExpanded((current) => !current)}
+      >
+        <HugeiconsIcon name={props.kind === 'source' ? 'sourceBranch' : 'branch'} />
+        <span className="session-quick-actions-copy">
+          <small>{label}</small>
+          <strong>{summary}</strong>
+        </span>
+        <span className="session-quick-actions-branch-count">
+          <span>{props.zh ? `${branches.length} 仓` : `${branches.length}`}</span>
+          <CaretDown aria-hidden="true" className="session-quick-actions-branch-caret" weight="bold" />
+        </span>
+      </Button>
+      <Collapsible open={isExpanded} id={listId}>
+        <ul className="session-quick-actions-branch-list" aria-label={props.zh ? `各仓库${label}` : `${label} by repository`}>
+          {branches.map((entry) => {
+            const repoLabel = entry.repositoryRelativePath === '.' ? (props.zh ? '. (根仓库)' : '. (root)') : entry.repositoryRelativePath;
+            return (
+              <li key={entry.repositoryRelativePath} className="session-quick-actions-branch-item">
+                <span className="session-quick-actions-branch-item-copy">
+                  <small title={entry.repositoryRelativePath}>{repoLabel}</small>
+                  <strong className={entry.branch ? undefined : props.kind === 'source' || props.reclaimed ? 'is-unrecorded' : 'is-detached'} title={entry.branch ?? missingEntryLabel}>
+                    {entry.branch ?? missingEntryLabel}
+                  </strong>
+                </span>
+                {entry.branch ? (
+                  <RuntimeCopyButton
+                    text={entry.branch}
+                    label={props.zh ? `复制 ${entry.repositoryRelativePath} 的${label}` : `Copy ${label.toLowerCase()} for ${entry.repositoryRelativePath}`}
+                    copiedLabel={props.zh ? `${label}已复制` : `${label} copied`}
+                    icon={<HugeiconsIcon name="copy" />}
+                  />
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      </Collapsible>
     </div>
   );
 }
@@ -598,6 +683,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                     <SessionBranchCard
                       kind="source"
                       zh={zh}
+                      resetKey={summaryKey}
                       branches={summary?.sourceBranches}
                       branch={summary?.sourceBranch ?? null}
                       emptyLabel={branchLoading ? (zh ? '正在读取分支…' : 'Loading branch…') : zh ? '未记录' : 'Not recorded'}
@@ -607,6 +693,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
                     kind="current"
                     reclaimed={reclaimed}
                     zh={zh}
+                    resetKey={summaryKey}
                     branches={workspaceState === 'error' ? undefined : summary?.workingBranches}
                     branch={currentBranch}
                     emptyLabel={missingCurrentBranch}

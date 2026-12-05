@@ -280,7 +280,17 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       remoteRefreshStatus,
       remoteRefreshError,
       sourceRefs,
-      suggestedBranchName: buildTaskBranchName(task.taskCode, task.title, taskEnvironments.listByTask(task.id).length + 1, readTaskBranchPrefix()),
+      // 单仓远端刷新同样避让本地分支、已检出工作树与既有工作区占用。
+      suggestedBranchName: buildTaskBranchName(
+        task.taskCode,
+        task.title,
+        taskEnvironments.listByTask(task.id).length + 1,
+        readTaskBranchPrefix(),
+        (candidate) =>
+          repository.localBranches.includes(candidate) ||
+          repository.worktrees.some((worktree) => worktree.branch === candidate) ||
+          Boolean(taskWorkspaces.getByRepositoryBranch(registeredRepository.id, candidate)),
+      ),
     };
   }
 
@@ -427,6 +437,22 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
         repository: repositoryContexts[index]!,
         targetPath: join(environmentRoot, registeredRepository.relativePath),
       }));
+      /** 未显式指定分支名时，按本环境全部仓库联合避让生成同一个默认任务分支。 */
+      const defaultBranchName = adoptLocalBranch
+        ? ''
+        : buildTaskBranchName(
+            task.taskCode,
+            task.title,
+            sequence,
+            taskBranchPrefix,
+            (candidate) =>
+              preparations.some(
+                ({ registeredRepository, repository }) =>
+                  repository.localBranches.includes(candidate) ||
+                  repository.worktrees.some((worktree) => worktree.branch === candidate) ||
+                  Boolean(taskWorkspaces.getByRepositoryBranch(registeredRepository.id, candidate)),
+              ),
+          );
       const preparationLanes: (typeof preparations)[] = [];
       for (const preparation of preparations) {
         const targetPath = resolve(preparation.targetPath);
@@ -445,16 +471,8 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
           const requested = requestedById.get(registeredRepository.id);
           if (!requested) throw nativeApiError('ZEUS_TASK_REPOSITORY_SELECTION_INCOMPLETE', `Choose a source branch for ${registeredRepository.relativePath}.`);
           const requestedBranchName = typeof requested.branchName === 'string' ? requested.branchName.trim() : '';
-          // 未指定分支时沿用能力查询的避让规则；用户明确指定的名称继续原样校验。
-          const branchName =
-            requestedBranchName ||
-            buildTaskBranchName(
-              task.taskCode,
-              task.title,
-              sequence,
-              taskBranchPrefix,
-              (candidate) => repository.localBranches.includes(candidate) || repository.worktrees.some((worktree) => worktree.branch === candidate) || Boolean(taskWorkspaces.getByRepositoryBranch(registeredRepository.id, candidate)),
-            );
+          // 未指定分支时沿用全仓联合避让后的默认名称；用户明确指定的名称继续原样校验。
+          const branchName = requestedBranchName || defaultBranchName;
           let sourceKind: 'local' | 'remote' = 'local';
           let sourceRef = branchName;
           let sourceBranch = branchName;
