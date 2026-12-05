@@ -105,11 +105,44 @@ export interface NativeTokenUsageSnapshot {
 export interface CodexOfficialRateWindow {
   limitId: string | null;
   limitName: string | null;
+  /** 额度池涵盖的模型或补充说明，官方返回时展示。 */
+  limitDescription?: string | null;
   kind: 'primary' | 'secondary';
   usedPercent: number;
   remainingPercent: number;
   windowDurationMins: number | null;
   resetsAt: number | null;
+}
+
+/** 按官方额度池标识归组，保留原始分组和窗口顺序。 */
+export function groupOfficialRateWindows(windows: readonly CodexOfficialRateWindow[]): Array<[string, CodexOfficialRateWindow[]]> {
+  const groups = new Map<string, CodexOfficialRateWindow[]>();
+  for (const window of windows) {
+    const key = window.limitId || window.limitName || '';
+    const group = groups.get(key);
+    if (group) group.push(window);
+    else groups.set(key, [window]);
+  }
+  return [...groups];
+}
+
+/** 仅在剩余比例明显吃紧时切换预警色，日常保持品牌主色。 */
+export function officialQuotaRemainingTone(remainingPercent: number): 'danger' | 'warn' | undefined {
+  if (remainingPercent <= 5) return 'danger';
+  if (remainingPercent <= 20) return 'warn';
+  return undefined;
+}
+
+/** 将秒级重置时间戳格式化为紧凑相对倒计时，适用于窄卡片与明细行。 */
+export function formatRelativeQuotaReset(timestamp: number, language: 'zh-CN' | 'en-US', nowMs = Date.now()): string {
+  const remainingSeconds = Math.max(0, Math.round(timestamp - nowMs / 1_000));
+  const totalMinutes = Math.ceil(remainingSeconds / 60);
+  if (totalMinutes <= 1) return language === 'zh-CN' ? '即将重置' : 'Resets soon';
+  const days = Math.floor(totalMinutes / (24 * 60));
+  const hours = Math.floor((totalMinutes % (24 * 60)) / 60);
+  const minutes = totalMinutes % 60;
+  const span = days > 0 ? (hours > 0 ? `${days}d ${hours}h` : `${days}d`) : hours > 0 ? (minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`) : `${minutes}m`;
+  return language === 'zh-CN' ? `${span} 后重置` : `Resets in ${span}`;
 }
 
 export interface CodexOfficialUsageSnapshot {

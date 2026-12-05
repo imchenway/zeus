@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { formatZeusDateTime, formatCodexCredits, hasPositiveCodexCredits, hasEquivalentUsageCost, isCodexSubscriptionUsage } from '@zeus/shared';
+import { formatZeusDateTime, formatCodexCredits, formatRelativeQuotaReset, groupOfficialRateWindows, hasPositiveCodexCredits, hasEquivalentUsageCost, isCodexSubscriptionUsage, officialQuotaRemainingTone } from '@zeus/shared';
 import type { CodexOfficialRateWindow, KiloAccountUsage, UsageModelCostBreakdown, UsageModelOutputRateBreakdown, UsageOverviewRange, UsageOverviewRangeSummary, UsageOverviewSnapshot, UsageProviderSummary } from '@zeus/shared';
 import type { AppShellSettings, DashboardClient } from '../apiClient.js';
 import { compareModelNames } from '../modelOptionPresentation.js';
@@ -488,23 +488,27 @@ export function MenuBarUsageWindow(props: { client: UsageClient; language: Langu
           <Button unstyled type="button" role="tab" aria-selected={selection === 'all'} tabIndex={selection === 'all' ? 0 : -1} onClick={() => select('all')} onKeyDown={handleTabKeyDown}>
             {text.all}
           </Button>
-          {providers.map((provider) => (
-            <Button
-              unstyled
-              key={provider.providerId}
-              type="button"
-              role="tab"
-              aria-label={providerDisplayName(provider)}
-              aria-selected={selection === provider.providerId}
-              tabIndex={selection === provider.providerId ? 0 : -1}
-              data-icon-tooltip={provider.deleted ? providerDisplayName(provider) : undefined}
-              onClick={() => select(provider.providerId)}
-              onKeyDown={handleTabKeyDown}
-            >
-              <ModelProviderBadge sourceId={provider.sourceId} sourceName={provider.name} />
-              {providerDisplayName(provider, true)}
-            </Button>
-          ))}
+          {providers.map((provider) => {
+            const fullName = providerDisplayName(provider);
+            const tabLabel = providerDisplayName(provider, true);
+            return (
+              <Button
+                unstyled
+                key={provider.providerId}
+                type="button"
+                role="tab"
+                aria-label={fullName}
+                aria-selected={selection === provider.providerId}
+                tabIndex={selection === provider.providerId ? 0 : -1}
+                data-icon-tooltip={provider.deleted || tabLabel !== fullName ? fullName : undefined}
+                onClick={() => select(provider.providerId)}
+                onKeyDown={handleTabKeyDown}
+              >
+                <ModelProviderBadge sourceId={provider.sourceId} sourceName={provider.name} />
+                {tabLabel}
+              </Button>
+            );
+          })}
         </nav>
 
         <div className="menu-bar-usage-status-stack">
@@ -614,12 +618,16 @@ function AllProviders(props: { providers: UsageProviderSummary[]; fullCoverage: 
         /** 近七日柱高按当前供应商的本机用量峰值缩放，最后一格为当天。 */
         const slots = buildDailySlots(provider, 'tokens', 'local');
         const peak = Math.max(...slots.map((slot) => slot.value ?? 0));
-        /** 主额度摘要只取当前可用的官方五小时窗口。 */
+        /** 主额度摘要：Codex 显示 5 小时主额度，Antigravity 显示双池 5 小时紧缩一瞥。 */
         const quota =
           !provider.stale && provider.officialState === 'available' && isCodexSubscriptionUsage(provider)
             ? provider.rateLimitWindows.find((entry) => entry.windowDurationMins === 300 && (isCodexQuotaWindow(entry) || (entry.limitId === 'default' && !entry.limitName)))
             : undefined;
-        const quotaLabel = quota ? text.fiveHourQuota(formatPercent(quota.remainingPercent / 100, language)) : '';
+        const quotaLabel = quota
+          ? text.fiveHourQuota(formatPercent(quota.remainingPercent / 100, language))
+          : provider.providerId === 'antigravity' && !provider.stale && provider.officialState === 'available'
+            ? formatAntigravityFiveHourSummary(provider.rateLimitWindows, language)
+            : '';
         const providerDetail = provider.deleted
           ? text.deleted
           : provider.kind === 'subscription'
@@ -774,23 +782,15 @@ function ProviderSummaryCard(props: { provider: UsageProviderSummary; language: 
   if (provider.kiloAccount) return <KiloAccountSummary account={provider.kiloAccount} language={language} />;
   /** 只在 Codex 订阅有正数余额时展示，始终附在额度百分比下方。 */
   const showCredits = isCodexSubscriptionUsage(provider) && provider.officialState === 'available' && hasPositiveCodexCredits(provider.officialCreditBalance);
+  if (provider.providerId === 'antigravity') return <AntigravityQuotaMatrix provider={provider} language={language} />;
   if (provider.rateLimitWindows.length === 0) return null;
   /** 当前语言和供应商名称用于分组及辅助阅读摘要。 */
   const text = copy[language];
   const name = providerDisplayName(provider);
   /** 同一账户的有限余额只展示一次。 */
   const creditBalance = formatCodexCredits(provider.officialCreditBalance, language);
-  /** 按官方额度池标识分组，避免名称重复，也不合并同名的独立额度池。 */
-  const groups = new Map<string, CodexOfficialRateWindow[]>();
-  for (const window of provider.rateLimitWindows) {
-    /** 缺少池标识时才用名称归组，保留后台返回的窗口顺序。 */
-    const key = window.limitId || window.limitName || '';
-    const group = groups.get(key);
-    if (group) group.push(window);
-    else groups.set(key, [window]);
-  }
-  /** 固定 Codex 主额度组在首位，其余组及组内周期保留原顺序。 */
-  const orderedGroups = [...groups];
+  /** 按官方额度池标识分组，并固定 Codex 主额度组在首位，其余组及组内周期保留原顺序。 */
+  const orderedGroups = groupOfficialRateWindows(provider.rateLimitWindows);
   /** 同时识别官方额度池标识和显示名称，不把 Spark 等独立额度当作主额度。 */
   const codexIndex = orderedGroups.findIndex(([, windows]) => isCodexQuotaWindow(windows[0]));
   if (provider.providerId === 'codex' && codexIndex > 0) orderedGroups.unshift(...orderedGroups.splice(codexIndex, 1));
@@ -827,6 +827,67 @@ function ProviderSummaryCard(props: { provider: UsageProviderSummary; language: 
           </section>
         );
       })}
+    </section>
+  );
+}
+
+/** Antigravity 拥有多个独立模型池，菜单栏以双栏微卡并排展示以压缩纵向高度。 */
+function AntigravityQuotaMatrix(props: { provider: UsageProviderSummary; language: Language }) {
+  const { provider, language } = props;
+  const zh = language === 'zh-CN';
+  const text = copy[language];
+  const name = providerDisplayName(provider);
+  if (provider.rateLimitWindows.length === 0) {
+    if (!provider.error) return null;
+    return (
+      <section className="menu-bar-usage-account-card" aria-label={`${name} · ${text.quota}`}>
+        <div className="menu-bar-usage-notice" data-tone="warning" role="status">
+          <span>{provider.error}</span>
+        </div>
+      </section>
+    );
+  }
+  const groups = groupOfficialRateWindows(provider.rateLimitWindows);
+  return (
+    <section className="menu-bar-usage-account-card menu-bar-usage-account-card-matrix" aria-label={`${name} · ${text.quota}`}>
+      <div className="menu-bar-usage-quota-matrix" data-single={groups.length === 1 || undefined}>
+        {groups.map(([id, windows]) => {
+          const fullGroupName = windows[0].limitName || id || name;
+          const shortGroupName = compactQuotaGroupName(fullGroupName);
+          const groupTooltip = windows[0].limitDescription ? `${fullGroupName} · ${windows[0].limitDescription}` : fullGroupName;
+          return (
+            <section key={id} className="menu-bar-usage-quota-tile" aria-label={fullGroupName} data-icon-tooltip={groupTooltip}>
+              <h3>{shortGroupName}</h3>
+              {windows.map((window, index) => {
+                const duration = compactWindowDurationLabel(window, language);
+                const tone = officialQuotaRemainingTone(window.remainingPercent);
+                const quotaHeading = `${fullGroupName} · ${duration} · ${text.quota}`;
+                const absoluteReset = window.resetsAt ? formatReset(window.resetsAt, language, text.resets) : undefined;
+                const relativeReset = window.resetsAt ? formatRelativeQuotaReset(window.resetsAt, language) : null;
+                return (
+                  <div key={`${window.kind}-${index}`} className="menu-bar-usage-tile-metric">
+                    <div className="menu-bar-usage-tile-row">
+                      <span className="menu-bar-usage-tile-duration">{duration}</span>
+                      <strong data-tone={tone}>{formatPercent(window.remainingPercent / 100, language)}</strong>
+                    </div>
+                    <span className="menu-bar-usage-progress" data-tone={tone} role="progressbar" aria-label={quotaHeading} aria-valuemin={0} aria-valuemax={100} aria-valuenow={window.remainingPercent}>
+                      <i style={{ inlineSize: `${Math.max(0, Math.min(100, window.remainingPercent))}%` }} />
+                    </span>
+                    <time dateTime={window.resetsAt ? new Date(window.resetsAt * 1_000).toISOString() : undefined} title={absoluteReset}>
+                      {relativeReset ?? (zh ? '满额可用' : 'Full')}
+                    </time>
+                  </div>
+                );
+              })}
+            </section>
+          );
+        })}
+      </div>
+      {provider.stale || provider.error ? (
+        <div className="menu-bar-usage-notice" data-tone="warning" role="status">
+          <span>{provider.error || (zh ? '上次刷新未完成，当前显示缓存快照。' : 'Last refresh did not complete. Showing cached snapshot.')}</span>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -1423,9 +1484,18 @@ function RefreshPendingIcon() {
   return <span className="menu-bar-usage-spinner" aria-hidden="true" />;
 }
 
+/** 菜单栏标签栏窄宽下使用的内置订阅商短名；完整名称仍用于读屏与悬浮提示。 */
+const compactProviderNames = new Map<string, string>([
+  ['antigravity', 'Antigravity'],
+  ['copilot', 'Copilot'],
+  ['grok', 'Grok'],
+]);
+
 function providerDisplayName(provider: UsageProviderSummary, compact = false): string {
   const name = provider.deleted ? provider.sourceId.trim() || provider.providerId : provider.name;
-  if (!compact || !provider.deleted || name.length <= 22) return name;
+  if (!compact) return name;
+  if (!provider.deleted) return compactProviderNames.get(provider.providerId) ?? name;
+  if (name.length <= 22) return name;
   return `${name.slice(0, 12)}…${name.slice(-8)}`;
 }
 
@@ -1476,6 +1546,33 @@ function localDateKey(value: Date): string {
 /** 官方额度池可通过标识或名称识别；Spark 等独立额度保留各自口径。 */
 function isCodexQuotaWindow(window: CodexOfficialRateWindow): boolean {
   return window.limitId?.toLowerCase() === 'codex' || window.limitName?.toLowerCase() === 'codex';
+}
+
+/** 双栏微卡的精简分组名，防止 360px 窄窗下标题过早截断。 */
+function compactQuotaGroupName(name: string): string {
+  if (/^claude\s+and\s+gpt\s+models$/iu.test(name)) return 'Claude & GPT';
+  return name;
+}
+
+/** 菜单栏「全部」页的 Antigravity 单行 5 小时双池摘要。 */
+function formatAntigravityFiveHourSummary(windows: readonly CodexOfficialRateWindow[], language: Language): string {
+  const entries: string[] = [];
+  for (const [id, group] of groupOfficialRateWindows(windows)) {
+    const fiveHour = group.find((window) => window.windowDurationMins === 300) ?? group[0];
+    if (!fiveHour) continue;
+    const rawName = group[0]?.limitName || id;
+    const label = /gemini/iu.test(rawName) ? 'Gemini' : /claude/iu.test(rawName) ? 'Claude' : rawName;
+    entries.push(`${label} ${formatPercent(fiveHour.remainingPercent / 100, language)}`);
+  }
+  if (!entries.length) return '';
+  return `${language === 'zh-CN' ? '5h 剩余' : '5h left'} · ${entries.join(' · ')}`;
+}
+
+/** 双栏微卡内使用短周期标识，保证窄窗单行对齐。 */
+function compactWindowDurationLabel(window: CodexOfficialRateWindow, language: Language): string {
+  if (!window.windowDurationMins) return windowDurationLabel(window, language);
+  if (window.windowDurationMins >= 1_440) return language === 'zh-CN' ? `${window.windowDurationMins / 1_440} 日` : `${window.windowDurationMins / 1_440}d`;
+  return language === 'zh-CN' ? `${window.windowDurationMins / 60} 小时` : `${window.windowDurationMins / 60}h`;
 }
 
 /** 分组标题已标明额度池，行内仅显示周期，避免重复模型名称。 */

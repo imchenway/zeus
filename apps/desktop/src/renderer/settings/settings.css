@@ -1708,8 +1708,102 @@
     gap: 14px;
     min-inline-size: 0;
   }
+  .codex-usage-official-detail-grid[data-single-column='true'] {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .codex-usage-official-detail-grid > * {
     min-inline-size: 0;
+  }
+  /* 多额度池供应商在无每日账户统计时以双栏对称展示各模型池。 */
+  .codex-usage-pool-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    min-inline-size: 0;
+  }
+  @media (max-width: 720px) {
+    .codex-usage-pool-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .codex-usage-pool-card {
+    display: grid;
+    align-content: start;
+    gap: 11px;
+    min-inline-size: 0;
+    padding: 13px 14px;
+    border: 1px solid var(--zeus-product-line-soft);
+    border-radius: 12px;
+    background: var(--zeus-product-panel);
+  }
+  .codex-usage-pool-head {
+    display: grid;
+    gap: 2px;
+  }
+  .codex-usage-pool-head h3 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .codex-usage-pool-head p {
+    margin: 0;
+    color: var(--zeus-product-muted);
+    font-size: 11px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .codex-usage-pool-row {
+    display: grid;
+    gap: 5px;
+    min-inline-size: 0;
+  }
+  .codex-usage-pool-row-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .codex-usage-pool-row-top span {
+    color: var(--zeus-product-muted);
+    font-size: 12px;
+  }
+  .codex-usage-pool-row-top b {
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+  }
+  .codex-usage-pool-row-top b[data-tone='warn'] {
+    color: var(--zeus-status-warning-text, #a25c00);
+  }
+  .codex-usage-pool-row-top b[data-tone='danger'] {
+    color: var(--zeus-status-danger-text, #b4232d);
+  }
+  .codex-usage-pool-progress {
+    display: block;
+    inline-size: 100%;
+    block-size: 4px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--zeus-brand-primary) 12%, transparent);
+  }
+  .codex-usage-pool-progress > i {
+    display: block;
+    block-size: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--zeus-brand-highlight), var(--zeus-brand-primary));
+  }
+  .codex-usage-pool-progress[data-tone='warn'] > i {
+    background: var(--zeus-status-warning-text, #d97706);
+  }
+  .codex-usage-pool-progress[data-tone='danger'] > i {
+    background: var(--zeus-status-danger-text, #dc2626);
+  }
+  .codex-usage-pool-row-meta {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 2px 10px;
+    color: var(--zeus-product-muted);
+    font-size: 11px;
   }
   .codex-usage-heatmap > div {
     max-inline-size: 100%;

@@ -566,7 +566,7 @@ export type LocalServerPlatformRouteDependencies = Record<string, any> & {
   settings: SettingRepository;
   settingsCommands: SettingsCommandApplication;
   /** 官方来源在后台刷新，调用本身不等待公网。 */
-  scheduleOfficialUsageRefresh(input?: { maxAgeMs: number; includePricing: boolean }): void;
+  scheduleOfficialUsageRefresh(input?: { maxAgeMs: number; includePricing: boolean; force?: boolean; background?: boolean }): void;
   /** 仅返回当前仍在读取的官方数据来源。 */
   usageRefreshingSources(): string[];
   /** 关闭服务时等待实际在途来源，而非启动时的快照。 */
@@ -4674,9 +4674,10 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
   /** 显式显示或刷新才检查官方数据，普通读取始终无网络及持久化副作用。 */
   server.post('/api/usage-overview/refresh', async (request: FastifyRequest<{ Body: { force?: boolean } }>, reply) => {
     if (request.body?.force !== undefined && typeof request.body.force !== 'boolean') return reply.code(400).send({ error: 'ZEUS_USAGE_REFRESH_INVALID' });
-    /** 各供应源独立刷新，Kilo 不以 Codex 运行状态作为查询前提。 */
-    const maxAgeMs = request.body?.force === true ? 15_000 : 10 * 60_000;
-    scheduleOfficialUsageRefresh({ maxAgeMs, includePricing: false });
+    /** 各供应源独立刷新，Kilo 与 Antigravity 不以 Codex 运行状态作为查询前提。 */
+    const force = request.body?.force === true;
+    const maxAgeMs = force ? 15_000 : 10 * 60_000;
+    scheduleOfficialUsageRefresh({ maxAgeMs, includePricing: false, force });
     return reply.code(202).send({ ...(await usageOverviewService.read()), refreshingSources: usageRefreshingSources() });
   });
 

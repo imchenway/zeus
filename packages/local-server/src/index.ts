@@ -1570,6 +1570,8 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       return taskWorkTools.invoke(input);
     },
   };
+  let notifyAntigravityUsageReady: (() => void) | undefined;
+  let notifyAntigravityUsageChanged: (() => void) | undefined;
   /** Pi 与 Copilot 共用持久会话编排，运行时、账户和目标控制按真实身份创建。 */
   const createSdkCoordinator = (runtimeKind: ManagedAgentKind) =>
     createPiNativeConversationCoordinator({
@@ -1644,7 +1646,12 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         ? {
             agentRulesDirectory: dataLayout.agentRules,
             portableHistoryDirectory: dataLayout.portableHistory,
-            onAccountCatalogChanged: (catalog) => publishRealtimeEvent(`${runtimeKind}.models.changed`, { ready: catalog.status === 'ready' }),
+            onAccountCatalogChanged: (catalog) => {
+              publishRealtimeEvent(`${runtimeKind}.models.changed`, { ready: catalog.status === 'ready' });
+              if (runtimeKind !== 'antigravity') return;
+              if (catalog.status === 'ready') notifyAntigravityUsageReady?.();
+              else notifyAntigravityUsageChanged?.();
+            },
           }
         : undefined,
       loadSkills: loadConversationSkills,
@@ -2277,7 +2284,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         return { name: 'Codex', kind: 'subscription', active: official.state === 'available', showInAnalytics: true, cacheUsageAvailable: true, official };
       },
     },
-    [createCopilotRuntimeRegistration(copilotRuntimeManager), createAntigravityRuntimeRegistration(() => antigravityNativeCoordinator.antigravityDriver?.readAccount()), createGrokRuntimeRegistration(() => grokNativeCoordinator.grokDriver)],
+    [createCopilotRuntimeRegistration(copilotRuntimeManager), createAntigravityRuntimeRegistration(() => antigravityNativeCoordinator.antigravityDriver), createGrokRuntimeRegistration(() => grokNativeCoordinator.grokDriver)],
   );
   const usageOverviewService = createUsageOverviewService({
     ledger: codexUsageLedger,
@@ -2293,10 +2300,24 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   /** 每个来源独立去重，价格刷新不占用官方额度的刷新槽。 */
   const usageRefreshes = new Map<string, Promise<unknown>>();
   /** 只向额度面板公布业务数据来源的刷新状态。 */
-  const usageRefreshingSources = (): string[] => ['kilo', 'codex'].filter((source) => usageRefreshes.has(source));
-  /** 服务持有后台读取，每个来源完成后立即发布快照变化。 */
-  const scheduleOfficialUsageRefresh = (input?: { maxAgeMs: number; includePricing: boolean }): void => {
+  const usageRefreshingSources = (): string[] => ['kilo', 'codex', 'antigravity'].filter((source) => usageRefreshes.has(source));
+  /** 启动单飞刷新任务并在起止时向界面推送最新刷新状态。 */
+  const runUsageRefreshSource = (scope: string, read: () => Promise<unknown>): void => {
+    if (usageRefreshes.has(scope)) return;
+    const refresh = Promise.resolve()
+      .then(read)
+      .catch(() => undefined)
+      .finally(() => {
+        if (usageRefreshes.get(scope) === refresh) usageRefreshes.delete(scope);
+        publishRealtimeEvent('usage.changed', { scope, refreshingSources: usageRefreshingSources(), updatedAt: now().toISOString() });
+      });
+    usageRefreshes.set(scope, refresh);
+    publishRealtimeEvent('usage.changed', { scope, refreshingSources: usageRefreshingSources(), updatedAt: now().toISOString() });
+  };
+  /** 服务持有后台读取，每个来源完成后立即发布快照变化；Antigravity 严禁后台定时轮询。 */
+  const scheduleOfficialUsageRefresh = (input?: { maxAgeMs: number; includePricing: boolean; force?: boolean; background?: boolean }): void => {
     const maxAgeMs = input?.maxAgeMs ?? 10 * 60_000;
+    const antigravityDriver = antigravityNativeCoordinator.antigravityDriver;
     const sources: Array<[string, () => Promise<unknown>]> = [
       ...(input?.includePricing !== false
         ? ([
@@ -2307,24 +2328,27 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       ['kilo', () => modelConnections.kiloUsage.refreshDue(maxAgeMs)],
       ['antigravity-usage', () => antigravityNativeCoordinator.backfillAntigravityUsage()],
       ...(codexAppServerManager.getState().type === 'ready' ? ([['codex', () => codexUsageService.refreshOfficialUsage(maxAgeMs)]] as Array<[string, () => Promise<unknown>]>) : []),
+      ...(!input?.background && antigravityDriver?.readAccount().status === 'ready'
+        ? ([['antigravity', () => antigravityDriver.refreshOfficialUsage({ maxAgeMs, force: input?.force === true })]] as Array<[string, () => Promise<unknown>]>)
+        : []),
     ];
-    for (const [scope, read] of sources) {
-      if (usageRefreshes.has(scope)) continue;
-      const refresh = Promise.resolve()
-        .then(read)
-        .catch(() => undefined)
-        .finally(() => {
-          if (usageRefreshes.get(scope) === refresh) usageRefreshes.delete(scope);
-          publishRealtimeEvent('usage.changed', { scope, refreshingSources: usageRefreshingSources(), updatedAt: now().toISOString() });
-        });
-      usageRefreshes.set(scope, refresh);
-      publishRealtimeEvent('usage.changed', { scope, refreshingSources: usageRefreshingSources(), updatedAt: now().toISOString() });
+    for (const [scope, read] of sources) runUsageRefreshSource(scope, read);
+  };
+  notifyAntigravityUsageReady = () => {
+    const driver = antigravityNativeCoordinator.antigravityDriver;
+    if (!driver || driver.readAccount().status !== 'ready') return;
+    // 账号首次就绪或验证恢复后按冷却预拉一次，不建立后台定时轮询。
+    if (!driver.readOfficialUsage() || driver.readOfficialUsage()?.stale) {
+      runUsageRefreshSource('antigravity', () => driver.refreshOfficialUsage({ maxAgeMs: 10 * 60_000, force: false }));
     }
   };
+  notifyAntigravityUsageChanged = () => {
+    publishRealtimeEvent('usage.changed', { scope: 'antigravity', refreshingSources: usageRefreshingSources(), updatedAt: now().toISOString() });
+  };
   if (!readOnlyValidation) {
-    scheduleOfficialUsageRefresh();
-    // 收起菜单栏后沿用后台调度，每十分钟更新一次，避免每分钟请求官方用量。
-    usageRefreshTimer = setInterval(() => scheduleOfficialUsageRefresh(), 10 * 60_000);
+    scheduleOfficialUsageRefresh({ maxAgeMs: 10 * 60_000, includePricing: true, background: true });
+    // 收起菜单栏后沿用后台调度，每十分钟更新一次，避免每分钟请求官方用量；Antigravity 不参与后台轮询。
+    usageRefreshTimer = setInterval(() => scheduleOfficialUsageRefresh({ maxAgeMs: 10 * 60_000, includePricing: true, background: true }), 10 * 60_000);
     usageRefreshTimer.unref?.();
   }
   let codexNativeCoordinator: ReturnType<typeof createCodexNativeConversationCoordinator>;

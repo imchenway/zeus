@@ -566,6 +566,98 @@ body:has(.menu-bar-usage-root),
   background: var(--usage-accent);
 }
 
+/* Antigravity 双栏微卡矩阵：360px 两列并排压缩纵向高度，窄窗自动单列。 */
+.menu-bar-usage-account-card-matrix {
+  gap: 8px;
+}
+
+.menu-bar-usage-quota-matrix {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.menu-bar-usage-quota-matrix[data-single='true'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 310px) {
+  .menu-bar-usage-quota-matrix {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.menu-bar-usage-quota-tile {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  min-inline-size: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--usage-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--usage-text) 3%, var(--usage-panel));
+}
+
+.menu-bar-usage-quota-tile h3 {
+  margin: 0;
+  overflow: hidden;
+  color: var(--usage-text);
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu-bar-usage-tile-metric {
+  display: grid;
+  gap: 4px;
+  min-inline-size: 0;
+}
+
+.menu-bar-usage-tile-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.menu-bar-usage-tile-duration {
+  color: var(--usage-muted);
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.menu-bar-usage-tile-row strong {
+  color: var(--usage-text);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.menu-bar-usage-tile-row strong[data-tone='warn'] {
+  color: var(--usage-warning);
+}
+
+.menu-bar-usage-tile-row strong[data-tone='danger'] {
+  color: var(--usage-danger);
+}
+
+.menu-bar-usage-tile-metric time {
+  color: var(--usage-faint);
+  font-size: 10px;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu-bar-usage-account-card-matrix .menu-bar-usage-notice {
+  margin: 0;
+}
+
 /* 两列逐行展示范围合计与加权平均，所有快捷时间范围共用同一布局。 */
 .menu-bar-usage-metrics {
   display: grid;
@@ -1237,6 +1329,16 @@ body:has(.menu-bar-usage-root),
 .menu-bar-usage-progress i {
   background: linear-gradient(90deg, var(--zeus-brand-highlight), var(--usage-accent), var(--usage-accent-secondary));
   box-shadow: 0 0 8px -2px color-mix(in srgb, var(--usage-accent) 70%, transparent);
+}
+
+.menu-bar-usage-progress[data-tone='warn'] i {
+  background: var(--usage-warning);
+  box-shadow: none;
+}
+
+.menu-bar-usage-progress[data-tone='danger'] i {
+  background: var(--usage-danger);
+  box-shadow: none;
 }
 
 .menu-bar-usage-metrics {

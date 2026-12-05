@@ -126,6 +126,15 @@ function endsAtNoticeLineStart(text: string, end = text.length): boolean {
   return index < 0 || text[index] === '\n' || text[index] === '\r';
 }
 
+/** 清理替代认证环境，使受管 CLI 仅读取官方个人 Google 账号。 */
+export async function antigravityProcessEnvironment(): Promise<NodeJS.ProcessEnv> {
+  const env = businessProcessEnvironment({ ...process.env, PATH: await resolveCliSearchPath() });
+  for (const key of Object.keys(env)) {
+    if (/^(?:GOOGLE_(?:APPLICATION_CREDENTIALS|GEMINI_BASE_URL|CLOUD_.*)|AGY_ADC_AUTH)$/iu.test(key) || /(?:_API_KEY|_ACCESS_TOKEN)$/iu.test(key)) delete env[key];
+  }
+  return env;
+}
+
 /** 每个会话进程只挂载自己的 Skill 清单，账号仍由同一受管 CLI 读取。 */
 export async function openAntigravityConnection(
   options: {
@@ -137,10 +146,7 @@ export async function openAntigravityConnection(
     signal?: AbortSignal;
   } & AcpConnectionCallbacks,
 ): Promise<AcpConnection> {
-  const env = businessProcessEnvironment({ ...process.env, PATH: await resolveCliSearchPath() });
-  for (const key of Object.keys(env)) {
-    if (/^(?:GOOGLE_(?:APPLICATION_CREDENTIALS|GEMINI_BASE_URL|CLOUD_.*)|AGY_ADC_AUTH)$/iu.test(key) || /(?:_API_KEY|_ACCESS_TOKEN)$/iu.test(key)) delete env[key];
-  }
+  const env = await antigravityProcessEnvironment();
   // macOS 下 agy --sandbox 会拦截 /var/db/xcode_select_link，显式指向已安装的 CommandLineTools 可避免 /usr/bin/git 误报缺失开发工具。
   if (process.platform === 'darwin' && !env.DEVELOPER_DIR) {
     const commandLineTools = '/Library/Developer/CommandLineTools';

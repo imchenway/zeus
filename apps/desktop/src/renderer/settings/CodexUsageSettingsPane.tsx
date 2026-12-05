@@ -1,4 +1,4 @@
-import { formatZeusDateTime, formatCodexCredits, formatEstimatedCosts, hasPositiveCodexCredits, hasEquivalentUsageCost } from '@zeus/shared';
+import { formatZeusDateTime, formatCodexCredits, formatEstimatedCosts, formatRelativeQuotaReset, groupOfficialRateWindows, hasPositiveCodexCredits, hasEquivalentUsageCost, officialQuotaRemainingTone } from '@zeus/shared';
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { calculateUncachedInputTokens, type CodexLocalUsageDay, type CodexLocalUsageGroup, type CodexOfficialUsageSnapshot, type CodexUsageRange, type UsageAnalyticsSnapshot, type UsageProviderAnalytics } from '@zeus/shared';
@@ -11,10 +11,12 @@ import { compareModelNames, modelProviderOption } from '../modelOptionPresentati
 import { ModelProviderBadge } from '../modelProviderAppearance.js';
 import { SettingsPagination, settingsPage, settingsPageSize } from './SettingsPagination.js';
 
-/** 用量详情只依赖统一分析接口。 */
+/** 用量详情读取本地明细与官方快照，显式刷新时可顺带触发官方额度更新。 */
 type UsageClient = {
   /** 读取当前供应商的本地明细与独立官方账户快照。 */
   loadUsageAnalytics: (input: { range: CodexUsageRange; projectId?: string; model?: string }) => Promise<UsageAnalyticsSnapshot>;
+  /** 点击刷新按钮时触发官方额度源按防抖冷却更新。 */
+  loadUsageOverview?: (refresh?: 'if-stale' | 'force') => Promise<unknown>;
 };
 
 /** 用量页沿用应用语言。 */
@@ -178,7 +180,14 @@ export function CodexUsageSettingsPane(props: { client: UsageClient | null; lang
           <h2 className="settings-page-title">{copy.title}</h2>
           <small>{snapshot ? formatUpdatedAt(snapshot.updatedAt, props.language) : null}</small>
         </span>
-        <Button size="compact" onClick={() => load()} busy={loading}>
+        <Button
+          size="compact"
+          onClick={() => {
+            void props.client?.loadUsageOverview?.('force').catch(() => undefined);
+            void load();
+          }}
+          busy={loading}
+        >
           {loading ? copy.loading : copy.refresh}
         </Button>
       </header>
@@ -260,13 +269,13 @@ export function CodexUsageSettingsPane(props: { client: UsageClient | null; lang
               <>
                 <LocalUsageTabs analytics={selectedProvider} language={props.language} dataKey={`${selectedProvider.provider.providerId}:${range}:${projectId}:${model}`} />
                 {selectedProvider.official ? (
-                  <details className="codex-usage-account">
+                  <details className="codex-usage-account" open={selectedProvider.provider.providerId !== 'codex' || undefined}>
                     <summary>
-                      <strong>{copy.official}</strong>
-                      <span>{copy.allClients}</span>
+                      <strong>{officialOverviewTitle(selectedProvider.provider, props.language)}</strong>
+                      <span>{officialOverviewClients(selectedProvider.provider, props.language)}</span>
                     </summary>
-                    <p className="codex-usage-note">{copy.officialHelp}</p>
-                    <OfficialOverview snapshot={selectedProvider.official} language={props.language} />
+                    <p className="codex-usage-note">{officialOverviewHelp(selectedProvider.provider, props.language)}</p>
+                    <OfficialOverview provider={selectedProvider.provider} snapshot={selectedProvider.official} language={props.language} />
                   </details>
                 ) : null}
               </>
@@ -347,39 +356,84 @@ function AllProvidersOverview(props: { providers: UsageProviderAnalytics[]; lang
   );
 }
 
-/** 官方额度和账户趋势独立展开；未知或零点数不再占据统计卡片。 */
-function OfficialOverview(props: { snapshot: CodexOfficialUsageSnapshot; language: Language }) {
+/** 官方额度和账户趋势独立展开；无每日账户统计的非 Codex 供应商直接以双池并排铺满。 */
+function OfficialOverview(props: { provider: UsageProviderAnalytics['provider']; snapshot: CodexOfficialUsageSnapshot; language: Language }) {
   /** 官方数据不受本地筛选影响。 */
   const copy = text[props.language];
-  if (props.snapshot.state === 'signed_out') return <p className="codex-usage-state">{copy.signedOut}</p>;
-  if (props.snapshot.state === 'unsupported') return <p className="codex-usage-state">{copy.unsupported}</p>;
+  const zh = props.language === 'zh-CN';
+  const isCodex = props.provider.providerId === 'codex';
+  if (props.snapshot.state === 'signed_out') return <p className="codex-usage-state">{isCodex ? copy.signedOut : zh ? `尚未登录 ${props.provider.name} 账号。` : `No ${props.provider.name} account is signed in.`}</p>;
+  if (props.snapshot.state === 'unsupported')
+    return (
+      <p className="codex-usage-state">
+        {isCodex ? copy.unsupported : zh ? `当前登录方式不提供 ${props.provider.name} 官方账户统计；本地 Zeus 明细仍可用。` : `This sign-in method does not provide official ${props.provider.name} account analytics. Zeus-local detail remains available.`}
+      </p>
+    );
   if (props.snapshot.state === 'unavailable' && !props.snapshot.fetchedAt)
     return (
       <p className="codex-usage-state" role="alert">
-        <VisibleApplicationError error={props.snapshot.error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
+        <VisibleApplicationError error={props.snapshot.error} language={zh ? 'zh-CN' : 'en'} />
       </p>
     );
+  const hasDailyBuckets = Boolean(props.snapshot.dailyUsageBuckets?.length);
+  const groupedPools = groupOfficialRateWindows(props.snapshot.rateLimitWindows);
+  const useMultiPoolGrid = !isCodex && groupedPools.length > 1;
   return (
     <>
-      {props.snapshot.stale ? <p className="codex-usage-stale">{copy.stale}</p> : null}
-      <div className="codex-usage-official-detail-grid">
-        <section className="codex-usage-quota-panel" aria-label={props.language === 'zh-CN' ? '额度剩余' : 'Quota remaining'}>
+      {props.snapshot.stale ? <p className="codex-usage-stale">{props.snapshot.error || copy.stale}</p> : null}
+      <div className="codex-usage-official-detail-grid" data-single-column={(!isCodex && !hasDailyBuckets) || undefined}>
+        <section className="codex-usage-quota-panel" aria-label={zh ? '额度剩余' : 'Quota remaining'}>
           <header>
             <span>
               <Gauge size={18} weight="regular" aria-hidden="true" />
-              <strong>{props.language === 'zh-CN' ? '额度剩余' : 'Quota remaining'}</strong>
+              <strong>{zh ? '额度剩余' : 'Quota remaining'}</strong>
             </span>
             <small>{props.snapshot.planType}</small>
           </header>
-          {props.snapshot.rateLimitWindows.length > 0 ? (
+          {useMultiPoolGrid ? (
+            <div className="codex-usage-pool-grid">
+              {groupedPools.map(([id, windows]) => {
+                const groupName = windows[0].limitName || id || props.provider.name;
+                const description = windows[0].limitDescription;
+                return (
+                  <article key={id} className="codex-usage-pool-card">
+                    <div className="codex-usage-pool-head">
+                      <h3>{groupName}</h3>
+                      {description ? <p>{description}</p> : null}
+                    </div>
+                    {windows.map((window, index) => {
+                      const tone = officialQuotaRemainingTone(window.remainingPercent);
+                      const label = formatWindow(window.windowDurationMins, props.language);
+                      const relative = window.resetsAt ? formatRelativeQuotaReset(window.resetsAt, props.language) : null;
+                      return (
+                        <div key={`${window.kind}-${index}`} className="codex-usage-pool-row">
+                          <div className="codex-usage-pool-row-top">
+                            <span>{label}</span>
+                            <b data-tone={tone}>{formatPercent(window.remainingPercent / 100, props.language)}</b>
+                          </div>
+                          <span className="codex-usage-pool-progress" data-tone={tone} role="progressbar" aria-label={`${groupName} · ${label}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={window.remainingPercent}>
+                            <i style={{ inlineSize: `${Math.max(0, Math.min(100, window.remainingPercent))}%` }} />
+                          </span>
+                          <div className="codex-usage-pool-row-meta">
+                            <span>{relative ?? (zh ? '满额可用' : 'Quota available')}</span>
+                            {window.resetsAt ? <time dateTime={new Date(window.resetsAt * 1_000).toISOString()}>{formatReset(window.resetsAt, props.language)}</time> : null}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </article>
+                );
+              })}
+            </div>
+          ) : props.snapshot.rateLimitWindows.length > 0 ? (
             <div className="codex-usage-limit-list">
               {props.snapshot.rateLimitWindows.map((window, index) => (
                 <div key={`${window.limitId ?? 'limit'}-${window.kind}-${index}`}>
                   <span>
                     <strong>
-                      {window.limitName ?? window.limitId ?? 'Codex'} · {formatWindow(window.windowDurationMins, props.language)}
+                      {window.limitName ?? window.limitId ?? props.provider.name} · {formatWindow(window.windowDurationMins, props.language)}
                     </strong>
-                    <progress aria-label={`${window.limitName ?? 'Codex'} · ${formatWindow(window.windowDurationMins, props.language)}`} value={Math.max(0, Math.min(100, window.remainingPercent))} max={100} />
+                    <progress aria-label={`${window.limitName ?? props.provider.name} · ${formatWindow(window.windowDurationMins, props.language)}`} value={Math.max(0, Math.min(100, window.remainingPercent))} max={100} />
                     <small>{window.resetsAt ? formatReset(window.resetsAt, props.language) : null}</small>
                   </span>
                   <b>{formatPercent(window.remainingPercent / 100, props.language)}</b>
@@ -387,22 +441,40 @@ function OfficialOverview(props: { snapshot: CodexOfficialUsageSnapshot; languag
               ))}
             </div>
           ) : (
-            <p className="codex-usage-note">{props.language === 'zh-CN' ? '官方暂未提供额度。' : 'Account limits are not available.'}</p>
+            <p className="codex-usage-note">{zh ? '官方暂未提供额度。' : 'Account limits are not available.'}</p>
           )}
           {props.snapshot.state === 'available' && !props.snapshot.creditsUnlimited && hasPositiveCodexCredits(props.snapshot.creditBalance) ? (
             <p className="codex-usage-note" data-icon-tooltip={copy.creditsHelp}>
-              {props.language === 'zh-CN' ? '剩余点数' : 'Remaining credits'} <strong>{formatCodexCredits(props.snapshot.creditBalance, props.language)}</strong>
+              {zh ? '剩余点数' : 'Remaining credits'} <strong>{formatCodexCredits(props.snapshot.creditBalance, props.language)}</strong>
             </p>
           ) : null}
         </section>
-        {props.snapshot.dailyUsageBuckets?.length ? (
-          <OfficialUsageCalendar days={props.snapshot.dailyUsageBuckets.map((day) => ({ date: day.startDate, totalTokens: day.tokens }))} label={copy.allClients} language={props.language} />
-        ) : (
-          <p className="codex-usage-state">{props.language === 'zh-CN' ? '官方暂未提供每日统计。' : 'Daily account statistics are not available.'}</p>
-        )}
+        {hasDailyBuckets ? (
+          <OfficialUsageCalendar days={props.snapshot.dailyUsageBuckets!.map((day) => ({ date: day.startDate, totalTokens: day.tokens }))} label={officialOverviewClients(props.provider, props.language)} language={props.language} />
+        ) : isCodex ? (
+          <p className="codex-usage-state">{zh ? '官方暂未提供每日统计。' : 'Daily account statistics are not available.'}</p>
+        ) : null}
       </div>
     </>
   );
+}
+
+/** 供应商官方账户区标题按当前供应商动态生成，避免非 Codex 显示 Codex 文案。 */
+function officialOverviewTitle(provider: UsageProviderAnalytics['provider'], language: Language): string {
+  if (provider.providerId === 'codex') return text[language].official;
+  return language === 'zh-CN' ? `${provider.name} 官方额度` : `${provider.name} official quota`;
+}
+
+function officialOverviewClients(provider: UsageProviderAnalytics['provider'], language: Language): string {
+  if (provider.providerId === 'codex') return text[language].allClients;
+  return language === 'zh-CN' ? `全部 ${provider.name} 客户端` : `All ${provider.name} clients`;
+}
+
+function officialOverviewHelp(provider: UsageProviderAnalytics['provider'], language: Language): string {
+  if (provider.providerId === 'codex') return text[language].officialHelp;
+  return language === 'zh-CN'
+    ? `来自官方 ${provider.name} 账户的剩余额度，不与 Zeus 本地明细相加。`
+    : `Official remaining quota from your ${provider.name} account. It is never added to Zeus-local usage.`;
 }
 
 /** 本地用量保留概览与三个独立明细入口。 */

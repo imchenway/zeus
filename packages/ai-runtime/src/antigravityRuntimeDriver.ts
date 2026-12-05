@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process';
 import { basename, dirname } from 'node:path';
-import { tokenUsageFields } from '@zeus/shared';
+import { promisify } from 'node:util';
+import { tokenUsageFields, type CodexOfficialRateWindow, type CodexOfficialUsageSnapshot } from '@zeus/shared';
 import type { AgentRunSkillActivation, AgentTurnUsage, RespondAgentInteractionInput, SupervisedAgentRuntimeDriver } from './agentRuntimeContracts.js';
 import type { AgentRuntimeRegistration } from './agentRuntimeRegistry.js';
 import {
@@ -16,9 +18,10 @@ import {
 } from './acpRuntimeDriver.js';
 import { acpError as agyError, type AcpConnection } from './acpConnection.js';
 import { acpRecord as record } from './acpInteractions.js';
-import { acpNoticeOffset, antigravityDiagnosticOffset, antigravityPromptFailure, antigravityVerificationError, couldBeAcpNotice, openAntigravityConnection, readAntigravityVerification } from './antigravityAcpConnection.js';
+import { acpNoticeOffset, antigravityDiagnosticOffset, antigravityProcessEnvironment, antigravityPromptFailure, antigravityVerificationError, couldBeAcpNotice, openAntigravityConnection, readAntigravityVerification } from './antigravityAcpConnection.js';
 import { installManagedAntigravity, readManagedAntigravity, type AntigravityInstallProgress } from './antigravityInstallation.js';
 import { modelResponseRetryPolicy } from './modelResponseRetry.js';
+import { resolveExecutableInvocation } from './commandExecution.js';
 import type { PiSdkRuntimeDriver, PiZeusToolRequest } from './piSdkRuntimeDriver.js';
 
 /** 浏览器授权和模型目录的公开状态，凭据始终留在 agy。 */
@@ -35,14 +38,23 @@ export interface AntigravityAccountCatalog {
 /** 能力目录和用量共用 Antigravity 的运行身份。 */
 const antigravityIdentity = { kind: 'antigravity', displayName: 'Google Antigravity' } as const;
 
-/** 注册 Antigravity 时只读 ACP 维护的账号状态，未构造驱动时也保留供应商名称。 */
-export function createAntigravityRuntimeRegistration(readAccount: () => AntigravityAccountCatalog | undefined): AgentRuntimeRegistration {
-  /** 账号完成验证并返回模型目录后会进入 ready。 */
-  const isActive = () => readAccount()?.status === 'ready';
+const executeFile = promisify(execFile);
+
+/** 官方无头 /usage 额度查询的冷却与超时保护，避免高频或卡死进程。 */
+const antigravityUsageDefaultCooldownMs = 10 * 60_000;
+const antigravityUsageForceCooldownMs = 15_000;
+const antigravityUsageTimeoutMs = 15_000;
+
+/** 注册 Antigravity 时只读 ACP 维护的账号与内存额度快照，未构造驱动时也保留供应商名称。 */
+export function createAntigravityRuntimeRegistration(readDriver: () => AntigravityRuntimeDriver | null): AgentRuntimeRegistration {
   return {
     kind: antigravityIdentity.kind,
-    readDescriptor: () => describeAcpRuntime(antigravityIdentity.kind, antigravityIdentity.displayName, isActive()),
-    readUsageProvider: () => ({ name: antigravityIdentity.displayName, kind: 'subscription', active: isActive(), equivalentCost: true, cacheUsageAvailable: true }),
+    readDescriptor: () => describeAcpRuntime(antigravityIdentity.kind, antigravityIdentity.displayName, readDriver()?.readAccount().status === 'ready'),
+    readUsageProvider: () => {
+      const driver = readDriver();
+      const active = driver?.readAccount().status === 'ready';
+      return { name: antigravityIdentity.displayName, kind: 'subscription', active, equivalentCost: true, cacheUsageAvailable: true, official: driver?.readOfficialUsage() };
+    },
   };
 }
 
@@ -76,6 +88,18 @@ const googleLoginMethod = 'oauth-personal';
 export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkRuntimeDriver, SupervisedAgentRuntimeDriver {
   /** 未授权时模型目录为空。 */
   private catalog: AntigravityAccountCatalog = { status: 'idle', models: [] };
+  /** 官方额度仅保存在内存，按需通过无头 /usage 更新。 */
+  private official: CodexOfficialUsageSnapshot | undefined;
+  /** 同一时刻全应用最多允许一个无头 /usage 子进程。 */
+  private officialRefresh: Promise<CodexOfficialUsageSnapshot | undefined> | null = null;
+  /** 退出登录或关闭 Core 时中止在途额度子进程。 */
+  private officialAbort: AbortController | null = null;
+  /** 上次额度查询尝试的时间戳，用于冷却防抖。 */
+  private officialCheckedAt = 0;
+  /** 遇到 403/429 或异常后暂停自动刷新，仅显式强刷或账号恢复就绪后解锁。 */
+  private officialAutoPaused = false;
+  /** 账号切换或退出时递增，防止旧请求回写新状态。 */
+  private officialRevision = 0;
   /** Google 生成的验证链接，仅保存在当前 Core 内存。 */
   private verificationUrl: string | null = null;
   /** 登录和模型目录查询使用的 ACP 进程。 */
@@ -129,6 +153,82 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
   /** 读取缓存的状态，无副作用。 */
   readAccount(): AntigravityAccountCatalog {
     return this.catalog;
+  }
+
+  /** 读取内存中的最近一次官方额度快照，不触发外部命令。 */
+  readOfficialUsage(): CodexOfficialUsageSnapshot | undefined {
+    return this.official;
+  }
+
+  /** 按需执行受管官方 agy --print /usage 读取结构化额度；内置单飞、冷却与异常退避。 */
+  refreshOfficialUsage(input: { maxAgeMs?: number; force?: boolean } = {}): Promise<CodexOfficialUsageSnapshot | undefined> {
+    if (this.disposed || this.catalog.status !== 'ready') return Promise.resolve(this.official);
+    if (!input.force && this.officialAutoPaused) return Promise.resolve(this.official);
+    if (this.officialRefresh) return this.officialRefresh;
+    const minimumCooldownMs = Math.max(input.maxAgeMs ?? (input.force ? antigravityUsageForceCooldownMs : antigravityUsageDefaultCooldownMs), antigravityUsageForceCooldownMs);
+    if (this.officialCheckedAt > 0 && Date.now() - this.officialCheckedAt < minimumCooldownMs) return Promise.resolve(this.official);
+    const executable = readManagedAntigravity(this.probeDirectory);
+    if (!executable) return Promise.resolve(this.official);
+    const revision = this.officialRevision;
+    const abort = new AbortController();
+    this.officialAbort = abort;
+    this.officialCheckedAt = Date.now();
+    const operation = (async (): Promise<CodexOfficialUsageSnapshot | undefined> => {
+      try {
+        const env = await antigravityProcessEnvironment();
+        const invocation = resolveExecutableInvocation(
+          executable,
+          ['--print', '/usage', '--output-format', 'json', '--settings', '{"disableSlashCommands":false}', '--print-timeout', '15s'],
+          { env, cwd: this.probeDirectory },
+        );
+        const { stdout } = await executeFile(invocation.command, invocation.args, {
+          cwd: this.probeDirectory,
+          env: invocation.env,
+          windowsHide: true,
+          windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+          signal: abort.signal,
+          timeout: antigravityUsageTimeoutMs,
+          maxBuffer: 512 * 1024,
+        });
+        if (this.disposed || revision !== this.officialRevision || this.catalog.status !== 'ready') return this.official;
+        const parsed = parseAntigravityOfficialUsage(stdout, this.now());
+        if (!parsed) throw new Error('无法解析 Antigravity 官方额度响应。');
+        this.officialAutoPaused = false;
+        this.official = parsed;
+        return this.official;
+      } catch (error) {
+        if (this.disposed || revision !== this.officialRevision || abort.signal.aborted) return this.official;
+        this.officialAutoPaused = true;
+        const message = classifyAntigravityOfficialUsageError(error);
+        this.official = this.official?.fetchedAt
+          ? { ...this.official, stale: true, error: message }
+          : {
+              state: 'unavailable',
+              accountScopeId: null,
+              accountType: 'antigravity',
+              planType: null,
+              lifetimeTokens: null,
+              peakDailyTokens: null,
+              longestRunningTurnSec: null,
+              currentStreakDays: null,
+              longestStreakDays: null,
+              dailyUsageBuckets: null,
+              rateLimitWindows: [],
+              hasCredits: null,
+              creditBalance: null,
+              creditsUnlimited: false,
+              fetchedAt: null,
+              stale: false,
+              error: message,
+            };
+        return this.official;
+      } finally {
+        if (this.officialAbort === abort) this.officialAbort = null;
+        if (this.officialRefresh === operation) this.officialRefresh = null;
+      }
+    })();
+    this.officialRefresh = operation;
+    return operation;
   }
 
   /** 仅在账号仍待验证时向显式的验证操作提供官方链接。 */
@@ -189,6 +289,7 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
       await disableRestore();
       this.googleAccountSelected = false;
       this.verificationUrl = null;
+      this.resetOfficialUsage();
       this.setAccountCatalog({ status: 'sign_in_required', models: [] });
       for (const connection of this.processes) connection.close();
       return this.catalog;
@@ -290,6 +391,7 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
     this.disposed = true;
     this.accountRevision++;
     this.installationAbort?.abort();
+    this.resetOfficialUsage();
     for (const connection of this.processes) connection.close();
     await this.closeMcpBridge();
     this.catalog = { status: 'idle', models: [] };
@@ -357,6 +459,7 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
           if (verification) this.requireVerification(models, verification.url);
           else {
             this.verificationUrl = null;
+            this.officialAutoPaused = false;
             this.setAccountCatalog({ status: 'ready', models });
           }
         }
@@ -390,13 +493,27 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
   /** 账号已授权，Google 需要验证后才接受模型请求。 */
   private requireVerification(models: AcpModel[], url: string | null): void {
     this.verificationUrl = url;
+    this.officialRevision++;
+    this.officialAbort?.abort();
+    this.officialAutoPaused = true;
+    if (this.official?.fetchedAt) this.official = { ...this.official, stale: true, error: 'Google 账号待验证，已暂停刷新官方额度。' };
     this.setAccountCatalog({ status: 'verification_required', models, verificationAvailable: Boolean(url), message: antigravityVerificationError().message });
+  }
+
+  /** 退出登录或销毁驱动时清空内存额度快照并中止在途查询。 */
+  private resetOfficialUsage(): void {
+    this.officialRevision++;
+    this.officialAbort?.abort();
+    this.official = undefined;
+    this.officialCheckedAt = 0;
+    this.officialAutoPaused = false;
   }
 
   /** 检查结果、账号退出和连接中断都使各窗口重新读取同一份目录。 */
   private setAccountCatalog(catalog: AntigravityAccountCatalog): void {
     const previous = this.catalog;
     this.catalog = catalog;
+    if (catalog.status === 'sign_in_required' || catalog.status === 'missing_cli') this.resetOfficialUsage();
     if (catalog.status !== 'ready' && this.textConnections.size) {
       const error = catalog.status === 'verification_required' ? antigravityVerificationError() : agyError('ZEUS_AGY_AUTH_REQUIRED', catalog.message ?? '请在模型供应商中登录 Google 账号。');
       for (const connection of this.textConnections.keys()) connection.close(error);
@@ -602,4 +719,82 @@ function antigravitySkillManifest(skills: AgentRunSkillActivation[]): string {
     roots.set(root, names);
   }
   return JSON.stringify({ entries: [...roots.keys()].sort().map((path) => ({ path, include_only: [...roots.get(path)!].sort() })) });
+}
+
+/** 仅接受官方 /usage 命令返回的零 Token 结构化快照，拒绝被误当成普通对话的结果。 */
+function parseAntigravityOfficialUsage(stdout: string, fetchedAt: string): CodexOfficialUsageSnapshot | null {
+  const payload = record(JSON.parse(stdout));
+  if (payload.status !== 'SUCCESS') return null;
+  const usage = record(payload.usage);
+  if (usage.total_tokens !== undefined && usage.total_tokens !== 0) return null;
+  const command = record(payload.command);
+  if (command.name !== 'usage') return null;
+  const groups = record(command.data).groups;
+  if (!Array.isArray(groups)) return null;
+  const windows: CodexOfficialRateWindow[] = [];
+  for (const entry of groups) {
+    const group = record(entry);
+    const limitName = typeof group.name === 'string' && group.name.trim() ? group.name.trim() : null;
+    const rawDescription = typeof group.description === 'string' ? group.description.trim() : '';
+    const limitDescription = rawDescription.replace(/^Models within this group:\s*/iu, '').trim() || null;
+    const buckets = Array.isArray(group.buckets) ? group.buckets : [];
+    const groupWindows: CodexOfficialRateWindow[] = [];
+    for (const rawBucket of buckets) {
+      const bucket = record(rawBucket);
+      const fraction = bucket.remaining_fraction;
+      if (typeof fraction !== 'number' || !Number.isFinite(fraction) || fraction < 0 || fraction > 1) continue;
+      const bucketId = typeof bucket.id === 'string' ? bucket.id.trim() : '';
+      const windowKind = typeof bucket.window === 'string' ? bucket.window.trim().toLowerCase() : '';
+      const isFiveHour = windowKind === '5h';
+      const isWeekly = windowKind === 'weekly';
+      const remainingPercent = Math.round(fraction * 1000) / 10;
+      const usedPercent = Math.round((100 - remainingPercent) * 10) / 10;
+      const parsedResetMs = typeof bucket.reset_time === 'string' ? Date.parse(bucket.reset_time) : NaN;
+      // 满额未启动周期计时时，官方返回 1970-01-01T00:00:00Z，归一化为空。
+      const resetsAt = Number.isFinite(parsedResetMs) && parsedResetMs > 0 ? Math.floor(parsedResetMs / 1_000) : null;
+      const groupId = (bucketId.includes('-') ? bucketId.slice(0, bucketId.lastIndexOf('-')) : bucketId) || limitName || 'antigravity';
+      groupWindows.push({
+        limitId: groupId,
+        limitName,
+        limitDescription,
+        kind: isWeekly ? 'secondary' : 'primary',
+        usedPercent,
+        remainingPercent,
+        windowDurationMins: isFiveHour ? 300 : isWeekly ? 10_080 : null,
+        resetsAt,
+      });
+    }
+    // 组内固定 5 小时窗口在前、周窗口在后，便于横向对齐比较。
+    groupWindows.sort((left, right) => (left.windowDurationMins ?? Number.MAX_SAFE_INTEGER) - (right.windowDurationMins ?? Number.MAX_SAFE_INTEGER));
+    windows.push(...groupWindows);
+  }
+  if (!windows.length) return null;
+  return {
+    state: 'available',
+    accountScopeId: null,
+    accountType: 'antigravity',
+    planType: null,
+    lifetimeTokens: null,
+    peakDailyTokens: null,
+    longestRunningTurnSec: null,
+    currentStreakDays: null,
+    longestStreakDays: null,
+    dailyUsageBuckets: null,
+    rateLimitWindows: windows,
+    hasCredits: null,
+    creditBalance: null,
+    creditsUnlimited: false,
+    fetchedAt,
+    stale: false,
+    error: null,
+  };
+}
+
+/** 仅向界面返回脱敏的失败类别，避免泄露 CLI 原始诊断或授权信息。 */
+function classifyAntigravityOfficialUsageError(error: unknown): string {
+  const details = [record(error).message, record(error).stderr, record(error).stdout].filter((item): item is string => typeof item === 'string').join(' ');
+  if (/verification required|verify your account|403/iu.test(details)) return 'Google 账号待验证，已暂停自动刷新官方额度。';
+  if (/quota|rate limit|resource.exhausted|429/iu.test(details)) return '已触发限流，已暂停自动刷新官方额度。';
+  if (/authentication required|unauthenticated|sign in|login/iu.test(details)) return 'Google 账号未登录，请重新登录后刷新。';
+  return '暂无法读取 Antigravity 官方额度，请稍后手动刷新。';
 }
