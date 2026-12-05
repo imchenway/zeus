@@ -1,10 +1,12 @@
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { BellIcon } from '@phosphor-icons/react/dist/csr/Bell';
 import { CheckIcon } from '@phosphor-icons/react/dist/csr/Check';
 import { formatZeusDateTime, formatTaskDeadline, type AutomationNotificationStatus, type CommandRunNotification } from '@zeus/shared';
 import type { NotificationsModel } from './useNotifications.js';
 import { Button } from '../../ui/Button.js';
+import { InlineNotice, NoticeActionButton } from '../../ui/InlineNotice.js';
 import { ZeusSelect } from '../../ZeusSelect.js';
 import { VisibleApplicationError } from '../../ui/ApplicationErrorDialog.js';
 import './notifications.css';
@@ -172,14 +174,23 @@ export const NotificationCenter = memo(function NotificationCenter({
                 ) : null}
               </div>
               {model.loadError || model.actionError ? (
-                <div className="automation-notification-error" role="alert">
-                  <p>{model.actionError ?? model.loadError}</p>
-                  {model.loadError ? (
-                    <Button size="compact" disabled={model.loading} onClick={() => model.refresh()}>
-                      {zh ? '重新加载' : 'Reload'}
-                    </Button>
-                  ) : null}
-                </div>
+                <InlineNotice
+                  variant="strip"
+                  edge="docked"
+                  tone="error"
+                  busy={model.loading}
+                  className="automation-notification-error"
+                  actions={
+                    model.loadError ? (
+                      <NoticeActionButton action="primary" busy={model.loading} disabled={model.loading} onClick={() => model.refresh()}>
+                        <ArrowClockwiseIcon aria-hidden="true" />
+                        {zh ? '重新加载' : 'Reload'}
+                      </NoticeActionButton>
+                    ) : null
+                  }
+                >
+                  {model.actionError ?? model.loadError}
+                </InlineNotice>
               ) : null}
               <div className="automation-notification-list" aria-busy={model.loading}>
                 {!model.loaded && !model.loadError ? (

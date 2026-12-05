@@ -31,10 +31,13 @@ import { itemRole, type SessionUiLanguage, ThreadItemView, transcriptItemText, v
 import { ModelSwitchDivider, routeSwitchForTranscriptItem } from './ModelSwitchDivider.js';
 import { PlanSummary } from './PlanSummary.js';
 import { SubagentAvatarStack, subagentSummary } from './SubagentAvatar.js';
+import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { ArrowDownIcon } from '@phosphor-icons/react/dist/csr/ArrowDown';
+import { ArrowUUpLeftIcon } from '@phosphor-icons/react/dist/csr/ArrowUUpLeft';
 import { WifiHighIcon } from '@phosphor-icons/react/dist/csr/WifiHigh';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { ClockIcon } from '@phosphor-icons/react/dist/csr/Clock';
+import { StopIcon } from '@phosphor-icons/react/dist/csr/Stop';
 import type {
   CodexTaskPushModelCapability,
   ConversationResource,
@@ -70,7 +73,7 @@ import { reasoningSummaryStatus, SessionReasoningSummary } from './SessionReason
 import { AnsweredRequestHistory, isAnsweredUserInputRequest, type AnsweredRequestHistoryProps } from './AnsweredRequestHistory.js';
 import { newItemMotionDurationMs, useNewItemMotionIds } from '../ui/useNewItemMotion.js';
 import { captureTranscriptViewportAnchor, restoreTranscriptViewportAnchor, type TranscriptViewportAnchor, transcriptViewportReadingRowKey, useTranscriptViewportVirtualizer } from './transcriptViewportVirtualizer.js';
-import { reportApplicationError, VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
+import { reportApplicationError, resolveInlineApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { isImageResource } from './ConversationResources.js';
 import { ConversationImageResourcesContext } from './ConversationMarkdown.js';
 import { composerQueuedSubmissions, isHistoricalFailedTranscriptMessage, isPreDispatchFailedPausedReason, isUnacceptedTranscriptMessage, orderTranscriptItemsWithQueue, visibleQueuedSubmissions } from './conversationQueuePresentation.js';
@@ -79,6 +82,7 @@ import type { McpAppToolCall, McpAppToolResult } from './McpAppFrame.js';
 import { ConversationNavigation, mergeNavigationEntries, navigationRowKey, useConversationNavigation, type ConversationSearchTarget, type TranscriptNavigationEntry } from './ConversationNavigation.js';
 import { ReadingStateScope, useReadingSnapshot, useReadingState } from '../ui/readingState.js';
 import { Button } from '../ui/Button.js';
+import { InlineNotice, NoticeActionButton, type InlineNoticeTone } from '../ui/InlineNotice.js';
 
 export interface ConversationTranscriptProps {
   /** 创建前使用原草稿身份读取系统消息，不借用尚未生成的会话或任务身份。 */
@@ -182,17 +186,6 @@ export interface SessionCreationStatus {
 const sessionConnectionSymbol = (
   <span className="session-connection-symbol" aria-hidden="true">
     <WifiHighIcon weight="regular" />
-  </span>
-);
-
-/** 会话错误和消息状态共用警示图标，不依赖背景颜色区分提示。 */
-const turnFailureSymbol = (
-  <span className="session-turn-failure-icon" aria-hidden="true">
-    <svg viewBox="0 0 24 24">
-      <circle cx="12" cy="12" r="9" />
-      <path d="M12 7.5v5" />
-      <circle cx="12" cy="16.5" r="0.8" fill="currentColor" stroke="none" />
-    </svg>
   </span>
 );
 
@@ -2272,19 +2265,27 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
         {completedAnnouncement ? <span key={completedAnnouncement.key}>{completedAnnouncement.text}</span> : null}
       </output>
       {resourcePaging?.error ? (
-        <div role="alert" className="session-resource-load-error">
-          <span>{props.language === 'zh-CN' ? '链接与附件信息读取失败。' : 'Unable to load links and attachments.'}</span>
-          <Button
-            unstyled
-            type="button"
-            disabled={resourcePaging.loading}
-            onClick={() => {
-              return Promise.resolve(renderProps.onLoadConversationResources?.(resourceRecoveryEntryIds)).catch(() => undefined);
-            }}
-          >
-            {props.language === 'zh-CN' ? '重试' : 'Retry'}
-          </Button>
-        </div>
+        <InlineNotice
+          variant="strip"
+          edge="docked"
+          tone="error"
+          busy={resourcePaging.loading}
+          className="session-resource-load-error"
+          actions={
+            <NoticeActionButton
+              action="primary"
+              disabled={resourcePaging.loading}
+              onClick={() => {
+                return Promise.resolve(renderProps.onLoadConversationResources?.(resourceRecoveryEntryIds)).catch(() => undefined);
+              }}
+            >
+              <ArrowClockwiseIcon aria-hidden="true" />
+              {props.language === 'zh-CN' ? '重试' : 'Retry'}
+            </NoticeActionButton>
+          }
+        >
+          {props.language === 'zh-CN' ? '链接与附件信息读取失败。' : 'Unable to load links and attachments.'}
+        </InlineNotice>
       ) : null}
       <div
         ref={shellRef}
@@ -2420,13 +2421,18 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
           ) : null}
           {!showActiveStatus && waitingForOperation && !operationSummaryVisible ? <TranscriptActiveStatus status={buildLiveProcessDescriptor({ language: props.language, kind: 'executing' })} /> : null}
           {!props.historyOnly && props.state.transportState === 'failed' && props.state.error?.code === 'ZEUS_SESSION_CONNECTION_RETRIES_EXHAUSTED' ? (
-            <ConversationNotice label={props.language === 'zh-CN' ? '连接失败' : 'Connection failed'}>
-              <span>{props.language === 'zh-CN' ? '连接已断开。' : 'Connection lost.'}</span>
-              {props.onReconnect ? (
-                <Button unstyled type="button" onClick={() => props.onReconnect?.()}>
-                  {props.language === 'zh-CN' ? '重试' : 'Retry'}
-                </Button>
-              ) : null}
+            <ConversationNotice
+              label={props.language === 'zh-CN' ? '连接失败' : 'Connection failed'}
+              actions={
+                props.onReconnect ? (
+                  <NoticeActionButton action="primary" onClick={() => props.onReconnect?.()}>
+                    <ArrowClockwiseIcon aria-hidden="true" />
+                    {props.language === 'zh-CN' ? '重试' : 'Retry'}
+                  </NoticeActionButton>
+                ) : null
+              }
+            >
+              {props.language === 'zh-CN' ? '连接已断开。' : 'Connection lost.'}
             </ConversationNotice>
           ) : null}
           {interactionAuthorityMissing && props.state.activeTurnId ? <InteractionAuthorityMissingNotice language={props.language} turnId={props.state.activeTurnId} onInterrupt={props.onInterrupt} /> : null}
@@ -2523,10 +2529,31 @@ function V2HistoryPageSentinel(props: { state: NativeSessionState; enabled: bool
 function V2HistoryPageStatus(props: { state: NativeSessionState; language: SessionUiLanguage; enabled: boolean; intersecting: boolean }) {
   const paging = props.state.snapshot?.v2Paging?.history;
   if (!props.enabled || !props.intersecting || !props.state.snapshot?.snapshotV2 || !paging || (!paging.loading && !paging.hasMore && !paging.error)) return null;
-  const failed = Boolean(paging.error);
+  if (paging.error) {
+    const zh = props.language === 'zh-CN';
+    const { summary, openDetails } = resolveInlineApplicationError(paging.error, { language: zh ? 'zh-CN' : 'en' });
+    return (
+      <InlineNotice
+        variant="strip"
+        tone="error"
+        className="session-v2-history-status"
+        data-state="error"
+        role="alert"
+        actions={
+          openDetails ? (
+            <NoticeActionButton action="details" onClick={openDetails}>
+              {zh ? '查看详情' : 'View details'}
+            </NoticeActionButton>
+          ) : null
+        }
+      >
+        {summary}
+      </InlineNotice>
+    );
+  }
   return (
-    <section className="session-v2-history-status" data-state={failed ? 'error' : 'loading'} role={failed ? 'alert' : 'status'} aria-live={failed ? undefined : 'polite'}>
-      {paging.error ? <VisibleApplicationError error={paging.error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} /> : props.language === 'zh-CN' ? '正在读取更早消息…' : 'Loading earlier messages…'}
+    <section className="session-v2-history-status" data-state="loading" role="status" aria-live="polite">
+      {props.language === 'zh-CN' ? '正在读取更早消息…' : 'Loading earlier messages…'}
     </section>
   );
 }
@@ -2565,18 +2592,37 @@ function TurnProcessPageSentinel(props: {
 /** 创建与重试共用执行状态顶栏，失败继续保留原位恢复入口。 */
 function SessionCreationNotice(props: { status: SessionCreationStatus; language: SessionUiLanguage }) {
   const reconnectVisible = useDelayedReconnectStatus(props.status.state === 'retrying');
+  const zh = props.language === 'zh-CN';
   if (props.status.state !== 'creating' && props.status.state !== 'retrying') {
+    const errorValue = props.status.errorCause ?? props.status.error ?? props.status.message;
+    const tone: InlineNoticeTone = props.status.state === 'warning' ? 'warning' : 'error';
+    const { summary, openDetails } = resolveInlineApplicationError(errorValue, { language: zh ? 'zh-CN' : 'en' });
     return (
-      <section className={`session-creation-status is-${props.status.state}`} role="alert" aria-live="assertive">
-        <div className="session-creation-status-error">
-          <VisibleApplicationError error={props.status.errorCause ?? props.status.error ?? props.status.message} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
-        </div>
-        {props.status.onRetry ? (
-          <Button unstyled type="button" onClick={() => props.status.onRetry?.()}>
-            {props.status.retryLabel ?? (props.language === 'zh-CN' ? '重试' : 'Retry')}
-          </Button>
-        ) : null}
-      </section>
+      <InlineNotice
+        variant="beacon"
+        tone={tone}
+        className={`session-creation-status is-${props.status.state}`}
+        aria-live="assertive"
+        actions={
+          props.status.onRetry || openDetails ? (
+            <>
+              {props.status.onRetry ? (
+                <NoticeActionButton action="primary" onClick={() => props.status.onRetry?.()}>
+                  <ArrowClockwiseIcon aria-hidden="true" />
+                  {props.status.retryLabel ?? (zh ? '重试' : 'Retry')}
+                </NoticeActionButton>
+              ) : null}
+              {openDetails ? (
+                <NoticeActionButton action="details" onClick={openDetails}>
+                  {zh ? '查看详情' : 'View details'}
+                </NoticeActionButton>
+              ) : null}
+            </>
+          ) : null
+        }
+      >
+        {summary}
+      </InlineNotice>
     );
   }
   return (
@@ -2592,48 +2638,73 @@ function SessionCreationNotice(props: { status: SessionCreationStatus; language:
   );
 }
 
-/** 普通状态沿用底部进度样式，只有真正的错误使用警告图标和边框。 */
-function ConversationNotice(props: { children: ReactNode; label: string; role?: 'alert' | 'status'; deliveryState?: 'unconfirmed' | 'failed' | 'provider-stop-pending' | 'interaction-recovery-pending' }) {
+/** 暂停等待沿用底部状态行；报错与异常提示统一使用墨轨信标（一律分行）。 */
+function ConversationNotice(props: {
+  children: ReactNode;
+  label: string;
+  role?: 'alert' | 'status';
+  tone?: InlineNoticeTone;
+  busy?: boolean;
+  prefix?: ReactNode;
+  detail?: ReactNode;
+  actions?: ReactNode;
+  deliveryState?: 'unconfirmed' | 'failed' | 'provider-stop-pending' | 'interaction-recovery-pending';
+}) {
+  if (props.role === 'status' && !props.prefix && !props.actions) {
+    return (
+      <section className={`session-transcript-thinking${props.deliveryState ? ' session-message-delivery-feedback' : ''}`} data-state={props.deliveryState} role="status" aria-live="polite" aria-label={props.label}>
+        {props.children}
+      </section>
+    );
+  }
+  const tone: InlineNoticeTone = props.tone ?? (props.role === 'status' ? 'neutral' : props.deliveryState === 'unconfirmed' ? 'warning' : 'error');
   return (
-    <section
-      className={`${props.role === 'status' ? 'session-transcript-thinking' : 'session-turn-failure'}${props.deliveryState ? ' session-message-delivery-feedback' : ''}`}
+    <InlineNotice
+      variant="beacon"
+      tone={tone}
+      busy={props.busy}
+      prefix={props.prefix}
+      detail={props.detail}
+      actions={props.actions}
+      className={`session-turn-failure${props.deliveryState ? ' session-message-delivery-feedback' : ''}`}
       data-state={props.deliveryState}
       role={props.role ?? 'alert'}
       aria-live={props.role === 'status' ? 'polite' : 'assertive'}
       aria-label={props.label}
     >
-      {props.role === 'status' ? null : turnFailureSymbol}
-      <div className="session-turn-failure-message">{props.children}</div>
-    </section>
+      {props.children}
+    </InlineNotice>
   );
 }
 
-/** 会话运行错误和轮次失败共用摘要及右侧操作区。 */
-function ConversationErrorNotice(props: { error: unknown; language: SessionUiLanguage; label: string; children?: ReactNode }) {
+/** 会话运行错误和轮次失败共用墨轨信标；动作按「主恢复 → 次处置 → 查看详情」排列。 */
+function ConversationErrorNotice(props: { error: unknown; language: SessionUiLanguage; label: string; tone?: InlineNoticeTone; busy?: boolean; children?: ReactNode }) {
   const zh = props.language === 'zh-CN';
+  const { summary, openDetails } = resolveInlineApplicationError(props.error, { language: zh ? 'zh-CN' : 'en' });
   return (
-    <ConversationNotice label={props.label}>
-      <VisibleApplicationError
-        error={props.error}
-        language={zh ? 'zh-CN' : 'en'}
-        className="session-turn-failure-summary"
-        renderActions={(openDetails) => (
-          <span className="session-message-delivery-actions">
-            {openDetails ? (
-              <Button unstyled type="button" onClick={openDetails}>
-                {zh ? '查看详情' : 'View details'}
-              </Button>
-            ) : null}
+    <ConversationNotice
+      label={props.label}
+      tone={props.tone}
+      busy={props.busy}
+      actions={
+        props.children || openDetails ? (
+          <>
             {props.children}
-          </span>
-        )}
-      />
+            {openDetails ? (
+              <NoticeActionButton action="details" onClick={openDetails}>
+                {zh ? '查看详情' : 'View details'}
+              </NoticeActionButton>
+            ) : null}
+          </>
+        ) : null
+      }
+    >
+      {summary}
     </ConversationNotice>
   );
 }
 
-/** 模型返回错误保留独立名称，避免与消息发送状态混淆。 */
-/** 系统消息沿用会话错误外观；恢复后保留原错误，不展示恢复状态。 */
+/** 系统消息沿用墨轨信标外观；恢复后退回中性信标并隐藏重试入口。 */
 export function SystemMessageNotice(props: { message: ConversationSystemMessageInput; language: SessionUiLanguage; busy?: boolean; onRetry?: () => void | Promise<void> }) {
   /** 防止用户重复点击同一读取操作。 */
   const [pending, setPending] = useState(false);
@@ -2652,23 +2723,42 @@ export function SystemMessageNotice(props: { message: ConversationSystemMessageI
       setPending(false);
     }
   }
+  const zh = props.language === 'zh-CN';
+  const recovered = Boolean(props.message.recoveredAt);
+  const errorPayload = {
+    message: props.message.detail,
+    code: props.message.errorCode,
+    traceId: props.message.traceId,
+    operation: props.message.operation,
+    occurredAt: props.message.occurredAt,
+    commandDelivery: props.message.commandDelivery,
+  };
+  const showDetails = () => reportApplicationError(errorPayload, { language: zh ? 'zh-CN' : 'en', summary: props.message.summary, title: zh ? 'Zeus 系统消息' : 'Zeus system message', showDetails: true });
   return (
-    <ConversationNotice label={props.language === 'zh-CN' ? 'Zeus 系统消息' : 'Zeus system message'} role={props.message.recoveredAt ? 'status' : 'alert'}>
-      <span>
-        <span>{props.language === 'zh-CN' ? 'Zeus 系统消息 · ' : 'Zeus · '}</span>
-        <VisibleApplicationError
-          error={{ message: props.message.detail, code: props.message.errorCode, traceId: props.message.traceId, operation: props.message.operation, occurredAt: props.message.occurredAt, commandDelivery: props.message.commandDelivery }}
-          summary={props.message.summary}
-          title={props.language === 'zh-CN' ? 'Zeus 系统消息' : 'Zeus system message'}
-          language={props.language === 'zh-CN' ? 'zh-CN' : 'en'}
-        />
-      </span>
-      {!props.message.recoveredAt && props.onRetry ? (
-        <Button unstyled type="button" disabled={pending || props.busy} onClick={() => retry()}>
-          {pending || props.busy ? (props.language === 'zh-CN' ? '正在重试…' : 'Retrying…') : props.language === 'zh-CN' ? '重试' : 'Retry'}
-        </Button>
-      ) : null}
-      {retryFailed ? <span role="status">{props.language === 'zh-CN' ? '重试未成功。' : 'Retry failed.'}</span> : null}
+    <ConversationNotice
+      label={zh ? 'Zeus 系统消息' : 'Zeus system message'}
+      role={recovered ? 'status' : 'alert'}
+      tone={recovered ? 'neutral' : 'error'}
+      busy={pending || props.busy}
+      prefix={zh ? 'Zeus 系统消息' : 'Zeus'}
+      detail={retryFailed ? (zh ? '重试未成功。' : 'Retry failed.') : undefined}
+      actions={
+        !recovered ? (
+          <>
+            {props.onRetry ? (
+              <NoticeActionButton action="primary" busy={pending || props.busy} disabled={pending || props.busy} onClick={() => retry()}>
+                <ArrowClockwiseIcon aria-hidden="true" />
+                {pending || props.busy ? (zh ? '正在重试…' : 'Retrying…') : zh ? '重试' : 'Retry'}
+              </NoticeActionButton>
+            ) : null}
+            <NoticeActionButton action="details" onClick={showDetails}>
+              {zh ? '查看详情' : 'View details'}
+            </NoticeActionButton>
+          </>
+        ) : undefined
+      }
+    >
+      {props.message.summary}
     </ConversationNotice>
   );
 }
@@ -2696,16 +2786,17 @@ function TurnFailureCard(props: { failure: NativeTurnFailureSnapshot; status?: '
   const zh = props.language === 'zh-CN';
   const label = props.status === 'interrupted' ? (zh ? '本轮已中断' : 'Turn interrupted') : zh ? '本轮执行失败' : 'Turn failed';
   return (
-    <ConversationErrorNotice error={{ ...props.failure, occurredAt: props.occurredAt }} language={props.language} label={label}>
-      {retryError ? (
-        <Button unstyled type="button" className="application-error-details-link" onClick={() => reportApplicationError(retryError, { language: zh ? 'zh-CN' : 'en', showDetails: true })}>
-          {zh ? '重试失败原因' : 'Retry failure details'}
-        </Button>
-      ) : null}
+    <ConversationErrorNotice error={{ ...props.failure, occurredAt: props.occurredAt }} language={props.language} label={label} tone={props.status === 'interrupted' ? 'warning' : 'error'} busy={pending}>
       {props.onRetry ? (
-        <Button unstyled type="button" disabled={pending} onClick={() => retry()}>
+        <NoticeActionButton action="primary" busy={pending} disabled={pending} onClick={() => retry()}>
+          <ArrowClockwiseIcon aria-hidden="true" />
           {pending ? (zh ? '正在重试…' : 'Retrying…') : zh ? '重试' : 'Retry'}
-        </Button>
+        </NoticeActionButton>
+      ) : null}
+      {retryError ? (
+        <NoticeActionButton action="details" onClick={() => reportApplicationError(retryError, { language: zh ? 'zh-CN' : 'en', showDetails: true })}>
+          {zh ? '重试失败原因' : 'Retry failure details'}
+        </NoticeActionButton>
       ) : null}
     </ConversationErrorNotice>
   );
@@ -3132,11 +3223,19 @@ function NavigationHistoryPlaceholder(props: {
   }, [props.entry.turnId, props.onLoad, props.language, attempt]);
   return (
     <section ref={ref} className="session-navigation-placeholder" aria-busy={status.loading}>
-      {status.error && !props.onReadError ? <span role="alert">{status.error}</span> : null}
       {status.error && !props.onReadError ? (
-        <Button unstyled type="button" onClick={() => setAttempt((current) => current + 1)}>
-          {props.language === 'zh-CN' ? '重试' : 'Retry'}
-        </Button>
+        <InlineNotice
+          variant="beacon"
+          tone="error"
+          actions={
+            <NoticeActionButton action="primary" onClick={() => setAttempt((current) => current + 1)}>
+              <ArrowClockwiseIcon aria-hidden="true" />
+              {props.language === 'zh-CN' ? '重试' : 'Retry'}
+            </NoticeActionButton>
+          }
+        >
+          {status.error}
+        </InlineNotice>
       ) : null}
     </section>
   );
@@ -3621,13 +3720,19 @@ function InteractionAuthorityMissingNotice(props: { language: SessionUiLanguage;
     }
   };
   return (
-    <ConversationNotice deliveryState="unconfirmed" label={props.language === 'zh-CN' ? '问题暂不可用' : 'Question unavailable'}>
-      <span>{props.language === 'zh-CN' ? 'AI 正在等待你的回答，但 Zeus 暂时无法显示可回答的问题。' : 'The AI is waiting for your answer, but Zeus cannot currently display a question you can respond to.'}</span>
-      <div className="session-message-delivery-actions">
-        <Button unstyled type="button" disabled={!props.onInterrupt || stopping} onClick={stop}>
+    <ConversationNotice
+      deliveryState="unconfirmed"
+      tone="warning"
+      busy={stopping}
+      label={props.language === 'zh-CN' ? '问题暂不可用' : 'Question unavailable'}
+      actions={
+        <NoticeActionButton action="primary" busy={stopping} disabled={!props.onInterrupt || stopping} onClick={stop}>
+          <StopIcon aria-hidden="true" />
           {stopping ? (props.language === 'zh-CN' ? '正在停止…' : 'Stopping…') : props.language === 'zh-CN' ? '停止当前任务' : 'Stop current turn'}
-        </Button>
-      </div>
+        </NoticeActionButton>
+      }
+    >
+      {props.language === 'zh-CN' ? 'AI 正在等待你的回答，但 Zeus 暂时无法显示可回答的问题。' : 'The AI is waiting for your answer, but Zeus cannot currently display a question you can respond to.'}
     </ConversationNotice>
   );
 }
@@ -3764,32 +3869,42 @@ export function MessageDeliveryOutcomeFeedback(props: {
   }
 
   return (
-    <ConversationNotice deliveryState={feedbackState} label={zh ? '请求错误' : 'Request error'}>
-      <span data-zeus-selectable="text">{message}</span>
-      {canRetry || canCancel || feedbackError ? (
-        <div className="session-message-delivery-actions">
-          {feedbackError ? (
-            <Button unstyled type="button" className="application-error-details-link" onClick={() => reportApplicationError(feedbackError, { language: zh ? 'zh-CN' : 'en', summary: message, showDetails: true })}>
-              {zh ? '查看原因' : 'View details'}
-            </Button>
-          ) : null}
-          {canRetry ? (
-            <Button unstyled type="button" disabled={pendingAction !== null} onClick={() => retryDelivery()}>
-              {pendingAction === 'retry' ? pendingRetryLabel : retryLabel}
-            </Button>
-          ) : null}
-          {canReplay ? (
-            <Button unstyled type="button" disabled={pendingAction !== null} onClick={() => retryDelivery(true)}>
-              {pendingAction === 'replay' ? (zh ? '正在重试…' : 'Retrying…') : zh ? '重试原请求' : 'Retry original request'}
-            </Button>
-          ) : null}
-          {canCancel ? (
-            <Button unstyled type="button" disabled={pendingAction !== null} onClick={() => cancelDelivery()}>
-              {pendingAction === 'cancel' ? (zh ? '正在取消…' : 'Cancelling…') : props.draftReturnState ? (zh ? '确认取回' : 'Check draft return') : returnToDraft ? (zh ? '退回草稿' : 'Return to draft') : zh ? '取消发送' : 'Cancel send'}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
+    <ConversationNotice
+      deliveryState={feedbackState}
+      tone={failed ? 'error' : 'warning'}
+      busy={pendingAction !== null || props.draftReturnState === 'running'}
+      label={zh ? '请求错误' : 'Request error'}
+      actions={
+        canRetry || canReplay || canCancel || feedbackError ? (
+          <>
+            {canRetry ? (
+              <NoticeActionButton action="primary" busy={pendingAction === 'retry'} disabled={pendingAction !== null} onClick={() => retryDelivery()}>
+                {checkingDelivery ? <ClockIcon aria-hidden="true" /> : <ArrowClockwiseIcon aria-hidden="true" />}
+                {pendingAction === 'retry' ? pendingRetryLabel : retryLabel}
+              </NoticeActionButton>
+            ) : null}
+            {canReplay ? (
+              <NoticeActionButton action="primary" busy={pendingAction === 'replay'} disabled={pendingAction !== null} onClick={() => retryDelivery(true)}>
+                <ArrowClockwiseIcon aria-hidden="true" />
+                {pendingAction === 'replay' ? (zh ? '正在重试…' : 'Retrying…') : zh ? '重试原请求' : 'Retry original request'}
+              </NoticeActionButton>
+            ) : null}
+            {canCancel ? (
+              <NoticeActionButton action="secondary" busy={pendingAction === 'cancel'} disabled={pendingAction !== null} onClick={() => cancelDelivery()}>
+                {returnToDraft ? <ArrowUUpLeftIcon aria-hidden="true" /> : null}
+                {pendingAction === 'cancel' ? (zh ? '正在取消…' : 'Cancelling…') : props.draftReturnState ? (zh ? '确认取回' : 'Check draft return') : returnToDraft ? (zh ? '退回草稿' : 'Return to draft') : zh ? '取消发送' : 'Cancel send'}
+              </NoticeActionButton>
+            ) : null}
+            {feedbackError ? (
+              <NoticeActionButton action="details" onClick={() => reportApplicationError(feedbackError, { language: zh ? 'zh-CN' : 'en', summary: message, showDetails: true })}>
+                {zh ? '查看原因' : 'View details'}
+              </NoticeActionButton>
+            ) : null}
+          </>
+        ) : null
+      }
+    >
+      {message}
     </ConversationNotice>
   );
 }

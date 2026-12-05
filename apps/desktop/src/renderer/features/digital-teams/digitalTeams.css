@@ -173,7 +173,23 @@
 }
 
 .digital-team-message.is-error {
-  padding-block: 8px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 20px;
+  background: var(--zeus-notice-error-wash);
+  color: var(--zeus-product-text);
+  font-size: 12.5px;
+}
+
+.digital-team-message.is-error::before {
+  content: '';
+  flex: 0 0 7px;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--zeus-notice-error-dot);
+  box-shadow: 0 0 0 2.5px var(--zeus-notice-error-halo);
 }
 
 /* 会话与任务共用一行进展，原始长诊断按需查看。 */

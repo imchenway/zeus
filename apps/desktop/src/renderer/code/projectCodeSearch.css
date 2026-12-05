@@ -152,11 +152,30 @@
 }
 
 /* 路径分组与命中行使用已有主题颜色，命中内容按服务端偏移高亮。 */
-.project-code-search-status,
-.project-code-search-error {
+.project-code-search-status {
   margin: 0;
   padding: 10px 20px;
   font-size: 12px;
+}
+.project-code-search-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 9px;
+  margin: 0;
+  padding: 10px 20px;
+  color: var(--zeus-product-text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.project-code-search-error::before {
+  content: '';
+  flex: 0 0 7px;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--zeus-notice-error-dot);
+  box-shadow: 0 0 0 2.5px var(--zeus-notice-error-halo);
 }
 .project-code-search-results {
   flex: 1;

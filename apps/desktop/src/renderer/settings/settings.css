@@ -1007,7 +1007,7 @@
     font-size: 12px;
   }
   :where(.settings-save-status[data-state='failed'], .settings-field-error) {
-    color: var(--zeus-danger-text);
+    color: var(--zeus-notice-error-text);
   }
   .settings-field-note {
     color: var(--zeus-product-muted);

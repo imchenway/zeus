@@ -283,14 +283,28 @@
 }
 
 .macos-ai-app .automations-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 9px;
   margin: 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--zeus-control-danger-bg);
-  color: var(--zeus-control-danger-text);
-  font-size: 12px;
-  line-height: 1.6;
+  padding: 2px 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--zeus-product-text);
+  font-size: 12.5px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.macos-ai-app .automations-error::before {
+  content: '';
+  flex: 0 0 7px;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--zeus-notice-error-dot);
+  box-shadow: 0 0 0 2.5px var(--zeus-notice-error-halo);
 }
 
 .macos-ai-app .automations-empty {

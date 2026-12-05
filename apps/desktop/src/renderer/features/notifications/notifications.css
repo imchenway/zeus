@@ -254,12 +254,7 @@
   text-align: center;
 }
 .automation-notification-error {
-  padding: 10px 16px;
-  overflow-wrap: anywhere;
-  border-bottom: 1px solid var(--zeus-product-line-soft);
-}
-.automation-notification-error p {
-  margin: 0 0 8px;
+  flex: 0 0 auto;
 }
 .automation-notification-footer {
   display: flex;

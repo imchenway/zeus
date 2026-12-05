@@ -94,22 +94,32 @@
     block-size: 20px;
   }
 
-  /* 反馈独立出现，加载失败不再同时显示正在加载。 */
+  /* 反馈独立出现，错误态复用共享 7px 语义信标柔雾横条。 */
   .im-state-message {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     flex-wrap: wrap;
-    gap: 8px;
-    padding: 12px 14px;
+    gap: 8px 10px;
+    padding: 9px 12px;
     border: 1px solid var(--zeus-product-line);
     border-radius: 10px;
-    font-size: 12px;
+    font-size: 12.5px;
+    line-height: 1.5;
     overflow-wrap: anywhere;
   }
   .im-state-message.danger {
-    background: var(--zeus-danger-bg);
-    border-color: var(--zeus-product-danger-line);
-    color: var(--zeus-danger-text);
+    background: var(--zeus-notice-error-wash);
+    border: 0;
+    color: var(--zeus-product-text);
+  }
+  .im-state-message.danger::before {
+    content: '';
+    flex: 0 0 7px;
+    inline-size: 7px;
+    block-size: 7px;
+    border-radius: 50%;
+    background: var(--zeus-notice-error-dot);
+    box-shadow: 0 0 0 2.5px var(--zeus-notice-error-halo);
   }
   .im-state-message.success {
     background: color-mix(in srgb, var(--im-online) 8%, transparent);

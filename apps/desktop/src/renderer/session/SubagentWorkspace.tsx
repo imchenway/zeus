@@ -17,10 +17,11 @@ import { RuntimeDetails } from './RuntimeDetails.js';
 import { formatDuration } from './SessionActivity.js';
 import { SubagentAvatar, subagentDisplayStatus } from './SubagentAvatar.js';
 import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
-import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
+import { resolveInlineApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { createInitialSessionState } from './sessionReducer.js';
 import { useReadingScroll, useReadingState } from '../ui/readingState.js';
 import { Button } from '../ui/Button.js';
+import { InlineNotice, NoticeActionButton } from '../ui/InlineNotice.js';
 
 /** 子智能体工作面只提供原生线程的查看与刷新。 */
 interface SubagentWorkspaceProps {
@@ -291,13 +292,29 @@ export function SubagentWorkspace(props: SubagentWorkspaceProps) {
   const finishedTime = thread?.agent.status === 'completed' && selectedStatus === 'completed' ? durationBetween(thread.turns[0]?.startedAt, thread.turns.at(-1)?.completedAt) : null;
 
   function renderError(error: unknown, retry: () => Promise<void>) {
+    const { summary, openDetails } = resolveInlineApplicationError(error, { language: zh ? 'zh-CN' : 'en' });
     return (
-      <section className="session-subagent-error" role="alert">
-        <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />
-        <Button unstyled type="button" onClick={retry}>
-          {zh ? '重新读取' : 'Reload'}
-        </Button>
-      </section>
+      <InlineNotice
+        variant="strip"
+        edge="docked"
+        tone="error"
+        className="session-subagent-error"
+        actions={
+          <>
+            <NoticeActionButton action="primary" onClick={retry}>
+              <ArrowsClockwise aria-hidden="true" />
+              {zh ? '重新读取' : 'Reload'}
+            </NoticeActionButton>
+            {openDetails ? (
+              <NoticeActionButton action="details" onClick={openDetails}>
+                {zh ? '详情' : 'Details'}
+              </NoticeActionButton>
+            ) : null}
+          </>
+        }
+      >
+        {summary}
+      </InlineNotice>
     );
   }
 
@@ -387,19 +404,42 @@ export function SubagentWorkspace(props: SubagentWorkspaceProps) {
                 </span>
               </header>
             ) : null}
-            {stopError && stopError.id === selectedThreadId ? (
-              <section className="session-subagent-error" role="alert">
-                <VisibleApplicationError error={stopError.cause} language={zh ? 'zh-CN' : 'en'} />
-              </section>
-            ) : null}
+            {stopError && stopError.id === selectedThreadId
+              ? (() => {
+                  const { summary, openDetails } = resolveInlineApplicationError(stopError.cause, { language: zh ? 'zh-CN' : 'en' });
+                  return (
+                    <InlineNotice
+                      variant="strip"
+                      edge="docked"
+                      tone="error"
+                      className="session-subagent-error"
+                      actions={
+                        openDetails ? (
+                          <NoticeActionButton action="details" onClick={openDetails}>
+                            {zh ? '查看详情' : 'View details'}
+                          </NoticeActionButton>
+                        ) : null
+                      }
+                    >
+                      {summary}
+                    </InlineNotice>
+                  );
+                })()
+              : null}
             {threadError && selectedThreadId ? renderError(threadError, () => readThread(selectedThreadId)) : null}
             {selectedThreadId && !thread && !threadError ? <SubagentStatus busy label={zh ? '正在读取智能体会话…' : 'Loading agent conversation…'} /> : null}
             {thread?.historyBoundary.state === 'unavailable' ? (
-              <aside className="session-subagent-boundary-notice" role="status">
-                <strong>{zh ? '部分历史归属不可确认' : 'Some history could not be attributed'}</strong>
-                <span>{zh ? '无法确认属于此智能体的内容已隐藏。' : 'Content that could not be confirmed as belonging to this agent is hidden.'}</span>
-                {thread.historyBoundary.reason ? <small>{thread.historyBoundary.reason}</small> : null}
-              </aside>
+              <InlineNotice
+                variant="strip"
+                edge="docked"
+                tone="warning"
+                role="status"
+                className="session-subagent-boundary-notice"
+                prefix={zh ? '部分历史归属不可确认' : 'Some history could not be attributed'}
+                detail={thread.historyBoundary.reason || undefined}
+              >
+                {zh ? '无法确认属于此智能体的内容已隐藏。' : 'Content that could not be confirmed as belonging to this agent is hidden.'}
+              </InlineNotice>
             ) : null}
             {task?.state === 'available' && task.text ? (
               <div className="session-subagent-task">
@@ -408,12 +448,29 @@ export function SubagentWorkspace(props: SubagentWorkspaceProps) {
                 </article>
               </div>
             ) : null}
-            {startupBlock && selectedAgent ? (
-              <section className="session-subagent-error" role="alert">
-                <strong>{statusLabel(selectedAgent, props.language)}</strong>
-                {startupBlock.error ? <VisibleApplicationError error={startupBlock.error} language={zh ? 'zh-CN' : 'en'} /> : null}
-              </section>
-            ) : null}
+            {startupBlock && selectedAgent
+              ? (() => {
+                  const resolved = startupBlock.error ? resolveInlineApplicationError(startupBlock.error, { language: zh ? 'zh-CN' : 'en' }) : null;
+                  return (
+                    <InlineNotice
+                      variant="strip"
+                      edge="docked"
+                      tone="error"
+                      className="session-subagent-error"
+                      prefix={resolved ? statusLabel(selectedAgent, props.language) : undefined}
+                      actions={
+                        resolved?.openDetails ? (
+                          <NoticeActionButton action="details" onClick={resolved.openDetails}>
+                            {zh ? '查看详情' : 'View details'}
+                          </NoticeActionButton>
+                        ) : null
+                      }
+                    >
+                      {resolved ? resolved.summary : statusLabel(selectedAgent, props.language)}
+                    </InlineNotice>
+                  );
+                })()
+              : null}
             {thread && transcriptState && hasVisibleItems ? (
               <section className="session-subagent-thread" aria-label={zh ? '智能体会话' : 'Agent conversation'}>
                 <ConversationTranscript state={transcriptState} language={props.language} historyOnly={Boolean(startupBlock) || !activeStatuses.has(thread.agent.status)} transcriptHydrated />

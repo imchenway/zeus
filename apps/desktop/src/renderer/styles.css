@@ -245,15 +245,30 @@
   overflow-wrap: anywhere;
 }
 
+/* 工具页内联错误去掉整块粉红底，统一为无框 7px 语义信标行。 */
 .macos-ai-app .automations-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 9px;
   margin: 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--zeus-control-danger-bg);
-  color: var(--zeus-control-danger-text);
-  font-size: 12px;
-  line-height: 1.6;
+  padding: 2px 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--zeus-product-text);
+  font-size: 12.5px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.macos-ai-app .automations-error::before {
+  content: '';
+  flex: 0 0 7px;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--zeus-notice-error-dot);
+  box-shadow: 0 0 0 2.5px var(--zeus-notice-error-halo);
 }
 
 .macos-ai-app .automations-empty {
@@ -1667,24 +1682,54 @@ a {
   inline-size: min(280px, 38vw);
 }
 
-.macos-ai-app .skills-inline-error,
-.macos-ai-app .skills-catalog-warning {
-  border-radius: 9px;
-  font-size: 12px;
+.macos-ai-app .skills-inline-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 9px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--zeus-product-text);
+  font-size: 12.5px;
   line-height: 1.5;
   margin: 0;
   overflow-wrap: anywhere;
-  padding: 9px 11px;
+  padding: 2px 0;
 }
 
-.macos-ai-app .skills-inline-error {
-  background: var(--zeus-control-danger-bg);
-  color: var(--zeus-control-danger-text);
+.macos-ai-app .skills-inline-error::before {
+  content: '';
+  flex: 0 0 7px;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--zeus-notice-error-dot);
+  box-shadow: 0 0 0 2.5px var(--zeus-notice-error-halo);
 }
 
 .macos-ai-app .skills-catalog-warning {
-  background: color-mix(in oklab, var(--zeus-warning, #b7791f) 10%, var(--zeus-product-panel));
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 9px;
+  border-radius: 0;
+  background: transparent;
   color: var(--zeus-product-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+  margin: 0;
+  overflow-wrap: anywhere;
+  padding: 2px 0;
+}
+
+.macos-ai-app .skills-catalog-warning::before {
+  content: '';
+  flex: 0 0 7px;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--zeus-notice-warning-dot);
+  box-shadow: 0 0 0 2.5px var(--zeus-notice-warning-halo);
 }
 
 .macos-ai-app .skills-empty-state {
@@ -12002,7 +12047,7 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
   --zeus-empty-state-muted: var(--zeus-product-muted);
 }
 
-.macos-ai-app :where(.runtime-session-empty-row, .conversation-change-empty-row, .task-template-empty-row, .project-archive-empty-row, .project-inline-recovery-row, .inline-status.failed) {
+.macos-ai-app :where(.runtime-session-empty-row, .conversation-change-empty-row, .task-template-empty-row, .project-archive-empty-row, .project-inline-recovery-row:not(.zeus-notice), .inline-status.failed) {
   align-items: center;
   background: var(--zeus-empty-state-bg);
   border: 1px solid var(--zeus-empty-state-line);
@@ -12018,20 +12063,22 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
   padding: 9px 10px;
 }
 
-.macos-ai-app :where(.runtime-session-empty-row, .conversation-change-empty-row, .task-template-empty-row, .project-archive-empty-row, .project-inline-recovery-row, .inline-status.failed) :where(strong, span, small, p, code) {
+.macos-ai-app
+  :where(.runtime-session-empty-row, .conversation-change-empty-row, .task-template-empty-row, .project-archive-empty-row, .project-inline-recovery-row:not(.zeus-notice), .inline-status.failed)
+  :where(strong, span, small, p, code) {
   margin: 0;
   max-inline-size: 100%;
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }
 
-.macos-ai-app :where(.runtime-session-empty-row, .conversation-change-empty-row, .task-template-empty-row, .project-archive-empty-row, .project-inline-recovery-row, .inline-status.failed) :where(small, p) {
+.macos-ai-app :where(.runtime-session-empty-row, .conversation-change-empty-row, .task-template-empty-row, .project-archive-empty-row, .project-inline-recovery-row:not(.zeus-notice), .inline-status.failed) :where(small, p) {
   color: var(--zeus-empty-state-muted);
   font-size: 11px;
   line-height: 1.4;
 }
 
-.macos-ai-app .project-inline-recovery-row {
+.macos-ai-app .project-inline-recovery-row:not(.zeus-notice) {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
@@ -12041,7 +12088,7 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
 }
 
 @media (max-width: 860px) {
-  .macos-ai-app .project-inline-recovery-row {
+  .macos-ai-app .project-inline-recovery-row:not(.zeus-notice) {
     align-items: stretch;
     grid-template-columns: minmax(0, 1fr);
   }
@@ -13110,22 +13157,20 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
   border-radius: 8px;
 }
 
-/* 存储故障使用工作区内联恢复条，不遮罩页面，也不暴露内部错误码。 */
+/* 存储故障使用顶部悬浮信标浮岛，不遮罩页面，也不暴露内部错误码。 */
 .macos-ai-app .storage-recovery-prompt {
-  box-shadow: 0 10px 28px color-mix(in oklch, var(--zeus-product-shadow, black) 14%, transparent);
+  background: var(--zeus-solid-surface-bg, var(--zeus-product-panel));
+  border: 1px solid var(--zeus-solid-surface-edge, var(--zeus-product-line));
+  border-radius: 12px;
+  box-shadow: 0 10px 28px color-mix(in oklch, var(--zeus-product-shadow, black) 16%, transparent);
   inline-size: min(680px, calc(100vw - 40px));
   inset-block-start: 44px;
   inset-inline-start: 50%;
   margin: 0;
+  padding: 10px 14px;
   position: fixed;
   transform: translateX(-50%);
   z-index: 121;
-}
-
-.macos-ai-app .storage-recovery-prompt .project-inline-recovery-copy > :where(strong, small) {
-  overflow: visible;
-  text-overflow: clip;
-  white-space: normal;
 }
 
 /* 任务状态与优先级使用低饱和语义色；文字始终保留，运行中的动效直接复用会话列表的旋转标记。 */
@@ -20350,7 +20395,8 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
 
 /* 2026-07-27 深色表面系统最终覆盖：根工作区与 body portal 共用同一主题源，避免抽屉、弹窗和下拉框退回浅色默认值。 */
 .macos-ai-app.zeus-shell.theme-dark,
-html[data-zeus-theme='dark'] body > .macos-ai-app {
+html[data-zeus-theme='dark'] body > .macos-ai-app,
+html[data-zeus-theme='dark'] .application-network-notice.macos-ai-app {
   color-scheme: dark;
   --zeus-product-canvas: var(--zeus-dark-canvas);
   --zeus-product-panel: var(--zeus-dark-canvas);
@@ -20486,7 +20532,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .native-switch-input {
 
 @media (prefers-color-scheme: dark) {
   .macos-ai-app.zeus-shell.theme-system,
-  html[data-zeus-theme='system'] body > .macos-ai-app {
+  html[data-zeus-theme='system'] body > .macos-ai-app,
+  html[data-zeus-theme='system'] .application-network-notice.macos-ai-app {
     color-scheme: dark;
     --zeus-product-canvas: var(--zeus-dark-canvas);
     --zeus-product-panel: var(--zeus-dark-canvas);

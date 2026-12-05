@@ -2404,26 +2404,7 @@ body:has(.macos-ai-app.zeus-shell) {
 }
 
 .macos-ai-app.zeus-shell .project-git-conflict-banner {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: 40px;
-  padding: 5px 12px;
-  border-bottom: 1px solid var(--zeus-control-danger-line, #e6b8b8);
-  background: var(--zeus-control-danger-bg, #fff5f5);
-  color: var(--zeus-control-danger-text, #a52c2c);
-}
-.macos-ai-app.zeus-shell .project-git-conflict-banner > span {
-  display: grid;
-  min-width: 0;
-  gap: 1px;
-  flex: 1;
-}
-.macos-ai-app.zeus-shell .project-git-conflict-banner small {
-  color: var(--zeus-product-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 0 0 auto;
 }
 .macos-ai-app.zeus-shell .project-git-conflict-files {
   margin: 0 0 10px;
@@ -3394,13 +3375,14 @@ body:has(.macos-ai-app.zeus-shell) {
 }
 
 /* 分栏时只有标签和按钮让位，顶栏与正文之间的分栏线仍然对齐。 */
-.macos-ai-app.zeus-shell[data-session-topbar='true'] :is(
-  .workspace-view-project-sessions .session-thread-header:not([data-context-toolbar='true']),
-  .workspace-view-project-sessions .session-context-toolbar-host,
-  .session-terminal-panel[data-position='right'] > .zeus-terminal-toolbar,
-  .task-digital-team-progress,
-  .project-tools-layout[data-tool-full-width='true'] .project-tools-header
-) {
+.macos-ai-app.zeus-shell[data-session-topbar='true']
+  :is(
+    .workspace-view-project-sessions .session-thread-header:not([data-context-toolbar='true']),
+    .workspace-view-project-sessions .session-context-toolbar-host,
+    .session-terminal-panel[data-position='right'] > .zeus-terminal-toolbar,
+    .task-digital-team-progress,
+    .project-tools-layout[data-tool-full-width='true'] .project-tools-header
+  ) {
   margin-inline-end: var(--zeus-topbar-update-space);
 }
 

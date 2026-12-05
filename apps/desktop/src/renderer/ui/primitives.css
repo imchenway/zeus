@@ -36,11 +36,45 @@
   --zeus-source-list-root-row-radius: 10px;
   --zeus-source-list-row-radius: 8px;
   --zeus-source-list-row-motion: 140ms var(--zeus-motion-ease-out);
+  /* 全应用统一信标与柔瓷按钮色板：低饱和语义色 + 柔和光晕，避免整块刺眼粉红底。 */
+  --zeus-notice-error-dot: rgb(186 58 58);
+  --zeus-notice-error-text: rgb(148 44 44);
+  --zeus-notice-error-halo: rgb(186 58 58 / 0.17);
+  --zeus-notice-error-wash: rgb(186 58 58 / 0.055);
+  --zeus-notice-warning-dot: rgb(176 112 24);
+  --zeus-notice-warning-text: rgb(134 82 14);
+  --zeus-notice-warning-halo: rgb(176 112 24 / 0.18);
+  --zeus-notice-warning-wash: rgb(176 112 24 / 0.068);
+  --zeus-notice-neutral-dot: rgb(140 145 153);
+  --zeus-notice-neutral-wash: rgb(34 37 41 / 0.042);
+  --zeus-notice-rail-neutral: rgb(34 37 41 / 0.12);
+  --zeus-notice-btn-bg: #ffffff;
+  --zeus-notice-btn-bg-hover: #f7f8fa;
+  --zeus-notice-btn-border: rgb(34 37 41 / 0.13);
+  --zeus-notice-btn-border-hover: rgb(34 37 41 / 0.22);
+  --zeus-notice-btn-shadow: 0 1px 1.5px rgb(15 23 42 / 0.05), 0 0.5px 0 rgb(15 23 42 / 0.03);
   user-select: none;
 }
 
 .macos-ai-app.zeus-shell.theme-dark,
-html[data-zeus-theme='dark'] body > .macos-ai-app {
+html[data-zeus-theme='dark'] body > .macos-ai-app,
+html[data-zeus-theme='dark'] .application-network-notice.macos-ai-app {
+  --zeus-notice-error-dot: rgb(242 138 138);
+  --zeus-notice-error-text: rgb(246 164 164);
+  --zeus-notice-error-halo: rgb(242 138 138 / 0.22);
+  --zeus-notice-error-wash: rgb(242 138 138 / 0.085);
+  --zeus-notice-warning-dot: rgb(234 190 119);
+  --zeus-notice-warning-text: rgb(240 202 140);
+  --zeus-notice-warning-halo: rgb(234 190 119 / 0.22);
+  --zeus-notice-warning-wash: rgb(234 190 119 / 0.09);
+  --zeus-notice-neutral-dot: #8e8e8e;
+  --zeus-notice-neutral-wash: rgb(255 255 255 / 0.055);
+  --zeus-notice-rail-neutral: rgb(255 255 255 / 0.12);
+  --zeus-notice-btn-bg: rgb(255 255 255 / 0.065);
+  --zeus-notice-btn-bg-hover: rgb(255 255 255 / 0.11);
+  --zeus-notice-btn-border: rgb(255 255 255 / 0.13);
+  --zeus-notice-btn-border-hover: rgb(255 255 255 / 0.22);
+  --zeus-notice-btn-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 1px 2px rgb(0 0 0 / 0.24);
   --zeus-code-editor-selection: rgb(255 255 255 / 16%);
   --zeus-code-editor-selection-inactive: rgb(255 255 255 / 10%);
   --zeus-syntax-comment: oklch(72% 0.035 150);
@@ -58,7 +92,24 @@ html[data-zeus-theme='dark'] body > .macos-ai-app {
 
 @media (prefers-color-scheme: dark) {
   .macos-ai-app.zeus-shell.theme-system,
-  html[data-zeus-theme='system'] body > .macos-ai-app {
+  html[data-zeus-theme='system'] body > .macos-ai-app,
+  html[data-zeus-theme='system'] .application-network-notice.macos-ai-app {
+    --zeus-notice-error-dot: rgb(242 138 138);
+    --zeus-notice-error-text: rgb(246 164 164);
+    --zeus-notice-error-halo: rgb(242 138 138 / 0.22);
+    --zeus-notice-error-wash: rgb(242 138 138 / 0.085);
+    --zeus-notice-warning-dot: rgb(234 190 119);
+    --zeus-notice-warning-text: rgb(240 202 140);
+    --zeus-notice-warning-halo: rgb(234 190 119 / 0.22);
+    --zeus-notice-warning-wash: rgb(234 190 119 / 0.09);
+    --zeus-notice-neutral-dot: #8e8e8e;
+    --zeus-notice-neutral-wash: rgb(255 255 255 / 0.055);
+    --zeus-notice-rail-neutral: rgb(255 255 255 / 0.12);
+    --zeus-notice-btn-bg: rgb(255 255 255 / 0.065);
+    --zeus-notice-btn-bg-hover: rgb(255 255 255 / 0.11);
+    --zeus-notice-btn-border: rgb(255 255 255 / 0.13);
+    --zeus-notice-btn-border-hover: rgb(255 255 255 / 0.22);
+    --zeus-notice-btn-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 1px 2px rgb(0 0 0 / 0.24);
     --zeus-code-editor-selection: rgb(255 255 255 / 16%);
     --zeus-code-editor-selection-inactive: rgb(255 255 255 / 10%);
     --zeus-syntax-comment: oklch(72% 0.035 150);
@@ -191,7 +242,9 @@ html[data-zeus-theme='dark'] body > .macos-ai-app {
   border-radius: var(--zeus-popover-radius, 10px);
   background: var(--zeus-popover-bg, var(--zeus-product-panel, Canvas));
   color: var(--zeus-product-text, CanvasText);
-  box-shadow: 0 3px 9px rgb(0 0 0 / 6%), 0 12px 28px rgb(0 0 0 / 13%);
+  box-shadow:
+    0 3px 9px rgb(0 0 0 / 6%),
+    0 12px 28px rgb(0 0 0 / 13%);
 }
 
 .zeus-context-menu > button {
@@ -1390,59 +1443,61 @@ html[data-zeus-theme='dark'] body > .macos-ai-app {
   z-index: 12000;
 }
 
-/* 网络通知保留主界面操作，窄窗口中说明可换行。 */
+/* 网络通知复用信标浮岛，保留主界面操作并允许窄窗口换行。 */
 .application-network-notice.macos-ai-app {
+  --zeus-dot-color: var(--zeus-notice-warning-dot);
+  --zeus-dot-halo: var(--zeus-notice-warning-halo);
   position: fixed;
   inset-block-start: 52px;
   inset-inline-end: 16px;
   z-index: 121;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 8px 9px;
   box-sizing: border-box;
   inline-size: max-content;
-  max-inline-size: min(460px, calc(100% - 32px));
-  padding: 10px 12px;
-  border: 1px solid var(--zeus-product-line);
-  border-radius: 12px;
-  background: var(--zeus-product-panel);
+  max-inline-size: min(480px, calc(100% - 32px));
+  padding: 8px 10px 8px 13px;
+  border: 1px solid var(--zeus-solid-surface-edge, var(--zeus-product-line));
+  border-radius: 11px;
+  background: var(--zeus-solid-surface-bg, var(--zeus-product-panel));
   color: var(--zeus-product-text);
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.48;
   overflow-wrap: anywhere;
-  box-shadow: 0 6px 24px rgb(0 0 0 / 12%);
+  box-shadow:
+    0 6px 24px -8px rgb(15 23 42 / 0.18),
+    0 1px 3px rgb(15 23 42 / 0.06);
 }
 
+.application-network-notice.macos-ai-app > .application-network-notice-text {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.application-network-notice.macos-ai-app > .application-network-notice-sep {
+  flex: 0 0 1px;
+  inline-size: 1px;
+  block-size: 14px;
+  background: var(--zeus-product-line);
+}
+
+/* 全应用故障弹窗：墨轨信标抬头 + 脱敏日志一键复制 + 左右主次底栏。 */
 .macos-ai-app .application-error-dialog {
   box-sizing: border-box;
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
-  gap: 16px;
+  grid-template-rows: minmax(0, 1fr) auto;
   inline-size: min(520px, calc(100vw - 32px));
   max-block-size: min(680px, calc(100vh - 32px));
   overflow: hidden;
-  padding: 20px;
+  padding: 0;
   border: 1px solid var(--zeus-solid-surface-edge, var(--zeus-product-border));
-  border-radius: 14px;
+  border-radius: 16px;
   background: var(--zeus-solid-surface-bg, var(--zeus-product-panel));
-  box-shadow: 0 24px 70px oklch(15% 0.01 255 / 0.22);
-}
-
-.macos-ai-app .application-error-dialog-icon {
-  display: grid;
-  place-items: center;
-  align-self: start;
-  inline-size: 40px;
-  block-size: 40px;
-  border-radius: 50%;
-  color: var(--zeus-control-danger-text);
-  background: var(--zeus-control-danger-bg);
-}
-
-.macos-ai-app .application-error-dialog-icon svg {
-  inline-size: 22px;
-  block-size: 22px;
+  box-shadow:
+    0 24px 64px -16px oklch(15% 0.01 255 / 0.24),
+    0 2px 6px oklch(15% 0.01 255 / 0.06);
 }
 
 .macos-ai-app .application-error-dialog-content {
@@ -1451,77 +1506,140 @@ html[data-zeus-theme='dark'] body > .macos-ai-app {
   min-block-size: 0;
   gap: 14px;
   overflow: auto;
+  padding: 20px 22px 16px;
 }
 
-.macos-ai-app .application-error-dialog-content header {
+.macos-ai-app .application-error-dialog-header {
+  --zeus-dot-color: var(--zeus-notice-error-dot);
+  --zeus-dot-halo: var(--zeus-notice-error-halo);
+  position: relative;
   display: grid;
-  gap: 6px;
+  gap: 5px;
+  padding-inline-start: 17px;
+  min-inline-size: 0;
 }
 
-.macos-ai-app .application-error-dialog-content header > strong {
+.macos-ai-app .application-error-dialog-header > .zeus-notice-dot {
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: 7.5px;
+}
+
+.macos-ai-app .application-error-dialog-header::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 2.75px;
+  inset-block-start: 20px;
+  inset-block-end: 2px;
+  inline-size: 1.5px;
+  border-radius: 999px;
+  pointer-events: none;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--zeus-notice-error-dot) 30%, transparent) 0%, var(--zeus-notice-rail-neutral) 70%, transparent 100%);
+}
+
+.macos-ai-app .application-error-dialog-header > strong {
   color: var(--zeus-product-text);
   font-size: 15px;
+  font-weight: 620;
   line-height: 22px;
 }
 
-.macos-ai-app .application-error-dialog-content header > p {
+.macos-ai-app .application-error-dialog-header > p {
   margin: 0;
-  color: var(--zeus-product-text-muted);
+  color: var(--zeus-product-muted);
   font-size: 13px;
-  line-height: 19px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 .macos-ai-app .application-error-dialog-details {
   display: grid;
-  gap: 8px;
   min-inline-size: 0;
+  border: 1px solid var(--zeus-product-border-soft, var(--zeus-product-border));
+  border-radius: 10px;
+  background: var(--zeus-product-panel-muted);
+  overflow: hidden;
 }
 
-.macos-ai-app .application-error-dialog-details > strong {
-  color: var(--zeus-product-text);
-  font-size: 12px;
+.macos-ai-app .application-error-dialog-details-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 5px 12px;
+  border-block-end: 1px solid var(--zeus-product-border-soft, var(--zeus-product-border));
+}
+
+.macos-ai-app .application-error-dialog-details-bar > strong {
+  color: var(--zeus-product-muted);
+  font-size: 11px;
+  font-weight: 560;
   line-height: 16px;
 }
 
+.macos-ai-app .application-error-copy-log {
+  block-size: 22px;
+  font-size: 11px;
+}
+
 .macos-ai-app .application-error-dialog-details > pre {
-  max-block-size: 260px;
+  max-block-size: 240px;
   margin: 0;
   overflow: auto;
   padding: 10px 12px;
-  border: 1px solid var(--zeus-product-border-soft, var(--zeus-product-border));
-  border-radius: 8px;
-  color: var(--zeus-product-text-muted);
-  background: var(--zeus-product-panel-muted);
-  font: 400 12px/18px var(--zeus-font-mono, 'SFMono-Regular', Consolas, monospace);
+  border: 0;
+  color: var(--zeus-product-muted);
+  background: transparent;
+  font: 400 11.5px/1.6 var(--zeus-font-mono, 'SFMono-Regular', Consolas, monospace);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
-.macos-ai-app .application-error-dialog > footer {
-  grid-column: 1 / -1;
+.macos-ai-app .application-error-dialog-footer {
   display: flex;
-  justify-content: flex-end;
-  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  padding-block-start: 2px;
+  gap: 8px 12px;
+  padding: 12px 18px 14px;
+  border-block-start: 1px solid var(--zeus-product-border-soft, var(--zeus-product-line));
+  background: color-mix(in srgb, var(--zeus-product-panel-muted) 42%, var(--zeus-solid-surface-bg, var(--zeus-product-panel)));
 }
 
-/* 上报按钮预留图标和文案的宽度，状态变化时保留操作栏位置。 */
-.macos-ai-app .application-error-report-button {
-  min-inline-size: min(112px, 100%);
+.macos-ai-app .application-error-dialog-footer-meta,
+.macos-ai-app .application-error-dialog-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
-/* 已收到回执的按钮仍禁用，成功色用于确认报告已送达。 */
+.macos-ai-app .application-error-dialog-footer-actions {
+  margin-inline-start: auto;
+}
+
+.macos-ai-app .application-error-details-caret {
+  inline-size: 11px;
+  block-size: 11px;
+  transition: transform 150ms var(--zeus-motion-ease-out);
+}
+
+.macos-ai-app .application-error-details-toggle[aria-expanded='true'] .application-error-details-caret {
+  transform: rotate(90deg);
+}
+
+/* 已收到回执的按钮保留成功反馈，禁用态不发灰。 */
 .macos-ai-app .application-error-report-button[data-reported='true']:disabled {
-  background: color-mix(in srgb, var(--zeus-status-success-text) 10%, var(--zeus-product-panel));
-  border-color: color-mix(in srgb, var(--zeus-status-success-text) 24%, var(--zeus-product-border));
+  background: color-mix(in srgb, var(--zeus-status-success-text) 11%, transparent);
   color: var(--zeus-status-success-text);
+  opacity: 1;
 }
 
 /* 上报失败原因显示在错误旁，并允许长文本在窄窗口中换行。 */
 .macos-ai-app .application-error-report-status {
   margin: 0;
-  color: var(--zeus-product-text-muted);
+  padding-inline-start: 17px;
+  color: var(--zeus-notice-error-text);
   font-size: 12px;
   line-height: 18px;
   overflow-wrap: anywhere;
@@ -1537,19 +1655,12 @@ html[data-zeus-theme='dark'] body > .macos-ai-app {
     max-block-size: calc(100vh - 24px);
   }
 
-  .macos-ai-app .application-error-dialog {
-    grid-template-columns: 32px minmax(0, 1fr);
-    gap: 12px;
-    padding: 16px;
+  .macos-ai-app .application-error-dialog-content {
+    padding: 16px 16px 14px;
   }
 
-  .macos-ai-app .application-error-dialog-icon {
-    inline-size: 32px;
-    block-size: 32px;
-  }
-
-  .macos-ai-app .application-error-dialog > footer {
-    flex-wrap: wrap;
+  .macos-ai-app .application-error-dialog-footer {
+    padding: 10px 14px 12px;
   }
 }
 
@@ -1842,6 +1953,432 @@ html[data-zeus-theme='dark'] body > .macos-ai-app {
   }
 }
 
+/* 全应用 4 层报错与提示原语：7px 语义信标、渐隐墨轨（一律分行）、柔雾横条与柔瓷微边按钮。 */
+@keyframes zeus-notice-pulse {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.82);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
+@keyframes zeus-notice-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2.5px var(--zeus-dot-halo);
+  }
+  50% {
+    box-shadow: 0 0 0 4.5px color-mix(in srgb, var(--zeus-dot-color) 8%, transparent);
+  }
+}
+
+@keyframes zeus-notice-rail-flow {
+  0% {
+    background-position: 0 -28px;
+  }
+  100% {
+    background-position: 0 calc(100% + 28px);
+  }
+}
+
+@keyframes zeus-notice-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.macos-ai-app .zeus-notice {
+  --zeus-dot-color: var(--zeus-notice-error-dot);
+  --zeus-dot-halo: var(--zeus-notice-error-halo);
+  --zeus-strip-bg: var(--zeus-notice-error-wash);
+  --zeus-rail-top: color-mix(in srgb, var(--zeus-notice-error-dot) 30%, transparent);
+  box-sizing: border-box;
+  color: var(--zeus-product-text);
+  min-inline-size: 0;
+}
+
+.macos-ai-app .zeus-notice[data-tone='warning'] {
+  --zeus-dot-color: var(--zeus-notice-warning-dot);
+  --zeus-dot-halo: var(--zeus-notice-warning-halo);
+  --zeus-strip-bg: var(--zeus-notice-warning-wash);
+  --zeus-rail-top: color-mix(in srgb, var(--zeus-notice-warning-dot) 32%, transparent);
+}
+
+.macos-ai-app .zeus-notice[data-tone='neutral'] {
+  --zeus-dot-color: var(--zeus-notice-neutral-dot);
+  --zeus-dot-halo: transparent;
+  --zeus-strip-bg: var(--zeus-notice-neutral-wash);
+  --zeus-rail-top: var(--zeus-notice-rail-neutral);
+}
+
+/* 重试或核对进行中时切回品牌紫信标与流光轨，与进行中过程流无缝衔接。 */
+.macos-ai-app .zeus-notice[data-busy='true'] {
+  --zeus-dot-color: var(--zeus-brand-primary);
+  --zeus-dot-halo: color-mix(in srgb, var(--zeus-brand-primary) 26%, transparent);
+  --zeus-rail-top: color-mix(in srgb, var(--zeus-brand-primary) 36%, transparent);
+}
+
+.macos-ai-app .zeus-notice-dot {
+  display: inline-block;
+  flex: 0 0 7px;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--zeus-dot-color, var(--zeus-notice-error-dot));
+  box-shadow: 0 0 0 2.5px var(--zeus-dot-halo, var(--zeus-notice-error-halo));
+  position: relative;
+  transition:
+    background-color 180ms var(--zeus-motion-ease-out),
+    box-shadow 180ms var(--zeus-motion-ease-out);
+}
+
+.macos-ai-app .zeus-notice[data-tone='warning']:not([data-busy='true']) > .zeus-notice-dot {
+  animation: zeus-notice-breathe 2.6s ease-in-out infinite;
+}
+
+.macos-ai-app .zeus-notice[data-busy='true'] > .zeus-notice-dot {
+  box-shadow: none;
+}
+
+.macos-ai-app .zeus-notice[data-busy='true'] > .zeus-notice-dot::before {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  border: 1.25px solid color-mix(in srgb, var(--zeus-brand-primary) 55%, transparent);
+  pointer-events: none;
+  animation: zeus-notice-pulse 2s var(--zeus-motion-ease-out) infinite;
+}
+
+/* 层 1 · 对话流墨轨信标（与「流光墨轨」共轴：圆心 x=3.5px，轨 x=2.75px，正文 x=16px；一律分行）。 */
+.macos-ai-app .zeus-notice-beacon {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  max-inline-size: min(100%, 44rem);
+  padding: 1px 0 1px 16px;
+}
+
+.macos-ai-app .zeus-notice-beacon > .zeus-notice-dot {
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: 8.5px;
+}
+
+/* 只有存在补充说明或可见操作时才绘制渐隐语义轨，纯短句不留空轨。 */
+.macos-ai-app .zeus-notice-beacon:is(:has(> .zeus-notice-detail), :has(> .zeus-notice-actions:not(:empty)))::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 2.75px;
+  inset-block-start: 21px;
+  inset-block-end: 3px;
+  inline-size: 1.5px;
+  border-radius: 999px;
+  pointer-events: none;
+  background: linear-gradient(180deg, var(--zeus-rail-top) 0%, var(--zeus-notice-rail-neutral) 62%, transparent 100%);
+}
+
+.macos-ai-app .zeus-notice-beacon[data-busy='true']:is(:has(> .zeus-notice-detail), :has(> .zeus-notice-actions:not(:empty)))::after {
+  content: '';
+  position: absolute;
+  inset-inline-start: 2.75px;
+  inset-block-start: 21px;
+  inset-block-end: 3px;
+  inline-size: 1.5px;
+  border-radius: 999px;
+  pointer-events: none;
+  background: linear-gradient(180deg, transparent 0%, var(--zeus-brand-primary) 50%, transparent 100%) top / 100% 24px no-repeat;
+  animation: zeus-notice-rail-flow 1.4s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+
+.macos-ai-app .zeus-notice-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  min-block-size: 22px;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  font-size: 13.5px;
+  line-height: 22px;
+}
+
+.macos-ai-app .zeus-notice-beacon[data-tone='neutral'] .zeus-notice-head {
+  color: var(--zeus-product-muted);
+}
+
+.macos-ai-app .zeus-notice-prefix {
+  color: var(--zeus-product-muted);
+  font-size: 12px;
+  font-weight: 560;
+}
+
+.macos-ai-app .zeus-notice-text {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  font-weight: 480;
+}
+
+.macos-ai-app .zeus-notice-detail {
+  color: var(--zeus-product-muted);
+  font-size: 12.5px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+
+/* 层 1 边缘与层 2 块级横条：7px 信标 + 极淡无硬边柔雾底 + 右侧紧凑动作。 */
+.macos-ai-app .zeus-notice-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 8px 11px 8px 13px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--zeus-strip-bg);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.macos-ai-app .zeus-notice-strip[data-edge='docked'] {
+  border-radius: 0;
+  border-block-end: 1px solid var(--zeus-product-line-soft, var(--zeus-product-line));
+  padding: 7px 12px;
+}
+
+/* 层 3 工具页无框信标行。 */
+.macos-ai-app .zeus-notice-inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 9px;
+  padding: 2px 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.macos-ai-app :is(.zeus-notice-strip, .zeus-notice-inline) > .zeus-notice-copy {
+  flex: 1 1 180px;
+  min-inline-size: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.macos-ai-app :is(.zeus-notice-strip, .zeus-notice-inline) .zeus-notice-prefix {
+  color: var(--zeus-product-text);
+  font-size: 12.5px;
+  font-weight: 560;
+}
+
+.macos-ai-app :is(.zeus-notice-strip, .zeus-notice-inline) .zeus-notice-detail {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.macos-ai-app .zeus-notice-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.macos-ai-app .zeus-notice-strip > .zeus-notice-actions {
+  margin-inline-start: auto;
+  gap: 4px;
+}
+
+.macos-ai-app .zeus-notice-actions:empty {
+  display: none;
+}
+
+/* 报错内部微按钮统一 26px / 7px：柔瓷主恢复 → 无框次动作 → 静默详情链接。 */
+.macos-ai-app .zeus-notice-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  block-size: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--zeus-product-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 520;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--zeus-button-motion),
+    border-color var(--zeus-button-motion),
+    color var(--zeus-button-motion),
+    scale var(--zeus-button-motion),
+    opacity var(--zeus-button-motion);
+}
+
+.macos-ai-app .zeus-notice-btn > svg {
+  flex: 0 0 auto;
+  inline-size: 13px;
+  block-size: 13px;
+}
+
+.macos-ai-app .zeus-notice-btn:hover:not(:disabled):not([aria-disabled='true']) {
+  background: var(--zeus-interaction-hover);
+  color: var(--zeus-product-text);
+}
+
+.macos-ai-app .zeus-notice-btn:active:not(:disabled):not([aria-disabled='true']) {
+  background: var(--zeus-interaction-pressed, var(--zeus-control-bg-active));
+  scale: 0.975;
+}
+
+.macos-ai-app .zeus-notice-btn:focus-visible {
+  outline: 2px solid var(--zeus-focus-line);
+  outline-offset: 2px;
+}
+
+.macos-ai-app .zeus-notice-btn:is(:disabled, [aria-disabled='true']) {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.macos-ai-app .zeus-notice-btn[data-notice-action='primary'] {
+  background: var(--zeus-notice-btn-bg);
+  border-color: var(--zeus-notice-btn-border);
+  box-shadow: var(--zeus-notice-btn-shadow);
+  color: var(--zeus-product-text);
+  font-weight: 560;
+  padding-inline: 10px;
+}
+
+.macos-ai-app .zeus-notice-btn[data-notice-action='primary']:hover:not(:disabled):not([aria-disabled='true']) {
+  background: var(--zeus-notice-btn-bg-hover);
+  border-color: var(--zeus-notice-btn-border-hover);
+}
+
+.macos-ai-app .zeus-notice-btn[data-notice-action='secondary'] {
+  color: var(--zeus-product-muted);
+  padding-inline: 8px;
+}
+
+.macos-ai-app .zeus-notice-btn[data-notice-action='details'] {
+  color: var(--zeus-product-muted);
+  font-weight: 480;
+  padding-inline: 7px;
+}
+
+.macos-ai-app .zeus-notice-btn[data-notice-action='details'] > .zeus-notice-chevron {
+  inline-size: 11px;
+  block-size: 11px;
+  opacity: 0.65;
+  transition:
+    transform 110ms var(--zeus-motion-ease-out),
+    opacity 110ms var(--zeus-motion-ease-out);
+}
+
+.macos-ai-app .zeus-notice-btn[data-notice-action='details']:hover:not(:disabled) > .zeus-notice-chevron {
+  opacity: 1;
+  transform: translateX(1.5px);
+}
+
+.macos-ai-app .zeus-notice-btn[data-notice-action='icon'] {
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.macos-ai-app .zeus-notice-btn[data-loading='true'] > svg:not(.zeus-notice-chevron),
+.macos-ai-app .zeus-notice-btn[aria-busy='true'] > svg:not(.zeus-notice-chevron) {
+  animation: zeus-notice-spin 780ms linear infinite;
+}
+
+.macos-ai-app .zeus-notice .application-error-inline {
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.macos-ai-app .zeus-notice .application-error-inline-summary {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 层 3 · 表单字段校验统一降阶为 5px 小红点与柔和错误字色，紧贴输入框且不占位。 */
+.macos-ai-app
+  :where(
+    .settings-field-error[role='alert'],
+    .task-create-error,
+    .project-create-error,
+    .project-rename-error,
+    .task-deadline-error,
+    .memory-settings-error,
+    .session-goal-error,
+    .session-request-invalid,
+    .session-new-conversation-error,
+    .task-model-push-error,
+    .zentao-sync-error,
+    .git-push-alert,
+    .task-inline-edit-feedback.is-error
+  ):not(:empty) {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--zeus-notice-error-text);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.macos-ai-app
+  :where(
+    .settings-field-error[role='alert'],
+    .task-create-error,
+    .project-create-error,
+    .project-rename-error,
+    .task-deadline-error,
+    .memory-settings-error,
+    .session-goal-error,
+    .session-request-invalid,
+    .session-new-conversation-error,
+    .task-model-push-error,
+    .zentao-sync-error,
+    .git-push-alert,
+    .task-inline-edit-feedback.is-error
+  ):not(:empty)::before {
+  content: '';
+  flex: 0 0 5px;
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: var(--zeus-notice-error-dot);
+  transform: translateY(-1px);
+}
+
+@media (forced-colors: active) {
+  .macos-ai-app .zeus-notice-dot {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .macos-ai-app .zeus-notice > .zeus-notice-dot,
+  .macos-ai-app .zeus-notice > .zeus-notice-dot::before,
+  .macos-ai-app .zeus-notice-beacon::after,
+  .macos-ai-app .zeus-notice-btn > svg {
+    animation: none !important;
+  }
+}
+
 /* 全局错误首屏只占一行；摘要可缩短，完整原文由紧邻标题的说明入口承载。 */
 .macos-ai-app .application-error-inline {
   align-items: center;
@@ -1868,38 +2405,43 @@ html[data-zeus-theme='dark'] body > .macos-ai-app {
   overflow-wrap: anywhere;
 }
 
-/* 长报错不再绘制整块红色底，危险操作与表单字段仍使用原来的警示状态。 */
-.macos-ai-app :is([role='alert'], [role='status'], .is-error):has(> span.application-error-inline) {
+/* 普通裸容器内联错误保持克制；统一信标横条自行管理柔和底色。 */
+.macos-ai-app :is([role='alert'], [role='status'], .is-error):not(.zeus-notice):not(.digital-employee-feedback):not(.digital-team-message):not(.im-state-message):has(> span.application-error-inline) {
   background: transparent;
   color: var(--zeus-product-text);
   min-inline-size: 0;
 }
 
-.macos-ai-app .is-error:has(> span.application-error-inline) {
+.macos-ai-app .is-error:not(.zeus-notice):not(.digital-employee-feedback):not(.digital-team-message):not(.im-state-message):has(> span.application-error-inline) {
   border-color: transparent;
 }
 
-.macos-ai-app .application-error-details-link {
+.macos-ai-app .application-error-details-link:not(.zeus-notice-btn) {
   align-items: center;
   border: 0;
+  border-radius: 6px;
   background: none;
-  color: var(--zeus-control-danger-text);
+  color: var(--zeus-notice-error-text);
   cursor: pointer;
   display: inline-flex;
   flex: 0 0 auto;
   font: inherit;
-  padding: 4px;
+  padding: 3px;
+  transition: background-color var(--zeus-button-motion);
 }
-.macos-ai-app .application-error-details-link svg {
-  block-size: 16px;
-  inline-size: 16px;
+.macos-ai-app .application-error-details-link:not(.zeus-notice-btn):hover {
+  background: var(--zeus-interaction-hover);
+}
+.macos-ai-app .application-error-details-link:not(.zeus-notice-btn) svg {
+  block-size: 15px;
+  inline-size: 15px;
 }
 .macos-ai-app .application-error-inline-action {
   flex: 0 0 auto;
   margin-inline-start: 6px;
 }
 .macos-ai-app .application-error-details-link:focus-visible {
-  outline: 2px solid currentColor;
+  outline: 2px solid var(--zeus-focus-line);
   outline-offset: 2px;
 }
 .macos-ai-app .session-message-delivery-actions:empty {

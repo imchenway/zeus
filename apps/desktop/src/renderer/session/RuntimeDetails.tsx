@@ -1,17 +1,19 @@
 import type { ConversationInformation } from '@zeus/shared';
+import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { InfoIcon as Info } from '@phosphor-icons/react/dist/csr/Info';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import { CheckIcon as Check } from '@phosphor-icons/react/dist/csr/Check';
 import { CopyIcon as Copy } from '@phosphor-icons/react/dist/csr/Copy';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { PopoverSurface } from '../ui/MotionPresence.js';
-import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
+import { resolveInlineApplicationError } from '../ui/ApplicationErrorDialog.js';
 import type { NativeRuntimeDetailsSnapshot, NativeRuntimeFact } from './sessionTypes.js';
 import { copyText } from '../ui/clipboard.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
 import { formatRuntimeCosts, formatTokenCount } from './tokenUsageFormat.js';
 import { SessionModelUsageTable, UsageFigure } from './SessionModelUsageTable.js';
 import { Button } from '../ui/Button.js';
+import { InlineNotice, NoticeActionButton } from '../ui/InlineNotice.js';
 
 /** 主会话和智能体共用信息浮层，环境字段保留各自已有的入口。 */
 interface RuntimeDetailsProps {
@@ -179,14 +181,33 @@ export function RuntimeDetails(props: RuntimeDetailsProps) {
         <div className="session-information-resources">
           <RuntimeResourceList label={zh ? '已触发 MCP' : 'MCP tools used'} values={resources?.mcp} loading={resourcesLoading} />
           <RuntimeResourceList label={zh ? '已使用 Skills' : 'Skills used'} values={resources?.skills} loading={resourcesLoading} />
-          {error ? (
-            <div className="session-information-error">
-              <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />
-              <Button unstyled type="button" onClick={() => setReload((value) => value + 1)}>
-                {zh ? '重试' : 'Retry'}
-              </Button>
-            </div>
-          ) : null}
+          {error
+            ? (() => {
+                const { summary, openDetails } = resolveInlineApplicationError(error, { language: zh ? 'zh-CN' : 'en' });
+                return (
+                  <InlineNotice
+                    variant="inline"
+                    tone="error"
+                    className="session-information-error"
+                    actions={
+                      <>
+                        <NoticeActionButton action="primary" onClick={() => setReload((value) => value + 1)}>
+                          <ArrowClockwiseIcon aria-hidden="true" />
+                          {zh ? '重试' : 'Retry'}
+                        </NoticeActionButton>
+                        {openDetails ? (
+                          <NoticeActionButton action="details" onClick={openDetails}>
+                            {zh ? '详情' : 'Details'}
+                          </NoticeActionButton>
+                        ) : null}
+                      </>
+                    }
+                  >
+                    {summary}
+                  </InlineNotice>
+                );
+              })()
+            : null}
         </div>
       </PopoverSurface>
     </>

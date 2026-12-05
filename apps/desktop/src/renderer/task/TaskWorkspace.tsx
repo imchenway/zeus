@@ -1,6 +1,7 @@
 import { defaultTaskManagementStatusConfig, findAwaitingReleaseTaskStatus, matchesTaskDeadline, isTaskDeadlineFilter, type TaskDeadlineFilter } from '@zeus/shared';
 import './task-deadline.css';
 import { lazy, memo, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { GearSixIcon as GearSix } from '@phosphor-icons/react/dist/csr/GearSix';
 import { type TaskBoardFilterGroup, type TaskManagementStatusDefinition } from '@zeus/shared';
 import type {
@@ -22,6 +23,7 @@ import type {
 } from '../apiClient.js';
 import type { NativeConversationChoice } from '../session/sessionTypes.js';
 import { ZeusSelect } from '../ZeusSelect.js';
+import { InlineNotice, NoticeActionButton } from '../ui/InlineNotice.js';
 import {
   createTaskWorkspaceViewModel,
   defaultTaskTableColumnWidths,
@@ -686,20 +688,20 @@ export const TaskWorkspace = memo(function TaskWorkspace(props: TaskWorkspacePro
                 </section>
               ) : taskListError ? (
                 // 任务列表失败属于当前列表，直接显示原因和恢复入口，不阻断其他工作面。
-                <section className="project-inline-recovery-row task-list-state-row" aria-label={props.copy.taskListErrorTitle} role="alert">
-                  <span className="task-list-state-mark" aria-hidden="true">
-                    !
-                  </span>
-                  <span className="project-inline-recovery-copy task-list-state-copy">
-                    <strong>{props.copy.taskListErrorTitle}</strong>
-                    <small>{props.copy.taskListErrorHelp}</small>
-                  </span>
-                  <span className="task-list-state-action-rail">
-                    <Button unstyled type="button" className="task-list-state-primary-action" onClick={props.onRetryTaskList} disabled={!props.onRetryTaskList}>
+                <InlineNotice
+                  variant="strip"
+                  tone="error"
+                  className="task-list-state-row"
+                  aria-label={props.copy.taskListErrorTitle}
+                  prefix={props.copy.taskListErrorTitle}
+                  detail={props.copy.taskListErrorHelp}
+                  actions={
+                    <NoticeActionButton action="primary" className="task-list-state-primary-action" onClick={props.onRetryTaskList} disabled={!props.onRetryTaskList}>
+                      <ArrowClockwiseIcon aria-hidden="true" />
                       {props.copy.taskListErrorRetry}
-                    </Button>
-                  </span>
-                </section>
+                    </NoticeActionButton>
+                  }
+                />
               ) : model.visibleTasks.length === 0 ? (
                 // visual thesis: 空任务态只说明任务页价值与下一步，不重复顶部主操作；筛选无结果才显示恢复动作。
                 // 空态必须以当前可见列表区为居中基准，不能被横向溢出的表头宽度拉偏。

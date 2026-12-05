@@ -13,9 +13,15 @@ import {
   type FaultReportReceipt,
 } from '@zeus/shared';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
+import { CaretRightIcon } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { CheckIcon } from '@phosphor-icons/react/dist/csr/Check';
+import { CopyIcon } from '@phosphor-icons/react/dist/csr/Copy';
 import { WarningCircleIcon as WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
+import { XIcon } from '@phosphor-icons/react/dist/csr/X';
 import { Button } from './Button.js';
+import { copyText } from './clipboard.js';
+import { NoticeActionButton } from './InlineNotice.js';
 import { ModalPortal } from './ModalPortal.js';
 
 /** 全局错误出口请求原地打开模型接入，不切换工作面或销毁草稿。 */
@@ -95,6 +101,8 @@ const copyByLanguage = {
     retryReport: '重试上报',
     reportTooltip: '发送脱敏错误、环境和运行事件，不含对话正文、源码或截图',
     detailTitle: '错误日志',
+    copyLog: '复制',
+    copiedLog: '已复制',
     occurredAt: '时间',
     severity: '级别',
     operation: '操作',
@@ -115,6 +123,8 @@ const copyByLanguage = {
     retryReport: 'Retry report',
     reportTooltip: 'Send redacted errors, environment and runtime events; excludes conversations, source and screenshots',
     detailTitle: 'Error log',
+    copyLog: 'Copy',
+    copiedLog: 'Copied',
     occurredAt: 'Time',
     severity: 'Level',
     operation: 'Operation',
@@ -227,6 +237,16 @@ export function formatVisibleApplicationError(error: unknown, language: Applicat
   return describeUserFacingError(error, language).message;
 }
 
+/** 供内联提示与信标组件共用：解析首屏摘要、离线提示与按需详情入口。 */
+export function resolveInlineApplicationError(error: unknown, options: { language?: ApplicationErrorLanguage; summary?: string; title?: string; action?: ApplicationErrorOptions['action'] } = {}) {
+  const language = options.language ?? 'zh-CN';
+  const explanation = describeUserFacingError(error, language);
+  const networkIssue = userFacingNetworkIssue(error, globalThis.navigator?.onLine === false);
+  const summary = networkIssue === 'offline' && !explanation.outcomeUnconfirmed ? offlineNetworkNotice(language) : (options.summary ?? explanation.message);
+  const openDetails = networkIssue ? undefined : () => reportApplicationError(error, { language, summary: options.summary, title: options.title, action: options.action, showDetails: true });
+  return { language, networkIssue, summary, openDetails };
+}
+
 /** 各页面共用紧凑摘要；完整说明按需打开，处理动作只使用业务提供的入口。 */
 export function VisibleApplicationError(props: {
   /** 原始错误或受阻说明，不因折叠而丢失诊断。 */
@@ -244,15 +264,12 @@ export function VisibleApplicationError(props: {
   /** 显式处理入口，不自动重试或重发。 */
   action?: ApplicationErrorOptions['action'];
 }) {
-  /** 原始说明与当前语言一并交给已有错误解释器。 */
-  const language = props.language ?? 'zh-CN';
-  /** 摘要仅影响首屏，详情窗口始终保留原始错误。 */
-  const explanation = describeUserFacingError(props.error, language);
-  /** 已知网络问题留在当前区域，投递结果未知时仍以核对说明为先。 */
-  const networkIssue = userFacingNetworkIssue(props.error, globalThis.navigator?.onLine === false);
-  /** 本机离线已证实时使用统一网络提示。 */
-  const summary = networkIssue === 'offline' && !explanation.outcomeUnconfirmed ? offlineNetworkNotice(language) : (props.summary ?? explanation.message);
-  const openDetails = networkIssue ? undefined : () => reportApplicationError(props.error, { language, summary: props.summary, title: props.title, action: props.action, showDetails: true });
+  const { language, networkIssue, summary, openDetails } = resolveInlineApplicationError(props.error, {
+    language: props.language,
+    summary: props.summary,
+    title: props.title,
+    action: props.action,
+  });
   /** 说明按钮使用可读名称，图标不代替键盘与读屏入口。 */
   const detailsLabel = language === 'zh-CN' ? '查看完整说明' : 'View full explanation';
   const inlineError = (
@@ -266,8 +283,8 @@ export function VisibleApplicationError(props: {
         </Button>
       ) : null}
       {props.action ? (
-        <Button
-          size="compact"
+        <NoticeActionButton
+          action="primary"
           className="application-error-inline-action"
           onClick={() => {
             return Promise.resolve()
@@ -276,7 +293,7 @@ export function VisibleApplicationError(props: {
           }}
         >
           {props.action.label}
-        </Button>
+        </NoticeActionButton>
       ) : null}
     </span>
   );
@@ -433,14 +450,36 @@ async function submitCurrentFault(entry: ApplicationErrorEntry): Promise<void> {
 export function ApplicationErrorDialogHost(props: { language: ApplicationErrorLanguage }) {
   const [, forceRender] = useState(0);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  /** 日志复制反馈只持续短时间，切换故障条目时立即复位。 */
+  const [copiedLog, setCopiedLog] = useState(false);
   /** 上报动作禁用前，将该按钮上的焦点移至关闭按钮。 */
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const current = queue[0];
   useEffect(() => subscribe(() => forceRender((value) => value + 1)), []);
-  useEffect(() => setDetailsOpen(current?.showDetails ?? false), [current?.id, current?.showDetails]);
+  useEffect(() => {
+    setDetailsOpen(current?.showDetails ?? false);
+    setCopiedLog(false);
+  }, [current?.id, current?.showDetails]);
+  useEffect(() => {
+    if (!copiedLog) return;
+    const timer = window.setTimeout(() => setCopiedLog(false), 1600);
+    return () => window.clearTimeout(timer);
+  }, [copiedLog]);
   const copy = copyByLanguage[current?.language ?? props.language];
   /** 同一按钮依次表达上报、发送、回执和重试。 */
   const reportLabel = current?.receipt ? copy.reported : current?.reporting ? copy.reporting : current?.reportError ? copy.retryReport : copy.report;
+  const hasConnectAction = current?.code === 'ZEUS_CODEX_LOGIN_REQUIRED' || current?.code === 'ZEUS_NEW_PROJECT_MODEL_UNAVAILABLE';
+  const hasPrimaryAction = Boolean(hasConnectAction || current?.action);
+  /** 复制已脱敏的诊断日志；剪贴板受限时静默保留手动选中复制能力。 */
+  async function copyDetailsLog(): Promise<void> {
+    if (!current?.details) return;
+    try {
+      await copyText(current.details);
+      setCopiedLog(true);
+    } catch {
+      setCopiedLog(false);
+    }
+  }
   /** 保留真实故障原有的模态布局与退出动画。 */
   const dialog = (
     <MotionPresence>
@@ -454,11 +493,9 @@ export function ApplicationErrorDialogHost(props: { language: ApplicationErrorLa
           aria-describedby="application-error-dialog-summary"
         >
           <section className="application-error-dialog zeus-solid-form-surface" data-modal-surface="alertdialog">
-            <div className="application-error-dialog-icon" aria-hidden="true">
-              <WarningCircle weight="fill" />
-            </div>
             <div className="application-error-dialog-content">
-              <header>
+              <header className="application-error-dialog-header" data-tone="error">
+                <span className="zeus-notice-dot" aria-hidden="true" />
                 <strong id="application-error-dialog-title" data-zeus-selectable="text">
                   {current.title}
                 </strong>
@@ -468,7 +505,13 @@ export function ApplicationErrorDialogHost(props: { language: ApplicationErrorLa
               </header>
               <Collapsible open={detailsOpen}>
                 <section className="application-error-dialog-details" aria-labelledby="application-error-dialog-details-title">
-                  <strong id="application-error-dialog-details-title">{copy.detailTitle}</strong>
+                  <div className="application-error-dialog-details-bar">
+                    <strong id="application-error-dialog-details-title">{copy.detailTitle}</strong>
+                    <NoticeActionButton action="details" showChevron={false} className="application-error-copy-log" onClick={copyDetailsLog}>
+                      {copiedLog ? <CheckIcon weight="bold" aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
+                      {copiedLog ? copy.copiedLog : copy.copyLog}
+                    </NoticeActionButton>
+                  </div>
                   <pre data-zeus-selectable="text">{current.details}</pre>
                 </section>
               </Collapsible>
@@ -478,60 +521,72 @@ export function ApplicationErrorDialogHost(props: { language: ApplicationErrorLa
                 </p>
               ) : null}
             </div>
-            <footer>
-              <Button variant="secondary" size="regular" onClick={() => setDetailsOpen((open) => !open)} aria-expanded={detailsOpen} aria-controls="application-error-dialog-details-title">
-                {detailsOpen ? copy.hideDetails : copy.details}
-              </Button>
-              <Button
-                size="regular"
-                className="application-error-report-button"
-                busy={current.reporting}
-                disabled={Boolean(current.receipt)}
-                data-reported={current.receipt ? 'true' : undefined}
-                data-icon-tooltip={current.receipt ? undefined : copy.reportTooltip}
-                onClick={(event) => {
-                  if (event.currentTarget === document.activeElement) closeButtonRef.current?.focus();
-                  void submitCurrentFault(current);
-                }}
-              >
-                {current.receipt ? <CheckIcon weight="bold" aria-hidden="true" /> : null}
-                {reportLabel}
-              </Button>
-              <span className="visually-hidden" role="status">
-                {current.receipt ? copy.reported : ''}
-              </span>
-              {current.code === 'ZEUS_CODEX_LOGIN_REQUIRED' || current.code === 'ZEUS_NEW_PROJECT_MODEL_UNAVAILABLE' ? (
-                <Button
-                  variant="primary"
-                  size="regular"
-                  onClick={() => {
-                    const step = current.code === 'ZEUS_CODEX_LOGIN_REQUIRED' ? 'codex' : 'choose';
-                    dismissCurrentError();
-                    window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: step }));
+            <footer className="application-error-dialog-footer">
+              <div className="application-error-dialog-footer-meta">
+                <NoticeActionButton
+                  action="details"
+                  showChevron={false}
+                  className="application-error-details-toggle"
+                  onClick={() => setDetailsOpen((open) => !open)}
+                  aria-expanded={detailsOpen}
+                  aria-controls="application-error-dialog-details-title"
+                >
+                  <CaretRightIcon className="application-error-details-caret" aria-hidden="true" />
+                  <span>{detailsOpen ? copy.hideDetails : copy.details}</span>
+                </NoticeActionButton>
+                <NoticeActionButton
+                  action="secondary"
+                  className="application-error-report-button"
+                  busy={current.reporting}
+                  disabled={Boolean(current.receipt)}
+                  data-reported={current.receipt ? 'true' : undefined}
+                  data-icon-tooltip={current.receipt ? undefined : copy.reportTooltip}
+                  onClick={(event) => {
+                    if (event.currentTarget === document.activeElement) closeButtonRef.current?.focus();
+                    void submitCurrentFault(current);
                   }}
                 >
-                  {current.language === 'zh-CN' ? '连接模型' : 'Connect a model'}
+                  {current.receipt ? <CheckIcon weight="bold" aria-hidden="true" /> : null}
+                  {reportLabel}
+                </NoticeActionButton>
+                <span className="visually-hidden" role="status">
+                  {current.receipt ? copy.reported : ''}
+                </span>
+              </div>
+              <div className="application-error-dialog-footer-actions">
+                <Button ref={closeButtonRef} variant={hasPrimaryAction ? 'secondary' : 'primary'} size="regular" onClick={dismissCurrentError} autoFocus>
+                  {copy.close}
                 </Button>
-              ) : null}
-              {current.action ? (
-                <Button
-                  variant="primary"
-                  size="regular"
-                  onClick={() => {
-                    /** 先关闭当前反馈，避免重复点击；失败继续使用统一错误出口。 */
-                    const action = current.action;
-                    dismissCurrentError();
-                    return Promise.resolve()
-                      .then(() => action?.onClick())
-                      .catch((error: unknown) => reportApplicationError(error, { language: current.language, title: current.title }));
-                  }}
-                >
-                  {current.action.label}
-                </Button>
-              ) : null}
-              <Button ref={closeButtonRef} variant={current.action ? 'secondary' : 'primary'} size="regular" onClick={dismissCurrentError} autoFocus>
-                {copy.close}
-              </Button>
+                {hasConnectAction ? (
+                  <Button
+                    variant="primary"
+                    size="regular"
+                    onClick={() => {
+                      const step = current.code === 'ZEUS_CODEX_LOGIN_REQUIRED' ? 'codex' : 'choose';
+                      dismissCurrentError();
+                      window.dispatchEvent(new CustomEvent(modelSetupRequestedEvent, { detail: step }));
+                    }}
+                  >
+                    {current.language === 'zh-CN' ? '连接模型' : 'Connect a model'}
+                  </Button>
+                ) : null}
+                {current.action ? (
+                  <Button
+                    variant="primary"
+                    size="regular"
+                    onClick={() => {
+                      /** 先关闭当前反馈，避免重复点击；失败继续使用统一错误出口。 */
+                      const action = current.action;
+                      dismissCurrentError();
+                      return Promise.resolve()
+                        .then(() => action?.onClick())
+                        .catch((error: unknown) => reportApplicationError(error, { language: current.language, title: current.title }));
+                    }}
+                  >
+                    {current.action.label}
+                  </Button>
+                ) : null}
+              </div>
             </footer>
           </section>
         </ModalPortal>
@@ -547,24 +602,31 @@ export function ApplicationErrorDialogHost(props: { language: ApplicationErrorLa
         {notice?.summary}
       </span>
       {notice ? (
-        <section className="macos-ai-app application-network-notice">
-          <span>{notice.summary}</span>
+        <section className="macos-ai-app application-network-notice" data-tone="warning">
+          <span className="zeus-notice-dot" aria-hidden="true" />
+          <span className="application-network-notice-text" data-zeus-selectable="text">
+            {notice.summary}
+          </span>
           {notice.action ? (
-            <Button
-              size="compact"
-              onClick={() => {
-                dismissNetworkNotice();
-                return Promise.resolve()
-                  .then(() => notice.action?.onClick())
-                  .catch((error: unknown) => reportApplicationError(error, { language: notice.language, action: notice.action }));
-              }}
-            >
-              {notice.action.label}
-            </Button>
+            <>
+              <span className="application-network-notice-sep" aria-hidden="true" />
+              <NoticeActionButton
+                action="primary"
+                onClick={() => {
+                  dismissNetworkNotice();
+                  return Promise.resolve()
+                    .then(() => notice.action?.onClick())
+                    .catch((error: unknown) => reportApplicationError(error, { language: notice.language, action: notice.action }));
+                }}
+              >
+                <ArrowClockwiseIcon aria-hidden="true" />
+                {notice.action.label}
+              </NoticeActionButton>
+            </>
           ) : null}
-          <Button variant="secondary" size="compact" onClick={dismissNetworkNotice}>
-            {copyByLanguage[notice.language].close}
-          </Button>
+          <NoticeActionButton action="icon" aria-label={copyByLanguage[notice.language].close} data-icon-tooltip={copyByLanguage[notice.language].close} onClick={dismissNetworkNotice}>
+            <XIcon aria-hidden="true" />
+          </NoticeActionButton>
         </section>
       ) : null}
     </>

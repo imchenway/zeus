@@ -2,6 +2,7 @@ import { MotionPresence } from '../../ui/MotionPresence.js';
 import { isMacOSPlatform, platformShortcutLabel } from '../../platform.js';
 import { temporaryWorkspaceId, normalizeSidebarConversationFilters, sidebarConversationRunStatusGroup, sidebarConversationRunStatusGroups, type SidebarConversationFilters } from '@zeus/shared';
 import { Collapsible } from '../../ui/Collapsible.js';
+import { InlineNotice, NoticeActionButton } from '../../ui/InlineNotice.js';
 import { HugeiconsIcon } from '../../ui/HugeiconsIcon.js';
 import { FileTypeIcon } from '../../code/FileTypeIcon.js';
 import { handleSourceListKeyboardNavigation } from './workspaceSupport.js';
@@ -1409,21 +1410,23 @@ export function AutomaticUpdateIndicatorButton(props: { state: AutomaticUpdateIn
 
 export function InlineRecoveryPrompt(props: { title: string; body: string; actions: InlineRecoveryAction[]; className?: string }) {
   return (
-    <section className={`project-inline-recovery-row ${props.className ?? ''}`} aria-label={props.title}>
-      <span className="project-inline-recovery-copy">
-        <strong>{props.title}</strong>
-        {props.body ? <small>{props.body}</small> : null}
-      </span>
-      {props.actions.length > 0 ? (
-        <span className="project-inline-recovery-command-rail">
-          {props.actions.map((action) => (
-            <Button unstyled key={action.label} type="button" onClick={action.onAction} disabled={action.disabled} {...controlBusyProps(action.busy === true)}>
-              {action.label}
-            </Button>
-          ))}
-        </span>
-      ) : null}
-    </section>
+    <InlineNotice
+      variant="strip"
+      tone="error"
+      aria-label={props.title}
+      className={['project-inline-recovery-row', props.className].filter(Boolean).join(' ')}
+      prefix={props.title}
+      detail={props.body || undefined}
+      actions={
+        props.actions.length > 0
+          ? props.actions.map((action, index) => (
+              <NoticeActionButton key={action.label} action={index === 0 ? 'primary' : 'secondary'} onClick={action.onAction} disabled={action.disabled} {...controlBusyProps(action.busy === true)}>
+                {action.label}
+              </NoticeActionButton>
+            ))
+          : null
+      }
+    />
   );
 }
 

@@ -9,6 +9,7 @@ import { AnimatedSize } from '../ui/AnimatedSize.js';
 import { type FormEvent, type KeyboardEvent, memo, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import { useReadingState } from '../ui/readingState.js';
 import { ArrowBendUpRightIcon as ArrowBendUpRight } from '@phosphor-icons/react/dist/csr/ArrowBendUpRight';
+import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { ClockIcon as Clock } from '@phosphor-icons/react/dist/csr/Clock';
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { TerminalWindowIcon as TerminalWindow } from '@phosphor-icons/react/dist/csr/TerminalWindow';
@@ -33,6 +34,7 @@ import { FileTypeIcon } from '../code/FileTypeIcon.js';
 import { ConversationGeneratedImage, ConversationPendingAttachmentImages, ConversationResourceCard, ConversationResourceCards, isImageResource, isPendingImageAttachment } from './ConversationResources.js';
 import { ResponseSelectionActions } from './ResponseSelectionActions.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
+import { NoticeActionButton } from '../ui/InlineNotice.js';
 import { ConversationMarkdown, ConversationImageResourcesContext, conversationMarkdownPhaseForStatus, type StructuredMessageToken } from './ConversationMarkdown.js';
 import { SessionStreamdownMarkdown } from './SessionStreamdownMarkdown.js';
 import { ResourceLoading } from '../ui/ResourceLoading.js';
@@ -886,10 +888,10 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
         </span>
       ) : null}
       {expertFailed && props.onRetryExpertExecution ? (
-        <Button
-          unstyled
-          type="button"
+        <NoticeActionButton
+          action="primary"
           className="session-expert-retry"
+          busy={retryingExpert}
           disabled={retryingExpert}
           onClick={() => {
             setRetryingExpert(true);
@@ -899,8 +901,9 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
               .finally(() => setRetryingExpert(false));
           }}
         >
+          <ArrowClockwiseIcon aria-hidden="true" />
           {retryingExpert ? labels.retryingExpert : labels.retryExpert}
-        </Button>
+        </NoticeActionButton>
       ) : null}
     </>
   );

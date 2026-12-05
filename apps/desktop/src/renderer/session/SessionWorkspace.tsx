@@ -33,6 +33,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { ArrowCounterClockwiseIcon as ArrowCounterClockwise } from '@phosphor-icons/react/dist/csr/ArrowCounterClockwise';
 import { ArrowUpIcon as ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
 import { ModelBrainIcon } from './ModelBrainIcon.js';
@@ -140,7 +141,8 @@ import { conversationSuggestionModelRef, hasAvailableConversationModel, resolveM
 import { GoalPanel, GoalRail } from './GoalPanel.js';
 import { presentModelOptions } from '../modelOptionPresentation.js';
 import { NewConversationExecutionContext } from './NewConversationExecutionContext.js';
-import { formatVisibleApplicationError, modelSetupRequestedEvent, reportApplicationError, VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
+import { formatVisibleApplicationError, modelSetupRequestedEvent, reportApplicationError, resolveInlineApplicationError } from '../ui/ApplicationErrorDialog.js';
+import { InlineNotice, NoticeActionButton } from '../ui/InlineNotice.js';
 import type { ConversationModelSetupContext } from '../settings/useModelSetup.js';
 import { reconcileTokens, selectionFromTokens, StructuredComposerInput, type StructuredComposerSelection } from './StructuredComposerInput.js';
 import { isSessionTerminalShortcut, SessionTerminalPanel, type SessionTerminalClient } from './SessionTerminal.js';
@@ -3408,18 +3410,29 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     if (props.embeddedInTask && composerReadOnly) {
       if (props.readOnlyGate) return null;
       return (
-        <p className="session-composer-unavailable" role="note">
+        <InlineNotice variant="strip" tone="neutral" role="note" className="session-composer-unavailable">
           {props.language === 'zh-CN' ? '该会话只读。可以继续查看记录，或在任务右上角新建会话。' : 'This conversation is read-only. Read its history or start a conversation from the task header.'}
-        </p>
+        </InlineNotice>
       );
     }
     /** 无可用模型时提供实际配置入口；已有运行仍保留停止和后续交互。 */
     if (props.embeddedInTask && props.capabilities && !props.capabilities.models.some((model) => model.available !== false) && !historySessionHasActiveWork(props.state)) {
       return (
-        <section className="session-composer-unavailable" role="status">
-          <span>{props.language === 'zh-CN' ? '配置可运行模型后即可在这里继续沟通。' : 'Set up a runnable model to continue this conversation.'}</span>
-          {actions.onOpenAiSettings ? <ConfigureModelButton language={props.language} onClick={() => actions.onOpenAiSettings?.('models')} /> : null}
-        </section>
+        <InlineNotice
+          variant="strip"
+          tone="neutral"
+          role="status"
+          className="session-composer-unavailable"
+          actions={
+            actions.onOpenAiSettings ? (
+              <NoticeActionButton action="primary" aria-haspopup="dialog" onClick={() => actions.onOpenAiSettings?.('models')}>
+                {props.language === 'zh-CN' ? '配置模型' : 'Set up models'}
+              </NoticeActionButton>
+            ) : null
+          }
+        >
+          {props.language === 'zh-CN' ? '配置可运行模型后即可在这里继续沟通。' : 'Set up a runnable model to continue this conversation.'}
+        </InlineNotice>
       );
     }
     const interactionAuthorityMissing = props.state.queue?.state.type === 'paused' && props.state.queue.state.reason === 'interaction_authority_missing';
@@ -3580,11 +3593,27 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         <ArrowCounterClockwise aria-hidden="true" weight="regular" />
         <span>{props.readOnlyGate.busy ? (props.language === 'zh-CN' ? '正在重新打开…' : 'Reopening…') : props.readOnlyGate.actionLabel}</span>
       </Button>
-      {props.readOnlyGate.error ? (
-        <div role="alert">
-          <VisibleApplicationError error={props.readOnlyGate.error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
-        </div>
-      ) : null}
+      {props.readOnlyGate.error
+        ? (() => {
+            const zh = props.language === 'zh-CN';
+            const { summary, openDetails } = resolveInlineApplicationError(props.readOnlyGate.error, { language: zh ? 'zh-CN' : 'en' });
+            return (
+              <InlineNotice
+                variant="inline"
+                tone="error"
+                actions={
+                  openDetails ? (
+                    <NoticeActionButton action="details" onClick={openDetails}>
+                      {zh ? '查看详情' : 'View details'}
+                    </NoticeActionButton>
+                  ) : null
+                }
+              >
+                {summary}
+              </InlineNotice>
+            );
+          })()
+        : null}
     </div>
   ) : null;
 
@@ -3774,11 +3803,28 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         </header>
       ) : null}
 
-      {conversationSurfaceError ? (
-        <p className="session-composer-unavailable" role="alert">
-          <VisibleApplicationError error={conversationSurfaceError} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
-        </p>
-      ) : null}
+      {conversationSurfaceError
+        ? (() => {
+            const zh = props.language === 'zh-CN';
+            const { summary, openDetails } = resolveInlineApplicationError(conversationSurfaceError, { language: zh ? 'zh-CN' : 'en' });
+            return (
+              <InlineNotice
+                variant="strip"
+                tone="error"
+                className="session-composer-unavailable"
+                actions={
+                  openDetails ? (
+                    <NoticeActionButton action="details" onClick={openDetails}>
+                      {zh ? '查看详情' : 'View details'}
+                    </NoticeActionButton>
+                  ) : null
+                }
+              >
+                {summary}
+              </InlineNotice>
+            );
+          })()
+        : null}
 
       {legacy && props.conversation ? (
         <>
@@ -3888,28 +3934,34 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                   <div ref={bottomInputRef} className="session-bottom-input" data-plan-refinement-transition={outgoingPlan ? true : undefined}>
                     {renderBottomInteraction()}
                     {transcriptPreparationError ? (
-                      <p className="session-composer-unavailable" role="status">
-                        <span>
-                          {props.language === 'zh-CN'
-                            ? transcriptPreparationError.message
-                            : transcriptPreparationError.retryable
-                              ? 'Conversation history is still being prepared. Try again later.'
-                              : 'Conversation history could not be prepared. View the error details.'}
-                        </span>
-                        {transcriptPreparationError.retryable && actions.onReconnect ? (
-                          <Button unstyled type="button" onClick={() => actions.onReconnect?.()}>
-                            {props.language === 'zh-CN' ? '重试' : 'Retry'}
-                          </Button>
-                        ) : (
-                          <Button unstyled type="button" onClick={() => reportApplicationError(transcriptPreparationError, { language: props.language === 'zh-CN' ? 'zh-CN' : 'en' })}>
-                            {props.language === 'zh-CN' ? '查看详情' : 'View details'}
-                          </Button>
-                        )}
-                      </p>
+                      <InlineNotice
+                        variant="strip"
+                        tone={transcriptPreparationError.retryable ? 'warning' : 'error'}
+                        role="status"
+                        className="session-composer-unavailable"
+                        actions={
+                          transcriptPreparationError.retryable && actions.onReconnect ? (
+                            <NoticeActionButton action="primary" onClick={() => actions.onReconnect?.()}>
+                              <ArrowClockwiseIcon aria-hidden="true" />
+                              {props.language === 'zh-CN' ? '重试' : 'Retry'}
+                            </NoticeActionButton>
+                          ) : (
+                            <NoticeActionButton action="details" onClick={() => reportApplicationError(transcriptPreparationError, { language: props.language === 'zh-CN' ? 'zh-CN' : 'en' })}>
+                              {props.language === 'zh-CN' ? '查看详情' : 'View details'}
+                            </NoticeActionButton>
+                          )
+                        }
+                      >
+                        {props.language === 'zh-CN'
+                          ? transcriptPreparationError.message
+                          : transcriptPreparationError.retryable
+                            ? 'Conversation history is still being prepared. Try again later.'
+                            : 'Conversation history could not be prepared. View the error details.'}
+                      </InlineNotice>
                     ) : props.state?.transcriptInitializing && props.state.snapshot ? (
-                      <p className="session-composer-unavailable" role="status">
+                      <InlineNotice variant="strip" tone="neutral" role="status" busy className="session-composer-unavailable">
                         {props.language === 'zh-CN' ? '正在准备会话历史，当前内容已保留。' : 'Preparing conversation history. Your current content is preserved.'}
-                      </p>
+                      </InlineNotice>
                     ) : null}
                     {props.readOnlyGate ? (
                       taskReadOnlyAction
@@ -5066,9 +5118,9 @@ export function NewConversationComposer(props: {
       onDrop={inputResources.handleDrop}
     >
       {offlineSubmission ? (
-        <p className="session-composer-unavailable" role="status">
+        <InlineNotice variant="strip" tone="warning" role="status" className="session-composer-unavailable">
           {offlineSubmission === 'unconfirmed' ? (props.language === 'zh-CN' ? '暂未确认发送结果，联网后可重试。' : 'Delivery is unconfirmed. Retry when you’re back online.') : offlineNetworkNotice(props.language)}
-        </p>
+        </InlineNotice>
       ) : null}
       <ConversationComposerAttachments
         attachments={composerState.attachments}

@@ -29,12 +29,34 @@ import {
 } from '@zeus/shared';
 import type { SessionUiLanguage } from './ThreadItemView.js';
 import { CodeCommentPanel } from './CodeCommentPanel.js';
-import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
+import { resolveInlineApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { TaskGitDiffTable } from '../task/TaskGitDiffTable.js';
 import type { TaskGitFileDiff } from './sessionTypes.js';
 import { Button } from '../ui/Button.js';
+import { InlineNotice, NoticeActionButton } from '../ui/InlineNotice.js';
 
 type ChangeAction = 'undo' | 'reapply';
+
+function renderTurnChangeError(error: unknown, zh: boolean, className: string) {
+  const { summary, openDetails } = resolveInlineApplicationError(error, { language: zh ? 'zh-CN' : 'en' });
+  return (
+    <InlineNotice
+      variant="strip"
+      edge="docked"
+      tone="error"
+      className={className}
+      actions={
+        openDetails ? (
+          <NoticeActionButton action="details" onClick={openDetails}>
+            {zh ? '详情' : 'Details'}
+          </NoticeActionButton>
+        ) : null
+      }
+    >
+      {summary}
+    </InlineNotice>
+  );
+}
 
 /** 文件摘要始终允许进入审阅；正文缺失时由既有读取入口补齐。 */
 export function TurnChangeCard(props: {
@@ -145,16 +167,8 @@ export function TurnChangeCard(props: {
         </header>
       )}
       {/* 不可恢复只影响操作能力；真正的操作冲突才显示错误。 */}
-      {changeSet.conflict && changeSet.state !== 'unavailable' ? (
-        <p className="session-turn-change-error" role="alert">
-          <VisibleApplicationError error={changeSet.conflict} language={zh ? 'zh-CN' : 'en'} />
-        </p>
-      ) : null}
-      {error && error !== changeSet.conflict?.message && error !== changeSet.unavailableReason ? (
-        <p className="session-turn-change-error" role="alert">
-          <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />
-        </p>
-      ) : null}
+      {changeSet.conflict && changeSet.state !== 'unavailable' ? renderTurnChangeError(changeSet.conflict, zh, 'session-turn-change-error') : null}
+      {error && error !== changeSet.conflict?.message && error !== changeSet.unavailableReason ? renderTurnChangeError(error, zh, 'session-turn-change-error') : null}
       {!canReview && visibleFiles.length ? (
         <AnimatedSize changeKey={expanded}>
           <ul className="session-turn-change-files">
@@ -475,16 +489,8 @@ export function TurnDiffWorkspace(props: {
     <section className="session-context-workspace" aria-label={zh ? '变更审核' : 'Change review'}>
       {props.toolbarHost ? createPortal(header, props.toolbarHost) : header}
       {/* 审核不展示撤销资格提示，实际操作冲突继续显示错误。 */}
-      {changeSet.conflict && changeSet.state !== 'unavailable' ? (
-        <p className="session-turn-change-error session-turn-diff-error" role="alert">
-          <VisibleApplicationError error={changeSet.conflict} language={zh ? 'zh-CN' : 'en'} />
-        </p>
-      ) : null}
-      {error && error !== changeSet.conflict?.message && error !== changeSet.unavailableReason ? (
-        <p className="session-turn-change-error session-turn-diff-error" role="alert">
-          <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />
-        </p>
-      ) : null}
+      {changeSet.conflict && changeSet.state !== 'unavailable' ? renderTurnChangeError(changeSet.conflict, zh, 'session-turn-change-error session-turn-diff-error') : null}
+      {error && error !== changeSet.conflict?.message && error !== changeSet.unavailableReason ? renderTurnChangeError(error, zh, 'session-turn-change-error session-turn-diff-error') : null}
       <div className="session-turn-diff-layout" ref={layoutRef} style={{ gridTemplateColumns: filesOpen ? `${visibleTreeWidth}px 8px minmax(0, 1fr)` : 'minmax(0, 1fr)' }}>
         <nav id={filesId} className="session-turn-diff-files" ref={filesRef} hidden={!filesOpen} aria-label={zh ? '变更文件' : 'Changed files'}>
           <TurnDiffDirectory files={directoryFiles} prefix="" depth={0} activeFileId={activeFile?.id} language={props.language} onSelect={setActiveFileId} />

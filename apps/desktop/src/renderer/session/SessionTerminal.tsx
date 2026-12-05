@@ -20,10 +20,11 @@ import type {
 } from '../apiClient.js';
 
 import { TerminalTabs } from '../features/runtime/TerminalTabs.js';
-import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
+import { resolveInlineApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { observeTerminalTheme, terminalDisplayOptions } from '../features/runtime/terminalPresentation.js';
 import { TerminalSearchBar, TerminalSearchButton, useTerminalSearch } from '../features/runtime/TerminalSearch.js';
 import { Button } from '../ui/Button.js';
+import { InlineNotice, NoticeActionButton } from '../ui/InlineNotice.js';
 
 const integratedTerminalCommand = 'sh';
 const integratedTerminalScript = 'exec "${SHELL:-sh}" -l';
@@ -516,14 +517,34 @@ export const SessionTerminalPanel = memo(function SessionTerminalPanel(props: Se
         </Button>
       </header>
       <TerminalSearchBar search={search} language={props.language} />
-      {error ? (
-        <div className="session-terminal-error" role="alert">
-          <VisibleApplicationError error={error} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />
-          <Button unstyled type="button" onClick={() => setError(null)} aria-label={copy.cancel}>
-            <X aria-hidden="true" />
-          </Button>
-        </div>
-      ) : null}
+      {error
+        ? (() => {
+            const zh = props.language === 'zh-CN';
+            const { summary, openDetails } = resolveInlineApplicationError(error, { language: zh ? 'zh-CN' : 'en' });
+            return (
+              <InlineNotice
+                variant="strip"
+                edge="docked"
+                tone="error"
+                className="session-terminal-error"
+                actions={
+                  <>
+                    {openDetails ? (
+                      <NoticeActionButton action="details" onClick={openDetails}>
+                        {zh ? '详情' : 'Details'}
+                      </NoticeActionButton>
+                    ) : null}
+                    <NoticeActionButton action="icon" onClick={() => setError(null)} aria-label={copy.cancel} data-icon-tooltip={copy.cancel}>
+                      <X aria-hidden="true" />
+                    </NoticeActionButton>
+                  </>
+                }
+              >
+                {summary}
+              </InlineNotice>
+            );
+          })()
+        : null}
       <div ref={bodyRef} className="session-terminal-body" role="tabpanel" id={panelId} aria-labelledby={activeSessionId ? `${panelId}-${activeSessionId}` : undefined}>
         {phase.kind === 'loading' ? (
           <TerminalEmptyState icon={<CircleNotch className="session-terminal-spinner" aria-hidden="true" />} title={copy.loading} />

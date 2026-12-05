@@ -1892,70 +1892,28 @@
   white-space: normal;
 }
 
-/* 错误摘要与详情保持同一行；完整长文继续通过已有详情入口读取。 */
-.session-codex-parity-v1 .session-message-delivery-error {
-  align-items: center;
-  display: flex;
-  min-inline-size: 0;
-}
-
-.session-codex-parity-v1 .session-message-delivery-error > span {
-  min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.session-codex-parity-v1 .session-message-delivery-error > button {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-
-.session-codex-parity-v1 .session-message-delivery-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-block-start: 8px;
-}
-
-/* 状态没有可用操作时，不为隐藏按钮保留空白行。 */
-.session-codex-parity-v1 .session-message-delivery-feedback .session-message-delivery-actions:empty {
-  display: none;
-}
-
-.session-codex-parity-v1 .session-message-delivery-actions button {
-  background: transparent;
-  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
-  border-radius: 6px;
-  color: inherit;
-  cursor: pointer;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.5;
-  min-block-size: 30px;
-  padding: 5px 10px;
-}
-
-.session-codex-parity-v1 .session-message-delivery-actions button:disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-
 /* 历史问题保留轻量回答入口，已移除底部独立提醒。 */
 .session-codex-parity-v1 .session-async-question .session-message-delivery-actions {
   align-items: center;
   color: var(--session-text-muted);
+  display: flex;
+  flex-wrap: wrap;
   font-size: 12px;
   gap: 10px;
+  margin-block-start: 8px;
 }
 
 .session-codex-parity-v1 .session-async-question .session-message-delivery-actions button {
   background: var(--session-canvas);
-  border-color: transparent;
+  border: 1px solid transparent;
   border-radius: 8px;
   color: var(--session-text);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
   font-weight: 550;
+  line-height: 1.5;
+  min-block-size: 30px;
   padding: 5px 12px;
 }
 
@@ -1980,91 +1938,26 @@
   outline-offset: 2px;
 }
 
-/* 模型错误和消息状态沿用同一提示外观及正文列宽，留白只由父容器提供。 */
-.session-codex-parity-v1 .session-turn-failure {
-  align-items: center;
-  background: var(--session-canvas);
-  border: 1px solid var(--session-line);
-  border-radius: 999px;
-  box-sizing: border-box;
-  color: var(--session-text);
-  display: flex;
-  gap: 12px;
+/* 会话报错与创建失败复用共享墨轨信标，左缘与「流光墨轨」共轴。 */
+.session-codex-parity-v1 :is(.session-turn-failure, .session-creation-status.zeus-notice-beacon) {
+  flex: 0 0 auto;
   inline-size: min(var(--session-thread-max), 100%);
-  margin-inline: auto;
-  min-block-size: 48px;
-  /* 网格内允许错误摘要收缩，窄分栏仍保留详情与重试按钮。 */
-  min-inline-size: 0;
-  padding: 10px 16px;
+  justify-self: start;
+  max-inline-size: min(100%, 44rem);
+  margin-inline: 0 auto;
 }
 
-.session-codex-parity-v1 .session-turn-failure-icon {
-  align-items: center;
-  block-size: 20px;
-  display: flex;
-  flex: 0 0 20px;
-  inline-size: 20px;
-  justify-content: center;
+/* 顶部附件加载失败贴合正文顶边，与面板内嵌横条保持一致。 */
+.session-codex-parity-v1 .session-resource-load-error {
+  flex: 0 0 auto;
 }
 
-.session-codex-parity-v1 .session-turn-failure-icon svg {
-  block-size: 100%;
-  display: block;
-  fill: none;
-  inline-size: 100%;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-width: 2;
-}
-
-.session-codex-parity-v1 .session-turn-failure-message {
-  flex: 1;
-  /* 正文与操作并排：胶囊很宽，按钮不必单独占一行把提示撑高。 */
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0 12px;
-  min-inline-size: 0;
-  font-size: 14px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-/* 前缀、摘要和详情图标共用居中行，避免行内基线与不同字号造成上下偏移。 */
-.session-codex-parity-v1 .session-turn-failure-message > span:not(.session-message-delivery-actions) {
-  align-items: center;
-  display: flex;
-  min-inline-size: 0;
-}
-
-.session-codex-parity-v1 .session-turn-failure-message .application-error-inline {
-  font-size: inherit;
-  line-height: inherit;
-}
-
-/* 会话错误摘要可随可用宽度换行，保留完整原因。 */
-.session-codex-parity-v1 .session-turn-failure-summary .application-error-inline-summary {
-  white-space: normal;
-}
-
-/* 消息状态的操作行跟在正文右侧，位置与同族的传输失败提示保持一致。 */
-.session-codex-parity-v1 .session-turn-failure-message > .session-message-delivery-actions {
-  grid-column: 2;
-  flex-wrap: nowrap;
-  margin-block-start: 0;
-}
-
-/* 窄分栏没有并排空间时退回上下堆叠，避免正文与按钮互相挤压。 */
-@container (max-width: 560px) {
-  .session-codex-parity-v1 .session-turn-failure-message {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .session-codex-parity-v1 .session-turn-failure-message > .session-message-delivery-actions {
-    grid-column: 1;
-    flex-wrap: wrap;
-    margin-block-start: 8px;
-  }
+/* 输入区上方状态条沿用输入区宽度与留白。 */
+.session-codex-parity-v1 .session-composer-unavailable {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  inline-size: min(var(--session-composer-max), calc(100% - (2 * var(--session-gutter))));
+  margin: 8px auto 6px;
 }
 
 /* 目标摘要沿用输入框的宽度和两侧留白，避免分栏时独立撑满。 */
@@ -2886,7 +2779,6 @@
   opacity: 0.48;
 }
 
-.session-codex-parity-v1 .session-terminal-error > button:focus-visible,
 .session-codex-parity-v1 .session-terminal-empty-state > button:focus-visible,
 .session-codex-parity-v1 .session-terminal-resizer:focus-visible {
   box-shadow: 0 0 0 3px var(--session-focus);
@@ -2941,55 +2833,9 @@
   user-select: none;
 }
 
-/* 错误提示保留独立关闭控件；终端标签与工具栏使用共享样式。 */
-.session-codex-parity-v1 .session-terminal-error > button {
-  align-items: center;
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  display: inline-flex;
-  justify-content: center;
-  padding: 0;
-}
-
-.session-codex-parity-v1 .session-terminal-error > button:hover:not(:disabled) {
-  background: var(--session-control-hover);
-}
-
+/* 终端报错条复用共享信标横条，仅保留自身不收缩布局属性。 */
 .session-codex-parity-v1 .session-terminal-error {
-  align-items: center;
-  background: color-mix(in srgb, var(--session-danger) 7%, var(--session-canvas));
-  border-block-end: 1px solid color-mix(in srgb, var(--session-danger) 26%, var(--session-line-soft));
-  display: flex;
   flex: 0 0 auto;
-  gap: 8px;
-  min-block-size: 38px;
-  padding: 5px 10px;
-}
-
-.session-codex-parity-v1 .session-terminal-error {
-  color: var(--session-danger);
-  font-size: 12px;
-}
-
-.session-codex-parity-v1 .session-terminal-error > span {
-  flex: 1 1 auto;
-  min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.session-codex-parity-v1 .session-terminal-error > button {
-  block-size: 24px;
-  flex: 0 0 24px;
-  inline-size: 24px;
-}
-
-.session-codex-parity-v1 .session-terminal-error > svg {
-  block-size: 16px;
-  flex: 0 0 16px;
-  inline-size: 16px;
 }
 
 .session-codex-parity-v1 .session-terminal-empty-state > button {
@@ -5237,18 +5083,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   margin: 6px 0 0;
 }
 .session-information-error {
-  display: flex;
-  gap: 8px;
   margin-top: 10px;
-}
-.session-information-error > button {
-  background: var(--session-control-hover);
-  border: 0;
-  border-radius: 5px;
-  color: var(--session-text);
-  cursor: pointer;
-  font-size: 11px;
-  padding: 4px 8px;
 }
 
 .session-codex-parity-v1 .session-runtime-code-value {
@@ -5364,6 +5199,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
     .session-turn-process-control,
     .session-transcript-empty,
     .session-transcript-thinking,
+    .session-turn-failure,
+    .session-creation-status,
     .session-latest-turn-spacer
   ) {
   flex: 0 0 auto;
@@ -9518,7 +9355,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 }
 
 /* 交互与提示卡片在超宽阅读区左对齐并限制最大幅宽，避免按钮与摘要在宽屏两端拉散。 */
-.session-codex-parity-v1 :is(.session-transcript, .session-transcript-window-row) > :where(.session-plan-summary, .session-answered-request, .session-question-panel, .session-turn-failure, .session-turn-change-card) {
+.session-codex-parity-v1 :is(.session-transcript, .session-transcript-window-row) > :where(.session-plan-summary, .session-answered-request, .session-question-panel, .session-turn-change-card) {
   justify-self: start;
   margin-inline: 0 auto;
   max-inline-size: min(100%, 56rem);
@@ -10234,8 +10071,9 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   inline-size: 32px;
 }
 
-.session-codex-parity-v1 :where(.session-turn-change-error, .session-turn-change-notice) {
+.session-codex-parity-v1 .session-turn-change-notice {
   align-items: flex-start;
+  color: var(--session-text-muted);
   display: flex;
   font-size: 12px;
   gap: 7px;
@@ -10243,21 +10081,14 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   padding: 9px 14px;
 }
 
-/* 无法撤销是已知能力限制；仅真实操作冲突使用红色告警。 */
-.session-codex-parity-v1 .session-turn-change-notice {
-  color: var(--session-text-muted);
-}
-
-.session-codex-parity-v1 .session-turn-change-error {
-  background: color-mix(in oklab, var(--session-danger) 8%, transparent);
-  border-block: 1px solid color-mix(in oklab, var(--session-danger) 24%, var(--session-line));
-  color: var(--session-danger);
-}
-
-.session-codex-parity-v1 :where(.session-turn-change-error, .session-turn-change-notice) svg {
+.session-codex-parity-v1 .session-turn-change-notice svg {
   block-size: 16px;
   flex: 0 0 auto;
   inline-size: 16px;
+}
+
+.session-codex-parity-v1 .session-turn-change-error {
+  margin: 0;
 }
 
 .session-codex-parity-v1 .session-turn-change-files {
@@ -12435,10 +12266,12 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   z-index: 2;
 }
 
+/* 分页失败时恢复指针交互，确保内置「查看详情」按钮可正常点击。 */
 .session-codex-parity-v1 .session-v2-history-status[data-state='error'] {
-  background: color-mix(in oklab, var(--session-danger) 7%, var(--session-canvas));
-  border-color: color-mix(in oklab, var(--session-danger) 25%, var(--session-line-soft));
-  color: var(--session-danger);
+  border-radius: 10px;
+  box-shadow: 0 6px 20px -10px rgb(15 23 42 / 0.16);
+  padding: 6px 10px 6px 12px;
+  pointer-events: auto;
 }
 
 .session-codex-parity-v1 :where(.session-v2-content, .session-v2-deferred-artifacts) button {
@@ -12562,52 +12395,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   }
 }
 
-.session-creation-status {
-  align-items: center;
-  display: grid;
-  flex: 0 0 auto;
-  gap: 9px;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  inline-size: min(var(--session-thread-max), 100%);
-  margin-inline: auto;
-  min-block-size: 32px;
-  padding: 4px 0;
-  color: var(--session-text-muted);
-  font-size: 12px;
-}
-
-.session-creation-status.is-failed {
-  align-items: flex-start;
-  color: var(--session-danger);
-  display: flex;
-  flex-wrap: wrap;
-}
-
-.session-creation-status-error {
-  flex: 1 1 30rem;
-  min-inline-size: 0;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-
-.session-creation-status.is-warning {
-  color: var(--session-warning);
-}
-
-.session-creation-status button {
-  background: transparent;
-  border: 1px solid var(--session-line);
-  border-radius: 7px;
-  color: var(--session-text);
-  flex: 0 0 auto;
-  inline-size: max-content;
-  margin-inline-start: auto;
-  min-block-size: 28px;
-  min-inline-size: 24px;
-  padding-inline: 9px;
-  white-space: nowrap;
-}
-
 .session-connection-symbol {
   animation: session-connection-pulse 700ms ease-in-out infinite;
   block-size: 20px;
@@ -12619,18 +12406,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   block-size: 100%;
   inline-size: 100%;
   overflow: visible;
-}
-
-.session-creation-failure-symbol {
-  align-items: center;
-  block-size: 18px;
-  border: 1.4px solid currentColor;
-  border-radius: 999px;
-  display: inline-flex;
-  font-size: 11px;
-  font-weight: 700;
-  inline-size: 18px;
-  justify-content: center;
 }
 
 @keyframes session-connection-pulse {
@@ -13102,14 +12877,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 
 .session-codex-parity-v1 .session-expert-retry {
   align-self: flex-start;
-  background: transparent;
-  border: 1px solid color-mix(in srgb, var(--session-danger) 34%, var(--session-line));
-  border-radius: 7px;
-  color: var(--session-danger);
-  font-size: 11px;
-  margin-block-start: 7px;
-  min-block-size: 28px;
-  padding-inline: 9px;
+  margin-block-start: 8px;
 }
 
 .session-codex-parity-v1 .structured-composer-empty {
@@ -14297,24 +14065,10 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   padding: 0;
 }
 
-.session-workspace-root .session-subagent-boundary-notice {
-  background: color-mix(in oklab, var(--session-warning) 8%, var(--session-canvas));
-  border-block-end: 1px solid color-mix(in oklab, var(--session-warning) 24%, var(--session-line-soft));
-  color: var(--session-text-muted);
-  display: grid;
-  font-size: 11px;
-  gap: 3px;
-  padding: 9px clamp(12px, 3vw, 28px);
-}
-
-.session-workspace-root .session-subagent-boundary-notice strong {
-  color: var(--session-text);
-  font-weight: 650;
-}
-
-.session-workspace-root .session-subagent-boundary-notice :where(span, small) {
-  line-height: 16px;
-  overflow-wrap: anywhere;
+.session-workspace-root .session-subagent-boundary-notice,
+.session-workspace-root .session-subagent-error {
+  flex: 0 0 auto;
+  margin: 0;
 }
 
 .session-workspace-root .session-subagent-thread > .session-transcript-shell {
@@ -14330,44 +14084,15 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   padding: 12px 16px 0;
 }
 
-.session-workspace-root .session-subagent-status,
-.session-workspace-root .session-subagent-error {
-  box-sizing: border-box;
-  color: var(--session-text-muted);
-  margin: 0;
-}
-
 .session-workspace-root .session-subagent-status {
   align-items: center;
+  box-sizing: border-box;
+  color: var(--session-text-muted);
   display: flex;
   font-size: 12px;
   gap: 8px;
+  margin: 0;
   padding: 12px 16px;
-}
-
-.session-workspace-root .session-subagent-error {
-  align-items: start;
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  font-size: 12px;
-  gap: 4px;
-  overflow-wrap: anywhere;
-  padding: 12px 16px;
-}
-
-.session-workspace-root .session-subagent-error strong {
-  color: var(--session-danger);
-  font-size: 13px;
-}
-
-.session-workspace-root .session-subagent-error > button {
-  background: var(--session-control);
-  border: 1px solid var(--session-line);
-  border-radius: 7px;
-  color: var(--session-text);
-  min-block-size: 28px;
-  padding: 4px 10px;
 }
 
 /* ZEUS-0306：队列靠近输入区完整呈现。 */
@@ -15452,14 +15177,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   min-height: 1px;
   color: var(--session-text-muted);
   font-size: 13px;
-}
-.session-codex-parity-v1 .session-navigation-placeholder > button {
-  border: 0;
-  background: transparent;
-  color: var(--session-text);
-  padding: 4px 8px;
-  text-decoration: underline;
-  cursor: pointer;
 }
 
 /* 触摸设备保留逐条可操作面积，刻度数量与键盘顺序不变。 */

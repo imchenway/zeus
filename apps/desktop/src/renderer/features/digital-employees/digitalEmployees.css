@@ -54,15 +54,31 @@
   margin: 12px 0 0;
   padding: 8px 10px;
   border: 0;
-  border-radius: 8px;
-  font-size: 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
+/* 错误反馈对齐共享 7px 语义信标柔雾横条，不再使用粉红描边 Alert 盒。 */
 .macos-ai-app .digital-employee-feedback.is-error {
-  /* 普通反馈不描边，错误状态继续保留原来的红色提示。 */
-  border: 1px solid color-mix(in oklab, var(--zeus-danger, #d14b55) 42%, var(--zeus-control-border));
-  color: var(--zeus-danger, #b73542);
-  background: color-mix(in oklab, var(--zeus-danger, #d14b55) 7%, transparent);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 8px 12px;
+  border: 0;
+  color: var(--zeus-product-text);
+  background: var(--zeus-notice-error-wash);
+}
+
+.macos-ai-app .digital-employee-feedback.is-error::before {
+  content: '';
+  flex: 0 0 7px;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--zeus-notice-error-dot);
+  box-shadow: 0 0 0 2.5px var(--zeus-notice-error-halo);
 }
 
 .macos-ai-app .digital-employee-master-detail {
@@ -2551,21 +2567,7 @@
   border-radius: 8px;
 }
 
-/* 会话不可编辑时显示可解释的状态；配置入口继续调用共享模型设置。 */
-.macos-ai-app .session-composer-unavailable {
-  margin: 12px 16px;
-  padding: 14px 16px;
-  border: 1px solid var(--zeus-product-line-soft);
-  border-radius: 12px;
-  color: var(--zeus-product-muted);
-  font-size: 13px;
-  line-height: 1.6;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.macos-ai-app .session-composer-unavailable button,
+/* 工具栏里的配置入口与相邻按钮等高，窄窗口保留完整动作名称。 */
 .macos-ai-app .session-composer-command-row .session-configure-model-button {
   background: transparent;
   border: 0;
@@ -2573,10 +2575,6 @@
   font: inherit;
   cursor: pointer;
   flex-shrink: 0;
-}
-
-/* 工具栏里的配置入口与相邻按钮等高，窄窗口保留完整动作名称。 */
-.session-composer-command-row .session-configure-model-button {
   min-block-size: 32px;
   white-space: nowrap;
 }

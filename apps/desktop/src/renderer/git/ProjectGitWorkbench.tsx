@@ -69,11 +69,11 @@ import { PencilSimpleIcon as PencilSimple } from '@phosphor-icons/react/dist/csr
 import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { TagIcon as Tag } from '@phosphor-icons/react/dist/csr/Tag';
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
-import { WarningCircleIcon as WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import type { ProjectGitBranchComparison, ProjectGitBranchComparisonQuery, ProjectGitHistoryAction, ProjectGitLogInfo } from '@zeus/git-core';
 import type { DashboardClient, GitDiffSummary, ProjectGitAction, ProjectGitCommitDetail, ProjectGitOperationRecord, ProjectGitRepositoryWorkbenchItem, ProjectGitWorkbenchSnapshot, ProjectRecord } from '../apiClient.js';
 import { Button } from '../ui/Button.js';
+import { InlineNotice, NoticeActionButton } from '../ui/InlineNotice.js';
 import { ModalPortal } from '../ui/ModalPortal.js';
 import { formatVisibleApplicationError, reportApplicationError, VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { SideBySideDiff } from './ProjectGitDiffViewer.js';
@@ -1692,16 +1692,19 @@ export function ProjectGitWorkbench(props: ProjectGitWorkbenchProps) {
       </MotionPresence>
 
       {conflictCount > 0 ? (
-        <section className="project-git-conflict-banner" role="alert">
-          <WarningCircle aria-hidden="true" />
-          <span>
-            <strong>{zh ? `存在 ${conflictCount} 个冲突文件` : `${conflictCount} conflicted files`}</strong>
-            <small>{zh ? '请在代码交付弹窗逐个检查冲突，解决后暂存文件，再继续合并或变基。' : 'Review each file in Code Delivery, stage resolved files, then continue the merge or rebase.'}</small>
-          </span>
-          <Button variant="secondary" size="compact" onClick={openCommit}>
-            {zh ? '处理冲突' : 'Resolve conflicts'}
-          </Button>
-        </section>
+        <InlineNotice
+          variant="strip"
+          edge="docked"
+          tone="error"
+          className="project-git-conflict-banner"
+          prefix={zh ? `存在 ${conflictCount} 个冲突文件` : `${conflictCount} conflicted files`}
+          detail={zh ? '请在代码交付弹窗逐个检查冲突，解决后暂存文件，再继续合并或变基。' : 'Review each file in Code Delivery, stage resolved files, then continue the merge or rebase.'}
+          actions={
+            <NoticeActionButton action="primary" onClick={openCommit}>
+              {zh ? '处理冲突' : 'Resolve conflicts'}
+            </NoticeActionButton>
+          }
+        />
       ) : null}
 
       {/* 工具栏跨越整个 Git 工作区，底线与左右工作面同时衔接。 */}
