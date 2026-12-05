@@ -28,13 +28,18 @@
   position: absolute;
 }
 
-/* 允许直接划选复制图表内文字，作用域限定在画布容器而不影响缩放按钮。 */
+/* 画布与非文字图形禁选，避免拖出字形边缘时命中背景斜纹或分组框导致断选与倒选。 */
 .session-mermaid-preview div:has(> [data-mermaid-wrapper]),
 .session-mermaid-preview [data-mermaid-wrapper],
 .session-mermaid-preview [data-mermaid-wrapper] svg,
 .session-mermaid-preview [data-mermaid-wrapper] svg * {
-  -webkit-user-select: text !important;
-  user-select: text !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
+/* 仅排除 SVG 图形层的指针命中，既防拖选误撞斜纹与边框，也不阻断放大态空白区域平移。 */
+.session-mermaid-preview [data-mermaid-wrapper] svg :is(path, rect, circle, ellipse, line, polygon, polyline, image, use):not(foreignObject *) {
+  pointer-events: none !important;
 }
 
 /* 未放大或未平移时默认展示常规指针，避免误导用户只能拖动画布。 */
@@ -43,8 +48,25 @@
   cursor: default !important;
 }
 
-/* 图表文字始终可命中并展示文本光标，覆盖 Mermaid 内部样式的高优先级规则。 */
+/* 仅图表文字开放划选并展示文本光标，覆盖 Mermaid 内部样式的高优先级规则。 */
 .session-mermaid-preview [data-mermaid-wrapper] svg :is(text, tspan, textPath, foreignObject, foreignObject *) {
+  -webkit-user-select: text !important;
+  user-select: text !important;
   cursor: text !important;
   pointer-events: auto !important;
+}
+
+/* 多行居中文字用包围盒承接指针，避免框内留白与行缝间光标频繁跳回箭头。 */
+.session-mermaid-preview [data-mermaid-wrapper] svg text {
+  pointer-events: bounding-box !important;
+}
+
+/* 图表文字使用明暗适配的不透明浅品牌紫选区底色，消除多行 tspan 重叠深条纹及斜纹脏混色。 */
+.session-mermaid-preview [data-mermaid-wrapper] svg ::selection {
+  background: light-dark(
+    color-mix(in srgb, var(--session-accent, var(--zeus-brand-primary, #6155d8)) 20%, var(--session-canvas, #fff)),
+    color-mix(in srgb, var(--session-accent, var(--zeus-brand-primary, #6155d8)) 42%, var(--session-canvas, #181818))
+  );
+  color: var(--session-text, light-dark(#222529, #ebebeb));
+  fill: var(--session-text, light-dark(#222529, #ebebeb));
 }
