@@ -1,14 +1,24 @@
-import { useContext, useEffect, type RefObject } from 'react';
+import { useContext, useEffect, useRef, type RefObject } from 'react';
 import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 
-/** The desktop bridge carries measurements only. */
+/** 桌面桥接仅传递频谱测量值，不传递原始音频。 */
 type Spectrum = { hzPerBin: number; rms: number; powers: string };
-/** A null frame releases all active animation after an interruption. */
+/** 空帧表示采集已中断，所有活动刻度复位到静置样式。 */
 const spectrumListeners = new Set<(frame: Spectrum | null) => void>();
-/** Capture is requested once per renderer, shared by its visible navigators. */
+/** 每个渲染进程只维护一次共享订阅，由可见导航条复用。 */
 let captureRequested = false;
-/** Release both IPC listeners when the last visible rail disappears. */
+/** 最后一个可见导航条离开时释放 IPC 监听。 */
 let releaseBridge: (() => void) | undefined;
+
+/** 刻度 DOM 引用、平滑强度与对数频段边界，独立于音频订阅生命周期更新。 */
+type TickSpectrumState = {
+  rowKeys: string[];
+  ticks: (HTMLButtonElement | undefined)[];
+  levels: Float32Array;
+  edges: number[];
+};
+
+const EMPTY_TICK_STATE: TickSpectrumState = { rowKeys: [], ticks: [], levels: new Float32Array(0), edges: [] };
 
 /** Reconcile rail mounts in the same turn before touching the shared tap. */
 function reconcileCapture(): void {
@@ -58,18 +68,44 @@ function powerAt(prefix: Float64Array, edge: number): number {
 export function useConversationAudio(railRef: RefObject<HTMLElement | null>, buttonsRef: RefObject<Map<string, HTMLButtonElement>>, entries: readonly { rowKey: string }[]): void {
   /** 隐藏保留页不订阅音频频谱，切回前台再恢复。 */
   const retainedVisible = useContext(ConversationVisibilityContext);
+  /** 仅按条目是否存在驱动订阅，流式摘录变化不再重建观察器与采集进程。 */
+  const hasEntries = entries.length > 0;
+  /** 频谱帧实时读取当前刻度与频段边界，不触发 React 重渲染。 */
+  const tickStateRef = useRef<TickSpectrumState>(EMPTY_TICK_STATE);
+
+  useEffect(() => {
+    const previous = tickStateRef.current;
+    const nextTicks = entries.map((entry) => buttonsRef.current.get(entry.rowKey));
+    if (nextTicks.length === previous.ticks.length && nextTicks.every((tick, index) => tick === previous.ticks[index] && entries[index]?.rowKey === previous.rowKeys[index])) {
+      return;
+    }
+    const previousLevels = new Map<string, number>();
+    for (let index = 0; index < previous.rowKeys.length; index += 1) {
+      previousLevels.set(previous.rowKeys[index]!, previous.levels[index] ?? 0);
+    }
+    const nextTickSet = new Set(nextTicks);
+    for (const oldTick of previous.ticks) {
+      if (oldTick && !nextTickSet.has(oldTick)) oldTick.style.removeProperty('--conversation-audio-level');
+    }
+    const nextRowKeys = entries.map((entry) => entry.rowKey);
+    const nextLevels = new Float32Array(nextTicks.length);
+    for (let index = 0; index < nextRowKeys.length; index += 1) {
+      nextLevels[index] = previousLevels.get(nextRowKeys[index]!) ?? 0;
+    }
+    const nextEdges = nextTicks.length > 0 ? Array.from({ length: nextTicks.length + 1 }, (_, index) => (50 / 12000) ** (index / nextTicks.length)) : [];
+    tickStateRef.current = { rowKeys: nextRowKeys, ticks: nextTicks, levels: nextLevels, edges: nextEdges };
+  }, [buttonsRef, entries]);
+
   useEffect(() => {
     const rail = railRef.current;
-    if (!rail || entries.length === 0 || !retainedVisible) return;
-    const ticks = entries.map((entry) => buttonsRef.current.get(entry.rowKey));
-    const levels = new Float32Array(ticks.length);
+    if (!rail || !hasEntries || !retainedVisible) return;
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const edges = Array.from({ length: ticks.length + 1 }, (_, index) => (50 / 12000) ** (index / ticks.length));
     let release: (() => void) | undefined;
     let intersecting = false;
 
     /** Return to the built-in idle style when capture stops. */
     function reset(): void {
+      const { ticks, levels } = tickStateRef.current;
       levels.fill(0);
       rail?.removeAttribute('data-audio-playing');
       for (const tick of ticks) tick?.style.removeProperty('--conversation-audio-level');
@@ -78,6 +114,8 @@ export function useConversationAudio(railRef: RefObject<HTMLElement | null>, but
     /** Map one distinct frequency range to each tick and write only visible widths. */
     function update(frame: Spectrum | null): void {
       if (!rail) return;
+      const { ticks, levels, edges } = tickStateRef.current;
+      if (ticks.length === 0) return reset();
       // Keep the silence threshold and give quiet playback more of the width range.
       const volume = frame ? Math.sqrt(Math.min(1, Math.max(0, (frame.rms - 0.008) * 16))) : 0;
       if (!frame || volume === 0) return reset();
@@ -130,5 +168,5 @@ export function useConversationAudio(railRef: RefObject<HTMLElement | null>, but
       release?.();
       reset();
     };
-  }, [buttonsRef, entries, railRef, retainedVisible]);
+  }, [hasEntries, railRef, retainedVisible]);
 }
