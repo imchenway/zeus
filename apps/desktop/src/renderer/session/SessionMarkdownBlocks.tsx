@@ -161,15 +161,50 @@ function renderHighlightedCode(code: string, languageId: SourceLanguageId, parse
   }
 }
 
-/** 会话代码块语法高亮节点；已缓存语言首帧同步着色，首次加载期间平滑展示纯文本。 */
+type DiffLineKind = 'addition' | 'deletion' | 'meta' | 'context';
+
+/** 识别 unified diff 行语义；避免把 SQL 注释删除（--- comment）误判成文件头。 */
+function classifyDiffLine(line: string, previousLine?: string, nextLine?: string): { kind: DiffLineKind; sign: string; text: string } {
+  if (
+    /^(?:diff --git |index [0-9a-f]+\.\.[0-9a-f]+|@@\s|\\ No newline|--- (?:a\/|\/dev\/null)|\+\+\+ (?:b\/|\/dev\/null))/u.test(line) ||
+    (line.startsWith('--- ') && Boolean(nextLine?.startsWith('+++ '))) ||
+    (line.startsWith('+++ ') && Boolean(previousLine?.startsWith('--- ')))
+  ) {
+    return { kind: 'meta', sign: '', text: line };
+  }
+  if (line.startsWith('+')) return { kind: 'addition', sign: '+', text: line.slice(1) };
+  if (line.startsWith('-')) return { kind: 'deletion', sign: '-', text: line.slice(1) };
+  if (line.startsWith(' ')) return { kind: 'context', sign: ' ', text: line.slice(1) };
+  return { kind: 'context', sign: '', text: line };
+}
+
+/** 按行渲染 diff 围栏并保留逐字换行，使选区定位与复制原文保持一致。 */
+function renderDiffCode(code: string): ReactNode {
+  const lines = code.split('\n');
+  const nodes: ReactNode[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    if (index > 0) nodes.push('\n');
+    const { kind, sign, text } = classifyDiffLine(lines[index]!, lines[index - 1], lines[index + 1]);
+    nodes.push(
+      <span key={index} className="session-diff-line" data-diff-kind={kind}>
+        {sign ? <span className="session-diff-sign">{sign}</span> : null}
+        <span className="session-diff-text">{text}</span>
+      </span>,
+    );
+  }
+  return nodes;
+}
+
+/** 会话代码块语法高亮节点；diff 按行即时着色，其他语言首帧同步命中缓存或异步加载解析器。 */
 export const SessionCodeHighlight = memo(function SessionCodeHighlight(props: { code: string; language?: string | null }) {
   const languageId = resolveCodeHighlightLanguage(props.language);
+  const isDiff = languageId === 'diff';
   const [loadedRevision, setLoadedRevision] = useState(0);
   const runtime = loadedHighlightRuntime;
-  const parser = languageId && runtime ? (runtime.readLoadedSourceLanguage(languageId)?.parser ?? null) : null;
+  const parser = languageId && !isDiff && runtime ? (runtime.readLoadedSourceLanguage(languageId)?.parser ?? null) : null;
 
   useEffect(() => {
-    if (!languageId || parser) return;
+    if (!languageId || isDiff || parser) return;
     let cancelled = false;
     void loadCodeHighlightRuntime()
       .then((loaded) => loaded.loadSourceLanguage(languageId))
@@ -180,15 +215,16 @@ export const SessionCodeHighlight = memo(function SessionCodeHighlight(props: { 
     return () => {
       cancelled = true;
     };
-  }, [languageId, parser]);
+  }, [isDiff, languageId, parser]);
 
   const content = useMemo(() => {
     if (!props.code || !languageId) return props.code;
+    if (isDiff) return renderDiffCode(props.code);
     const cached = readCachedHighlightedCode(`${languageId}\0${props.code}`);
     if (cached !== undefined) return cached;
     if (!parser || !runtime) return props.code;
     return renderHighlightedCode(props.code, languageId, parser, runtime);
-  }, [languageId, loadedRevision, parser, props.code, runtime]);
+  }, [isDiff, languageId, loadedRevision, parser, props.code, runtime]);
 
   return <>{content}</>;
 });
@@ -206,6 +242,7 @@ export const SessionCodeBlock = memo(function SessionCodeBlock(props: {
   const codeTruncated = props.maxCharacters !== undefined && props.code.length > props.maxCharacters;
   const code = codeTruncated ? props.code.slice(0, props.maxCharacters) : props.code;
   const codeLanguage = (props.language ?? '').trim();
+  const isDiff = resolveCodeHighlightLanguage(codeLanguage) === 'diff';
   const isPlainText = ['', 'text', 'plain', 'plaintext'].includes(codeLanguage.toLocaleLowerCase());
   const title = isPlainText ? languageLabels.plainText : codeLanguage;
   /** 手动切换只作用于当前块，流式更新时保留选择。 */
@@ -214,7 +251,7 @@ export const SessionCodeBlock = memo(function SessionCodeBlock(props: {
   const wrapLabel = wrap ? languageLabels.disableWordWrap : languageLabels.enableWordWrap;
 
   return (
-    <div className="session-code-block session-markdown-code-block" data-language={codeLanguage || undefined} data-wrap={wrap} aria-busy={props.loading || undefined}>
+    <div className="session-code-block session-markdown-code-block" data-language={codeLanguage || undefined} data-diff={isDiff || undefined} data-wrap={wrap} aria-busy={props.loading || undefined}>
       <div className="session-code-toolbar">
         <span className="session-code-title">
           <Code aria-hidden="true" weight="regular" />

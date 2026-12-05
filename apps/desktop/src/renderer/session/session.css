@@ -5557,6 +5557,74 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   white-space: pre-wrap;
 }
 
+/* diff / patch 围栏按行铺满增删底色与色条，折行时保留左侧 +/- 符号列。 */
+.session-codex-parity-v1 .session-conversation-markdown .session-markdown-code-block[data-diff='true'] > pre,
+.session-markdown-code-block[data-diff='true'] > pre {
+  padding: 6px 0 14px;
+}
+
+.session-markdown-code-block[data-diff='true'] > pre > code {
+  display: flex;
+  flex-direction: column;
+  inline-size: max-content;
+  min-inline-size: 100%;
+  white-space: normal;
+}
+
+.session-markdown-code-block[data-diff='true'][data-wrap='true'] > pre > code {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.session-markdown-code-block[data-diff='true'] .session-diff-line {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr);
+  min-block-size: 1.55em;
+  padding: 1px 16px 1px 12px;
+}
+
+.session-markdown-code-block[data-diff='true'] .session-diff-sign,
+.session-markdown-code-block[data-diff='true'] .session-diff-text {
+  white-space: pre;
+}
+
+.session-markdown-code-block[data-diff='true'][data-wrap='true'] .session-diff-text {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.session-markdown-code-block[data-diff='true'] .session-diff-sign {
+  font-weight: 600;
+  opacity: 0.88;
+}
+
+.session-markdown-code-block[data-diff='true'] .session-diff-text:only-child {
+  grid-column: 2;
+}
+
+.session-markdown-code-block[data-diff='true'] .session-diff-line[data-diff-kind='meta'] .session-diff-text {
+  grid-column: 1 / -1;
+}
+
+.session-markdown-code-block[data-diff='true'] .session-diff-line[data-diff-kind='addition'] {
+  background: var(--zeus-diff-block-add-bg);
+  box-shadow: inset 3px 0 0 var(--zeus-diff-block-add-bar);
+  color: var(--zeus-diff-block-add-text);
+}
+
+.session-markdown-code-block[data-diff='true'] .session-diff-line[data-diff-kind='deletion'] {
+  background: var(--zeus-diff-block-del-bg);
+  box-shadow: inset 3px 0 0 var(--zeus-diff-block-del-bar);
+  color: var(--zeus-diff-block-del-text);
+}
+
+.session-markdown-code-block[data-diff='true'] .session-diff-line[data-diff-kind='meta'] {
+  background: var(--zeus-diff-block-meta-bg);
+  color: var(--zeus-syntax-meta);
+}
+
 .session-codex-parity-v1 .session-conversation-markdown .session-markdown-code-block > .session-markdown-code-truncated {
   margin: 0;
   padding: 0 16px 16px;

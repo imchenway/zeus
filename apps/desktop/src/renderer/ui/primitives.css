@@ -31,8 +31,18 @@
   --zeus-syntax-type: oklch(45% 0.13 220);
   --zeus-syntax-property: oklch(45% 0.11 25);
   --zeus-syntax-meta: oklch(46% 0.1 265);
+  --zeus-syntax-inserted: oklch(42% 0.14 148);
+  --zeus-syntax-deleted: oklch(46% 0.16 24);
   --zeus-syntax-link: oklch(45% 0.14 250);
   --zeus-syntax-invalid: oklch(48% 0.18 25);
+  /* Markdown diff 围栏行级底色与色条，让删/增行在长文折行时仍一目了然。 */
+  --zeus-diff-block-add-bg: rgb(46 160 67 / 14%);
+  --zeus-diff-block-add-bar: rgb(34 134 58);
+  --zeus-diff-block-add-text: #144620;
+  --zeus-diff-block-del-bg: rgb(220 53 69 / 12%);
+  --zeus-diff-block-del-bar: rgb(207 34 46);
+  --zeus-diff-block-del-text: #7c1d24;
+  --zeus-diff-block-meta-bg: rgb(99 102 241 / 7%);
   --zeus-source-list-root-row-radius: 10px;
   --zeus-source-list-row-radius: 8px;
   --zeus-source-list-row-motion: 140ms var(--zeus-motion-ease-out);
@@ -86,8 +96,17 @@ html[data-zeus-theme='dark'] .application-network-notice.macos-ai-app {
   --zeus-syntax-type: oklch(78% 0.1 220);
   --zeus-syntax-property: oklch(78% 0.1 28);
   --zeus-syntax-meta: oklch(75% 0.09 265);
+  --zeus-syntax-inserted: oklch(78% 0.12 148);
+  --zeus-syntax-deleted: oklch(76% 0.14 24);
   --zeus-syntax-link: oklch(76% 0.11 250);
   --zeus-syntax-invalid: oklch(76% 0.14 25);
+  --zeus-diff-block-add-bg: rgb(63 185 80 / 18%);
+  --zeus-diff-block-add-bar: rgb(86 211 100);
+  --zeus-diff-block-add-text: #d2f5d9;
+  --zeus-diff-block-del-bg: rgb(248 81 73 / 18%);
+  --zeus-diff-block-del-bar: rgb(255 123 114);
+  --zeus-diff-block-del-text: #ffd6d3;
+  --zeus-diff-block-meta-bg: rgb(129 140 248 / 12%);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -121,8 +140,17 @@ html[data-zeus-theme='dark'] .application-network-notice.macos-ai-app {
     --zeus-syntax-type: oklch(78% 0.1 220);
     --zeus-syntax-property: oklch(78% 0.1 28);
     --zeus-syntax-meta: oklch(75% 0.09 265);
+    --zeus-syntax-inserted: oklch(78% 0.12 148);
+    --zeus-syntax-deleted: oklch(76% 0.14 24);
     --zeus-syntax-link: oklch(76% 0.11 250);
     --zeus-syntax-invalid: oklch(76% 0.14 25);
+    --zeus-diff-block-add-bg: rgb(63 185 80 / 18%);
+    --zeus-diff-block-add-bar: rgb(86 211 100);
+    --zeus-diff-block-add-text: #d2f5d9;
+    --zeus-diff-block-del-bg: rgb(248 81 73 / 18%);
+    --zeus-diff-block-del-bar: rgb(255 123 114);
+    --zeus-diff-block-del-text: #ffd6d3;
+    --zeus-diff-block-meta-bg: rgb(129 140 248 / 12%);
   }
 }
 
@@ -163,6 +191,14 @@ html[data-zeus-theme='dark'] .application-network-notice.macos-ai-app {
 
 .macos-ai-app :where(.tok-meta) {
   color: var(--zeus-syntax-meta) !important;
+}
+
+.macos-ai-app :where(.tok-inserted) {
+  color: var(--zeus-syntax-inserted) !important;
+}
+
+.macos-ai-app :where(.tok-deleted) {
+  color: var(--zeus-syntax-deleted) !important;
 }
 
 .macos-ai-app :where(.tok-link, .tok-url) {
