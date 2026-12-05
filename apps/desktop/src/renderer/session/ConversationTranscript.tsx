@@ -10,7 +10,7 @@ import { asyncQuestionAnswerHistory, AsyncQuestionMessage } from './AsyncQuestio
 import { classifyAssistantMessage, conversationNavigationExcerpt, conversationQuestionNavigationExcerpt, type ConversationNavigationSnapshot, type AsyncQuestionAnswer } from '@zeus/shared';
 import type { UserFacingErrorCause } from '@zeus/shared';
 import { describeUserFacingError, userFacingErrorCause } from '@zeus/shared';
-import { type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
 import {
   activityItemTitle,
@@ -143,6 +143,8 @@ export interface ConversationTranscriptProps {
   selectedSubagentThreadId?: string | null;
   /** 点击进度入口时直接打开该子线程。 */
   onOpenSubagent?: (trigger: HTMLButtonElement, threadId: string) => void;
+  /** 悬浮底栏容器，用于测量底部占位并同步正文底缘与有效视口。 */
+  bottomDockRef?: RefObject<HTMLDivElement | null>;
   /** 第二个参数为已看见的提醒轮次，普通贴底可见性没有轮次。 */
   onLatestContentVisibilityChange?: (visible: boolean, turnId?: string | null) => void;
   historyLoading?: boolean;
@@ -386,6 +388,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   }, [systemScope, props.state.items]);
   /** 导航和预览共用会话外壳，不被正文滚动裁切。 */
   const shellRef = useRef<HTMLDivElement | null>(null);
+  /** 悬浮底栏当前占用的像素高度，供尾台与已读视口判定扣除。 */
+  const dockClearanceRef = useRef(0);
   /** 显式跳转目标先加入虚拟列表，挂载后再校准。 */
   const [navigationTargetKey, setNavigationTargetKey] = useState<string | null>(null);
   /** 仅在阅读位置跨过发言时更新当前刻度。 */
@@ -1091,12 +1095,13 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       const markerRect = marker.getBoundingClientRect();
       const containerRect = container.getBoundingClientRect();
       const turnHeight = Math.max(0, markerRect.top - anchorRect.top);
+      const visibleHeight = Math.max(0, container.clientHeight - dockClearanceRef.current);
       // 下方回复跑道：小屏保底 260px，中屏约 45%，超大屏封顶 420px；顶部安全线 24px、底部呼吸区 72px。
-      const runway = Math.min(420, Math.max(260, Math.round((container.clientHeight - 72) * 0.45)));
-      const anchorOffset = Math.max(24, container.clientHeight - Math.round(anchorRect.height) - runway - 72);
+      const runway = Math.min(420, Math.max(260, Math.round((visibleHeight - 72) * 0.45)));
+      const anchorOffset = Math.max(24, visibleHeight - Math.round(anchorRect.height) - runway - 72);
       const rawTargetTop = container.scrollTop + (anchorRect.top - containerRect.top - anchorOffset);
       // 历史较短、消息自然已位于目标锚线之上时不加尾台，避免凭空撑出多余滚动条。
-      const needed = rawTargetTop > 0 ? Math.max(0, Math.round(container.clientHeight - anchorOffset - turnHeight - 72)) : 0;
+      const needed = rawTargetTop > 0 ? Math.max(0, Math.round(visibleHeight - anchorOffset - turnHeight - 72)) : 0;
       spacer.style.blockSize = `${needed}px`;
       if (needed > 0) {
         const targetTop = Math.max(0, rawTargetTop);
@@ -1114,6 +1119,13 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     },
     [scrollController, springScrollTo, synchronizeTranscriptViewport, viewportVirtualizer],
   );
+  /** 滚离顶部时才激活顶缘微羽化，直接更新外壳属性不触发重渲染。 */
+  const syncScrolledTop = useCallback((container: HTMLElement | null): void => {
+    const shell = shellRef.current;
+    if (!shell || !container) return;
+    if (container.scrollTop > 8) shell.dataset.scrolledTop = 'true';
+    else delete shell.dataset.scrolledTop;
+  }, []);
   const positionLatest = useCallback(
     (container: HTMLElement): void => {
       if (scrollController.getState().mode !== 'turn_stage_top' && tailSpacerRef.current && tailSpacerRef.current.style.blockSize !== '0px') {
@@ -1124,8 +1136,9 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       // scrollTop 可能已被浏览器随高度变化钳制到同一数值，此时不会再产生 scroll 事件。
       // 程序化贴底必须同时刷新虚拟窗口，不能等用户滚轮来补这次投影。
       synchronizeTranscriptViewport(container);
+      syncScrolledTop(container);
     },
-    [scrollController, synchronizeTranscriptViewport],
+    [scrollController, synchronizeTranscriptViewport, syncScrolledTop],
   );
   const motionFocus = props.historyOnly ? null : resolveSessionMotionFocus(props.state, transcriptItems, showActiveStatus);
   const interactionAuthorityMissing = props.state.queue?.state.type === 'paused' && props.state.queue.state.reason === 'interaction_authority_missing' && Boolean(props.state.activeTurnId);
@@ -1386,10 +1399,11 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       /** 结果轮次使用已挂载的目标行，审批和待答问题使用正文末尾。 */
       const target = turnId && !waiting ? (rowKey ? container.querySelector<HTMLElement>('[data-transcript-attention-target]') : null) : latestContentMarkerRef.current;
       if (target && container.clientHeight > 0) {
-        /** 视口从滚动区边框内侧开始，与目标使用同一组 CSS 像素坐标。 */
+        /** 视口从滚动区边框内侧开始，与目标使用同一组 CSS 像素坐标；扣除底部浮岛遮挡高度。 */
         const viewportTop = container.getBoundingClientRect().top + container.clientTop;
+        const visibleBottom = viewportTop + Math.max(0, container.clientHeight - dockClearanceRef.current);
         const targetBounds = target.getBoundingClientRect();
-        visible = targetBounds.height > 0 && targetBounds.bottom > viewportTop && targetBounds.top < viewportTop + container.clientHeight;
+        visible = targetBounds.height > 0 && targetBounds.bottom > viewportTop && targetBounds.top < visibleBottom;
       }
     }
     if (lastReportedLatestVisibilityRef.current === visible && lastReportedAttentionTurnRef.current === turnId) return;
@@ -1709,6 +1723,29 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     scheduleLatestContentVisibility();
     return () => observer.disconnect();
   }, [isFollowingLatest, maintainLatestPosition, retainedVisible, scheduleLatestContentVisibility]);
+
+  useLayoutEffect(() => {
+    const shell = shellRef.current;
+    if (!retainedVisible || !shell) return;
+    syncScrolledTop(containerRef.current);
+    const dock = props.bottomDockRef?.current;
+    if (!dock) return;
+    const applyClearance = (maintainOnChange: boolean): void => {
+      const next = Math.round(dock.getBoundingClientRect().height);
+      const changed = next !== dockClearanceRef.current;
+      dockClearanceRef.current = next;
+      shell.style.setProperty('--session-dock-clearance', `${next}px`);
+      if (next > 0) shell.dataset.dockFloating = 'true';
+      else delete shell.dataset.dockFloating;
+      if (changed && maintainOnChange && isFollowingLatest()) maintainLatestPosition();
+      if (changed) scheduleLatestContentVisibility();
+    };
+    applyClearance(dockClearanceRef.current > 0);
+    if (typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(() => applyClearance(true));
+    observer.observe(dock);
+    return () => observer.disconnect();
+  }, [isFollowingLatest, maintainLatestPosition, props.bottomDockRef, retainedVisible, scheduleLatestContentVisibility, syncScrolledTop]);
 
   useEffect(() => {
     if (!retainedVisible) {
@@ -2456,6 +2493,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             if (userDriven && mode.mode !== 'static') maintainLatestPosition();
             if (userDriven && !userScrollPointerActiveRef.current) scheduleUserScrollIntentEnd();
             viewportVirtualizer.synchronizeViewport(container);
+            syncScrolledTop(container);
             scheduleVisibleReadingRow();
             scheduleLatestContentVisibility();
           }}

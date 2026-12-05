@@ -2281,6 +2281,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const [planRefinement, setPlanRefinement] = useState<{ conversationId: string | null; request: NativePlanImplementationRequest } | null>(null);
   /** 底部切换时量取接替内容的自然高度。 */
   const bottomInputRef = useRef<HTMLDivElement>(null);
+  /** 悬浮底栏总容器，用于同步正文底缘留白与有效视口高度。 */
+  const bottomDockRef = useRef<HTMLDivElement>(null);
   const [interruptArmed, setInterruptArmed] = useState(false);
   /** 打开的工作区与源码标签属于会话，切换或卸载不自动关闭。 */
   const {
@@ -3949,6 +3951,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     state={props.state}
                     controller={props.stateController}
                     navigationId={navigationId}
+                    bottomDockRef={bottomDockRef}
                     searchTurnNavigation={contextCoversConversation ? undefined : mainSearchNavigation}
                     language={props.language}
                     models={props.capabilities?.models}
@@ -3997,56 +4000,58 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                     onUpdateResponseAnnotation={contextDraftWritable ? stableUpdateResponseAnnotation : undefined}
                     onRemoveResponseAnnotation={contextDraftWritable ? stableRemoveResponseAnnotation : undefined}
                   />
-                  {props.suppressComposer || props.historyOnly || !dockedPlan ? null : <SessionPlanProgress plan={dockedPlan} language={props.language} />}
-                  <div ref={bottomInputRef} className="session-bottom-input" data-plan-refinement-transition={outgoingPlan ? true : undefined}>
-                    {renderBottomInteraction()}
-                    {transcriptPreparationError ? (
-                      <InlineNotice
-                        variant="strip"
-                        tone={transcriptPreparationError.retryable ? 'warning' : 'error'}
-                        role="status"
-                        className="session-composer-unavailable"
-                        actions={
-                          transcriptPreparationError.retryable && actions.onReconnect ? (
-                            <NoticeActionButton action="primary" onClick={() => actions.onReconnect?.()}>
-                              <ArrowClockwiseIcon aria-hidden="true" />
-                              {props.language === 'zh-CN' ? '重试' : 'Retry'}
-                            </NoticeActionButton>
-                          ) : (
-                            <NoticeActionButton action="details" onClick={() => reportApplicationError(transcriptPreparationError, { language: props.language === 'zh-CN' ? 'zh-CN' : 'en' })}>
-                              {props.language === 'zh-CN' ? '查看详情' : 'View details'}
-                            </NoticeActionButton>
-                          )
-                        }
-                      >
-                        {props.language === 'zh-CN'
-                          ? transcriptPreparationError.message
-                          : transcriptPreparationError.retryable
-                            ? 'Conversation history is still being prepared. Try again later.'
-                            : 'Conversation history could not be prepared. View the error details.'}
-                      </InlineNotice>
-                    ) : props.state?.transcriptInitializing && props.state.snapshot ? (
-                      <InlineNotice variant="strip" tone="neutral" role="status" busy className="session-composer-unavailable">
-                        {props.language === 'zh-CN' ? '正在准备会话历史，当前内容已保留。' : 'Preparing conversation history. Your current content is preserved.'}
-                      </InlineNotice>
-                    ) : null}
-                    {props.readOnlyGate ? (
-                      taskReadOnlyAction
-                    ) : showConversationComposer ? (
-                      <>
-                        {goal ? <GoalRail goal={goal} language={props.language} onOpen={() => setGoalPanelOpen(true)} /> : null}
-                        <div className="session-composer-stack">
-                          {renderQueuedConversationMessages()}
-                          {renderConversationComposer()}
-                        </div>
-                      </>
+                  <div ref={bottomDockRef} className="session-bottom-dock">
+                    {props.suppressComposer || props.historyOnly || !dockedPlan ? null : <SessionPlanProgress plan={dockedPlan} language={props.language} />}
+                    <div ref={bottomInputRef} className="session-bottom-input" data-plan-refinement-transition={outgoingPlan ? true : undefined}>
+                      {renderBottomInteraction()}
+                      {transcriptPreparationError ? (
+                        <InlineNotice
+                          variant="strip"
+                          tone={transcriptPreparationError.retryable ? 'warning' : 'error'}
+                          role="status"
+                          className="session-composer-unavailable"
+                          actions={
+                            transcriptPreparationError.retryable && actions.onReconnect ? (
+                              <NoticeActionButton action="primary" onClick={() => actions.onReconnect?.()}>
+                                <ArrowClockwiseIcon aria-hidden="true" />
+                                {props.language === 'zh-CN' ? '重试' : 'Retry'}
+                              </NoticeActionButton>
+                            ) : (
+                              <NoticeActionButton action="details" onClick={() => reportApplicationError(transcriptPreparationError, { language: props.language === 'zh-CN' ? 'zh-CN' : 'en' })}>
+                                {props.language === 'zh-CN' ? '查看详情' : 'View details'}
+                              </NoticeActionButton>
+                            )
+                          }
+                        >
+                          {props.language === 'zh-CN'
+                            ? transcriptPreparationError.message
+                            : transcriptPreparationError.retryable
+                              ? 'Conversation history is still being prepared. Try again later.'
+                              : 'Conversation history could not be prepared. View the error details.'}
+                        </InlineNotice>
+                      ) : props.state?.transcriptInitializing && props.state.snapshot ? (
+                        <InlineNotice variant="strip" tone="neutral" role="status" busy className="session-composer-unavailable">
+                          {props.language === 'zh-CN' ? '正在准备会话历史，当前内容已保留。' : 'Preparing conversation history. Your current content is preserved.'}
+                        </InlineNotice>
+                      ) : null}
+                      {props.readOnlyGate ? (
+                        taskReadOnlyAction
+                      ) : showConversationComposer ? (
+                        <>
+                          {goal ? <GoalRail goal={goal} language={props.language} onOpen={() => setGoalPanelOpen(true)} /> : null}
+                          <div className="session-composer-stack">
+                            {renderQueuedConversationMessages()}
+                            {renderConversationComposer()}
+                          </div>
+                        </>
+                      ) : null}
+                    </div>
+                    {!props.historyOnly && interruptArmed ? (
+                      <p className="session-interrupt-confirm" role="status">
+                        {copy.interruptConfirm}
+                      </p>
                     ) : null}
                   </div>
-                  {!props.historyOnly && interruptArmed ? (
-                    <p className="session-interrupt-confirm" role="status">
-                      {copy.interruptConfirm}
-                    </p>
-                  ) : null}
                 </div>
                 {/* 常驻环境卡与会话并排占位，让正文和输入框一起避让。 */}
                 <div

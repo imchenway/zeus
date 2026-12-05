@@ -978,10 +978,11 @@
   overflow-y: auto;
   outline: none;
   overscroll-behavior: contain;
-  /* 右侧留白由共用列宽预留，不依赖原生滚动条占位。 */
-  padding: 28px 0 24px var(--session-gutter);
+  /* 右侧留白由共用列宽预留，不依赖原生滚动条占位；底缘留白同步避让悬浮底栏。 */
+  padding: 28px 0 calc(24px + var(--session-dock-clearance, 0px)) var(--session-gutter);
   position: relative;
   scroll-behavior: smooth;
+  scroll-padding-block-end: calc(24px + var(--session-dock-clearance, 0px));
 }
 
 .session-codex-parity-v1
@@ -3325,7 +3326,7 @@
   inset: 0;
   justify-items: stretch;
   opacity: 0;
-  padding: 48px var(--session-gutter);
+  padding: 48px var(--session-gutter) calc(48px + var(--session-dock-clearance, 0px));
   pointer-events: none;
   position: absolute;
   transition:
@@ -4661,6 +4662,48 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   flex: 1 1 auto;
 }
 
+/* 滚离顶部时在无边框顶栏下方补一层轻柔渐隐，消除首行硬裁切。 */
+.session-codex-parity-v1 .session-transcript-shell::before {
+  background: linear-gradient(to bottom, var(--session-canvas) 0%, color-mix(in srgb, var(--session-canvas) 65%, transparent) 50%, transparent 100%);
+  block-size: 20px;
+  content: '';
+  inset: 0 0 auto;
+  opacity: 0;
+  pointer-events: none;
+  position: absolute;
+  transition: opacity 160ms var(--session-ease-out);
+  z-index: 2;
+}
+
+.session-codex-parity-v1 .session-transcript-shell[data-scrolled-top='true']::before {
+  opacity: 1;
+}
+
+/* 全宽底缘柔雾托住悬浮底栏，位于正文之上、返回按钮与目录刻度之下；只读重开区保留自有品牌柔雾。 */
+.session-codex-parity-v1 .session-conversation-pane:not(:has(> .session-bottom-dock .session-readonly-actions)) > .session-transcript-shell[data-dock-floating='true']::after {
+  background: linear-gradient(
+    to bottom,
+    transparent 0px,
+    color-mix(in srgb, var(--session-canvas) 36%, transparent) 22px,
+    color-mix(in srgb, var(--session-canvas) 74%, transparent) 52px,
+    color-mix(in srgb, var(--session-canvas) 94%, transparent) max(68px, calc(100% - 20px)),
+    var(--session-canvas) 100%
+  );
+  block-size: calc(var(--session-dock-clearance, 0px) + 44px);
+  content: '';
+  inset: auto 0 0;
+  max-block-size: 100%;
+  pointer-events: none;
+  position: absolute;
+  z-index: 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-codex-parity-v1 .session-transcript-shell::before {
+    transition: none;
+  }
+}
+
 .session-codex-parity-v1 .session-loading {
   align-self: center;
   display: grid;
@@ -5864,7 +5907,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   border: 1px solid var(--session-line);
   border-radius: 999px;
   block-size: 32px;
-  bottom: 14px;
+  bottom: calc(14px + var(--session-dock-clearance, 0px));
   box-shadow: 0 4px 14px var(--session-shadow);
   color: var(--session-text);
   contain: layout paint;
@@ -7271,6 +7314,38 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   border-radius: 12px 12px 7px 7px;
   inline-size: calc(100% - 16px);
   margin: 0 8px -2px;
+}
+
+/* 底部计划、排队、问答与输入框作为浮岛叠加在全高正文之上，两侧留白透传滚动与点击。 */
+.session-codex-parity-v1 .session-bottom-dock {
+  display: flex;
+  flex-direction: column;
+  inset: auto 0 0;
+  pointer-events: none;
+  position: absolute;
+  z-index: 6;
+}
+
+.session-codex-parity-v1
+  .session-bottom-dock
+  :where(.session-plan-progress, .session-interaction-dock, .session-composer-unavailable, .session-goal-rail, .session-composer-stack, .session-interrupt-confirm) {
+  pointer-events: auto;
+}
+
+.session-codex-parity-v1 .session-bottom-dock .session-composer-stack.session-readonly-actions {
+  pointer-events: none;
+}
+
+.session-codex-parity-v1 .session-bottom-dock .session-composer-stack.session-readonly-actions > * {
+  pointer-events: auto;
+}
+
+/* 悬浮卡片保持 92% 柔雾实底与轻度背板模糊，兼顾层次通透与输入文字高对比度。 */
+.session-codex-parity-v1
+  .session-bottom-dock
+  :is(.session-plan-trigger, .session-queued-messages[data-motion-surface='popover'], .session-composer-input-frame, .session-interaction-dock .session-pending-request, .session-interaction-dock .session-question-panel) {
+  backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--session-control) 92%, transparent);
 }
 
 /* 只在已接纳的计划修改切换中建立可动画的底部高度。 */
@@ -15103,11 +15178,11 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   position: absolute;
   z-index: 4;
   left: 4px;
-  top: 50%;
+  top: calc((100% - var(--session-dock-clearance, 0px)) / 2);
   transform: translateY(-50%);
   box-sizing: border-box;
   width: 42px;
-  max-height: min(70vh, 640px, calc(100% - 32px));
+  max-height: min(70vh, 640px, calc(100% - var(--session-dock-clearance, 0px) - 32px));
   padding: 10px 6px;
   overflow: hidden auto;
   overscroll-behavior: contain;
