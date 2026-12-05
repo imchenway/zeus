@@ -120,6 +120,7 @@ import type { NativeAcceptedOperation, RespondPlanImplementationRequestInput, Se
 import type { createConversationApplicationOperations } from './conversationApplicationOperations.js';
 import type { createPiGoalApplication } from './piGoalApplication.js';
 import { parseJsonRecord, projectPendingRequestFields } from './codexNativeConversationPolicy.js';
+import { optimizeModelImageInput, optimizeModelVideoPath, resolveModelMediaCacheRoot } from './modelMediaOptimization.js';
 
 interface PiConversationContext {
   conversationId: string;
@@ -311,6 +312,8 @@ interface PiAttachmentResolution {
   attachments: NativeConversationAttachmentInput[];
   images: AgentImageInput[];
   pathReferences: Array<{ name: string; path: string }>;
+  /** 原文件路径到模型投递轻量副本路径的映射，原件元数据保持不变。 */
+  deliveryPaths?: ReadonlyMap<string, string>;
   allowedRoots: string[];
 }
 
@@ -488,9 +491,13 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       /** Worker 已核验运行身份，此处继续核验产品会话和完整性信息。 */
       const context = contexts.get(session.nativeSessionId);
       if (!context || !isPiToolImageReference(reference)) throw piError('ZEUS_PI_TOOL_IMAGE_INVALID', '图片引用缺少有效会话或完整性信息。');
-      /** 先核对元信息，错误引用不能触发原件读取。 */
+      /** 先核对元信息与原件哈希，错误引用不能触发读取；low 热投影允许体积小于等于原件的 JPEG 编码。 */
       const record = options.execution.getToolResult(reference.handle);
-      if (!record || record.conversationId !== context.conversationId || record.sha256 !== reference.sha256 || record.byteLength !== reference.byteLength || record.mimeType !== reference.mimeType) {
+      const matchesMetadata =
+        reference.detail === 'original'
+          ? record?.byteLength === reference.byteLength && record.mimeType === reference.mimeType
+          : Boolean(record && reference.byteLength > 0 && reference.byteLength <= record.byteLength && reference.mimeType.startsWith('image/'));
+      if (!record || record.conversationId !== context.conversationId || record.sha256 !== reference.sha256 || !matchesMetadata) {
         throw piError('ZEUS_PI_TOOL_IMAGE_INVALID', '图片引用与当前会话的归档记录不一致。');
       }
       /** 沿用制品库的所有者、内容摘要及普通图片大小限制。 */
@@ -1028,7 +1035,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     try {
       attachmentInput = await resolvePiAttachmentInput(orderedAttachments, allowedResourceRoots, input.cwd);
       providerPrompt = appendConversationResourceContext(
-        input.taskPushLayout ? renderPiTaskPushPrompt(input.taskPushLayout, attachmentInput.attachments) : appendPiAttachmentReferences(input.prompt, attachmentInput.pathReferences),
+        input.taskPushLayout ? renderPiTaskPushPrompt(input.taskPushLayout, attachmentInput.attachments, attachmentInput.deliveryPaths) : appendPiAttachmentReferences(input.prompt, attachmentInput.pathReferences),
         input.browserCommentContent,
         input.browserComments,
         input.conversationContext,
@@ -3337,8 +3344,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           handle: image.record.handle,
           contentIndex: projectedContentItems.length,
           sha256: image.record.sha256,
-          byteLength: image.record.byteLength,
-          mimeType: image.record.mimeType,
+          byteLength: image.projectedByteLength,
+          mimeType: image.projectedMimeType,
           detail: 'low',
         });
       }
@@ -3597,8 +3604,10 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     const imageMime = resolvePiImageMime('image/*', path);
     if (request.toolName === 'view_image' || (request.toolName === 'read' && imageMime)) {
       if (!imageMime) throw piError('ZEUS_PI_IMAGE_INVALID', '文件不是可读取的图片。');
-      if (statSync(path).size > 20 * 1024 * 1024) throw piError('ZEUS_PI_IMAGE_TOO_LARGE', '图片超过 20 MiB。');
-      return { text: `图片：${path}`, contentItems: [{ type: 'image', mimeType: imageMime, data: (await readFile(path)).toString('base64') }] };
+      const imageSize = statSync(path).size;
+      if (imageSize > 20 * 1024 * 1024) throw piError('ZEUS_PI_IMAGE_TOO_LARGE', '图片超过 20 MiB。');
+      const image = await optimizeModelImageInput({ sourcePath: path, mimeType: imageMime, size: imageSize });
+      return { text: `图片：${path}`, contentItems: [{ type: 'image', mimeType: image.mimeType, data: image.data }] };
     }
     if (request.toolName === 'read') {
       const text = await readFile(path, 'utf8');
@@ -4586,6 +4595,7 @@ async function resolvePiAttachmentInput(attachments: NativeConversationAttachmen
   const normalizedAttachments: NativeConversationAttachmentInput[] = [];
   const images: AgentImageInput[] = [];
   const pathReferences: Array<{ name: string; path: string }> = [];
+  const deliveryPaths = new Map<string, string>();
 
   for (const attachment of attachments) {
     if (attachment.uploadRef) throw piError('ZEUS_PI_ATTACHMENT_UPLOAD_UNSUPPORTED', 'Pi 图片输入暂不支持未解析的上传引用。');
@@ -4617,16 +4627,18 @@ async function resolvePiAttachmentInput(attachments: NativeConversationAttachmen
     if (imageMime) {
       if (pathStat.size > 20 * 1024 * 1024) throw piError('ZEUS_PI_IMAGE_TOO_LARGE', '图片超过 20 MiB。');
       try {
-        images.push({ data: (await readFile(canonicalPath)).toString('base64'), mimeType: imageMime });
+        images.push(await optimizeModelImageInput({ sourcePath: canonicalPath, mimeType: imageMime, size: pathStat.size }));
       } catch {
         throw piError('ZEUS_PI_ATTACHMENT_READ_FAILED', `Pi 附件“${attachment.name}”当前无法读取。`);
       }
     } else {
-      pathReferences.push({ name: attachment.name, path: canonicalPath });
+      const deliveryPath = pathStat.isFile() ? await optimizeModelVideoPath({ sourcePath: canonicalPath, mime: attachment.mime, size: pathStat.size, cacheRoot: resolveModelMediaCacheRoot(allowedRoots, canonicalPath) }) : canonicalPath;
+      if (deliveryPath !== canonicalPath) deliveryPaths.set(canonicalPath, deliveryPath);
+      pathReferences.push({ name: attachment.name, path: deliveryPath });
     }
   }
 
-  return { attachments: normalizedAttachments, images, pathReferences, allowedRoots };
+  return { attachments: normalizedAttachments, images, pathReferences, deliveryPaths, allowedRoots };
 }
 
 function resolvePiImageMime(mime: string, canonicalPath: string): string | null {
@@ -4649,7 +4661,7 @@ function orderPiTaskPushAttachments(layout: TaskPushMessageLayout, attachments: 
 }
 
 /** Pi SDK 图片字节通过独立数组传入；文字中的同序标记保留字段语义与资源对应。 */
-function renderPiTaskPushPrompt(layout: TaskPushMessageLayout, attachments: NativeConversationAttachmentInput[]): string {
+function renderPiTaskPushPrompt(layout: TaskPushMessageLayout, attachments: NativeConversationAttachmentInput[], deliveryPaths?: ReadonlyMap<string, string>): string {
   const byKey = new Map(attachments.flatMap((attachment) => (attachment.taskPushAttachmentKey ? [[attachment.taskPushAttachmentKey, attachment] as const] : [])));
   return buildTaskPushInputParts(layout)
     .map((part) => {
@@ -4657,7 +4669,8 @@ function renderPiTaskPushPrompt(layout: TaskPushMessageLayout, attachments: Nati
       const attachment = byKey.get(part.attachmentKey);
       if (!attachment) throw piError('ZEUS_PI_ATTACHMENT_INPUT_INVALID', `Pi 任务首发缺少附件位置：${part.attachmentKey}`);
       const imageMime = attachment.localPath ? resolvePiImageMime(attachment.mime, attachment.localPath) : null;
-      return imageMime ? `[图片：${attachment.name}]\n` : `[附件：${attachment.name} · ${attachment.localPath ?? ''}]\n`;
+      const deliveryPath = attachment.localPath ? (deliveryPaths?.get(attachment.localPath) ?? attachment.localPath) : '';
+      return imageMime ? `[图片：${attachment.name}]\n` : `[附件：${attachment.name} · ${deliveryPath}]\n`;
     })
     .join('');
 }

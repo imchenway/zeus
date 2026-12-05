@@ -37,55 +37,66 @@ function createCodexGenerationPool<Input, Result>(generate: (input: Input, optio
   const warming = new Map<string, Promise<void>>();
   /** 关闭后禁止再次借出进程。 */
   let closed = false;
+  /** 仅在池未关闭、进程就绪且空闲名额未满时放回池，否则关闭子进程。 */
+  const parkIdle = (key: string, manager: CodexAppServerManager) => {
+    if (!closed && !idle.has(key) && idle.size < 2 && manager.getState().type === 'ready') {
+      const timer = setTimeout(() => {
+        idle.delete(key);
+        all.delete(manager);
+        void manager.close().catch(() => {});
+      }, 10 * 60_000);
+      timer.unref();
+      idle.set(key, { manager, timer });
+      return;
+    }
+    all.delete(manager);
+    void manager.close().catch(() => {});
+  };
+  const warm = (options: { commandPath: string; codexHome: string; externalAgentHome?: string }) => {
+    const key = JSON.stringify([options.commandPath, options.codexHome, options.externalAgentHome]);
+    if (closed || idle.has(key)) return Promise.resolve();
+    const existing = warming.get(key);
+    if (existing) return existing;
+    if (all.size >= 2) return Promise.resolve();
+    const manager = textManager(options.codexHome);
+    all.add(manager);
+    const promise = (async () => {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          manager.ensureReady(options),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(() => reject(new Error('提交生成服务预热超时。')), 25_000);
+          }),
+        ]);
+        parkIdle(key, manager);
+      } catch (error) {
+        all.delete(manager);
+        await manager.close();
+        throw error;
+      } finally {
+        clearTimeout(timeout);
+        warming.delete(key);
+      }
+    })();
+    warming.set(key, promise);
+    return promise;
+  };
   return {
     /** 只预热本实例拥有的空闲进程，不借用主会话或其他功能的连接。 */
-    warm(options: { commandPath: string; codexHome: string; externalAgentHome?: string }) {
-      const key = JSON.stringify([options.commandPath, options.codexHome, options.externalAgentHome]);
-      if (closed || idle.has(key)) return Promise.resolve();
-      const existing = warming.get(key);
-      if (existing) return existing;
-      if (all.size >= 2) return Promise.resolve();
-      const manager = textManager(options.codexHome);
-      all.add(manager);
-      const promise = (async () => {
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([
-            manager.ensureReady(options),
-            new Promise<never>((_, reject) => {
-              timeout = setTimeout(() => reject(new Error('提交生成服务预热超时。')), 25_000);
-            }),
-          ]);
-          if (closed || idle.has(key)) {
-            all.delete(manager);
-            await manager.close();
-            return;
-          }
-          const timer = setTimeout(() => {
-            idle.delete(key);
-            all.delete(manager);
-            void manager.close().catch(() => {});
-          }, 10 * 60_000);
-          timer.unref();
-          idle.set(key, { manager, timer });
-        } catch (error) {
-          all.delete(manager);
-          await manager.close();
-          throw error;
-        } finally {
-          clearTimeout(timeout);
-          warming.delete(key);
-        }
-      })();
-      warming.set(key, promise);
-      return promise;
-    },
-    /** 独占租用不共享线程，成功后才把进程放回池。 */
+    warm,
+    /** 独占租用不共享线程；启动期与单次取消解耦，取消后仅在后台确认轮次干净结束才归还空闲池。 */
     async generate(input: Input, options: CodexTextGenerationOptions) {
       if (closed) throw new Error('文本生成服务正在关闭。');
       /** 身份变化不能沿用另一宿主的账号或命令。 */
       const key = JSON.stringify([options.commandPath, options.codexHome, options.externalAgentHome]);
-      await warming.get(key);
+      if (!idle.has(key) && !warming.has(key) && all.size < 2) {
+        void warm(options).catch(() => undefined);
+      }
+      const pendingWarm = warming.get(key);
+      if (pendingWarm) {
+        await raceAbortSignal(pendingWarm, options.signal);
+      }
       options.signal?.throwIfAborted();
       if (closed) throw new Error('文本生成服务正在关闭。');
       /** 从池中取出后不可再被其他请求借用。 */
@@ -99,22 +110,37 @@ function createCodexGenerationPool<Input, Result>(generate: (input: Input, optio
       /** 没有空闲进程时才冷启动。 */
       const manager = cached?.manager ?? textManager(options.codexHome);
       all.add(manager);
-      /** 失败或取消的进程不能归还。 */
+      /** 只有成功或后台优雅排空确认干净的进程才归还。 */
       let reusable = false;
+      const pendingDrain: { current: Promise<boolean> | null } = { current: null };
       try {
         /** 具体生成函数保留自己的文本校验和输出合同。 */
-        const result = await generate(input, { ...options, manager, keepAlive: true });
+        const result = await generate(input, {
+          ...options,
+          manager,
+          keepAlive: true,
+          onCancelDrain: (drain) => {
+            pendingDrain.current = drain;
+          },
+        });
         reusable = true;
         return result;
       } finally {
-        if (reusable && !closed && !idle.has(key) && idle.size < 2) {
-          const timer = setTimeout(() => {
-            idle.delete(key);
-            all.delete(manager);
-            void manager.close().catch(() => {});
-          }, 10 * 60_000);
-          timer.unref();
-          idle.set(key, { manager, timer });
+        if (reusable) {
+          parkIdle(key, manager);
+        } else if (pendingDrain.current && !closed) {
+          void pendingDrain.current
+            .then((clean) => {
+              if (clean) parkIdle(key, manager);
+              else {
+                all.delete(manager);
+                void manager.close().catch(() => {});
+              }
+            })
+            .catch(() => {
+              all.delete(manager);
+              void manager.close().catch(() => {});
+            });
         } else {
           all.delete(manager);
           await manager.close();
@@ -174,6 +200,8 @@ export interface CodexTextGenerationOptions {
   onProgress?: (stage: string, elapsedMs: number) => void;
   /** 记录冷启动或进程复用，不暴露提示词。 */
   onReuse?: (reused: boolean) => void;
+  /** 内部池回收钩子：单次取消后在后台排空轮次，返回 true 时才可归还空闲进程。 */
+  onCancelDrain?: (drain: Promise<boolean>) => void;
 }
 
 /** 提交说明保留原有校验、单行长度和流式预览，共用独立文本生成。 */
@@ -208,6 +236,13 @@ export async function generateCodexText(input: CodexTextGenerationInput, options
   let timer: ReturnType<typeof setTimeout> | undefined;
   let succeeded = false;
   let cancelled = false;
+  let signalCancelled = false;
+  let transportBroken = false;
+  const turnStart: { current: Promise<{ id: string }> | null } = { current: null };
+  let turnCompleted = false;
+  let notifyTurnSettled: (() => void) | null = null;
+  let runPromise: Promise<unknown> | null = null;
+  let handedOffToDrain = false;
   let abort = () => {};
   const startedAt = performance.now();
   let stage = '初始化服务';
@@ -227,6 +262,7 @@ export async function generateCodexText(input: CodexTextGenerationInput, options
     const timeout = new Promise<never>((_, reject) => {
       rejectWait = reject;
       abort = () => {
+        signalCancelled = true;
         cancelled = true;
         reject(new Error('文本生成已取消。'));
       };
@@ -269,6 +305,8 @@ export async function generateCodexText(input: CodexTextGenerationInput, options
         unsubscribe = manager.subscribe((event) => {
           const params = asRecord(event.params);
           if (['transport/process_exit', 'transport/process_error', 'transport/protocol_error'].includes(event.method)) {
+            transportBroken = true;
+            notifyTurnSettled?.();
             reject(Object.assign(new Error('Codex 生成连接中断。'), { code: event.method === 'transport/protocol_error' ? 'ZEUS_NATIVE_PROVIDER_EVENT_INVALID' : 'ZEUS_CODEX_GENERATION_EXITED' }));
             return;
           }
@@ -276,21 +314,29 @@ export async function generateCodexText(input: CodexTextGenerationInput, options
           const item = asRecord(params.item);
           if (event.method === 'item/started' && item.phase === 'commentary') commentary.add(String(item.id));
           if (event.method === 'item/agentMessage/delta' && typeof params.delta === 'string' && !commentary.has(String(params.itemId))) {
-            if (streamed.size === 0) progress('接收生成内容');
-            const id = String(params.itemId);
-            streamed.set(id, (streamed.get(id) ?? '') + params.delta);
-            options.onText?.([...streamed.values()].join('\n').slice(0, 10_000));
+            if (!cancelled) {
+              if (streamed.size === 0) progress('接收生成内容');
+              const id = String(params.itemId);
+              streamed.set(id, (streamed.get(id) ?? '') + params.delta);
+              options.onText?.([...streamed.values()].join('\n').slice(0, 10_000));
+            }
           }
           if (event.method === 'error' && (params.willRetry !== true || options.stopOnRetry)) {
+            transportBroken = true;
+            notifyTurnSettled?.();
             reject(codexTextProviderError(params.error));
             return;
           }
           if (event.requestId !== undefined || (event.method === 'item/started' && !['userMessage', 'agentMessage', 'reasoning'].includes(String(item.type)))) {
+            transportBroken = true;
+            notifyTurnSettled?.();
             reject(new Error('独立文本生成不支持工具调用。'));
             return;
           }
           if (event.method === 'item/completed' && item.type === 'agentMessage' && item.phase !== 'commentary' && typeof item.text === 'string') messages.set(String(item.id), item.text);
           if (event.method === 'turn/completed') {
+            turnCompleted = true;
+            notifyTurnSettled?.();
             const turn = asRecord(params.turn);
             if (turn.status !== 'completed') {
               reject(codexTextProviderError(turn.error));
@@ -309,18 +355,20 @@ export async function generateCodexText(input: CodexTextGenerationInput, options
       // 先订阅再派发，兼容最终通知早于 turn/start 回执到达。
       progress('等待模型响应');
       armTimeout(options.timeoutMs ?? 80_000);
-      const [, text] = await Promise.all([
-        manager.startTurn({ threadId, model: model.model, serviceTier: input.serviceTier ?? null, input: [{ type: 'text', text: input.prompt, text_elements: [] }], ...(effort ? { effort } : {}) }).then((turn) => {
-          if (stage === '等待模型响应') progress('请求已接受，等待生成');
-          return turn;
-        }),
-        completed,
-      ]);
+      const startRequest = manager.startTurn({ threadId, model: model.model, serviceTier: input.serviceTier ?? null, input: [{ type: 'text', text: input.prompt, text_elements: [] }], ...(effort ? { effort } : {}) }).then((turn) => {
+        if (!cancelled && stage === '等待模型响应') progress('请求已接受，等待生成');
+        return turn;
+      });
+      turnStart.current = startRequest;
+      const [, text] = await Promise.all([startRequest, completed]);
       progress('生成完成');
       if (text.length > 10_000) throw new Error('Codex 返回的文本超出生成上限。');
       return { text, model: `Codex · ${model.displayName || model.model}` };
     };
-    const result = await Promise.race([run(), timeout]);
+    const pendingRun = run();
+    runPromise = pendingRun;
+    void pendingRun.catch(() => undefined);
+    const result = await Promise.race([pendingRun, timeout]);
     succeeded = true;
     return result;
   } catch (error) {
@@ -329,12 +377,47 @@ export async function generateCodexText(input: CodexTextGenerationInput, options
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', abort);
-    unsubscribe();
-    // 独立进程关闭也会终止超时轮次，不影响其他会话。
-    try {
-      if (!options.keepAlive || !succeeded) await manager.close();
-    } finally {
-      await rm(cwd, { recursive: true, force: true });
+    const canRecycle = Boolean(options.keepAlive && options.onCancelDrain && !succeeded && signalCancelled && !transportBroken && manager.getState().type === 'ready');
+    if (canRecycle) {
+      handedOffToDrain = true;
+      const activeTurnStart = turnStart.current;
+      const drain = (async (): Promise<boolean> => {
+        try {
+          if (!activeTurnStart) {
+            // 尚未发起 turn/start 时等待本地准备 RPC 落定再归还，避免与下一次调用竞争。
+            const settled = runPromise ? await waitWithin(runPromise, 2_000) : true;
+            return Boolean(settled && !transportBroken && !turnStart.current && manager.getState().type === 'ready');
+          }
+          if (!turnCompleted && !transportBroken) {
+            const settledPromise = new Promise<void>((resolve) => {
+              notifyTurnSettled = resolve;
+            });
+            const startedTurn = await waitValueWithin(activeTurnStart, 3_000);
+            if (!startedTurn.ok) return false;
+            if (!turnCompleted && !transportBroken && threadId && startedTurn.value.id) {
+              void manager.interruptTurn({ threadId, turnId: startedTurn.value.id }).catch(() => undefined);
+              await waitWithin(settledPromise, 3_000);
+            }
+          }
+          return Boolean(turnCompleted && !transportBroken && manager.getState().type === 'ready');
+        } catch {
+          return false;
+        } finally {
+          notifyTurnSettled = null;
+          unsubscribe();
+          await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
+        }
+      })();
+      options.onCancelDrain!(drain);
+    }
+    if (!handedOffToDrain) {
+      unsubscribe();
+      // 独立进程关闭也会终止超时轮次，不影响其他会话。
+      try {
+        if (!options.keepAlive || !succeeded) await manager.close();
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
     }
   }
 }
@@ -351,4 +434,61 @@ function codexTextProviderError(value: unknown): Error {
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+}
+
+function raceAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(new Error('文本生成已取消。'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      void promise.catch(() => undefined);
+      reject(new Error('文本生成已取消。'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+async function waitWithin(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const settled = await Promise.race([
+    promise.then(
+      () => true,
+      () => true,
+    ),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+      timer.unref();
+    }),
+  ]);
+  clearTimeout(timer);
+  return settled;
+}
+
+async function waitValueWithin<T>(promise: Promise<T>, timeoutMs: number): Promise<{ ok: true; value: T } | { ok: false }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const result = await Promise.race([
+    promise.then(
+      (value) => ({ ok: true as const, value }),
+      () => ({ ok: false as const }),
+    ),
+    new Promise<{ ok: false }>((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false }), timeoutMs);
+      timer.unref();
+    }),
+  ]);
+  clearTimeout(timer);
+  return result;
 }

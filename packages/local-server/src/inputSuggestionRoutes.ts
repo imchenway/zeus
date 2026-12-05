@@ -83,6 +83,8 @@ async function generateSuggestionText(options: {
   selected?: InputSuggestionModelOption;
   /** 建议专用池与提交说明分别拥有自己的进程。 */
   codexPool: ReturnType<typeof createCodexTextPool>;
+  /** 记录进程复用情况，便于核对冷启动耗时。 */
+  onReuse?: (reused: boolean) => void;
   /** 只有真正开始请求模型时才结束准备计时。 */
   onGenerationStarted: () => void;
   /** 状态与计数不携带正文，所有阶段沿用本次请求的诊断身份。 */
@@ -128,6 +130,7 @@ async function generateSuggestionText(options: {
         effort: options.effort ?? undefined,
         preserveWhitespace: options.mode === 'complete',
         signal: options.signal,
+        onReuse: options.onReuse,
         onGenerationStarted: options.onGenerationStarted,
       })
     ).text;
@@ -445,6 +448,9 @@ export function registerInputSuggestionRoutes(options: {
           signal,
           selected,
           codexPool,
+          onReuse: (reused) => {
+            processReused = reused;
+          },
           onGenerationStarted: () => advanceStage('generation'),
           onDiagnostic: record,
         });

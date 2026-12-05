@@ -71,6 +71,8 @@ interface AntigravityTextInput {
   signal: AbortSignal;
   /** 发出模型请求前切换调用方的生成计时。 */
   onGenerationStarted?: () => void;
+  /** 记录本次文本请求是否复用了既有空闲进程。 */
+  onReuse?: (reused: boolean) => void;
   /** 流式预览接收当前累计的正文。 */
   onText?: (text: string) => void;
 }
@@ -105,6 +107,8 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
   /** 登录和模型目录查询使用的 ACP 进程。 */
   /** 账号状态变化时回收纯文本连接和空闲计时。 */
   private readonly textConnections = new Map<AcpConnection, AntigravityTextLease>();
+  /** 同一时刻最多在后台预热一条只读纯文本连接，避免打字取消引发连续冷启动。 */
+  private warmingTextConnection: Promise<AcpConnection> | null = null;
   private connection: AcpConnection | null = null;
   /** 同时刷新只启动一个子进程。 */
   private connecting: Promise<AcpConnection> | null = null;
@@ -224,10 +228,12 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
         return this.official;
       } finally {
         if (this.officialAbort === abort) this.officialAbort = null;
-        if (this.officialRefresh === operation) this.officialRefresh = null;
       }
     })();
     this.officialRefresh = operation;
+    void operation.finally(() => {
+      if (this.officialRefresh === operation) this.officialRefresh = null;
+    });
     return operation;
   }
 
@@ -305,8 +311,9 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
     }
   }
 
-  /** 在无工具临时会话生成文本，成功关闭会话后才允许复用进程。 */
+  /** 在无工具临时会话生成文本；单次取消走优雅排空回收进程，仅在确认会话干净后放回空闲池。 */
   async generateText(input: AntigravityTextInput): Promise<{ text: string; model: string }> {
+    const cancelledError = () => agyError('ZEUS_AGY_CANCELLED', 'Antigravity 文本生成已取消。');
     input.signal.throwIfAborted();
     await this.requireAccount();
     input.signal.throwIfAborted();
@@ -314,27 +321,33 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
     const model = this.readAvailableModels().find((entry) => entry.id === input.modelId);
     if (!model) throw agyError('ZEUS_AGY_MODEL_UNAVAILABLE', '当前 Google 账号无法使用所选模型。');
 
-    const idle = [...this.textConnections].find(([, lease]) => lease.idleTimer !== undefined);
-    const lease: AntigravityTextLease = idle?.[1] ?? {};
-    clearTimeout(lease.idleTimer);
-    lease.idleTimer = undefined;
-    const connection = idle?.[0] ?? (await this.openReadOnlyConnection((source, sessionId, chunk) => this.textConnections.get(source)?.receive?.(sessionId, chunk), input.signal));
-    this.textConnections.set(connection, lease);
-    const abort = () => connection.close(agyError('ZEUS_AGY_CANCELLED', 'Antigravity 文本生成已取消。'));
-    input.signal.addEventListener('abort', abort, { once: true });
+    const { connection, lease, reused } = await this.acquireTextConnection(input.signal);
+    input.onReuse?.(reused);
     let reusable = false;
     let since: number | null = null;
+    let sessionId: string | null = null;
+    let promptSent = false;
+    let closingSession = false;
+    let inFlight: Promise<unknown> | null = null;
     try {
       input.signal.throwIfAborted();
       since = await antigravityDiagnosticOffset(connection);
-      const config = record(await connection.request('session/new', { cwd: connection.workspace, mcpServers: [] }));
-      const sessionId = config.sessionId;
-      if (typeof sessionId !== 'string' || !sessionId) throw agyError('ZEUS_AGY_PROTOCOL', 'Antigravity 未返回文本会话 ID。');
-      await this.configureSession(
+      input.signal.throwIfAborted();
+      const newSessionRequest = connection.request('session/new', { cwd: connection.workspace, mcpServers: [] });
+      inFlight = newSessionRequest;
+      const config = record(await raceAbort(newSessionRequest, input.signal, cancelledError));
+      inFlight = null;
+      const createdSessionId = config.sessionId;
+      if (typeof createdSessionId !== 'string' || !createdSessionId) throw agyError('ZEUS_AGY_PROTOCOL', 'Antigravity 未返回文本会话 ID。');
+      sessionId = createdSessionId;
+      const configureRequest = this.configureSession(
         { connection, config, readOnly: true, identity: { agentKind: this.kind, nativeSessionId: sessionId, runtimeInstanceId: connection.generationId, nativeSessionPath: null } },
         { model: { sourceId: this.kind, modelId: model.id, displayName: model.name }, permissionMode: 'read-only', thinkingLevel: input.effort },
         'text',
       );
+      inFlight = configureRequest;
+      await raceAbort(configureRequest, input.signal, cancelledError);
+      inFlight = null;
       let text = '';
       lease.receive = (owner, chunk) => {
         if (owner !== sessionId) return;
@@ -346,7 +359,12 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
       const prompt = [{ type: 'text', text: `${input.system}\n\n<material>\n${input.prompt}\n</material>` }];
       input.signal.throwIfAborted();
       input.onGenerationStarted?.();
-      const result = record(await connection.request('session/prompt', { sessionId, prompt }, 80_000));
+      promptSent = true;
+      const promptRequest = connection.request('session/prompt', { sessionId, prompt }, 80_000);
+      inFlight = promptRequest;
+      const result = record(await raceAbort(promptRequest, input.signal, cancelledError));
+      inFlight = null;
+      promptSent = false;
       lease.receive = undefined;
       const failure = await antigravityPromptFailure(connection, text.slice(acpNoticeOffset(text)), since);
       input.signal.throwIfAborted();
@@ -355,11 +373,17 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
       if (error) throw error;
       if (connection.isClosed) throw agyError('ZEUS_AGY_EXIT', 'Antigravity 文本生成连接已断开。');
       // 已收到完整结果时，不能确认会话回收就直接淘汰该进程。
-      if (record(connection.capabilities.sessionCapabilities).close)
-        reusable = await connection.request('session/close', { sessionId }, 5_000).then(
+      if (record(connection.capabilities.sessionCapabilities).close) {
+        closingSession = true;
+        const closeRequest = connection.request('session/close', { sessionId }, 5_000).then(
           () => true,
           () => false,
         );
+        inFlight = closeRequest;
+        reusable = await raceAbort(closeRequest, input.signal, cancelledError);
+        inFlight = null;
+        if (reusable) sessionId = null;
+      }
       input.signal.throwIfAborted();
       return { text: input.preserveWhitespace ? text : text.trim(), model: `${antigravityIdentity.displayName} · ${model.name || model.id}` };
     } catch (error) {
@@ -376,13 +400,126 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
       }
       throw error;
     } finally {
-      input.signal.removeEventListener('abort', abort);
       lease.receive = undefined;
-      const idleCount = [...this.textConnections.values()].filter((entry) => entry.idleTimer !== undefined).length;
-      if (reusable && !input.signal.aborted && this.catalog.status === 'ready' && this.textConnections.has(connection) && idleCount < 2) {
-        lease.idleTimer = setTimeout(() => connection.close(), 10 * 60_000);
-        lease.idleTimer.unref();
-      } else connection.close();
+      if (reusable) {
+        this.parkTextConnection(connection, lease);
+      } else if (input.signal.aborted && !closingSession && !connection.isClosed && !this.disposed && this.catalog.status === 'ready' && this.textConnections.has(connection)) {
+        void this.drainCancelledTextConnection(connection, lease, { inFlight, sessionId, promptSent });
+      } else {
+        connection.close();
+      }
+    }
+  }
+
+  /** 仅在连接健康、驱动未关闭且空闲名额未满时放回纯文本池，否则立即关闭子进程。 */
+  private parkTextConnection(connection: AcpConnection, lease: AntigravityTextLease): void {
+    lease.receive = undefined;
+    const idleCount = [...this.textConnections.values()].filter((entry) => entry.idleTimer !== undefined).length;
+    if (!this.disposed && !connection.isClosed && this.catalog.status === 'ready' && this.textConnections.has(connection) && idleCount < 2) {
+      lease.idleTimer = setTimeout(() => connection.close(), 10 * 60_000);
+      lease.idleTimer.unref();
+    } else {
+      connection.close();
+    }
+  }
+
+  /** 借用已有空闲连接；无空闲时在后台解耦预热，单次取消不杀死正在启动的子进程。 */
+  private async acquireTextConnection(signal: AbortSignal): Promise<{ connection: AcpConnection; lease: AntigravityTextLease; reused: boolean }> {
+    const cancelledError = () => agyError('ZEUS_AGY_CANCELLED', 'Antigravity 文本生成已取消。');
+    const idle = [...this.textConnections].find(([, lease]) => lease.idleTimer !== undefined);
+    if (idle) {
+      clearTimeout(idle[1].idleTimer);
+      idle[1].idleTimer = undefined;
+      return { connection: idle[0], lease: idle[1], reused: true };
+    }
+    let warming = this.warmingTextConnection;
+    if (!warming) {
+      const created = this.openReadOnlyConnection((source, sessionId, chunk) => this.textConnections.get(source)?.receive?.(sessionId, chunk)).then((connection) => {
+        const lease: AntigravityTextLease = {};
+        this.textConnections.set(connection, lease);
+        this.parkTextConnection(connection, lease);
+        return connection;
+      });
+      this.warmingTextConnection = created;
+      warming = created;
+      void created
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .finally(() => {
+          if (this.warmingTextConnection === created) this.warmingTextConnection = null;
+        });
+    }
+    await raceAbort(warming, signal, cancelledError);
+    const ready = [...this.textConnections].find(([, lease]) => lease.idleTimer !== undefined);
+    if (ready) {
+      clearTimeout(ready[1].idleTimer);
+      ready[1].idleTimer = undefined;
+      return { connection: ready[0], lease: ready[1], reused: false };
+    }
+    // 并发场景下预热连接被另一请求认领时，再独立新开一条并保留取消后自动入池。
+    const extra = this.openReadOnlyConnection((source, sessionId, chunk) => this.textConnections.get(source)?.receive?.(sessionId, chunk)).then((connection) => {
+      const lease: AntigravityTextLease = {};
+      this.textConnections.set(connection, lease);
+      if (signal.aborted || this.disposed || this.catalog.status !== 'ready') this.parkTextConnection(connection, lease);
+      return connection;
+    });
+    void extra.catch(() => undefined);
+    const connection = await raceAbort(extra, signal, cancelledError);
+    const lease = this.textConnections.get(connection);
+    if (!lease || connection.isClosed) throw agyError('ZEUS_AGY_EXIT', 'Antigravity 文本生成连接已断开。');
+    return { connection, lease, reused: false };
+  }
+
+  /** 取消后在后台通知 agy 停止当前会话并确认 session/close，确认干净才放回空闲池，超时或异常一律强杀。 */
+  private async drainCancelledTextConnection(connection: AcpConnection, lease: AntigravityTextLease, state: { inFlight: Promise<unknown> | null; sessionId: string | null; promptSent: boolean }): Promise<void> {
+    lease.receive = undefined;
+    let sessionId = state.sessionId;
+    if (sessionId && state.promptSent && !connection.isClosed) {
+      try {
+        connection.write({ method: 'session/cancel', params: { sessionId } });
+      } catch {
+        // 连接已关闭时交给后续清理分支处理。
+      }
+    }
+    try {
+      if (state.inFlight) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const settled = await Promise.race([
+          state.inFlight.then(
+            (value) => ({ ok: true as const, value }),
+            () => ({ ok: true as const, value: undefined }),
+          ),
+          new Promise<{ ok: false }>((resolve) => {
+            timer = setTimeout(() => resolve({ ok: false }), 4_000);
+            timer.unref();
+          }),
+        ]);
+        clearTimeout(timer);
+        if (!settled.ok) {
+          connection.close();
+          return;
+        }
+        if (!sessionId) {
+          const createdSessionId = record(settled.value).sessionId;
+          if (typeof createdSessionId === 'string' && createdSessionId) sessionId = createdSessionId;
+        }
+      }
+      if (connection.isClosed || this.disposed || this.catalog.status !== 'ready' || !this.textConnections.has(connection)) {
+        connection.close();
+        return;
+      }
+      if (sessionId) {
+        if (!record(connection.capabilities.sessionCapabilities).close) {
+          connection.close();
+          return;
+        }
+        await connection.request('session/close', { sessionId }, 3_000);
+      }
+      this.parkTextConnection(connection, lease);
+    } catch {
+      connection.close();
     }
   }
 
@@ -657,6 +794,31 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
     this.connection = null;
     if (this.catalog.status === 'ready') this.setAccountCatalog({ status: 'unavailable', models: [], message: error.message });
   }
+}
+
+/** 让调用方在取消信号触发时立即退出等待，同时妥善吸收底层异步操作的后续拒绝对象。 */
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal, createError: () => Error): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(createError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      void promise.catch(() => undefined);
+      reject(createError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 /** agy 分列普通输入、缓存读取和缓存写入；共享账本的输入包含三项，输出已含推理。 */

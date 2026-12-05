@@ -7,6 +7,7 @@ import { randomId } from './randomId.js';
 import { portableHistoryInputBudget, type CodexBootstrapAdditionalContext, type PortableConversationContext, type PortableHistoryEntry, type PortableHistoryFileReference } from '@zeus/shared';
 import { acpHistoryContent, acpHistoryWindow, acpMaxPromptUtf8Bytes, defaultPortableInlineHistoryBytes, estimateAcpTextTokens, isAcpAgentKind, type CodexDynamicToolSpec } from '@zeus/ai-runtime';
 import { type ArtifactRef, type ArtifactStore, artifactStoreGeneration, type ConversationExecutionRepository, type ConversationToolResultRecord } from '@zeus/storage';
+import { optimizeModelToolImageBytes } from './modelMediaOptimization.js';
 
 /** 预览正文按 UTF-8 字节限额，避免同长度中文占用数倍上下文。 */
 const maximumProjectionBytes = 16_384;
@@ -20,6 +21,8 @@ const maximumReadProjectionLines = 300;
 const maximumPageCharacters = 16_384;
 const maximumManagedImageBytes = 20 * 1024 * 1024;
 const maximumHotImageProjectionBytes = 768 * 1024;
+/** 内存有界 LRU，避免同轮内 storeImage 与 broker.readImage 重复压缩同一张工具截图。 */
+const maximumCachedHotToolImages = 64;
 
 export interface PortableContextTargetCapabilities {
   readableReasoningSummary: boolean;
@@ -361,6 +364,7 @@ export interface StoreConversationToolImageInput {
 /** 完整工具结果由 Zeus 托管；模型只得到有界投影和不可猜测的分页句柄。 */
 export class ManagedConversationToolResultStore {
   private readonly root: string;
+  private readonly hotImageCache = new Map<string, { bytes: Buffer; mimeType: string }>();
 
   constructor(
     root: string,
@@ -368,6 +372,15 @@ export class ManagedConversationToolResultStore {
     private readonly artifacts: ArtifactStore,
   ) {
     this.root = resolve(root);
+  }
+
+  private cacheHotImage(cacheKey: string, value: { bytes: Buffer; mimeType: string }): void {
+    this.hotImageCache.delete(cacheKey);
+    this.hotImageCache.set(cacheKey, value);
+    if (this.hotImageCache.size > maximumCachedHotToolImages) {
+      const oldestKey = this.hotImageCache.keys().next().value;
+      if (oldestKey !== undefined) this.hotImageCache.delete(oldestKey);
+    }
   }
 
   /** 原始执行与完成通知共用首次归档，避免把 Provider 回显当作新的完整结果。 */
@@ -413,7 +426,7 @@ export class ManagedConversationToolResultStore {
   }
 
   /** 图片重复归档同样复用首次保存的原件与投影。 */
-  async storeImage(input: StoreConversationToolImageInput): Promise<{ record: ConversationToolResultRecord; projectionText: string; projectedImageUrl: string | null }> {
+  async storeImage(input: StoreConversationToolImageInput): Promise<{ record: ConversationToolResultRecord; projectionText: string; projectedImageUrl: string | null; projectedMimeType: string; projectedByteLength: number }> {
     /** 返回原件对应的图片，不能混用重入请求携带的另一张图片。 */
     const existing = this.execution.getToolResultByPair(input);
     if (existing) return this.storedImageProjection(existing);
@@ -438,7 +451,9 @@ export class ManagedConversationToolResultStore {
       reason: '工具图片原件随产品会话保留；Provider 热历史只接收有界投影和受控句柄。',
       createdAt: input.createdAt,
     });
-    const projectedImageUrl = parsed.bytes.byteLength <= maximumHotImageProjectionBytes ? input.imageUrl : null;
+    // 原件无损归档；热投影在保持原像素宽高的前提下压缩为轻量 JPEG，既降多轮重传流量又避免超限丢图。
+    const hot = await optimizeModelToolImageBytes({ bytes: parsed.bytes, mimeType: parsed.mimeType });
+    const projectedImageUrl = hot.bytes.byteLength <= maximumHotImageProjectionBytes ? `data:${hot.mimeType};base64,${hot.bytes.toString('base64')}` : null;
     const projectionText = projectedImageUrl
       ? `[Zeus 已将工具图片原件保存为 Artifact；句柄 ${handle}，当前调用仅携带有界热投影。]`
       : `[Zeus 已将 ${parsed.bytes.byteLength} 字节的工具图片保存为 Artifact；句柄 ${handle}。图片超过热投影上限，按需调用 zeus.read_conversation_tool_image(handle="${handle}", detail="original")。]`;
@@ -461,7 +476,15 @@ export class ManagedConversationToolResultStore {
       }),
       createdAt: input.createdAt,
     });
-    return record.handle === handle ? { record, projectionText, projectedImageUrl } : this.storedImageProjection(record);
+    if (record.handle !== handle) return this.storedImageProjection(record);
+    if (projectedImageUrl) this.cacheHotImage(`${record.handle}:${record.sha256}`, hot);
+    return {
+      record,
+      projectionText,
+      projectedImageUrl,
+      projectedMimeType: projectedImageUrl ? hot.mimeType : record.mimeType,
+      projectedByteLength: projectedImageUrl ? hot.bytes.byteLength : record.byteLength,
+    };
   }
 
   /** 数据库裁定并发归档的唯一结果，只解除本次未被采用的 Artifact 引用。 */
@@ -478,12 +501,14 @@ export class ManagedConversationToolResultStore {
   }
 
   /** 从已保存图片重建有界热投影，确保句柄、说明和图片内容始终一致。 */
-  private async storedImageProjection(record: ConversationToolResultRecord): Promise<{ record: ConversationToolResultRecord; projectionText: string; projectedImageUrl: string | null }> {
+  private async storedImageProjection(
+    record: ConversationToolResultRecord,
+  ): Promise<{ record: ConversationToolResultRecord; projectionText: string; projectedImageUrl: string | null; projectedMimeType: string; projectedByteLength: number }> {
     /** 沿用首次保存的说明，保留其中稳定的原图读取句柄。 */
     const projectionText = toolResultProjection(record, true);
     /** 复用现有授权和完整性检查，超限原图仍不进入热投影。 */
     const image = await this.readImage({ conversationId: record.conversationId, handle: record.handle });
-    return { record, projectionText, projectedImageUrl: image.imageUrl };
+    return { record, projectionText, projectedImageUrl: image.imageUrl, projectedMimeType: image.mimeType, projectedByteLength: image.byteLength };
   }
 
   /** 原始分页参数只允许省略或合法整数，显式 null 不能重置到第一页。 */
@@ -544,14 +569,37 @@ export class ManagedConversationToolResultStore {
       throw toolResultError('ZEUS_CONVERSATION_TOOL_RESULT_HASH_MISMATCH', '工具图片 ArtifactRef 与数据库句柄不一致。');
     }
     const detail = input.detail === 'original' ? 'original' : 'low';
-    if (detail === 'low' && record.byteLength > maximumHotImageProjectionBytes) {
+    if (detail === 'low') {
+      const cacheKey = `${record.handle}:${record.sha256}`;
+      let hot = this.hotImageCache.get(cacheKey);
+      if (hot) {
+        this.cacheHotImage(cacheKey, hot);
+      } else {
+        const resolved = await this.artifacts.readAuthorized({
+          sha256: artifactRef.sha256,
+          owner: artifactRef.owner,
+          maximumContentBytes: maximumManagedImageBytes,
+        });
+        hot = await optimizeModelToolImageBytes({ bytes: Buffer.from(resolved.bytes), mimeType: record.mimeType });
+        if (hot.bytes.byteLength <= maximumHotImageProjectionBytes) this.cacheHotImage(cacheKey, hot);
+      }
+      if (hot.bytes.byteLength > maximumHotImageProjectionBytes) {
+        return {
+          imageUrl: null,
+          mimeType: record.mimeType,
+          byteLength: record.byteLength,
+          sha256: artifactRef.contentSha256,
+          detail,
+          projectionText: `图片 ${record.handle} 超过 ${maximumHotImageProjectionBytes} 字节的热投影上限；如确需原图，请显式请求 detail="original"。`,
+        };
+      }
       return {
-        imageUrl: null,
-        mimeType: record.mimeType,
-        byteLength: record.byteLength,
+        imageUrl: `data:${hot.mimeType};base64,${hot.bytes.toString('base64')}`,
+        mimeType: hot.mimeType,
+        byteLength: hot.bytes.byteLength,
         sha256: artifactRef.contentSha256,
         detail,
-        projectionText: `图片 ${record.handle} 超过 ${maximumHotImageProjectionBytes} 字节的热投影上限；如确需原图，请显式请求 detail="original"。`,
+        projectionText: `Zeus 工具图片 Artifact ${record.handle}（${hot.bytes.byteLength} 字节，${detail}）。`,
       };
     }
     const resolved = await this.artifacts.readAuthorized({

@@ -168,7 +168,8 @@ export async function openAntigravityConnection(
   try {
     rulesDirectory = await mkdtemp(join(options.summary ? tmpdir() : options.agentRulesDirectory, '.antigravity-'));
     const sandbox = options.summary ? true : (options.sandbox ?? true);
-    const args = ['acp', ...(sandbox ? ['--sandbox'] : []), '--add-dir', rulesDirectory, '--log-file', diagnosticPath];
+    // 禁用内置 Clearcut 遥测上报，避免 agy 持续向 play.googleapis.com 产生大量纯上行流量。
+    const args = ['acp', ...(sandbox ? ['--sandbox'] : []), '--disable-telemetry', '--add-dir', rulesDirectory, '--log-file', diagnosticPath];
     if (!options.summary && options.portableHistoryDirectory) {
       await mkdir(options.portableHistoryDirectory, { recursive: true, mode: 0o700 });
       args.push('--add-dir', options.portableHistoryDirectory);

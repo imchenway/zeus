@@ -23,6 +23,7 @@ import { createZeusToolBroker } from './zeusToolRegistry.js';
 import { finalizeCodexPendingInteractionsForShutdown } from './codexFinalShutdownApplication.js';
 import { codexGoalEventKind, createCodexGoalApplication } from './codexGoalApplication.js';
 import { createCodexInteractionRecoveryApplication, isInteractionRecoveryCheckpointRequest } from './codexInteractionRecoveryApplication.js';
+import { optimizeModelImagePath, optimizeModelVideoPath, resolveModelMediaCacheRoot } from './modelMediaOptimization.js';
 import type {
   ArchiveConversationInput,
   CodexNativeConversationCoordinator,
@@ -541,12 +542,16 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     return value;
   }
 
+  function resolveSubmissionAllowedRoots(context: ConversationDispatchContext): string[] {
+    return [...(context.allowedAttachmentRoots?.length ? context.allowedAttachmentRoots : [context.projectLocalPath]), ...options.trustedAttachmentRoots]
+      .map(existingDirectoryRealpath)
+      .filter((root, index, roots): root is string => Boolean(root) && roots.indexOf(root) === index);
+  }
+
   function submissionProviderInput(submission: ZeusConversationSubmissionRecord, context: ConversationDispatchContext): Array<Record<string, unknown>> {
     const text = volatileSubmissionText.get(submission.id) ?? submissionText(submission);
     const attachments = submissionAttachments(submission);
-    const allowedRoots = [...(context.allowedAttachmentRoots?.length ? context.allowedAttachmentRoots : [context.projectLocalPath]), ...options.trustedAttachmentRoots]
-      .map(existingDirectoryRealpath)
-      .filter((root, index, roots): root is string => Boolean(root) && roots.indexOf(root) === index);
+    const allowedRoots = resolveSubmissionAllowedRoots(context);
     if (allowedRoots.length === 0 && attachments.length > 0) {
       throw coordinatorError('ZEUS_NATIVE_ATTACHMENT_PROJECT_UNAVAILABLE', 'No trusted attachment root can be resolved.');
     }
@@ -612,6 +617,59 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     if (supplementary) inputs.push({ type: 'text', text: supplementary });
     if (inputs.length === 0) throw coordinatorError('ZEUS_INVALID_CONVERSATION_MESSAGE', 'Native submission requires text or attachments.');
     return inputs;
+  }
+
+  /** 仅在投递给 Codex 模型前把大图与大视频替换为受管缓存轻量副本，原提交持久化记录保持原件路径。 */
+  async function optimizeCodexProviderInput(inputs: Array<Record<string, unknown>>, context: ConversationDispatchContext): Promise<Array<Record<string, unknown>>> {
+    if (!inputs.some((item) => (item.type === 'localImage' || item.type === 'mention') && typeof item.path === 'string')) return inputs;
+    const allowedRoots = resolveSubmissionAllowedRoots(context);
+    const imageReplacements = new Map<string, string>();
+    const videoReplacements = new Map<string, string>();
+    for (const item of inputs) {
+      if (typeof item.path !== 'string') continue;
+      if (item.type === 'localImage' && !imageReplacements.has(item.path)) {
+        try {
+          const fileStat = statSync(item.path);
+          if (fileStat.isFile()) {
+            const optimized = await optimizeModelImagePath({ sourcePath: item.path, size: fileStat.size, cacheRoot: resolveModelMediaCacheRoot(allowedRoots, item.path) });
+            if (optimized !== item.path) imageReplacements.set(item.path, optimized);
+          }
+        } catch {
+          // 单个文件状态读取失败时保持原路径，不阻断发送。
+        }
+      } else if (item.type === 'mention' && !videoReplacements.has(item.path)) {
+        try {
+          const fileStat = statSync(item.path);
+          if (fileStat.isFile()) {
+            const optimized = await optimizeModelVideoPath({ sourcePath: item.path, mime: '', size: fileStat.size, cacheRoot: resolveModelMediaCacheRoot(allowedRoots, item.path) });
+            if (optimized !== item.path) videoReplacements.set(item.path, optimized);
+          }
+        } catch {
+          // 单个文件状态读取失败时保持原路径，不阻断发送。
+        }
+      }
+    }
+    if (imageReplacements.size === 0 && videoReplacements.size === 0) return inputs;
+    return inputs.map((item) => {
+      if (item.type === 'localImage' && typeof item.path === 'string') {
+        const nextPath = imageReplacements.get(item.path);
+        return nextPath ? { ...item, path: nextPath } : item;
+      }
+      if (item.type === 'mention' && typeof item.path === 'string') {
+        const nextPath = videoReplacements.get(item.path);
+        return nextPath ? { ...item, path: nextPath } : item;
+      }
+      if (videoReplacements.size > 0 && item.type === 'text' && typeof item.text === 'string' && item.text.startsWith('<zeus_attachment>\n') && item.text.endsWith('\n</zeus_attachment>')) {
+        try {
+          const parsed = JSON.parse(item.text.slice('<zeus_attachment>\n'.length, -'\n</zeus_attachment>'.length)) as Record<string, unknown>;
+          const nextPath = typeof parsed.path === 'string' ? videoReplacements.get(parsed.path) : undefined;
+          if (nextPath) return { ...item, text: `<zeus_attachment>\n${JSON.stringify({ ...parsed, path: nextPath })}\n</zeus_attachment>` };
+        } catch {
+          return item;
+        }
+      }
+      return item;
+    });
   }
 
   function toQueueSnapshot(conversationId: string): NativeQueueSnapshot {
@@ -1348,7 +1406,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     /** 正文与附件继续来自同一原始提交，禁止把队列引导重建成第二条消息。 */
     const context = { ...contextFromSubmission(submission), permissionMode: conversation.permissionMode };
     /** 资源组装先于外部写入标记，失败不能误报已发送。 */
-    const providerInput = submissionProviderInput(submission, context);
+    const rawProviderInput = submissionProviderInput(submission, context);
     /** 中途问题回答不能在原轮次结束后自动转入下一轮。 */
     const questionAnswer = parseJsonRecord(submission.inputJson).questionAnswer;
     // 同步占住原队首后才允许异步等待；资源校验失败时原消息仍留在队列。
@@ -1358,6 +1416,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     }
     await persist();
     await providerWriteLifecycle?.markPrepared(submission.id);
+    const providerInput = await optimizeCodexProviderInput(rawProviderInput, context);
 
     const state = runStates.get(conversation.id) ?? inferRunState(conversation);
     if ((state.type !== 'active' && state.type !== 'waiting') || state.turnId !== expectedTurnId || turnHasCompletedOutput(conversation.id, expectedTurnId)) {
@@ -3238,7 +3297,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     requestQueueDrain,
     restoreArchivedProviderThread,
     submissionGoalObjective,
-    submissionProviderInput,
+    submissionProviderInput: (submission, context) => optimizeCodexProviderInput(submissionProviderInput(submission, context), context),
     submissionText,
   });
 

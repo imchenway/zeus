@@ -106,7 +106,7 @@ interface CodexNativeDispatchPipelineDependencies {
 
   submissionGoalObjective(submission: ZeusConversationSubmissionRecord): string | null;
 
-  submissionProviderInput(submission: ZeusConversationSubmissionRecord, context: ConversationDispatchContext): Record<string, unknown>[];
+  submissionProviderInput(submission: ZeusConversationSubmissionRecord, context: ConversationDispatchContext): Promise<Record<string, unknown>[]>;
 
   submissionText(submission: ZeusConversationSubmissionRecord): string;
 }
@@ -471,7 +471,7 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
         });
       }
       /** Skill 直接使用提交时解析的当前路径，文件后续修改或删除按实际状态生效。 */
-      const providerInput = submissionProviderInput(submission, context);
+      const providerInput = await submissionProviderInput(submission, context);
       const pluginPromptContext = plugins
         ? await runPluginDispatchCheck(pluginConversationId, submission.id, 'user_prompt_hook', () =>
             plugins.beforeUserPrompt({
