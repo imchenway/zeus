@@ -113,7 +113,7 @@ import { createZeusPluginMcpApprovalEvidence, type ZeusPluginDynamicTool, type Z
 import { pluginDispatchHookWaitLimitMs } from './zeusPluginHookRuntime.js';
 import { createZeusToolBroker, isZeusNativeToolMutation, type ZeusToolAuditEvent } from './zeusToolRegistry.js';
 import { searchPiWorkspace } from './piWorkspaceSearch.js';
-import { isPiFileReadTool, resolveConversationToolPath } from './conversationToolPolicy.js';
+import { isPiFileReadTool, isSafeAcpReadOnlyCommand, resolveConversationToolPath } from './conversationToolPolicy.js';
 import type { WorktreeReadScope } from './worktreeReadScope.js';
 import type { ConversationToolProcesses } from './conversationToolProcesses.js';
 import type { NativeAcceptedOperation, RespondPlanImplementationRequestInput, SendQueuedNowInput } from './codexNativeConversationContracts.js';
@@ -541,19 +541,34 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         bridgedToolName === 'read_conversation_tool_image',
       );
     if (isZeusBridgedTool && decisions.includes('accept')) return { decision: 'accept' };
-    // 计划模式禁止直接改文件；其余超出只读文件范围的请求交由用户单次审批。
-    if (context.workMode === 'plan' && file && !read) return { decision: 'decline' };
+    const decline = decisions.includes('decline') ? 'decline' : 'cancel';
+    // 计划模式与只读模式均禁止直接改文件。
+    if ((context.workMode === 'plan' || context.permissionMode === 'read-only') && file && !read) return { decision: decline };
     if (context.workMode !== 'plan' && context.permissionMode === 'full-access') return { decision: decisions.includes('accept') ? 'accept' : 'cancel' };
-    // 原生 Auto 剩余的请求交给用户；普通档按 Zeus 已冻结的文件边界处理。
-    const mayUseWorkspace = file && (read || context.permissionMode === 'auto') && context.permissionMode !== 'auto-review';
-    if (mayUseWorkspace && actionable && decisions.includes('accept')) {
-      const writableRoots = context.writableRoots.length ? context.writableRoots : [context.cwd];
-      try {
-        if (paths.every((path) => !resolveConversationToolPath({ cwd, path, permission: context.permissionMode, write: !read, ...piToolReadRoots(context), writableRoots }).requiresApproval)) return { decision: 'accept' };
-      } catch {
-        // 不能核实实际路径时出示原始目标，由用户选择单次处理。
+    const writableRoots = context.writableRoots.length ? context.writableRoots : [context.cwd];
+    // 原生 Auto 剩余的请求交给用户；其余档位按 Zeus 已冻结的文件与只读命令边界自动放行。
+    if (context.permissionMode !== 'auto-review' && actionable && decisions.includes('accept')) {
+      if (file && (read || context.permissionMode === 'auto')) {
+        try {
+          if (paths.every((path) => !resolveConversationToolPath({ cwd, path, permission: context.permissionMode, write: !read, ...piToolReadRoots(context), writableRoots }).requiresApproval)) return { decision: 'accept' };
+        } catch {
+          // 不能核实实际路径时按当前权限模式回退。
+        }
+      } else if (
+        tool.command &&
+        tool.args.BypassSandbox !== true &&
+        tool.args.bypass_sandbox !== true &&
+        tool.args.bypassSandbox !== true &&
+        tool.args.IsDaemon !== true &&
+        tool.args.is_daemon !== true &&
+        tool.args.isDaemon !== true &&
+        isSafeAcpReadOnlyCommand({ command: tool.command, cwd, ...piToolReadRoots(context), writableRoots })
+      ) {
+        return { decision: 'accept' };
       }
     }
+    // 只读模式严守零弹窗边界：超出只读文件与安全只读命令白名单的请求直接拒绝。
+    if (context.permissionMode === 'read-only') return { decision: decline };
     return requestInteraction(
       context,
       request,

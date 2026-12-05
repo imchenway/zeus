@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, mkdir, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acpRecord as record } from './acpInteractions.js';
@@ -139,6 +140,15 @@ export async function openAntigravityConnection(
   const env = businessProcessEnvironment({ ...process.env, PATH: await resolveCliSearchPath() });
   for (const key of Object.keys(env)) {
     if (/^(?:GOOGLE_(?:APPLICATION_CREDENTIALS|GEMINI_BASE_URL|CLOUD_.*)|AGY_ADC_AUTH)$/iu.test(key) || /(?:_API_KEY|_ACCESS_TOKEN)$/iu.test(key)) delete env[key];
+  }
+  // macOS 下 agy --sandbox 会拦截 /var/db/xcode_select_link，显式指向已安装的 CommandLineTools 可避免 /usr/bin/git 误报缺失开发工具。
+  if (process.platform === 'darwin' && !env.DEVELOPER_DIR) {
+    const commandLineTools = '/Library/Developer/CommandLineTools';
+    const hasCommandLineGit = await access(join(commandLineTools, 'usr', 'bin', 'git'), constants.X_OK).then(
+      () => true,
+      () => false,
+    );
+    if (hasCommandLineGit) env.DEVELOPER_DIR = commandLineTools;
   }
   const executable = readManagedAntigravity(options.probeDirectory);
   if (!executable) throw agyError('ZEUS_AGY_MISSING', '点击登录 Google，Zeus 会准备 Antigravity CLI。');
