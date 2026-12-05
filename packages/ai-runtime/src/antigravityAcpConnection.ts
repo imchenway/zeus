@@ -142,6 +142,8 @@ export async function openAntigravityConnection(
     agentRulesDirectory: string;
     portableHistoryDirectory?: string;
     skillManifest?: string;
+    /** 是否开启 agy 进程级终端沙箱；摘要和未显式关闭时始终开启。 */
+    sandbox?: boolean;
     summary?: boolean;
     signal?: AbortSignal;
   } & AcpConnectionCallbacks,
@@ -165,7 +167,8 @@ export async function openAntigravityConnection(
   const cleanup = () => Promise.allSettled([rm(diagnosticDirectory, { recursive: true, force: true }), ...(rulesDirectory ? [rm(rulesDirectory, { recursive: true, force: true })] : [])]);
   try {
     rulesDirectory = await mkdtemp(join(options.summary ? tmpdir() : options.agentRulesDirectory, '.antigravity-'));
-    const args = ['acp', '--sandbox', '--add-dir', rulesDirectory, '--log-file', diagnosticPath];
+    const sandbox = options.summary ? true : (options.sandbox ?? true);
+    const args = ['acp', ...(sandbox ? ['--sandbox'] : []), '--add-dir', rulesDirectory, '--log-file', diagnosticPath];
     if (!options.summary && options.portableHistoryDirectory) {
       await mkdir(options.portableHistoryDirectory, { recursive: true, mode: 0o700 });
       args.push('--add-dir', options.portableHistoryDirectory);

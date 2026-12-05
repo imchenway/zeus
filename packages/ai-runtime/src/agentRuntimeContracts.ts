@@ -93,6 +93,10 @@ export interface AgentRuntimeProbe {
 export interface OpenAgentSessionInput {
   cwd: string;
   model: AgentModelIdentity;
+  /** 本轮产品工作模式；ACP 在启动进程时据此决定是否启用进程级沙箱。 */
+  workMode?: StartAgentRunInput['workMode'];
+  /** 本轮用户权限模式；ACP 仅在非计划全权限下关闭进程级沙箱。 */
+  permissionMode?: StartAgentRunInput['permissionMode'];
   /** ACP 在启动进程前按本次派发的普通和插件 Skill 准备发现目录。 */
   skillCatalog?: AgentRunSkillActivation[];
   metadata?: Record<string, unknown>;
@@ -103,6 +107,10 @@ export interface ResumeAgentSessionInput {
   nativeSessionId: string;
   nativeSessionPath?: string | null;
   cwd?: string;
+  /** 本轮产品工作模式；跨沙箱边界切换时 ACP 需按新边界重建进程。 */
+  workMode?: StartAgentRunInput['workMode'];
+  /** 本轮用户权限模式；跨沙箱边界切换时 ACP 需按新边界重建进程。 */
+  permissionMode?: StartAgentRunInput['permissionMode'];
   /** ACP 在启动进程前按本次派发的普通和插件 Skill 准备发现目录。 */
   skillCatalog?: AgentRunSkillActivation[];
   metadata?: Record<string, unknown>;

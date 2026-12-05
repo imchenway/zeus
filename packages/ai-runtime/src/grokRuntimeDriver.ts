@@ -288,7 +288,8 @@ export class GrokRuntimeDriver extends AcpRuntimeDriver implements PiSdkRuntimeD
         clientCapabilities: options.summary ? {} : undefined,
         args,
         cleanup: cleanupPlugin,
-        env: { ...launch.env, GROK_SANDBOX: options.summary ? 'read-only' : 'workspace' },
+        /** 摘要强制只读沙箱；仅显式非计划全权限业务会话关闭沙箱（off），其余默认 workspace。 */
+        env: { ...launch.env, GROK_SANDBOX: options.summary ? 'read-only' : options.sandbox === false ? 'off' : 'workspace' },
         faults: {
           protocol: () => this.error('PROTOCOL', '当前 Grok Build CLI 的 ACP 协议不可用。'),
           timeout: () => this.error('TIMEOUT', 'Grok Build CLI 未及时响应。'),

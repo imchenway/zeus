@@ -65,6 +65,8 @@ export interface AcpSessionConnectionOptions {
   skillManifest?: string;
   /** 仅业务连接携带 Zeus 原生回环 MCP 配置；摘要与账号探测不注入。 */
   mcpServer?: AcpMcpHttpServerSpec;
+  /** 是否启用 ACP 进程级沙箱；未传或摘要连接默认开启。 */
+  sandbox?: boolean;
   summary?: boolean;
   signal?: AbortSignal;
   onMessage?: (connection: AcpConnection, message: RpcMessage) => void;
@@ -105,6 +107,8 @@ interface SessionBinding {
   mcpLease?: AcpMcpSessionLease;
   skillManifest: string;
   cwd: string;
+  /** 当前业务连接进程是否启用进程级沙箱；跨沙箱边界切换时需重建进程。 */
+  sandbox: boolean;
   readOnly: boolean;
   skills: Map<string, AgentRunSkillActivation>;
   pluginInstructions: string;
@@ -331,25 +335,33 @@ export abstract class AcpRuntimeDriver {
 
   /** 在项目目录创建带有当前 Skill 清单的原生会话。 */
   openSession(input: OpenAgentSessionInput): Promise<AgentSessionIdentity> {
-    return this.prepareSession(input.cwd, input.skillCatalog ?? [], input.metadata, input.model.modelId);
+    return this.prepareSession(input.cwd, input.skillCatalog ?? [], input.metadata, input.model.modelId, { permissionMode: input.permissionMode, workMode: input.workMode });
   }
 
   /** 目录发生变化时，用新的私有清单和同一原生会话 ID 恢复。 */
   async resumeSession(input: ResumeAgentSessionInput): Promise<AgentSessionIdentity> {
     if (!input.cwd) throw this.error('SESSION', `${this.name} 会话缺少工作目录。`);
-    return this.prepareSession(input.cwd, input.skillCatalog ?? [], input.metadata, null, input.nativeSessionId);
+    return this.prepareSession(input.cwd, input.skillCatalog ?? [], input.metadata, null, { permissionMode: input.permissionMode, workMode: input.workMode }, input.nativeSessionId);
   }
 
-  /** 每条业务会话独占 CLI，切换目录不会改变其他会话的 Skill 或错误日志。 */
-  private async prepareSession(cwd: string, skills: AgentRunSkillActivation[], metadata: Record<string, unknown> | undefined, modelId: string | null, nativeSessionId?: string): Promise<AgentSessionIdentity> {
+  /** 每条业务会话独占 CLI，切换目录、Skill 或沙箱边界不会污染其他会话。 */
+  private async prepareSession(
+    cwd: string,
+    skills: AgentRunSkillActivation[],
+    metadata: Record<string, unknown> | undefined,
+    modelId: string | null,
+    mode?: Pick<StartAgentRunInput, 'permissionMode' | 'workMode'>,
+    nativeSessionId?: string,
+  ): Promise<AgentSessionIdentity> {
     await this.requireAccount();
     const skillManifest = this.skillManifest?.(skills) ?? '';
+    const sandbox = requiresAcpSandbox(mode?.permissionMode, mode?.workMode);
     const pluginInstructions = typeof metadata?.zeusPluginDeveloperInstructions === 'string' ? metadata.zeusPluginDeveloperInstructions : '';
     const sessionTools = this.mcpBridge ? toAcpMcpTools(this.nativeTools, readPluginDynamicTools(metadata)) : [];
     const present = nativeSessionId ? this.sessions.get(nativeSessionId) : undefined;
     if (present?.run) throw this.error('BUSY', `${this.name} 会话已有运行中的轮次。`);
     const catalog = new Map(skills.map((skill) => [skill.id, skill]));
-    if (present && present.skillManifest === skillManifest && present.cwd === cwd && (Boolean(present.mcpLease) || sessionTools.length === 0)) {
+    if (present && present.skillManifest === skillManifest && present.cwd === cwd && present.sandbox === sandbox && (Boolean(present.mcpLease) || sessionTools.length === 0)) {
       present.skills = catalog;
       present.pluginInstructions = pluginInstructions;
       present.mcpLease?.setTools(sessionTools);
@@ -362,7 +374,7 @@ export abstract class AcpRuntimeDriver {
     const mcpLease = this.mcpBridge && sessionTools.length > 0 ? await this.mcpBridge.allocateLease(sessionTools) : undefined;
     let connection: AcpConnection;
     try {
-      connection = await this.openConnection({ skillManifest, ...(mcpLease ? { mcpServer: mcpLease.server } : {}) });
+      connection = await this.openConnection({ skillManifest, sandbox, ...(mcpLease ? { mcpServer: mcpLease.server } : {}) });
     } catch (error) {
       mcpLease?.revoke();
       throw error;
@@ -377,7 +389,7 @@ export abstract class AcpRuntimeDriver {
         if (!current || current.connection !== connection || !current.run || current.run.abort.signal.aborted) return null;
         return { session: current.identity, nativeRunId: current.run.id, signal: current.run.abort.signal };
       });
-      this.sessions.set(sessionId, { identity, connection, ...(mcpLease ? { mcpLease } : {}), config, skillManifest, cwd, readOnly: false, skills: catalog, pluginInstructions, modelId, settled: false, unfinished: new Map() });
+      this.sessions.set(sessionId, { identity, connection, ...(mcpLease ? { mcpLease } : {}), config, skillManifest, cwd, sandbox, readOnly: false, skills: catalog, pluginInstructions, modelId, settled: false, unfinished: new Map() });
       return identity;
     } catch (error) {
       mcpLease?.revoke();
@@ -390,6 +402,9 @@ export abstract class AcpRuntimeDriver {
   async startRun(input: StartAgentRunInput): Promise<AcceptedAgentRun> {
     await this.requireAccount();
     const session = this.requireSession(input.session);
+    if (requiresAcpSandbox(input.permissionMode, input.workMode) && !session.sandbox) {
+      throw this.error('MODE_UNAVAILABLE', `${this.name} 当前会话进程未启用沙箱，无法执行受限轮次。`);
+    }
     const connection = session.connection;
     if (input.images?.length && record(connection.capabilities.promptCapabilities).image === false) throw this.error('IMAGES_UNAVAILABLE', `${this.name} 当前不支持图片输入。`);
     if (session.run) throw this.error('BUSY', `${this.name} 会话已有运行中的轮次。`);
@@ -1157,6 +1172,11 @@ export function selectConfig(result: Record<string, unknown>, category: string):
 /** agy 也可通过 ACP 的 models 扩展返回可选模型。 */
 export function legacyModels(models: Record<string, unknown>): AcpModel[] {
   return Array.isArray(models.availableModels) ? models.availableModels.map(record).flatMap((model) => (typeof model.modelId === 'string' && typeof model.name === 'string' ? [{ id: model.modelId, name: model.name }] : [])) : [];
+}
+
+/** 仅显式处于非计划模式的全权限业务会话关闭 ACP 进程级沙箱，其余场景一律开启。 */
+function requiresAcpSandbox(permissionMode?: StartAgentRunInput['permissionMode'], workMode?: StartAgentRunInput['workMode']): boolean {
+  return !(permissionMode === 'full-access' && workMode !== 'plan');
 }
 
 /** 从会话元数据读取插件入口工具，确保 ACP 会话与 Pi/Copilot 共用按需发现入口。 */

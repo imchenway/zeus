@@ -1135,6 +1135,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       session = await driver.openSession({
         cwd: input.cwd,
         model: input.model,
+        permissionMode: input.permissionMode,
+        ...(input.workMode ? { workMode: input.workMode } : {}),
         traceIdentity: sessionCommand.traceIdentity,
         metadata: providerMetadata,
         ...(acp ? { skillCatalog } : {}),
@@ -1575,6 +1577,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         nativeSessionId: input.conversation.nativeSessionId,
         nativeSessionPath: input.conversation.nativeSessionPath,
         cwd,
+        permissionMode: input.permissionMode,
+        ...(input.workMode ? { workMode: input.workMode } : {}),
         metadata: providerMetadata,
         ...(acp ? { skillCatalog } : {}),
       });
