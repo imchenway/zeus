@@ -18,7 +18,16 @@ import {
 } from './acpRuntimeDriver.js';
 import { acpError as agyError, type AcpConnection } from './acpConnection.js';
 import { acpRecord as record } from './acpInteractions.js';
-import { acpNoticeOffset, antigravityDiagnosticOffset, antigravityProcessEnvironment, antigravityPromptFailure, antigravityVerificationError, couldBeAcpNotice, openAntigravityConnection, readAntigravityVerification } from './antigravityAcpConnection.js';
+import {
+  acpNoticeOffset,
+  antigravityDiagnosticOffset,
+  antigravityProcessEnvironment,
+  antigravityPromptFailure,
+  antigravityVerificationError,
+  couldBeAcpNotice,
+  openAntigravityConnection,
+  readAntigravityVerification,
+} from './antigravityAcpConnection.js';
 import { installManagedAntigravity, readManagedAntigravity, type AntigravityInstallProgress } from './antigravityInstallation.js';
 import { modelResponseRetryPolicy } from './modelResponseRetry.js';
 import { resolveExecutableInvocation } from './commandExecution.js';
@@ -180,11 +189,7 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
     const operation = (async (): Promise<CodexOfficialUsageSnapshot | undefined> => {
       try {
         const env = await antigravityProcessEnvironment();
-        const invocation = resolveExecutableInvocation(
-          executable,
-          ['--print', '/usage', '--output-format', 'json', '--settings', '{"disableSlashCommands":false}', '--print-timeout', '15s'],
-          { env, cwd: this.probeDirectory },
-        );
+        const invocation = resolveExecutableInvocation(executable, ['--print', '/usage', '--output-format', 'json', '--settings', '{"disableSlashCommands":false}', '--print-timeout', '15s'], { env, cwd: this.probeDirectory });
         const { stdout } = await executeFile(invocation.command, invocation.args, {
           cwd: this.probeDirectory,
           env: invocation.env,

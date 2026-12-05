@@ -2311,10 +2311,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   }, [props.choices, props.conversation, sideQuestionState?.conversation]);
   const sideQuestionStatus = useMemo<SessionQuickActionsSideQuestionStatus | undefined>(() => {
     if (!liveSideQuestionConversation) return undefined;
-    const runtimeState = resolveConversationTreeRuntimeState(
-      liveSideQuestionConversation,
-      props.sideQuestionRuntimeState ? { [liveSideQuestionConversation.id]: props.sideQuestionRuntimeState } : undefined,
-    );
+    const runtimeState = resolveConversationTreeRuntimeState(liveSideQuestionConversation, props.sideQuestionRuntimeState ? { [liveSideQuestionConversation.id]: props.sideQuestionRuntimeState } : undefined);
     const presentation = conversationStatusPresentation(liveSideQuestionConversation, runtimeState, props.language);
     if (presentation) return { kind: 'status', status: presentation.status, label: presentation.label };
     return { kind: 'idle', label: props.language === 'zh-CN' ? '已有侧边栏会话' : 'Has sidebar conversation' };

@@ -141,12 +141,7 @@ export function createSideQuestionState(): SideQuestionState {
 }
 
 /** 返回主会话时按上次切出状态恢复侧栏；明确直达子会话（通知/搜索）时强制展开右栏。 */
-export function restoreSideQuestionWorkspace(
-  source: NativeConversationChoice,
-  conversation: NativeConversationChoice,
-  selectConversation = false,
-  fallbackWorkspace?: SessionContextWorkspace,
-): void {
+export function restoreSideQuestionWorkspace(source: NativeConversationChoice, conversation: NativeConversationChoice, selectConversation = false, fallbackWorkspace?: SessionContextWorkspace): void {
   if (conversation.sourceConversationId !== source.id || conversation.projectId !== source.projectId || conversation.taskId !== source.taskId || source.archived || conversation.archived) return;
   /** 创建期的导航身份继续承载原主会话的分栏和草稿。 */
   const key = JSON.stringify([source.projectId, source.navigationId ?? source.id]);

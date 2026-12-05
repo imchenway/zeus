@@ -176,9 +176,7 @@ export const ProjectConversationTree = memo(function ProjectConversationTree(pro
               ? conversations
               : conversations.filter(({ conversation }) => {
                   /** 与侧栏运行图标一致，执行、排队及连接阶段都不能被数量限制隐藏。 */
-                  const runStatus = taskRunStatusFromConversationTreeState(
-                    resolveEffectiveConversationTreeRuntimeState(conversation, props.conversationStates, props.sideConversationsByParentId?.get(conversation.id)),
-                  );
+                  const runStatus = taskRunStatusFromConversationTreeState(resolveEffectiveConversationTreeRuntimeState(conversation, props.conversationStates, props.sideConversationsByParentId?.get(conversation.id)));
                   if (runStatus === 'running' || runStatus === 'connecting' || runStatus === 'reconnecting') return true;
                   return ordinaryConversationCount++ < Math.max(0, props.visibleConversationCount!);
                 }),
@@ -346,13 +344,7 @@ export const ProjectConversationTree = memo(function ProjectConversationTree(pro
                 <HugeiconsIcon name="chat" />
               </span>
             ) : null}
-            {!pendingLabel ? (
-              statusPresentation ? (
-                <ConversationStatusIcon status={statusPresentation.status} label={statusPresentation.label} />
-              ) : null
-            ) : !showAction ? (
-              <ConversationStatusIcon status="running" label={pendingLabel} />
-            ) : null}
+            {!pendingLabel ? statusPresentation ? <ConversationStatusIcon status={statusPresentation.status} label={statusPresentation.label} /> : null : !showAction ? <ConversationStatusIcon status="running" label={pendingLabel} /> : null}
           </Button>
           {showAction ? (
             <Button
@@ -503,11 +495,7 @@ function ProjectConversationHeader(props: { project: ProjectConversationGroup; l
 }
 
 /** 会话行和项目汇总使用相同的运行态、未读提示及文案。 */
-export function conversationStatusPresentation(
-  conversation: NativeConversationChoice,
-  runtimeState: ConversationTreeRuntimeState,
-  language: SessionUiLanguage,
-): { status: ConversationStatusIconKind; label: string } | null {
+export function conversationStatusPresentation(conversation: NativeConversationChoice, runtimeState: ConversationTreeRuntimeState, language: SessionUiLanguage): { status: ConversationStatusIconKind; label: string } | null {
   const runStatus = taskRunStatusFromConversationTreeState(runtimeState);
   if (runStatus !== 'idle') {
     return { status: runStatus, label: taskAgentRunStatusLabels[language][runStatus] };

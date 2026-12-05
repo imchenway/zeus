@@ -366,7 +366,11 @@ function OfficialOverview(props: { provider: UsageProviderAnalytics['provider'];
   if (props.snapshot.state === 'unsupported')
     return (
       <p className="codex-usage-state">
-        {isCodex ? copy.unsupported : zh ? `当前登录方式不提供 ${props.provider.name} 官方账户统计；本地 Zeus 明细仍可用。` : `This sign-in method does not provide official ${props.provider.name} account analytics. Zeus-local detail remains available.`}
+        {isCodex
+          ? copy.unsupported
+          : zh
+            ? `当前登录方式不提供 ${props.provider.name} 官方账户统计；本地 Zeus 明细仍可用。`
+            : `This sign-in method does not provide official ${props.provider.name} account analytics. Zeus-local detail remains available.`}
       </p>
     );
   if (props.snapshot.state === 'unavailable' && !props.snapshot.fetchedAt)
@@ -472,9 +476,7 @@ function officialOverviewClients(provider: UsageProviderAnalytics['provider'], l
 
 function officialOverviewHelp(provider: UsageProviderAnalytics['provider'], language: Language): string {
   if (provider.providerId === 'codex') return text[language].officialHelp;
-  return language === 'zh-CN'
-    ? `来自官方 ${provider.name} 账户的剩余额度，不与 Zeus 本地明细相加。`
-    : `Official remaining quota from your ${provider.name} account. It is never added to Zeus-local usage.`;
+  return language === 'zh-CN' ? `来自官方 ${provider.name} 账户的剩余额度，不与 Zeus 本地明细相加。` : `Official remaining quota from your ${provider.name} account. It is never added to Zeus-local usage.`;
 }
 
 /** 本地用量保留概览与三个独立明细入口。 */

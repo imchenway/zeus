@@ -1286,10 +1286,7 @@ export const SidebarNav = memo(function SidebarNav(props: {
                             selectedConversationId={selectedConversationProjectId === project.id ? props.selectedConversationId : null}
                             conversationStates={props.conversationStates}
                             sideConversationsByParentId={sideConversationIndex.byParentId}
-                            selectedSideQuestionOpen={
-                              selectedConversationProjectId === project.id &&
-                              Boolean(props.selectedConversationId && openSideQuestionWorkspaceKeys.has(JSON.stringify([project.id, props.selectedConversationId])))
-                            }
+                            selectedSideQuestionOpen={selectedConversationProjectId === project.id && Boolean(props.selectedConversationId && openSideQuestionWorkspaceKeys.has(JSON.stringify([project.id, props.selectedConversationId])))}
                             onSelectConversation={props.onSelectConversation}
                             onPrepareConversation={props.onPrepareConversation}
                             onArchiveConversation={props.onArchiveConversation}
