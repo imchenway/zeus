@@ -20,9 +20,7 @@ export function readConversationConflictRuntimeSelection(
 ): ConversationConflictRuntimeSelection {
   const next = conversations.getNextTurnSettings(conversation.id);
   const provider = next ? undefined : conversations.getProviderSettingsSnapshot(conversation.id);
-  const sourceId =
-    conversation.modelSourceId ??
-    (conversation.agentKind === 'codex' || conversation.agentKind === 'antigravity' || conversation.agentKind === 'grok' || conversation.agentKind === 'copilot' ? conversation.agentKind : null);
+  const sourceId = conversation.modelSourceId ?? (conversation.agentKind === 'codex' || conversation.agentKind === 'antigravity' || conversation.agentKind === 'grok' || conversation.agentKind === 'copilot' ? conversation.agentKind : null);
   const rawModel = next?.model?.trim() || conversation.modelId?.trim() || conversation.providerModel?.trim() || provider?.model?.trim() || null;
   /** 裸名仍等于原会话模型时补齐来源，防止同名模型误命中其他供应商；已切到其他模型的引用保持原样。 */
   const model = rawModel ? (sourceId && rawModel === conversation.modelId ? modelRef(sourceId, rawModel) : rawModel) : null;

@@ -353,12 +353,7 @@ function stripIncompleteMermaidTail(code: string): string {
       lines.pop();
       continue;
     }
-    if (
-      /^[-=~>|<\s]+$/u.test(tail.trim()) ||
-      /(?:--|==|~~|->|<-|-\||-\)|-x|o-|\|-|\.-)\s*$/u.test(tail) ||
-      /[-|><]$/u.test(tail) ||
-      /(?:graph|flowchart|sequenceDiagram|classDiagram|stateDiagram|erDiagram|gantt)\s*$/iu.test(tail)
-    ) {
+    if (/^[-=~>|<\s]+$/u.test(tail.trim()) || /(?:--|==|~~|->|<-|-\||-\)|-x|o-|\|-|\.-)\s*$/u.test(tail) || /[-|><]$/u.test(tail) || /(?:graph|flowchart|sequenceDiagram|classDiagram|stateDiagram|erDiagram|gantt)\s*$/iu.test(tail)) {
       lines.pop();
       continue;
     }

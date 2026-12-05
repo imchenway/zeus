@@ -96,16 +96,7 @@ const DEFAULT_VISIBLE_SOURCE_COUNT = 3;
 const environmentStatusCache = new WeakMap<DashboardClient, Map<string, GitEnvironmentStatus>>();
 
 /** 分支引用一致时提供单键复制；多仓存在差异时支持原地展开并逐仓复制。 */
-function SessionBranchCard(props: {
-  kind: 'source' | 'current';
-  reclaimed?: boolean;
-  zh: boolean;
-  resetKey: string;
-  branches?: GitEnvironmentStatus['sourceBranches'];
-  branch: string | null;
-  emptyLabel: string;
-  error?: unknown;
-}) {
+function SessionBranchCard(props: { kind: 'source' | 'current'; reclaimed?: boolean; zh: boolean; resetKey: string; branches?: GitEnvironmentStatus['sourceBranches']; branch: string | null; emptyLabel: string; error?: unknown }) {
   const listId = useId();
   const [expanded, setExpanded] = useState(false);
   /** 来源是工作树创建时的引用；已回收后展示任务分支名，活跃态展示实际签出的当前分支。 */
@@ -141,7 +132,9 @@ function SessionBranchCard(props: {
             <strong title={value}>{value}</strong>
           )}
         </span>
-        {copyableBranch ? <RuntimeCopyButton text={copyableBranch} label={props.zh ? `复制${label}` : `Copy ${label.toLowerCase()}`} copiedLabel={props.zh ? `${label}已复制` : `${label} copied`} icon={<HugeiconsIcon name="copy" />} /> : null}
+        {copyableBranch ? (
+          <RuntimeCopyButton text={copyableBranch} label={props.zh ? `复制${label}` : `Copy ${label.toLowerCase()}`} copiedLabel={props.zh ? `${label}已复制` : `${label} copied`} icon={<HugeiconsIcon name="copy" />} />
+        ) : null}
       </div>
     );
   }
@@ -150,11 +143,7 @@ function SessionBranchCard(props: {
   const distinctBranches = [...new Set(branches.flatMap((entry) => (entry.branch ? [entry.branch] : [])))];
   const hasMissing = branches.some((entry) => !entry.branch);
   const distinctCount = distinctBranches.length + (hasMissing ? 1 : 0);
-  const summary = props.zh
-    ? hasMissing
-      ? `${distinctBranches[0]} 等 ${distinctCount} 项`
-      : `${distinctBranches[0]} 等 ${distinctBranches.length} 个分支`
-    : `${distinctBranches[0]} +${distinctCount - 1} more`;
+  const summary = props.zh ? (hasMissing ? `${distinctBranches[0]} 等 ${distinctCount} 项` : `${distinctBranches[0]} 等 ${distinctBranches.length} 个分支`) : `${distinctBranches[0]} +${distinctCount - 1} more`;
   const tooltip = branches.map((entry) => `${entry.branch ?? missingEntryLabel} (${entry.repositoryRelativePath})`).join(' · ');
 
   return (

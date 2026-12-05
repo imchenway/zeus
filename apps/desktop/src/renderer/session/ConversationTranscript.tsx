@@ -72,7 +72,14 @@ import { SessionReasoningText } from './SessionReasoningText.js';
 import { reasoningSummaryStatus, SessionReasoningSummary } from './SessionReasoningSummary.js';
 import { AnsweredRequestHistory, isAnsweredUserInputRequest, type AnsweredRequestHistoryProps } from './AnsweredRequestHistory.js';
 import { newItemMotionDurationMs, useNewItemMotionIds } from '../ui/useNewItemMotion.js';
-import { captureTranscriptViewportAnchor, restoreTranscriptViewportAnchor, type TranscriptViewportAnchor, transcriptViewportEstimatedRowHeightPx, transcriptViewportReadingRowKey, useTranscriptViewportVirtualizer } from './transcriptViewportVirtualizer.js';
+import {
+  captureTranscriptViewportAnchor,
+  restoreTranscriptViewportAnchor,
+  type TranscriptViewportAnchor,
+  transcriptViewportEstimatedRowHeightPx,
+  transcriptViewportReadingRowKey,
+  useTranscriptViewportVirtualizer,
+} from './transcriptViewportVirtualizer.js';
 import { reportApplicationError, resolveInlineApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { isImageResource } from './ConversationResources.js';
 import { ConversationImageResourcesContext } from './ConversationMarkdown.js';
@@ -1012,10 +1019,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     [turnRowsByKey, expandedRowKeys, activeTail?.key, activeHeaderOnly, liveLayout],
   );
   /** 未加载的历史占位实际渲染为 1px 哨兵，预估高度与真实布局对齐，避免进入缓冲区时集中塌缩。 */
-  const estimateRowHeight = useCallback(
-    (key: string): number => (turnRowsByKey.get(key)?.kind === 'navigation_placeholder' ? 1 : transcriptViewportEstimatedRowHeightPx),
-    [turnRowsByKey],
-  );
+  const estimateRowHeight = useCallback((key: string): number => (turnRowsByKey.get(key)?.kind === 'navigation_placeholder' ? 1 : transcriptViewportEstimatedRowHeightPx), [turnRowsByKey]);
   const viewportVirtualizer = useTranscriptViewportVirtualizer({
     scopeKey: props.navigationId ?? props.state.conversationId,
     visible: retainedVisible,

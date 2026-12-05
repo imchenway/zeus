@@ -3062,19 +3062,14 @@ export function createConversationApplicationOperations(dependencies: Conversati
     const requestedModel = explicitModel ?? capabilities.preferredModel;
     if (reviewWorkspace && (!explicitModel || !resolveModelCapability(capabilities.models, explicitModel))) throw nativeApiError('ZEUS_MODEL_UNAVAILABLE', '所选审查模型已不可用，请重新选择。');
     /** 交付冲突继承原会话模型；原模型已下线或登出时直接报错，不静默切到其他供应商。 */
-    if (deliveryWorkspace && explicitModel && !resolveModelCapability(capabilities.models, explicitModel))
-      throw nativeApiError('ZEUS_MODEL_UNAVAILABLE', '原会话模型当前不可用，请检查账号或切换原会话模型后重试。');
+    if (deliveryWorkspace && explicitModel && !resolveModelCapability(capabilities.models, explicitModel)) throw nativeApiError('ZEUS_MODEL_UNAVAILABLE', '原会话模型当前不可用，请检查账号或切换原会话模型后重试。');
     const selectedModel = resolveModelCapability(capabilities.models, requestedModel) ?? capabilities.models[0]!;
     if (selectedModel.available === false) throw nativeApiError('ZEUS_MODEL_NOT_READY', selectedModel.availabilityReason || '所选模型当前不可运行。');
     const selectedAgentKind = selectedModel.agentKind;
     if (body.agentKind !== undefined && body.agentKind !== selectedAgentKind) throw nativeApiError('ZEUS_INVALID_AGENT_KIND', 'The requested agent does not match the selected model.');
     const rawRequestedEffort = typeof body.effort === 'string' && body.effort.trim() ? body.effort.trim() : null;
     /** 交付冲突仅沿用同模型仍支持的推理档位，旧档位已下线时平滑回退到模型默认档。 */
-    const requestedEffort = deliveryWorkspace
-      ? rawRequestedEffort && selectedModel.supportedReasoningEfforts.includes(rawRequestedEffort)
-        ? rawRequestedEffort
-        : null
-      : requestedEffortForModel(selectedModel, rawRequestedEffort);
+    const requestedEffort = deliveryWorkspace ? (rawRequestedEffort && selectedModel.supportedReasoningEfforts.includes(rawRequestedEffort) ? rawRequestedEffort : null) : requestedEffortForModel(selectedModel, rawRequestedEffort);
     if (requestedEffort && !selectedModel.supportedReasoningEfforts.includes(requestedEffort)) {
       throw nativeApiError('ZEUS_INVALID_CONVERSATION_SETTINGS', 'Selected reasoning effort is not supported by the selected Codex model.');
     }
@@ -4154,10 +4149,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
         const selectedModel = resolveModelCapability(capabilities.models, inherited.model);
         if (!selectedModel) throw nativeApiError('ZEUS_MODEL_UNAVAILABLE', '原会话模型当前不可用，请检查账号或切换原会话模型后重试。');
         if (selectedModel.available === false) throw nativeApiError('ZEUS_MODEL_NOT_READY', selectedModel.availabilityReason || '所选模型当前不可运行。');
-        const effectiveEffort =
-          inherited.effort && selectedModel.supportedReasoningEfforts.includes(inherited.effort)
-            ? inherited.effort
-            : (selectedModel.defaultReasoningEffort ?? selectedModel.supportedReasoningEfforts[0] ?? null);
+        const effectiveEffort = inherited.effort && selectedModel.supportedReasoningEfforts.includes(inherited.effort) ? inherited.effort : (selectedModel.defaultReasoningEffort ?? selectedModel.supportedReasoningEfforts[0] ?? null);
         const requestedServiceTier = inherited.serviceTierPresent ? { present: true as const, value: inherited.serviceTier ?? null } : { present: false as const };
         const serviceTier = normalizeServiceTierForCapability(requestedServiceTier, selectedModel);
         const targetModel = { sourceId: selectedModel.sourceId ?? null, modelId: selectedModel.model, displayName: selectedModel.displayName ?? null };

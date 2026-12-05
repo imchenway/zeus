@@ -221,19 +221,10 @@ export class ConversationCapabilityQueryApplication {
     ]);
     /** 汇总全部仓库的本地分支、工作树和历史工作区占用，确保多仓共享同一建议分支名。 */
     const sequence = this.ports.environments.listByTask(task.id).length + 1;
-    const suggestedBranchName = buildTaskBranchName(
-      task.taskCode,
-      task.title,
-      sequence,
-      taskBranchPrefix,
-      (branchName) =>
-        loadedRepositories.some(({ capability, context }) =>
-          Boolean(
-            context?.localBranches.includes(branchName) ||
-            context?.worktrees.some((worktree) => worktree.branch === branchName) ||
-            this.ports.workspaces.getByRepositoryBranch(capability.id, branchName),
-          ),
-        ),
+    const suggestedBranchName = buildTaskBranchName(task.taskCode, task.title, sequence, taskBranchPrefix, (branchName) =>
+      loadedRepositories.some(({ capability, context }) =>
+        Boolean(context?.localBranches.includes(branchName) || context?.worktrees.some((worktree) => worktree.branch === branchName) || this.ports.workspaces.getByRepositoryBranch(capability.id, branchName)),
+      ),
     );
     const repositoryCapabilities = loadedRepositories.map(({ capability }) => ({ ...capability, suggestedBranchName }));
     const primaryRepository = repositoryCapabilities[0];

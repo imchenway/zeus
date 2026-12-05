@@ -237,12 +237,7 @@ export class TranscriptViewportLayout {
 
   private spacer(startIndex: number, endIndex: number): TranscriptViewportSlot {
     // 顶/底占位固定复用同一 DOM 节点，窗口移动时仅更新高度，避免频繁卸载重插干扰浏览器滚动锚定。
-    const key =
-      startIndex === 0
-        ? 'spacer:top'
-        : endIndex === this.rowKeys.length - 1
-          ? 'spacer:bottom'
-          : `spacer:${this.rowKeys[startIndex] ?? String(startIndex)}:${this.rowKeys[endIndex] ?? String(endIndex)}`;
+    const key = startIndex === 0 ? 'spacer:top' : endIndex === this.rowKeys.length - 1 ? 'spacer:bottom' : `spacer:${this.rowKeys[startIndex] ?? String(startIndex)}:${this.rowKeys[endIndex] ?? String(endIndex)}`;
     return {
       kind: 'spacer',
       key,
@@ -882,7 +877,19 @@ export function useTranscriptViewportVirtualizer(input: {
       if (revealFrame !== null) cancelAnimationFrame(revealFrame);
       observer.disconnect();
     };
-  }, [commitProjectionIfChanged, compensateAboveViewportDeltas, input.containerRef, input.isFollowingLatest, input.onFollowingLatestGeometryChange, input.rowKeys, input.rowLayoutSignature, input.scopeKey, measureElement, rebuildLayoutForWidth, visible]);
+  }, [
+    commitProjectionIfChanged,
+    compensateAboveViewportDeltas,
+    input.containerRef,
+    input.isFollowingLatest,
+    input.onFollowingLatestGeometryChange,
+    input.rowKeys,
+    input.rowLayoutSignature,
+    input.scopeKey,
+    measureElement,
+    rebuildLayoutForWidth,
+    visible,
+  ]);
 
   useLayoutEffect(() => {
     if (!visible || typeof ResizeObserver !== 'function') return;

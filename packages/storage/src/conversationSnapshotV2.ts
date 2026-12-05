@@ -3918,13 +3918,7 @@ function snapshotError(code: ConversationSnapshotV2ErrorCode, message: string, s
 }
 
 /** 优先从冻结执行快照还原模型和连接来源，缺失时按旧分段字段回退。 */
-function routeSwitchEndpoint(
-  runtimeKind: string,
-  snapshotConnectionId: string | null,
-  snapshotModelId: string | null,
-  segmentProviderId: string | null,
-  segmentProviderModel: string | null,
-): ConversationRouteSwitchEndpoint | null {
+function routeSwitchEndpoint(runtimeKind: string, snapshotConnectionId: string | null, snapshotModelId: string | null, segmentProviderId: string | null, segmentProviderModel: string | null): ConversationRouteSwitchEndpoint | null {
   const parsedRef = segmentProviderModel ? parseModelRef(segmentProviderModel) : null;
   const modelId = snapshotModelId?.trim() || parsedRef?.modelId || segmentProviderModel?.trim() || '';
   if (!modelId) return null;

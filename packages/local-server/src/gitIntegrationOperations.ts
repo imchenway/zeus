@@ -286,10 +286,7 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
         task.title,
         taskEnvironments.listByTask(task.id).length + 1,
         readTaskBranchPrefix(),
-        (candidate) =>
-          repository.localBranches.includes(candidate) ||
-          repository.worktrees.some((worktree) => worktree.branch === candidate) ||
-          Boolean(taskWorkspaces.getByRepositoryBranch(registeredRepository.id, candidate)),
+        (candidate) => repository.localBranches.includes(candidate) || repository.worktrees.some((worktree) => worktree.branch === candidate) || Boolean(taskWorkspaces.getByRepositoryBranch(registeredRepository.id, candidate)),
       ),
     };
   }
@@ -440,18 +437,11 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       /** 未显式指定分支名时，按本环境全部仓库联合避让生成同一个默认任务分支。 */
       const defaultBranchName = adoptLocalBranch
         ? ''
-        : buildTaskBranchName(
-            task.taskCode,
-            task.title,
-            sequence,
-            taskBranchPrefix,
-            (candidate) =>
-              preparations.some(
-                ({ registeredRepository, repository }) =>
-                  repository.localBranches.includes(candidate) ||
-                  repository.worktrees.some((worktree) => worktree.branch === candidate) ||
-                  Boolean(taskWorkspaces.getByRepositoryBranch(registeredRepository.id, candidate)),
-              ),
+        : buildTaskBranchName(task.taskCode, task.title, sequence, taskBranchPrefix, (candidate) =>
+            preparations.some(
+              ({ registeredRepository, repository }) =>
+                repository.localBranches.includes(candidate) || repository.worktrees.some((worktree) => worktree.branch === candidate) || Boolean(taskWorkspaces.getByRepositoryBranch(registeredRepository.id, candidate)),
+            ),
           );
       const preparationLanes: (typeof preparations)[] = [];
       for (const preparation of preparations) {

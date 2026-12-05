@@ -156,13 +156,7 @@ const safeGitBranchQueryFlags = new Set([
 
 /** 判定 ACP 上报的 Shell 命令是否严格属于只读安全白名单且未越出可读目录。 */
 // ponytail: 白名单覆盖常见只读巡检与 git 查询命令；后续新增只读工具时按同样路径校验规则扩充。
-export function isSafeAcpReadOnlyCommand(input: {
-  command: string;
-  cwd: string;
-  readableRoots: readonly string[];
-  writableRoots: readonly string[];
-  worktreeReadRoots?: readonly string[];
-}): boolean {
+export function isSafeAcpReadOnlyCommand(input: { command: string; cwd: string; readableRoots: readonly string[]; writableRoots: readonly string[]; worktreeReadRoots?: readonly string[] }): boolean {
   const isReadableFrom = (baseDir: string, target: string): boolean => {
     if (!target || target === '-') return false;
     try {
@@ -282,19 +276,18 @@ function isSafeSingleReadOnlyCommand(argv: readonly string[], cwd: string, isRea
         arg === '-j',
     );
   }
-  if (name === 'ls') return validatePathReadArgs(args, isReadable, (arg) => /^-[a-zA-Z0-9@]+$/u.test(arg) || ['--all', '--almost-all', '--human-readable', '--classify', '--directory', '--reverse', '--recursive', '--full-time'].includes(arg) || arg.startsWith('--color='));
+  if (name === 'ls')
+    return validatePathReadArgs(
+      args,
+      isReadable,
+      (arg) => /^-[a-zA-Z0-9@]+$/u.test(arg) || ['--all', '--almost-all', '--human-readable', '--classify', '--directory', '--reverse', '--recursive', '--full-time'].includes(arg) || arg.startsWith('--color='),
+    );
   if (name === 'cat') return validatePathReadArgs(args, isReadable, (arg) => /^-[benstuv]+$/u.test(arg) || ['--number', '--show-all', '--squeeze-blank'].includes(arg));
   if (name === 'wc') return validatePathReadArgs(args, isReadable, (arg) => /^-[clmwL]+$/u.test(arg) || ['--bytes', '--chars', '--lines', '--words', '--max-line-length'].includes(arg));
   if (name === 'file') return validatePathReadArgs(args, isReadable, (arg) => ['-b', '--brief', '-i', '--mime', '--mime-type', '-L', '-h'].includes(arg));
   if (name === 'realpath' || name === 'readlink') return validatePathReadArgs(args, isReadable, (arg) => /^-[efmqsn]+$/u.test(arg));
   if (name === 'head' || name === 'tail') {
-    return validatePathReadArgs(
-      args,
-      isReadable,
-      (arg) => /^-[nc][+-]?\d+$/u.test(arg) || /^-\d+$/u.test(arg) || arg === '-q' || arg === '-v' || /^--(?:lines|bytes)=[+-]?\d+$/u.test(arg),
-      new Set(['-n', '-c']),
-      /^[+-]?\d+$/u,
-    );
+    return validatePathReadArgs(args, isReadable, (arg) => /^-[nc][+-]?\d+$/u.test(arg) || /^-\d+$/u.test(arg) || arg === '-q' || arg === '-v' || /^--(?:lines|bytes)=[+-]?\d+$/u.test(arg), new Set(['-n', '-c']), /^[+-]?\d+$/u);
   }
   if (name === 'stat') return validatePathReadArgs(args, isReadable, (arg) => /^-[xsrL]+$/u.test(arg), new Set(['-f', '-c']));
   if (name === 'du') return validatePathReadArgs(args, isReadable, (arg) => /^-[ahskmxcL]+$/u.test(arg) || arg === '--summarize' || arg === '--human-readable' || /^--max-depth=\d+$/u.test(arg), new Set(['-d']), /^\d+$/u);
@@ -304,13 +297,7 @@ function isSafeSingleReadOnlyCommand(argv: readonly string[], cwd: string, isRea
   return false;
 }
 
-function validatePathReadArgs(
-  args: readonly string[],
-  isReadable: (target: string) => boolean,
-  isAllowedFlag: (arg: string) => boolean,
-  valueFlags?: ReadonlySet<string>,
-  valuePattern?: RegExp,
-): boolean {
+function validatePathReadArgs(args: readonly string[], isReadable: (target: string) => boolean, isAllowedFlag: (arg: string) => boolean, valueFlags?: ReadonlySet<string>, valuePattern?: RegExp): boolean {
   let positionalOnly = false;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]!;
@@ -333,7 +320,32 @@ function validatePathReadArgs(
   return true;
 }
 
-const searchValueFlags = new Set(['-e', '--regexp', '-g', '--glob', '-t', '--type', '-T', '--type-not', '-m', '--max-count', '-A', '-B', '-C', '--after-context', '--before-context', '--context', '--max-depth', '--color', '--sort', '--sortr', '--max-columns', '--include', '--exclude', '--exclude-dir']);
+const searchValueFlags = new Set([
+  '-e',
+  '--regexp',
+  '-g',
+  '--glob',
+  '-t',
+  '--type',
+  '-T',
+  '--type-not',
+  '-m',
+  '--max-count',
+  '-A',
+  '-B',
+  '-C',
+  '--after-context',
+  '--before-context',
+  '--context',
+  '--max-depth',
+  '--color',
+  '--sort',
+  '--sortr',
+  '--max-columns',
+  '--include',
+  '--exclude',
+  '--exclude-dir',
+]);
 
 function validateSearchArgs(name: 'rg' | 'grep', args: readonly string[], isReadable: (target: string) => boolean): boolean {
   let positionalOnly = false;
@@ -348,10 +360,7 @@ function validateSearchArgs(name: 'rg' | 'grep', args: readonly string[], isRead
     }
     if (!positionalOnly && arg.startsWith('-')) {
       // 拦截可执行外部预处理器或读取任意外部模式文件的长短选项（含紧贴写法如 -fPATH）。
-      if (
-        (!arg.startsWith('--') && arg.includes('f')) ||
-        /^--(?:pre|pre-glob|file|files-from|ignore-file|exclude-from|include-from)(?:=|$)/u.test(arg)
-      ) {
+      if ((!arg.startsWith('--') && arg.includes('f')) || /^--(?:pre|pre-glob|file|files-from|ignore-file|exclude-from|include-from)(?:=|$)/u.test(arg)) {
         return false;
       }
       if (arg === '-e' || arg === '--regexp' || arg.startsWith('--regexp=') || (!arg.startsWith('--') && arg.startsWith('-e'))) hasExplicitPattern = true;
@@ -407,14 +416,7 @@ function validateGitReadArgs(args: readonly string[], cwd: string, isReadableFro
   if (safeGitReadSubcommands.has(subcommand)) {
     return rest.every(
       (arg) =>
-        arg !== '--output' &&
-        !arg.startsWith('--output=') &&
-        arg !== '--ext-diff' &&
-        arg !== '--textconv' &&
-        arg !== '--exec' &&
-        !arg.startsWith('--exec=') &&
-        !arg.startsWith('-O') &&
-        !(subcommand === 'diff' && arg === '--no-index'),
+        arg !== '--output' && !arg.startsWith('--output=') && arg !== '--ext-diff' && arg !== '--textconv' && arg !== '--exec' && !arg.startsWith('--exec=') && !arg.startsWith('-O') && !(subcommand === 'diff' && arg === '--no-index'),
     );
   }
   if (subcommand === 'branch' || subcommand === 'tag') return validateGitRefListArgs(subcommand, rest);
@@ -438,11 +440,7 @@ function validateGitRefListArgs(subcommand: 'branch' | 'tag', args: readonly str
       i += 1;
       continue;
     }
-    if (
-      (subcommand === 'branch' && safeGitBranchQueryFlags.has(arg)) ||
-      (subcommand === 'tag' && /^-n\d*$/u.test(arg)) ||
-      /^--(?:sort|format|color|abbrev|contains|no-contains|merged|no-merged|points-at)=/u.test(arg)
-    ) {
+    if ((subcommand === 'branch' && safeGitBranchQueryFlags.has(arg)) || (subcommand === 'tag' && /^-n\d*$/u.test(arg)) || /^--(?:sort|format|color|abbrev|contains|no-contains|merged|no-merged|points-at)=/u.test(arg)) {
       continue;
     }
     // 不带 --list 时出现位置参数会创建分支或标签，一律拒绝。

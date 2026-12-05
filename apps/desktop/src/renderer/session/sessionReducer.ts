@@ -858,9 +858,7 @@ function matchingCompleteContent(previous: NativeSessionItemBuffer | undefined, 
   if (previous.payload.v2ContentKind === contentKind && previous.payload.v2ContentCompleteHandle === projectedHandle && previous.payload.v2ContentTruncated === false) return previous;
   // 同一内容修订下，实时通道已经落地的完整正文可直接接管截断快照句柄，避免重复拉取与闪烁。
   const previousComplete = previous.payload.v2ContentTruncated !== true && previous.payload.v2PayloadTruncated !== true && previous.payload.v2TextTruncated !== true;
-  return contentKind === 'model_history' && previousComplete && Boolean(previous.text) && Boolean(previous.transcript) && Boolean(projectedTranscript) && transcriptContentRevision(previous.transcript) > 0
-    ? previous
-    : null;
+  return contentKind === 'model_history' && previousComplete && Boolean(previous.text) && Boolean(previous.transcript) && Boolean(projectedTranscript) && transcriptContentRevision(previous.transcript) > 0 ? previous : null;
 }
 
 /** 合并权威投影时保留已按句柄读取的完整正文或过程详情。 */
@@ -1181,9 +1179,7 @@ function reduceNativeEvent(state: NativeSessionState, event: NativeConversationE
           },
         };
       } else if (routeSwitch) {
-        const acceptedUserEntry = Object.entries(turnBase.items).find(
-          ([, item]) => isUserMessageItem(item) && ((submissionId && stringValue(item.payload.submissionId) === submissionId) || item.turnId === turnId),
-        );
+        const acceptedUserEntry = Object.entries(turnBase.items).find(([, item]) => isUserMessageItem(item) && ((submissionId && stringValue(item.payload.submissionId) === submissionId) || item.turnId === turnId));
         if (acceptedUserEntry) {
           const [key, item] = acceptedUserEntry;
           items = { ...items, [key]: { ...item, payload: { ...item.payload, routeSwitch } } };
@@ -1796,14 +1792,7 @@ function mergeProgressPayload(previous: Record<string, unknown> | undefined, inc
 
 /** 实时正文接管后清掉首屏快照残留的截断标记，防止完整消息被当作未完整预览覆盖。 */
 function clearSnapshotTruncationFlags(payload: Record<string, unknown>): Record<string, unknown> {
-  if (
-    payload.v2ContentTruncated !== true &&
-    payload.v2TextTruncated !== true &&
-    payload.v2PayloadTruncated !== true &&
-    payload.v2SnapshotContentComplete !== true &&
-    payload.v2VisibleTextPreserved !== true
-  )
-    return payload;
+  if (payload.v2ContentTruncated !== true && payload.v2TextTruncated !== true && payload.v2PayloadTruncated !== true && payload.v2SnapshotContentComplete !== true && payload.v2VisibleTextPreserved !== true) return payload;
   const next = { ...payload };
   delete next.v2ContentTruncated;
   delete next.v2TextTruncated;

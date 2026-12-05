@@ -83,14 +83,11 @@ export async function prepareProjectConversationWorkspace(
   /** 任务模式按全部仓库联合避让同名分支，重试优先沿用当前环境已登记的工作树分支。 */
   const registeredEntries = targets.map((target) => ({ target, registered: target.context.worktrees.find((entry) => resolve(entry.path) === resolve(target.worktreePath)) }));
   const registeredBranch = registeredEntries.find(({ registered }) => registered?.branch && !registered.prunable && !registered.bare)?.registered?.branch;
-  const occupiedInUnregistered = (name: string) =>
-    registeredEntries.some(({ target, registered }) => !registered && (target.context.localBranches.includes(name) || target.context.worktrees.some((entry) => entry.branch === name)));
+  const occupiedInUnregistered = (name: string) => registeredEntries.some(({ target, registered }) => !registered && (target.context.localBranches.includes(name) || target.context.worktrees.some((entry) => entry.branch === name)));
   const sharedTaskBranchName = task
     ? registeredBranch && !occupiedInUnregistered(registeredBranch)
       ? registeredBranch
-      : buildTaskBranchName(task.taskCode, task.title, 1, taskBranchPrefix, (name) =>
-          targets.some(({ context }) => context.localBranches.includes(name) || context.worktrees.some((entry) => entry.branch === name)),
-        )
+      : buildTaskBranchName(task.taskCode, task.title, 1, taskBranchPrefix, (name) => targets.some(({ context }) => context.localBranches.includes(name) || context.worktrees.some((entry) => entry.branch === name)))
     : undefined;
   /** 所有分支检查完成前不创建任何工作树。 */
   const preparations: ConversationRepositoryPreparation[] = [];

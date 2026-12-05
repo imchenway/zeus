@@ -19,55 +19,31 @@ interface ResolvedSwitchEndpoint {
 }
 
 /** 读取条目或所属首轮上已接纳的模型切换事实；同轮插话不重复渲染分割线。 */
-export function routeSwitchForTranscriptItem(
-  item: NativeSessionItemBuffer,
-  turnsByProviderId: Readonly<Record<string, NativeTurnSnapshot>>,
-): ConversationRouteSwitch | null {
+export function routeSwitchForTranscriptItem(item: NativeSessionItemBuffer, turnsByProviderId: Readonly<Record<string, NativeTurnSnapshot>>): ConversationRouteSwitch | null {
   const type = item.type.toLowerCase();
   if (type !== 'usermessage' && type !== 'user') return null;
   const direct = parseConversationRouteSwitch(item.payload.routeSwitch);
   if (direct) return direct;
-  const turn =
-    turnsByProviderId[item.turnId] ??
-    Object.values(turnsByProviderId).find((candidate) => candidate.id === item.turnId || candidate.providerTurnId === item.turnId);
+  const turn = turnsByProviderId[item.turnId] ?? Object.values(turnsByProviderId).find((candidate) => candidate.id === item.turnId || candidate.providerTurnId === item.turnId);
   if (!turn?.routeSwitch) return null;
   const itemSubmissionId = typeof item.payload.submissionId === 'string' && item.payload.submissionId.trim() ? item.payload.submissionId.trim() : null;
   if (turn.submissionId && itemSubmissionId && itemSubmissionId !== turn.submissionId) return null;
   return turn.routeSwitch;
 }
 
-function resolveSwitchEndpoint(
-  endpoint: ConversationRouteSwitchEndpoint,
-  models: readonly CodexTaskPushModelCapability[] | undefined,
-  appearances: ReturnType<typeof useModelProviderAppearances>,
-): ResolvedSwitchEndpoint {
+function resolveSwitchEndpoint(endpoint: ConversationRouteSwitchEndpoint, models: readonly CodexTaskPushModelCapability[] | undefined, appearances: ReturnType<typeof useModelProviderAppearances>): ResolvedSwitchEndpoint {
   const preferredSourceId = endpoint.sourceId ?? endpoint.runtimeKind;
   const matched =
-    models?.find(
-      (candidate) =>
-        candidate.model === endpoint.modelId &&
-        (candidate.sourceId === preferredSourceId || (!candidate.sourceId && candidate.agentKind === endpoint.runtimeKind)),
-    ) ??
-    (models?.length
-      ? resolveModelCapability(models, endpoint.sourceId && endpoint.sourceId !== 'codex' ? modelRef(endpoint.sourceId, endpoint.modelId) : endpoint.modelId)
-      : null);
+    models?.find((candidate) => candidate.model === endpoint.modelId && (candidate.sourceId === preferredSourceId || (!candidate.sourceId && candidate.agentKind === endpoint.runtimeKind))) ??
+    (models?.length ? resolveModelCapability(models, endpoint.sourceId && endpoint.sourceId !== 'codex' ? modelRef(endpoint.sourceId, endpoint.modelId) : endpoint.modelId) : null);
   const sourceId = matched?.sourceId ?? preferredSourceId ?? null;
   const displayName = matched?.displayName?.trim() || matched?.model || endpoint.modelId;
-  const sourceName =
-    matched?.sourceName?.trim() ||
-    (sourceId ? appearances.get(sourceId)?.name || builtinModelProviderName(sourceId) : undefined) ||
-    builtinModelProviderName(endpoint.runtimeKind) ||
-    sourceId ||
-    '';
+  const sourceName = matched?.sourceName?.trim() || (sourceId ? appearances.get(sourceId)?.name || builtinModelProviderName(sourceId) : undefined) || builtinModelProviderName(endpoint.runtimeKind) || sourceId || '';
   return { sourceId, sourceName, displayName };
 }
 
 /** 会话中途切换模型的时间线分割线，复用品牌徽标与全局图标提示。 */
-export const ModelSwitchDivider = memo(function ModelSwitchDivider(props: {
-  routeSwitch: ConversationRouteSwitch;
-  language: SessionUiLanguage;
-  models?: readonly CodexTaskPushModelCapability[];
-}) {
+export const ModelSwitchDivider = memo(function ModelSwitchDivider(props: { routeSwitch: ConversationRouteSwitch; language: SessionUiLanguage; models?: readonly CodexTaskPushModelCapability[] }) {
   const appearances = useModelProviderAppearances();
   const from = resolveSwitchEndpoint(props.routeSwitch.from, props.models, appearances);
   const to = resolveSwitchEndpoint(props.routeSwitch.to, props.models, appearances);
