@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { usePresenceSurface } from './MotionPresence.js';
 import { useModalFocus } from './useModalFocus.js';
 import { useNativeCloseLayer } from './nativeCloseLayer.js';
+import { useNativeViewportOverlay } from './nativeViewport.js';
 import { Button } from './Button.js';
 
 /** 抽屉的呈现方式与尺寸保持显式。 */
@@ -40,6 +41,7 @@ export function WorkspaceDrawer(props: WorkspaceDrawerProps) {
   /** 门户内的下拉与抽屉正文共同参与焦点范围。 */
   const portalRef = useRef<HTMLDivElement>(null);
   useModalFocus(portalRef, open);
+  useNativeViewportOverlay(portalRef);
   useNativeCloseLayer(open, props.onClose);
   /** 防止从内容拖选到遮罩时误关抽屉。 */
   const backdropPointer = useRef<number | null>(null);

@@ -2,6 +2,7 @@ import { Collapsible } from '../ui/Collapsible.js';
 import { AnimatedSize } from '../ui/AnimatedSize.js';
 import { type CSSProperties, type FocusEvent, type KeyboardEvent, createContext, useContext, memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useReadingScroll, useReadingState } from '../ui/readingState.js';
+import { useNativeViewportOverlay } from '../ui/nativeViewport.js';
 import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CheckCircleIcon as CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
 import { CircleIcon as Circle } from '@phosphor-icons/react/dist/csr/Circle';
@@ -798,6 +799,8 @@ export function SessionPlanProgress(props: { plan: NativeTurnPlanSnapshot; langu
   const popoverId = useId();
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  useNativeViewportOverlay(popoverRef, open);
   const steps = props.plan.steps;
   const inProgressIndex = steps.findIndex((step) => step.status === 'inProgress');
   const pendingIndex = steps.findIndex((step) => step.status === 'pending');
@@ -871,7 +874,7 @@ export function SessionPlanProgress(props: { plan: NativeTurnPlanSnapshot; langu
           </span>
           <CaretDown className="session-plan-caret" aria-hidden="true" weight="bold" />
         </Button>
-        <div id={popoverId} className="session-plan-popover" data-motion-surface="popover" hidden={!open} inert={!open} aria-hidden={!open}>
+        <div ref={popoverRef} id={popoverId} className="session-plan-popover" data-motion-surface="popover" hidden={!open} inert={!open} aria-hidden={!open}>
           <div className="session-plan-body">
             {props.plan.explanation ? <p className="zeus-fidelity-text">{props.plan.explanation}</p> : null}
             <ol>

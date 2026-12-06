@@ -2344,6 +2344,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   const [localSubmissionRevision, setLocalSubmissionRevision] = useState(0);
   const browserSplitRef = useRef<HTMLDivElement | null>(null);
   const browserResizeActiveRef = useRef(false);
+  const browserResizeFrameRef = useRef<number | null>(null);
+  const browserResizePendingXRef = useRef<number | null>(null);
   /** 项目工具覆盖底部时只协调焦点，保留会话工作面的尺寸和全宽偏好。 */
   const projectTools = useContext(ProjectToolContext);
   /** 仅当前可见的会话工作面可以占用全宽。 */
@@ -2966,6 +2968,16 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     setBrowserPaneShare(Math.round(Math.min(Math.max(rawShare, minimumShare), Math.max(minimumShare, maximumShare))));
   }
 
+  function cancelPendingBrowserResizeFrame(): void {
+    if (browserResizeFrameRef.current !== null) {
+      cancelAnimationFrame(browserResizeFrameRef.current);
+      browserResizeFrameRef.current = null;
+    }
+    browserResizePendingXRef.current = null;
+  }
+
+  useEffect(() => cancelPendingBrowserResizeFrame, []);
+
   function handleBrowserResizePointerDown(event: ReactPointerEvent<HTMLDivElement>): void {
     if (contextFullWidth || event.button !== 0) return;
     event.preventDefault();
@@ -2977,11 +2989,19 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
 
   function handleBrowserResizePointerMove(event: ReactPointerEvent<HTMLDivElement>): void {
     if (!browserResizeActiveRef.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-    updateBrowserPaneShare(event.clientX);
+    browserResizePendingXRef.current = event.clientX;
+    if (browserResizeFrameRef.current !== null) return;
+    browserResizeFrameRef.current = requestAnimationFrame(() => {
+      browserResizeFrameRef.current = null;
+      const clientX = browserResizePendingXRef.current;
+      browserResizePendingXRef.current = null;
+      if (clientX !== null && browserResizeActiveRef.current) updateBrowserPaneShare(clientX);
+    });
   }
 
   function finishBrowserResize(event: ReactPointerEvent<HTMLDivElement>): void {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    cancelPendingBrowserResizeFrame();
     browserResizeActiveRef.current = false;
     setBrowserResizing(false);
   }
@@ -4078,6 +4098,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                       onPointerUp={finishBrowserResize}
                       onPointerCancel={finishBrowserResize}
                       onLostPointerCapture={() => {
+                        cancelPendingBrowserResizeFrame();
                         browserResizeActiveRef.current = false;
                         setBrowserResizing(false);
                       }}

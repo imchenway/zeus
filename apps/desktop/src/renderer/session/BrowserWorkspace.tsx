@@ -1,4 +1,4 @@
-import { nativeViewportOccluded, nativeViewportOverlaysChanged, nativeViewportPopoverSelector, waitForNativeViewportSidecarEnter } from '../ui/nativeViewport.js';
+import { nativeViewportOccluded, subscribeNativeViewportOverlays, waitForNativeViewportSidecarEnter } from '../ui/nativeViewport.js';
 import { platformShortcutLabel } from '../platform.js';
 import { createPortal } from 'react-dom';
 import { memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
@@ -243,8 +243,11 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
   const [extensionsAnchor, setExtensionsAnchor] = useState<{ left: number; top: number; button: HTMLButtonElement } | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   /** 标签横向溢出时始终将当前标签带回可见区域。 */
-  /** 保留槽位位于后台时隐藏原生网页并断开全局浮层监听，避免切换会话触发无用截屏。 */
+  /** 保留槽位位于后台时隐藏原生网页并暂停快照重渲染，避免切会话或后台加载拖慢前台。 */
   const retainedVisible = useContext(ConversationVisibilityContext);
+  const retainedVisibleRef = useRef(retainedVisible);
+  retainedVisibleRef.current = retainedVisible;
+  const pendingSnapshotRef = useRef<ZeusBrowserConversationSnapshot | null>(null);
   const activeTabElementRef = useRef<HTMLDivElement | null>(null);
   const focusCursorRef = useRef(0);
   const closedTabIdsRef = useRef(new Set<string>());
@@ -328,10 +331,16 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
         if (event.snapshot.tabs.length === 0) {
           // 工具关闭最后一个标签与手动关闭一致；迟到的初始化结果不得重新打开工作面。
           active = false;
+          pendingSnapshotRef.current = null;
           closeRef.current();
           return;
         }
-        setSnapshot(event.snapshot);
+        if (retainedVisibleRef.current) {
+          pendingSnapshotRef.current = null;
+          setSnapshot(event.snapshot);
+        } else {
+          pendingSnapshotRef.current = event.snapshot;
+        }
       } else if (event.type === 'error' && event.conversationId === props.conversationId) {
         setError(event.message);
       }
@@ -343,7 +352,14 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
         if (!active || snapshotReceived) return;
         const resolved = current.tabs.length ? current : await bridge.openBrowserTab!({ conversationId: props.conversationId });
         rememberBrowserSnapshot(resolved);
-        if (active && !snapshotReceived) setSnapshot(resolved);
+        if (active && !snapshotReceived) {
+          if (retainedVisibleRef.current) {
+            pendingSnapshotRef.current = null;
+            setSnapshot(resolved);
+          } else {
+            pendingSnapshotRef.current = resolved;
+          }
+        }
       })
       .catch((loadError) => {
         if (active) setError(loadError instanceof Error ? loadError : labels.loadFailed);
@@ -353,6 +369,14 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
       unsubscribe();
     };
   }, [labels.loadFailed, labels.unavailable, props.conversationId]);
+
+  useLayoutEffect(() => {
+    if (!retainedVisible) return;
+    const pending = pendingSnapshotRef.current;
+    if (!pending || pending.conversationId !== props.conversationId) return;
+    pendingSnapshotRef.current = null;
+    setSnapshot(pending);
+  }, [props.conversationId, retainedVisible]);
 
   useEffect(() => {
     if (!activeTab) return;
@@ -403,7 +427,7 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
       if (!bridge?.setBrowserLayout || !viewport || !tabId || closedTabIdsRef.current.has(tabId)) return;
       if (viewportPreviewRef.current?.tabId === tabId) return;
       const rect = viewport.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0 || nativeViewportOccluded(viewport, document.querySelectorAll<HTMLElement>(nativeViewportPopoverSelector))) return;
+      if (rect.width <= 0 || rect.height <= 0 || nativeViewportOccluded(viewport)) return;
       const result = await bridge
         .setBrowserLayout({
           conversationId: props.conversationId,
@@ -444,10 +468,8 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
     let disposed = false;
     /** 过滤重复布局同步，避免属性变化但区域未变时多余跨进程调用。 */
     let lastLayoutKey = '';
-    // 只订阅存活浮层的尺寸，移除后解除观察。
-    const popovers = new Set<HTMLElement>();
     /** 与其他原生预览统一处理前台浮层的遮挡。 */
-    const isSuspended = (): boolean => nativeViewportOccluded(viewport, popovers);
+    const isSuspended = (): boolean => nativeViewportOccluded(viewport);
     const cancelPendingFrames = (): void => {
       cancelAnimationFrame(frame);
       frame = 0;
@@ -519,28 +541,8 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
     // 占位区尺寸变化继续复用同一布局入口。
     const observer = new ResizeObserver(apply);
     observer.observe(viewport);
-    // 同步菜单的尺寸订阅，搜索结果变化后重新判断是否覆盖网页。
-    const observePopovers = (): void => {
-      for (const surface of popovers) {
-        if (surface.isConnected) continue;
-        observer.unobserve(surface);
-        popovers.delete(surface);
-      }
-      for (const surface of document.querySelectorAll<HTMLElement>(nativeViewportPopoverSelector)) {
-        if (popovers.has(surface)) continue;
-        popovers.add(surface);
-        observer.observe(surface);
-      }
-    };
-    // 下拉可挂在应用内部；只处理浮层增删和自身状态变化，不随正文更新提交原生布局。
-    const overlayObserver = new MutationObserver((records) => {
-      // 普通文本、图标和输入内容的变化不影响原生视图的覆盖关系。
-      if (!nativeViewportOverlaysChanged(records, viewport)) return;
-      observePopovers();
-      apply();
-    });
-    overlayObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'hidden', 'inert', 'data-motion-state'] });
-    observePopovers();
+    // 仅订阅已登记浮层与当前视口祖先链的显隐变化，不再扫描整个 document.body。
+    const unsubscribeOverlays = subscribeNativeViewportOverlays(viewport, apply);
     // 槽位入场位移动画结束后补校一次原生边界，消除入场位移期间的像素偏差。
     const slot = viewport.closest<HTMLElement>('.conversation-workspace-slot');
     const handleSlotAnimationEnd = (event: AnimationEvent): void => {
@@ -554,18 +556,18 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
       disposed = true;
       cancelPendingFrames();
       observer.disconnect();
-      overlayObserver.disconnect();
+      unsubscribeOverlays();
       slot?.removeEventListener('animationend', handleSlotAnimationEnd);
       window.removeEventListener('resize', apply);
       applyLayoutRef.current = null;
       if (closedTabIdsRef.current.has(tabId)) return;
-      const rect = viewport.getBoundingClientRect();
+      // 主进程隐藏标签不使用 bounds，切出会话时不再同步读取布局避免强制回流。
       void bridge
         .setBrowserLayout?.({
           conversationId: props.conversationId,
           tabId,
           visible: false,
-          bounds: { x: rect.x, y: rect.y, width: Math.max(1, rect.width), height: Math.max(1, rect.height) },
+          bounds: { x: 0, y: 0, width: 1, height: 1 },
         })
         .catch(() => undefined);
     };

@@ -148,7 +148,21 @@ function autofillScript(context: AutofillContext): string {
     const zeusCombination = (input) => input && kpxc.combinations.find((item) => item.username === input || item.password === input);
     // 点击登录框与工具栏入口沿用相同的表单选择规则。
     const zeusTarget = () => zeusMenuInput ? zeusCombination(zeusMenuInput) : zeusCombination(zeusActiveInput()) ?? kpxcFields.getCombinationFromAllInputs();
+    const zeusSuggestInput = async (input) => {
+      if (zeusMenuInput || zeusFilling || !input?.matches?.('input')) return;
+      zeusMenuInput = input;
+      try {
+        if (!await zeusReady()) return;
+        await kpxc.initCredentialFields();
+        if (input !== zeusActiveInput() || !zeusCombination(input)) return;
+        await zeusHost.showPasswords();
+      } catch { console.warn('Zeus saved-password suggestions are unavailable.'); }
+      finally { zeusMenuInput = null; }
+    };
     globalThis.zeusAutofill = {
+      suggest: async () => {
+        await zeusSuggestInput(zeusActiveInput());
+      },
       probe: async (origin) => {
         if (origin !== self.origin || origin !== zeusContext.origin || !await zeusReady()) return null;
         await kpxc.initCredentialFields();
@@ -195,17 +209,10 @@ function autofillScript(context: AutofillContext): string {
       }
     };
     // 点击已聚焦的输入框也能再次打开候选菜单。
-    const zeusSuggest = async (event) => {
+    const zeusSuggest = (event) => {
       const input = event.composedPath()[0];
-      if (!event.isTrusted || !navigator.userActivation.isActive || zeusMenuInput || zeusFilling || !input?.matches?.('input')) return;
-      zeusMenuInput = input;
-      try {
-        if (!await zeusReady()) return;
-        await kpxc.initCredentialFields();
-        if (input !== zeusActiveInput() || !zeusCombination(input)) return;
-        await zeusHost.showPasswords();
-      } catch { console.warn('Zeus saved-password suggestions are unavailable.'); }
-      finally { zeusMenuInput = null; }
+      if (!event.isTrusted || !navigator.userActivation.isActive) return;
+      void zeusSuggestInput(input);
     };
     document.addEventListener('focusin', zeusSuggest, true);
     document.addEventListener('click', zeusSuggest, true);
@@ -272,54 +279,96 @@ async function projectPasswordAnchor({ childIndex, childCount, anchor, visibleFo
   return width > 0 && height > 0 ? { x, y, width, height } : undefined;
 }
 
-/** 在专属隔离世界启动完整上游脚本，普通网页拿不到 IPC 或凭据对象。 */
+/** 在专属隔离世界按需启动完整上游脚本，普通页面浏览不提前编译或注入密码脚本。 */
 export function installBrowserPasswordAutofill(showPasswords: (documentId: string) => Promise<unknown>): void {
   /** 父 frame 可能没有凭据运行环境，几何查询仍可在其 preload 中处理。 */
   let handleCredentials: ((request: Exclude<BrowserPasswordFrameRequest, { action: 'anchor' }>) => Promise<unknown>) | undefined;
+  const supported = ['https:', 'http:'].includes(location.protocol) && self.origin === location.origin;
+  let loaded = false;
+  let loading: { checkSaved: boolean; promise: Promise<boolean> } | null = null;
+
+  /** 首次需要时才把上游 KeePassXC 脚本注入隔离世界，减少每个页面与 iframe 的启动开销。 */
+  const ensureLoaded = async (checkSaved: boolean): Promise<boolean> => {
+    if (!supported) return false;
+    if (loaded) return true;
+    const pending = loading;
+    if (pending) {
+      const ready = await pending.promise;
+      if (ready || checkSaved || !pending.checkSaved) return ready;
+    }
+    const promise = (async (): Promise<boolean> => {
+      const frame = (await ipcRenderer.invoke('zeus:browser-page:autofill-runtime', checkSaved ? { checkSaved: true } : undefined)) as Omit<AutofillContext, 'documentId'> | null;
+      if (!frame || frame.origin !== self.origin) return false;
+      /** 此标识随文档销毁，不依赖 URL 是否变化。 */
+      const context: AutofillContext = { ...frame, documentId: crypto.getRandomValues(new Uint32Array(4)).join('-') };
+      /** 填充期间仅向专属隔离世界交接一次，密码不插入脚本文本。 */
+      let selection: BrowserPasswordSelection | undefined;
+      webFrame.setIsolatedWorldInfo(autofillWorld, { securityOrigin: context.origin, csp: "default-src 'none'; script-src 'unsafe-eval'; style-src 'unsafe-inline' data:; img-src data:" });
+      contextBridge.exposeInIsolatedWorld(autofillWorld, 'zeusPasswordHost', {
+        takeSelection: () => {
+          const value = selection;
+          selection = undefined;
+          return value;
+        },
+        showPasswords: () => showPasswords(context.documentId),
+      });
+      await webFrame.executeJavaScriptInIsolatedWorld(autofillWorld, [{ code: autofillScript(context) }]);
+      handleCredentials = async (request) => {
+        if (request.origin !== self.origin || (request.action === 'fill' && request.documentId !== context.documentId)) return 'page_changed';
+        const origin = JSON.stringify(request.origin);
+        const code = request.action === 'probe' ? `globalThis.zeusAutofill.probe(${origin})` : `globalThis.zeusAutofill.fill(${origin},${JSON.stringify(context.documentId)})`;
+        try {
+          if (request.action === 'fill') selection = request.selection;
+          return await webFrame.executeJavaScriptInIsolatedWorld(autofillWorld, [{ code }], request.action === 'fill');
+        } finally {
+          if (request.action === 'fill') selection = undefined;
+        }
+      };
+      loaded = true;
+      document.removeEventListener('focusin', handleLazySuggest, true);
+      document.removeEventListener('click', handleLazySuggest, true);
+      return true;
+    })();
+    const entry = { checkSaved, promise };
+    loading = entry;
+    try {
+      return await promise;
+    } finally {
+      if (loading === entry) loading = null;
+    }
+  };
+
+  /** 用户真正点击或聚焦输入框时，再按站点是否有已保存密码决定是否注入填充脚本。 */
+  const handleLazySuggest = (event: Event): void => {
+    if (loaded || loading || !event.isTrusted || !navigator.userActivation.isActive) return;
+    const target = event.composedPath()[0];
+    if (!(target instanceof Element) || !target.matches('input')) return;
+    void ensureLoaded(true)
+      .then((ready) => {
+        if (ready) return webFrame.executeJavaScriptInIsolatedWorld(autofillWorld, [{ code: 'globalThis.zeusAutofill?.suggest?.()' }], true);
+      })
+      .catch(() => console.warn('Zeus password autofill initialization failed.'));
+  };
+
   ipcRenderer.on('zeus:browser-page:password-frame', async ({ ports: [reply] }, request: BrowserPasswordFrameRequest) => {
     if (!reply) return;
     try {
-      const result = request.action === 'anchor' ? await projectPasswordAnchor(request) : await (handleCredentials?.(request) ?? 'unavailable');
-      reply.postMessage(result);
+      if (request.action === 'anchor') {
+        reply.postMessage(await projectPasswordAnchor(request));
+        return;
+      }
+      if (!handleCredentials) await ensureLoaded(false);
+      reply.postMessage(await (handleCredentials?.(request) ?? 'unavailable'));
     } catch {
       reply.postMessage('unavailable');
     }
   });
-  if (!['https:', 'http:'].includes(location.protocol) || self.origin !== location.origin) return;
-  /** 等待正文创建，保持上游 document_idle 的启动时机。 */
-  const start = async (): Promise<void> => {
-    const frame = (await ipcRenderer.invoke('zeus:browser-page:autofill-runtime')) as Omit<AutofillContext, 'documentId'> | null;
-    if (!frame || frame.origin !== self.origin) return;
-    /** 此标识随文档销毁，不依赖 URL 是否变化。 */
-    const context: AutofillContext = { ...frame, documentId: crypto.getRandomValues(new Uint32Array(4)).join('-') };
-    /** 填充期间仅向专属隔离世界交接一次，密码不插入脚本文本。 */
-    let selection: BrowserPasswordSelection | undefined;
-    webFrame.setIsolatedWorldInfo(autofillWorld, { securityOrigin: context.origin, csp: "default-src 'none'; script-src 'unsafe-eval'; style-src 'unsafe-inline' data:; img-src data:" });
-    contextBridge.exposeInIsolatedWorld(autofillWorld, 'zeusPasswordHost', {
-      takeSelection: () => {
-        const value = selection;
-        selection = undefined;
-        return value;
-      },
-      showPasswords: () => showPasswords(context.documentId),
-    });
-    await webFrame.executeJavaScriptInIsolatedWorld(autofillWorld, [{ code: autofillScript(context) }]);
-    handleCredentials = async (request) => {
-      if (request.origin !== self.origin || (request.action === 'fill' && request.documentId !== context.documentId)) return 'page_changed';
-      const origin = JSON.stringify(request.origin);
-      const code = request.action === 'probe' ? `globalThis.zeusAutofill.probe(${origin})` : `globalThis.zeusAutofill.fill(${origin},${JSON.stringify(context.documentId)})`;
-      try {
-        if (request.action === 'fill') selection = request.selection;
-        return await webFrame.executeJavaScriptInIsolatedWorld(autofillWorld, [{ code }], request.action === 'fill');
-      } finally {
-        if (request.action === 'fill') selection = undefined;
-      }
-    };
+
+  if (!supported) return;
+  const attach = (): void => {
+    document.addEventListener('focusin', handleLazySuggest, true);
+    document.addEventListener('click', handleLazySuggest, true);
   };
-  /** 初始化诊断不包含源码、凭据或库内容；显式填充入口会报告实际不可用。 */
-  const initialize = (): void => {
-    void start().catch(() => console.warn('Zeus password autofill initialization failed.'));
-  };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initialize, { once: true });
-  else initialize();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', attach, { once: true });
+  else attach();
 }

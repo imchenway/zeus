@@ -1,4 +1,5 @@
 import { useMotionPresence } from '../ui/useMotionPresence.js';
+import { useNativeViewportOverlay } from '../ui/nativeViewport.js';
 import { type CSSProperties, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { NativeUnifiedUsageSnapshot } from './sessionTypes.js';
@@ -22,6 +23,7 @@ export function ContextUsageIndicator(props: {
   const [tooltipOpen, setTooltipOpen] = useState(false);
   /** 鼠标移开后平滑退出，并且不把最后位置重置到页面左上角。 */
   const { ref: tooltipRef, present: tooltipPresent } = useMotionPresence<HTMLSpanElement>(tooltipOpen);
+  useNativeViewportOverlay(tooltipRef, tooltipPresent);
   const [tooltipPosition, setTooltipPosition] = useState<{ left: number; top: number } | null>(null);
   // 优先消费服务端按当前运行分段投影的实时上下文占用；仅在旧快照缺少该字段时回退到 latestModelRequest。
   const hasSegmentContext = Boolean(props.unifiedUsage && props.unifiedUsage.currentContext !== undefined);

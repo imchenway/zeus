@@ -309,6 +309,7 @@ export class BrowserHost implements BrowserAutomationPort {
   private readonly managementAudit: ManagedBrowserAuditEntry[] = [];
   private cdpSequence = 0;
   private settings: ZeusBrowserSettings;
+  private persistenceDirty = false;
   private persistenceTimer: ReturnType<typeof setTimeout> | undefined;
   private persistenceChain: Promise<void> = Promise.resolve();
   private closed = false;
@@ -538,10 +539,16 @@ export class BrowserHost implements BrowserAutomationPort {
       }
       if (active) this.activeTabByConversation.set(target, active);
       this.activeTabByConversation.delete(source);
-      for (const download of this.downloads) if (download.conversationId === source) download.conversationId = target;
+      let downloadsChanged = false;
+      for (const download of this.downloads) {
+        if (download.conversationId === source) {
+          download.conversationId = target;
+          downloadsChanged = true;
+        }
+      }
       /** 标签仍是同一网页，待处理权限跟随已迁移的标签。 */
       for (const { request } of this.pendingApprovals.values()) if (request.conversationId === source) request.conversationId = target;
-      this.schedulePersist();
+      if (downloadsChanged) this.schedulePersist();
       this.emitSnapshot(source);
       this.emitSnapshot(target);
       return this.snapshotFor(target);
@@ -693,11 +700,12 @@ export class BrowserHost implements BrowserAutomationPort {
       event.returnValue = this.tabFromWebContents(event.sender) ? this.pageLanguages() : null;
     });
     /** 各 frame 只读取自身的运行身份，凭据由原生菜单在用户选择后交接。 */
-    ipcMain.handle('zeus:browser-page:autofill-runtime', (event) => {
+    ipcMain.handle('zeus:browser-page:autofill-runtime', async (event, input?: unknown) => {
       this.requirePageTab(event);
       this.assertWritableBrowserCapability();
       const origin = browserPasswordFrameOrigin(event.sender, event.senderFrame);
       if (!origin || !this.settings.enabled) return null;
+      if (isPlainRecord(input) && input.checkSaved === true && !(await this.options.passwords.list(origin)).length) return null;
       return { origin, language: this.options.language?.() ?? 'zh-CN', tabId: event.sender.id };
     });
     ipcMain.handle('zeus:browser-page:show-passwords', async (event, request: MainCommandRequest) => {
@@ -803,7 +811,6 @@ export class BrowserHost implements BrowserAutomationPort {
       if (!annotationFrameState(tab, event.senderFrame)) throw new Error('Inactive browser document.');
       tab.snapshot = { ...tab.snapshot, annotationMode: enabled === true, updatedAt: this.now() };
       this.syncPageComments(tab, undefined, true);
-      this.schedulePersist();
       this.emitSnapshot(tab.snapshot.conversationId);
       return { annotationMode: tab.snapshot.annotationMode };
     });
@@ -1002,7 +1009,7 @@ export class BrowserHost implements BrowserAutomationPort {
       this.closePermissionPrompt(tab);
       if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.webContents.close();
     }
-    if (!this.options.readOnlyValidation) await this.persist();
+    if (!this.options.readOnlyValidation) await this.flushPersistence();
   }
 
   /** 私有传输先于 CUA worker 创建；只读验证模式不创建服务。 */
@@ -1248,14 +1255,14 @@ export class BrowserHost implements BrowserAutomationPort {
     this.tabs.set(id, tab);
     this.activeTabByConversation.set(input.conversationId, id);
     const view = this.ensureView(tab, false);
-    this.schedulePersist();
     this.emitSnapshot(input.conversationId);
     // 空白页也必须导航才能初始化文档；标签先可交互，加载继续走原生网页生命周期。
     void loadUserFacingBrowserUrl(view.webContents, url).then(() => {
       if (this.tabs.get(id) !== tab || view.webContents.isDestroyed()) return;
       // 连续刷新可能终止上一轮导航，加载状态始终以当前网页为准。
-      tab.snapshot = { ...tab.snapshot, loading: view.webContents.isLoading(), updatedAt: this.now() };
-      this.schedulePersist();
+      const loading = view.webContents.isLoading();
+      if (tab.snapshot.loading === loading) return;
+      tab.snapshot = { ...tab.snapshot, loading, updatedAt: this.now() };
       this.emitSnapshot(input.conversationId);
     });
     return this.snapshotFor(input.conversationId);
@@ -1267,7 +1274,6 @@ export class BrowserHost implements BrowserAutomationPort {
     tab.ownerWindowId = window.id;
     this.activeTabByConversation.set(conversationId, tabId);
     this.ensureView(tab);
-    this.schedulePersist();
     this.emitSnapshot(conversationId);
     return this.snapshotFor(conversationId);
   }
@@ -1284,6 +1290,8 @@ export class BrowserHost implements BrowserAutomationPort {
     this.cancelTabPermissions(tabId);
     if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.webContents.close();
     this.tabs.delete(tabId);
+    this.cdpEvents.delete(tabId);
+    this.activeJsDialogs.delete(tabId);
     this.invalidateAdvancedHandlesForTab(tabId);
     for (const key of [...this.advancedTabClaims.keys()]) {
       if (this.advancedTabClaims.get(key)?.tabId === tabId) this.advancedTabClaims.delete(key);
@@ -1301,7 +1309,6 @@ export class BrowserHost implements BrowserAutomationPort {
       void this.setLayout(window, conversationId, next, focusedBounds, true).catch((error) => this.emitError(tab, error));
       this.tabs.get(next)?.view?.webContents.focus();
     }
-    this.schedulePersist();
     this.emitSnapshot(conversationId);
   }
 
@@ -1334,8 +1341,17 @@ export class BrowserHost implements BrowserAutomationPort {
     }
     if (!attached || boundsChanged) view.setBounds(bounds);
     view.setVisible(true);
+    this.syncTabBackgroundThrottling(tab);
     if (this.activeTabByConversation.get(conversationId) === tabId) this.pendingOpenRequests.delete(conversationId);
     return true;
+  }
+
+  /** 非自动化隐藏标签启用 Chromium 后台节流，可见或自动化接管期间保持全速运行。 */
+  private syncTabBackgroundThrottling(tab: LiveBrowserTab): void {
+    const contents = tab.view?.webContents;
+    if (!contents || contents.isDestroyed()) return;
+    const visible = tab.ownerWindowId !== undefined && this.visibleTabByWindow.get(tab.ownerWindowId) === tab.snapshot.id;
+    contents.backgroundThrottling = !visible && !this.automationByTab.has(tab.snapshot.id);
   }
 
   private detachTab(tabId: string): void {
@@ -1354,6 +1370,7 @@ export class BrowserHost implements BrowserAutomationPort {
     }
     tab.view.setVisible(false);
     if (this.visibleTabByWindow.get(tab.ownerWindowId) === tabId) this.visibleTabByWindow.delete(tab.ownerWindowId);
+    this.syncTabBackgroundThrottling(tab);
   }
 
   private ensureView(tab: LiveBrowserTab, loadSnapshotUrl = true): WebContentsView {
@@ -1388,21 +1405,36 @@ export class BrowserHost implements BrowserAutomationPort {
     }
     view.setVisible(false);
     tab.view = view;
+    this.syncTabBackgroundThrottling(tab);
     tab.findText = undefined;
     view.setBackgroundColor('#f8f9fb');
     const update = (): void => {
       if (view.webContents.isDestroyed()) return;
+      const url = view.webContents.getURL() || tab.snapshot.url;
+      const title = view.webContents.getTitle() || tab.snapshot.title;
+      const loading = view.webContents.isLoading();
+      const canGoBack = view.webContents.navigationHistory.canGoBack();
+      const canGoForward = view.webContents.navigationHistory.canGoForward();
+      if (
+        tab.snapshot.url === url &&
+        tab.snapshot.title === title &&
+        tab.snapshot.loading === loading &&
+        tab.snapshot.canGoBack === canGoBack &&
+        tab.snapshot.canGoForward === canGoForward &&
+        !tab.snapshot.crashed
+      ) {
+        return;
+      }
       tab.snapshot = {
         ...tab.snapshot,
-        url: view.webContents.getURL() || tab.snapshot.url,
-        title: view.webContents.getTitle() || tab.snapshot.title,
-        loading: view.webContents.isLoading(),
-        canGoBack: view.webContents.navigationHistory.canGoBack(),
-        canGoForward: view.webContents.navigationHistory.canGoForward(),
+        url,
+        title,
+        loading,
+        canGoBack,
+        canGoForward,
         crashed: false,
         updatedAt: this.now(),
       };
-      this.schedulePersist();
       this.emitSnapshot(tab.snapshot.conversationId);
     };
     view.webContents.on('did-start-loading', update);
@@ -1444,7 +1476,9 @@ export class BrowserHost implements BrowserAutomationPort {
       if (tab.consoleLogs.length > 500) tab.consoleLogs.splice(0, tab.consoleLogs.length - 500);
     });
     view.webContents.on('page-favicon-updated', (_event, favicons) => {
-      tab.snapshot = { ...tab.snapshot, ...(favicons[0] ? { faviconUrl: favicons[0] } : {}), updatedAt: this.now() };
+      const faviconUrl = favicons[0];
+      if (!faviconUrl || tab.snapshot.faviconUrl === faviconUrl) return;
+      tab.snapshot = { ...tab.snapshot, faviconUrl, updatedAt: this.now() };
       this.emitSnapshot(tab.snapshot.conversationId);
     });
     view.webContents.on('dom-ready', () => {
@@ -1686,7 +1720,6 @@ export class BrowserHost implements BrowserAutomationPort {
         };
         await Promise.all(draftComments.map((comment) => (comment.screenshotPath ? unlink(comment.screenshotPath).catch(() => undefined) : Promise.resolve())));
         this.syncPageComments(tab);
-        this.schedulePersist();
         this.emitSnapshot(conversationId);
         this.emit({ type: 'comments_removed', conversationId, commentIds: draftComments.map((comment) => comment.id) });
         break;
@@ -1701,7 +1734,6 @@ export class BrowserHost implements BrowserAutomationPort {
         };
         if (comment.screenshotPath) await unlink(comment.screenshotPath).catch(() => undefined);
         this.syncPageComments(tab);
-        this.schedulePersist();
         this.emitSnapshot(conversationId);
         this.emit({ type: 'comments_removed', conversationId, commentIds: [comment.id] });
         break;
@@ -1944,7 +1976,6 @@ export class BrowserHost implements BrowserAutomationPort {
         this.emitError(tab, new Error(`The comment was saved, but its screenshot could not be captured: ${error instanceof Error ? error.message : String(error)}`));
       }
     }
-    this.schedulePersist();
     this.emitSnapshot(tab.snapshot.conversationId);
     return { ...comment };
   }
@@ -2036,21 +2067,12 @@ export class BrowserHost implements BrowserAutomationPort {
     const tab = this.tabs.get(tabId);
     // 标签关闭时其批注也已从 BrowserHost 权威状态删除，补偿标记可按幂等成功处理。
     if (!tab) {
-      if (this.persistenceTimer) {
-        clearTimeout(this.persistenceTimer);
-        this.persistenceTimer = undefined;
-      }
-      await this.persist();
+      await this.flushPersistence();
       return;
     }
     if (tab.snapshot.conversationId !== conversationId) throw new Error('The browser tab does not belong to this conversation.');
     this.applySentComments(tab, new Set(commentIds), conversationId);
-    if (this.persistenceTimer) {
-      clearTimeout(this.persistenceTimer);
-      this.persistenceTimer = undefined;
-    }
-    // IPC 只有在原子文件替换完成后才返回；Renderer 随后删除补偿账本不会留下崩溃窗口。
-    await this.persist();
+    await this.flushPersistence();
     this.emitSnapshot(conversationId);
   }
 
@@ -2178,6 +2200,7 @@ export class BrowserHost implements BrowserAutomationPort {
         activeCalls: 1,
       };
       this.automationByTab.set(tabId, entry);
+      this.syncTabBackgroundThrottling(tab);
     }
     this.syncPageAutomation(tab, { active: isInteractiveAutomationTool(tool), tool, point: explicitAutomationPoint(input) });
     this.emitSnapshot(tab.snapshot.conversationId);
@@ -2205,7 +2228,10 @@ export class BrowserHost implements BrowserAutomationPort {
     if (entry.idleTimer) clearTimeout(entry.idleTimer);
     this.automationByTab.delete(tabId);
     const tab = this.tabs.get(tabId);
-    if (tab) this.syncPageAutomation(tab, { active: false });
+    if (tab) {
+      this.syncTabBackgroundThrottling(tab);
+      this.syncPageAutomation(tab, { active: false });
+    }
     if (emit) this.emitSnapshot(entry.conversationId);
   }
 
@@ -2441,7 +2467,6 @@ export class BrowserHost implements BrowserAutomationPort {
     const tab = pending.request.tabId ? this.tabs.get(pending.request.tabId) : undefined;
     if (tab?.permissionPrompt?.requestId === requestId) this.closePermissionPrompt(tab);
     pending.resolve(decision);
-    this.schedulePersist();
     this.emitSnapshot(pending.request.conversationId);
     return { resolved: true };
   }
@@ -3707,16 +3732,14 @@ export class BrowserHost implements BrowserAutomationPort {
         updatedAt: this.now(),
       };
     }
-    if (this.persistenceTimer) {
-      clearTimeout(this.persistenceTimer);
-      this.persistenceTimer = undefined;
-    }
-    await this.persist();
+    this.persistenceDirty = true;
+    await this.flushPersistence();
     for (const conversationId of new Set([...this.tabs.values()].map((tab) => tab.snapshot.conversationId))) this.emitSnapshot(conversationId);
   }
 
   private schedulePersist(): void {
     if (this.closed || this.options.readOnlyValidation) return;
+    this.persistenceDirty = true;
     if (this.persistenceTimer) clearTimeout(this.persistenceTimer);
     this.persistenceTimer = setTimeout(() => {
       this.persistenceTimer = undefined;
@@ -3730,6 +3753,10 @@ export class BrowserHost implements BrowserAutomationPort {
       clearTimeout(this.persistenceTimer);
       this.persistenceTimer = undefined;
     }
+    if (!this.persistenceDirty) {
+      await this.persistenceChain;
+      return;
+    }
     await this.persist();
   }
 
@@ -3742,6 +3769,7 @@ export class BrowserHost implements BrowserAutomationPort {
 
   /** 写入偏好和近期记录，重启后不自动打开网页或继续传输。 */
   private async writePersistedState(): Promise<void> {
+    this.persistenceDirty = false;
     const value: PersistedBrowserState = {
       version: 1,
       settings: this.settings,

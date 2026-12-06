@@ -3,6 +3,7 @@ import { matchesSearchTokens, routeTypeToSearch, triggerTypeToSearchChar } from 
 import { createPortal } from 'react-dom';
 import { PushPinIcon } from '@phosphor-icons/react/dist/csr/PushPin';
 import { useMotionPresence } from './ui/useMotionPresence.js';
+import { useNativeViewportOverlay } from './ui/nativeViewport.js';
 
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Button } from './ui/Button.js';
@@ -499,6 +500,7 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
   }, [activeValue, enabledVisibleOptions, open, props.value]);
 
   const portalHost = typeof document === 'undefined' ? null : (rootRef.current?.closest('.macos-ai-app') ?? document.body);
+  useNativeViewportOverlay(popoverRef, popoverPresent);
   const popover = popoverPresent ? (
     <span className={portalHost === document.body ? 'macos-ai-app zeus-select-portal-root' : 'zeus-select-portal-root'} data-zeus-primitive="select-popover" data-control-size={props.size} inert={!open} aria-hidden={!open}>
       <span

@@ -4,6 +4,7 @@ import { prepareFilePreview } from '../code/preparedFilePreview.js';
 import { VideoPlayer } from '../code/VideoPlayer.js';
 import { MotionPresence } from '../ui/MotionPresence.js';
 import { useMotionPresence } from '../ui/useMotionPresence.js';
+import { useNativeViewportOverlay } from '../ui/nativeViewport.js';
 import { type CSSProperties, type KeyboardEvent, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
@@ -786,6 +787,7 @@ export function OpenWithMenu(props: {
     if (!open || loading || targets.length === 0) return;
     requestAnimationFrame(() => menuButtons(menuRef.current)[0]?.focus());
   }, [loading, open, targets]);
+  useNativeViewportOverlay(menuRef, menuPresent);
 
   /** 优先复用工具栏的检测结果，其他入口仍按需请求宿主。 */
   async function toggle(): Promise<void> {

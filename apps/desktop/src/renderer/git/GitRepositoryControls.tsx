@@ -9,6 +9,7 @@ import { createPortal } from 'react-dom';
 import { MenuSurface, type MenuSubmenuAnchor } from '../ui/MenuSurface.js';
 import { MotionPresence } from '../ui/MotionPresence.js';
 import { useMotionPresence } from '../ui/useMotionPresence.js';
+import { useNativeViewportOverlay } from '../ui/nativeViewport.js';
 import { Button } from '../ui/Button.js';
 import { ModalPortal } from '../ui/ModalPortal.js';
 import type { ProjectGitAction, ProjectGitRepositoryWorkbenchItem } from '../apiClient.js';
@@ -517,6 +518,7 @@ export function BranchSwitcher(props: {
 
   /** 菜单刷新时始终读取最新仓库快照，避免已打开的子菜单展示旧 HEAD。 */
   const activeRepositoryMenu = repositoryMenu ? { ...repositoryMenu, repository: props.repositories.find((candidate) => candidate.id === repositoryMenu.repository.id) ?? repositoryMenu.repository } : null;
+  useNativeViewportOverlay(popoverRef, popoverPresent);
 
   const popover = popoverPresent ? (
     <div ref={menuTreeRef} className="git-branch-menu-tree">

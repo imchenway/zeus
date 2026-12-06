@@ -138,6 +138,8 @@ let agentTargetTag: HTMLSpanElement | null = null;
 let agentRipple: HTMLDivElement | null = null;
 let agentCursor: SVGSVGElement | null = null;
 let speechRecognition: SpeechRecognitionLike | null = null;
+let annotationTrackingActive = false;
+let annotationMutationObserver: MutationObserver | null = null;
 
 const {
   capture: captureCanvas,
@@ -426,25 +428,35 @@ function install(): void {
     },
     true,
   );
-  window.addEventListener(
-    'keydown',
-    (event) => {
-      if (!event.isTrusted || !(event.metaKey || event.ctrlKey) || event.key !== '.') return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      void ipcRenderer.invoke('zeus:browser-page:set-annotation-mode', !state.enabled);
-    },
-    true,
-  );
-  window.addEventListener('wheel', canvasViewChanged, { capture: true, passive: true });
-  window.addEventListener('scroll', canvasViewChanged, true);
-  window.addEventListener('resize', canvasViewChanged, true);
-  document.addEventListener('visibilitychange', canvasViewChanged);
-  window.addEventListener('pagehide', canvasViewChanged);
-  new MutationObserver((records) => {
-    if (records.some((record) => !isOverlayNode(record.target))) scheduleRender();
-  }).observe(document.documentElement, { subtree: true, childList: true, attributes: true });
   render();
+}
+
+/** 仅在开启批注或存在未发送评论时追踪整页滚动与 DOM 变动，普通浏览不产生额外回调。 */
+function syncAnnotationTracking(): void {
+  const needed = Boolean(rootHost && (state.enabled || state.comments.length > 0 || (editor && !editor.hidden)));
+  if (needed === annotationTrackingActive) return;
+  annotationTrackingActive = needed;
+  if (needed) {
+    window.addEventListener('wheel', canvasViewChanged, { capture: true, passive: true });
+    window.addEventListener('scroll', canvasViewChanged, true);
+    window.addEventListener('resize', canvasViewChanged, true);
+    document.addEventListener('visibilitychange', canvasViewChanged);
+    window.addEventListener('pagehide', canvasViewChanged);
+    annotationMutationObserver = new MutationObserver((records) => {
+      if (records.some((record) => !isOverlayNode(record.target))) scheduleRender();
+    });
+    if (document.documentElement) {
+      annotationMutationObserver.observe(document.documentElement, { subtree: true, childList: true, attributes: true });
+    }
+  } else {
+    window.removeEventListener('wheel', canvasViewChanged, true);
+    window.removeEventListener('scroll', canvasViewChanged, true);
+    window.removeEventListener('resize', canvasViewChanged, true);
+    document.removeEventListener('visibilitychange', canvasViewChanged);
+    window.removeEventListener('pagehide', canvasViewChanged);
+    annotationMutationObserver?.disconnect();
+    annotationMutationObserver = null;
+  }
 }
 
 async function hydrateFromHost(): Promise<void> {
@@ -538,6 +550,7 @@ function applyAutomationState(payload: PageAutomationPayload): void {
     agentAura.setAttribute('data-active', String(active));
     agentAura.setAttribute('data-tone', automationState.tone);
   }
+  render();
   if (!active) {
     clearAgentCue();
     return;
@@ -1278,7 +1291,8 @@ async function refreshSnapshotMarker(): Promise<void> {
 
 function render(): void {
   state.renderScheduled = false;
-  if (rootHost) rootHost.style.display = state.enabled || state.comments.length || !editor?.hidden ? 'block' : 'none';
+  if (rootHost) rootHost.style.display = state.enabled || state.comments.length || !editor?.hidden || automationState.active ? 'block' : 'none';
+  syncAnnotationTracking();
   if (state.editorAnchor && editor && !editor.hidden) {
     const anchor = state.editorAnchor;
     const rect = liveAnchorRect(anchor, state.editorLocated);
@@ -1491,6 +1505,16 @@ if (!isBrowserPrompt) {
   window.addEventListener('pointerdown', handlePointerDown, true);
   window.addEventListener('pointerup', handlePointerUp, true);
   window.addEventListener('click', handleClick, true);
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if (!event.isTrusted || !(event.metaKey || event.ctrlKey) || event.key !== '.') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void ipcRenderer.invoke('zeus:browser-page:set-annotation-mode', !state.enabled);
+    },
+    true,
+  );
   if (process.isMainFrame) {
     window.addEventListener('pointerdown', handleAutomationPointerDown, { capture: true, passive: true });
     window.addEventListener('focusin', handleAutomationFocusIn, { capture: true, passive: true });
@@ -1506,7 +1530,6 @@ if (!isBrowserPrompt) {
   ipcRenderer.on('zeus-browser-page:command', handleBrowserPageCommand);
   ipcRenderer.on('zeus:browser-page:prepare-comment-screenshot', prepareCommentScreenshot);
   const ready = () => {
-    if (process.isMainFrame && !rootHost) install();
     void hydrateFromHost();
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready, { once: true });

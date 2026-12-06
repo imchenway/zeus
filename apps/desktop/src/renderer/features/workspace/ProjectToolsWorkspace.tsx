@@ -11,6 +11,7 @@ import { GitPaneSeparator } from '../../git/GitPaneSeparator.js';
 import { ProjectToolContext } from './projectToolContext.js';
 import './projectToolsWorkspace.css';
 import { Button } from '../../ui/Button.js';
+import { useNativeViewportOverlay } from '../../ui/nativeViewport.js';
 
 /** 项目 Git 保留唯一工作台实例，源码目录选择独立使用现有 worktree。 */
 const ProjectGitWorkbench = lazy(() => import('../../git/ProjectGitWorkbench.js').then((module) => ({ default: module.ProjectGitWorkbench })));
@@ -88,6 +89,7 @@ export const ProjectToolsWorkspace = memo(function ProjectToolsWorkspace(props: 
   useLayoutEffect(() => {
     if (fullWidth && layoutRef.current?.querySelector('.project-main-content')?.contains(document.activeElement)) panelRef.current?.focus({ preventScroll: true });
   }, [fullWidth]);
+  useNativeViewportOverlay(panelRef, open);
   /** 明确关闭时恢复入口焦点；会话内容主动接管时由会话恢复自身焦点。 */
   function closePanel(): void {
     closingToolRef.current = true;

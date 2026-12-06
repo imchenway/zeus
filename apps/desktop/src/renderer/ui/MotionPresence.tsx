@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type RefObject } from 'react';
+import { useNativeViewportOverlay } from './nativeViewport.js';
 
 /** 退出边界只管理可见表面，不推迟调用方的业务状态。 */
 interface PresenceContextValue {
@@ -72,5 +73,6 @@ export function PopoverSurface({ ref: forwardedRef, ...props }: HTMLAttributes<H
   const ref = forwardedRef ?? localRef;
   /** 关闭时立即撤销点击、焦点与读屏入口。 */
   const open = usePresenceSurface(ref);
+  useNativeViewportOverlay(ref);
   return <div {...props} ref={ref} data-motion-surface="popover" data-motion-state={open ? 'open' : 'closing'} inert={!open || props.inert} aria-hidden={!open || props['aria-hidden']} />;
 }

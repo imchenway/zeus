@@ -1,6 +1,7 @@
 import { useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useNativeCloseLayer } from './nativeCloseLayer.js';
+import { useNativeViewportOverlay } from './nativeViewport.js';
 import { usePresenceSurface } from './MotionPresence.js';
 import { useModalFocus } from './useModalFocus.js';
 import { SystemWindowPortal, SystemWindowTitleBar, type SystemWindowKind } from './SystemWindowPortal.js';
@@ -59,6 +60,7 @@ function ModalSurface(props: ModalPortalProps) {
   });
 
   useModalFocus(rootRef, open);
+  useNativeViewportOverlay(rootRef);
 
   /** Esc 关闭最上层，Tab 只在可见且可操作的控件间移动。 */
   function containKeyboardFocus(event: KeyboardEvent<HTMLDivElement>): void {

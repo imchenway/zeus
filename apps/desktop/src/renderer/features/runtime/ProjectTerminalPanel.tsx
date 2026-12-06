@@ -13,6 +13,7 @@ import { observeTerminalTheme, terminalDisplayOptions } from './terminalPresenta
 import { VisibleApplicationError } from '../../ui/ApplicationErrorDialog.js';
 import { TerminalSearchBar, TerminalSearchButton, useTerminalSearch } from './TerminalSearch.js';
 import { Button } from '../../ui/Button.js';
+import { useNativeViewportOverlay } from '../../ui/nativeViewport.js';
 
 /** 终端面板状态持久化存储键前缀。 */
 const TERMINAL_STATE_STORAGE_KEY_PREFIX = 'zeus.terminal-panel-state.';
@@ -374,6 +375,7 @@ export function ProjectTerminalPanel(props: {
 function TerminalDock(props: { open: boolean; heightShare: number; label: string; children: ReactNode; search: ReturnType<typeof useTerminalSearch> }) {
   /** 高度变化直接发生在分屏表面，与浏览器的宽度展开对应。 */
   const ref = useRef<HTMLElement>(null);
+  useNativeViewportOverlay(ref, props.open);
   /** 打开即取得焦点，连接期间 Cmd+W 也归属终端。 */
   useEffect(() => {
     if (props.open) (ref.current?.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea') ?? ref.current)?.focus();

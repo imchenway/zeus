@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PdfPreviewCommand } from '@zeus/shared';
-import { nativeViewportOccluded, nativeViewportOverlaysChanged, nativeViewportPopoverSelector, waitForNativeViewportSidecarEnter } from '../ui/nativeViewport.js';
+import { nativeViewportOccluded, subscribeNativeViewportOverlays, waitForNativeViewportSidecarEnter } from '../ui/nativeViewport.js';
 import { ResourceLoading } from '../ui/ResourceLoading.js';
 import { FileFindControls, FileFindMatchCase } from './fileFind.js';
 
@@ -38,8 +38,7 @@ export function PdfPreview(props: { id: string; name: string; zh: boolean; searc
       const y = Math.max(0, Math.ceil(rect.top));
       const width = Math.floor(Math.min(view.innerWidth, rect.right)) - x;
       const height = Math.floor(Math.min(view.innerHeight, rect.bottom)) - y;
-      const overlays = element.ownerDocument.querySelectorAll<HTMLElement>(nativeViewportPopoverSelector);
-      const bounds = visible && width > 0 && height > 0 && !nativeViewportOccluded(element, overlays) ? { x, y, width, height } : null;
+      const bounds = visible && width > 0 && height > 0 && !nativeViewportOccluded(element) ? { x, y, width, height } : null;
       if (
         bounds &&
         waitForNativeViewportSidecarEnter(element, () => {
@@ -71,22 +70,26 @@ export function PdfPreview(props: { id: string; name: string; zh: boolean; searc
       visible = entry.isIntersecting;
       schedule();
     });
-    const overlays = new MutationObserver((records) => {
-      if (nativeViewportOverlaysChanged(records, element)) layout();
-    });
+    const unsubscribeOverlays = subscribeNativeViewportOverlays(element, layout);
     const resize = new ResizeObserver(schedule);
+    // 仅响应包含当前 PDF 视口的滚动容器，忽略左侧会话正文等无关滚动。
+    const handleScroll = (event: Event): void => {
+      const scrollTarget = event.target;
+      if (scrollTarget === element.ownerDocument || scrollTarget === view || (scrollTarget instanceof Node && scrollTarget.contains(element))) {
+        schedule();
+      }
+    };
     intersection.observe(element);
-    overlays.observe(element.ownerDocument.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'hidden', 'inert', 'data-motion-state'] });
     resize.observe(element);
-    view.addEventListener('scroll', schedule, true);
+    view.addEventListener('scroll', handleScroll, true);
     view.addEventListener('resize', schedule);
     return () => {
       active = false;
       view.cancelAnimationFrame(frame);
-      view.removeEventListener('scroll', schedule, true);
+      view.removeEventListener('scroll', handleScroll, true);
       view.removeEventListener('resize', schedule);
       intersection.disconnect();
-      overlays.disconnect();
+      unsubscribeOverlays();
       resize.disconnect();
       void bridge.updatePdfPreview(props.id, { action: 'close' }).catch(() => undefined);
     };

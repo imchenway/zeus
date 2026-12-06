@@ -1,17 +1,179 @@
-/** 原生子视图无法由网页层叠顺序遮挡，需要跟随这些应用浮层。 */
-export const nativeViewportOverlaySelector = '[data-motion-surface="popover"], [data-zeus-primitive="modal"], [data-zeus-primitive="drawer"], [data-zeus-primitive="overlay"]';
+import { useLayoutEffect, type RefObject } from 'react';
 
-/** 前台对话框与实际覆盖正文的菜单会临时接管原生视图区域。 */
-export function nativeViewportOccluded(viewport: HTMLElement, popovers: Iterable<HTMLElement>): boolean {
+/** 单个文档内的原生视口浮层注册表，避免在 document.body 上挂全树 MutationObserver。 */
+interface DocumentOverlayRegistry {
+  readonly doc: Document;
+  readonly overlays: Set<HTMLElement>;
+  readonly listeners: Set<() => void>;
+  bodyObserver: MutationObserver | null;
+  overlayObserver: MutationObserver | null;
+  resizeObserver: ResizeObserver | null;
+  readonly notify: () => void;
+}
+
+const overlayRegistries = new WeakMap<Document, DocumentOverlayRegistry>();
+
+function isModalOrDrawer(element: Element): boolean {
+  const primitive = element.getAttribute('data-zeus-primitive');
+  return primitive === 'modal' || primitive === 'drawer';
+}
+
+function getOverlayRegistry(doc: Document): DocumentOverlayRegistry {
+  let registry = overlayRegistries.get(doc);
+  if (!registry) {
+    const listeners = new Set<() => void>();
+    registry = {
+      doc,
+      overlays: new Set(),
+      listeners,
+      bodyObserver: null,
+      overlayObserver: null,
+      resizeObserver: null,
+      notify: () => {
+        for (const listener of [...listeners]) listener();
+      },
+    };
+    overlayRegistries.set(doc, registry);
+  }
+  return registry;
+}
+
+function attachOverlayObservers(registry: DocumentOverlayRegistry, element: HTMLElement): void {
+  registry.overlayObserver?.observe(element, { attributes: true, attributeFilter: ['style', 'hidden', 'inert', 'data-motion-state'] });
+  if (!isModalOrDrawer(element)) registry.resizeObserver?.observe(element);
+  if (element.hasAttribute('popover')) element.addEventListener('toggle', registry.notify);
+}
+
+function startRegistryObservers(registry: DocumentOverlayRegistry): void {
+  if (registry.overlayObserver) return;
+  const view = registry.doc.defaultView;
+  if (typeof MutationObserver === 'function') {
+    registry.overlayObserver = new MutationObserver(registry.notify);
+    if (registry.doc.body) {
+      // 仅观察 body 直接子节点（非全树），兜底未登记的模态或抽屉门户。
+      registry.bodyObserver = new MutationObserver((records) => {
+        for (let i = 0; i < records.length; i += 1) {
+          const record = records[i]!;
+          for (const list of [record.addedNodes, record.removedNodes]) {
+            for (let j = 0; j < list.length; j += 1) {
+              const node = list[j]!;
+              if (node.nodeType === 1 && isModalOrDrawer(node as Element)) {
+                registry.notify();
+                return;
+              }
+            }
+          }
+        }
+      });
+      registry.bodyObserver.observe(registry.doc.body, { childList: true });
+    }
+  }
+  const ResizeObserverCtor = view?.ResizeObserver ?? (typeof ResizeObserver === 'function' ? ResizeObserver : undefined);
+  if (ResizeObserverCtor) registry.resizeObserver = new ResizeObserverCtor(registry.notify);
+  for (const element of registry.overlays) {
+    if (element.isConnected) attachOverlayObservers(registry, element);
+  }
+}
+
+function stopRegistryObservers(registry: DocumentOverlayRegistry): void {
+  registry.bodyObserver?.disconnect();
+  registry.bodyObserver = null;
+  registry.overlayObserver?.disconnect();
+  registry.overlayObserver = null;
+  registry.resizeObserver?.disconnect();
+  registry.resizeObserver = null;
+  for (const element of registry.overlays) {
+    if (element.hasAttribute('popover')) element.removeEventListener('toggle', registry.notify);
+  }
+}
+
+/** 登记可能遮挡原生子视图的浮层表面；仅对已登记节点做单节点属性与尺寸观察。 */
+export function registerNativeViewportOverlay(element: HTMLElement): () => void {
+  const registry = getOverlayRegistry(element.ownerDocument);
+  if (registry.overlays.has(element)) return () => undefined;
+  registry.overlays.add(element);
+  if (registry.listeners.size > 0) {
+    attachOverlayObservers(registry, element);
+    registry.notify();
+  }
+  return () => {
+    if (!registry.overlays.delete(element)) return;
+    registry.resizeObserver?.unobserve(element);
+    if (element.hasAttribute('popover')) element.removeEventListener('toggle', registry.notify);
+    if (registry.listeners.size > 0) {
+      // MutationObserver 不支持单独取消观察某个节点，卸载时按当前活跃浮层重连以释放引用。
+      registry.overlayObserver?.disconnect();
+      for (const remaining of registry.overlays) {
+        if (remaining.isConnected) {
+          registry.overlayObserver?.observe(remaining, { attributes: true, attributeFilter: ['style', 'hidden', 'inert', 'data-motion-state'] });
+        }
+      }
+      registry.notify();
+    }
+  };
+}
+
+/** 在浮层原语与独立弹层挂载期间登记到原生视口遮挡表。 */
+export function useNativeViewportOverlay(ref: RefObject<HTMLElement | null>, active = true): void {
+  useLayoutEffect(() => {
+    if (!active) return;
+    const element = ref.current;
+    if (!element) return;
+    return registerNativeViewportOverlay(element);
+  }, [active, ref]);
+}
+
+/** 订阅浮层变化及视口自身祖先链的 hidden/inert 状态，避免扫描无关页面 DOM。 */
+export function subscribeNativeViewportOverlays(viewport: HTMLElement, onChange: () => void): () => void {
+  const registry = getOverlayRegistry(viewport.ownerDocument);
+  const firstListener = registry.listeners.size === 0;
+  registry.listeners.add(onChange);
+  if (firstListener) startRegistryObservers(registry);
+  let ancestorObserver: MutationObserver | null = null;
+  if (typeof MutationObserver === 'function') {
+    ancestorObserver = new MutationObserver(onChange);
+    for (let current: HTMLElement | null = viewport; current && current !== viewport.ownerDocument.body; current = current.parentElement) {
+      ancestorObserver.observe(current, { attributes: true, attributeFilter: ['hidden', 'inert'] });
+    }
+  }
+  return () => {
+    ancestorObserver?.disconnect();
+    registry.listeners.delete(onChange);
+    if (registry.listeners.size === 0) stopRegistryObservers(registry);
+  };
+}
+
+/** 前台对话框与实际覆盖正文的浮层会临时接管原生视图区域；无活跃浮层时不触发同步回流。 */
+export function nativeViewportOccluded(viewport: HTMLElement): boolean {
   if (viewport.closest('[hidden], [inert]')) return true;
-  if ([...viewport.ownerDocument.body.querySelectorAll(':scope > :is([data-zeus-primitive="modal"], [data-zeus-primitive="drawer"]):is(:not([inert]), [data-motion-state="closing"])')].some((surface) => !surface.contains(viewport)))
-    return true;
-  const bounds = viewport.getBoundingClientRect();
-  return Array.from(popovers).some((surface) => {
-    if (surface.closest('[inert]') && surface.dataset.motionState !== 'closing') return false;
+  const doc = viewport.ownerDocument;
+  const body = doc.body;
+  if (body) {
+    for (let child = body.firstElementChild; child; child = child.nextElementSibling) {
+      if (isModalOrDrawer(child) && (!child.hasAttribute('inert') || child.getAttribute('data-motion-state') === 'closing') && !child.contains(viewport)) {
+        return true;
+      }
+    }
+  }
+  const registry = overlayRegistries.get(doc);
+  if (!registry || registry.overlays.size === 0) return false;
+  let bounds: DOMRect | null = null;
+  for (const surface of registry.overlays) {
+    if (!surface.isConnected) continue;
+    if (isModalOrDrawer(surface)) {
+      if ((!surface.hasAttribute('inert') || surface.dataset.motionState === 'closing') && !surface.contains(viewport)) return true;
+      continue;
+    }
+    if (surface.hidden || surface.closest('[hidden]')) continue;
+    if (surface.hasAttribute('popover') && !surface.matches(':popover-open')) continue;
+    if (surface.closest('[inert]') && surface.dataset.motionState !== 'closing') continue;
+    bounds ??= viewport.getBoundingClientRect();
     const rect = surface.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0 && rect.left < bounds.right && rect.right > bounds.left && rect.top < bounds.bottom && rect.bottom > bounds.top;
-  });
+    if (rect.width > 0 && rect.height > 0 && rect.left < bounds.right && rect.right > bounds.left && rect.top < bounds.bottom && rect.bottom > bounds.top) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** 分栏入场位移未落定时延后挂载原生视图，落定后只按终态坐标定位一次。 */
@@ -33,41 +195,3 @@ export function waitForNativeViewportSidecarEnter(viewport: HTMLElement, onSettl
   }
   return false;
 }
-
-/** 快速判断节点是否为可能遮挡原生视图的浮层表面，避免高频 style 变动触发复合选择器匹配。 */
-function isNativeViewportOverlayElement(element: Element): boolean {
-  if (element.getAttribute('data-motion-surface') === 'popover') return true;
-  const primitive = element.getAttribute('data-zeus-primitive');
-  return primitive === 'modal' || primitive === 'drawer' || primitive === 'overlay';
-}
-
-/** 原生表面只需响应影响遮挡的 DOM 变化。 */
-export function nativeViewportOverlaysChanged(records: MutationRecord[], viewport: HTMLElement): boolean {
-  for (let i = 0; i < records.length; i += 1) {
-    const record = records[i]!;
-    if (record.type === 'attributes') {
-      if (record.target.nodeType !== 1) continue;
-      const surface = record.target as Element;
-      const attribute = record.attributeName;
-      if (attribute === 'style') {
-        if (isNativeViewportOverlayElement(surface)) return true;
-        continue;
-      }
-      if (isNativeViewportOverlayElement(surface) || ((attribute === 'hidden' || attribute === 'inert') && surface.contains(viewport))) return true;
-      continue;
-    }
-    for (const list of [record.addedNodes, record.removedNodes]) {
-      for (let j = 0; j < list.length; j += 1) {
-        const node = list[j]!;
-        if (node.nodeType !== 1) continue;
-        const surface = node as Element;
-        if (isNativeViewportOverlayElement(surface)) return true;
-        if (surface.childElementCount > 0 && surface.querySelector(nativeViewportOverlaySelector)) return true;
-      }
-    }
-  }
-  return false;
-}
-
-/** 浮层的绘制表面用于判断覆盖，不使用无尺寸的门户容器。 */
-export const nativeViewportPopoverSelector = '[data-motion-surface="popover"], [data-zeus-primitive="overlay"]';
