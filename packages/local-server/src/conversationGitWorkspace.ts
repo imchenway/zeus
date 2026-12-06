@@ -100,15 +100,16 @@ export async function resolveConversationGitWorkspace(
   conversations: Pick<ConversationRepository, 'getRecordById' | 'getDeliveryConflictOrigin'>,
   submissions: Pick<ConversationSubmissionRepository, 'listByConversation'>,
   allowPartialRead = false,
+  recovery?: Pick<ConversationWorktreeRecoveryRepository, 'list'>,
 ): Promise<ResolvedConversationGitWorkspace> {
-  const key = JSON.stringify([project.id, project.localPath, conversationId, allowPartialRead]);
+  const key = JSON.stringify([project.id, project.localPath, conversationId, allowPartialRead, Boolean(recovery)]);
   const cached = conversationGitWorkspaceCache.get(key);
   if (cached && cached.expiresAt > Date.now() && existsSync(cached.value.localPath) && cached.value.repositories.every((repo) => existsSync(join(repo.localPath, '.git')))) {
     return cached.value;
   }
   const pending = pendingConversationGitWorkspaces.get(key);
   if (pending) return pending;
-  const read = resolveConversationGitWorkspaceUncached(project, conversationId, conversations, submissions, allowPartialRead)
+  const read = resolveConversationGitWorkspaceUncached(project, conversationId, conversations, submissions, allowPartialRead, recovery)
     .then((value) => {
       conversationGitWorkspaceCache.delete(key);
       conversationGitWorkspaceCache.set(key, { projectId: project.id, value, expiresAt: Date.now() + conversationGitWorkspaceCacheTtlMs });
@@ -131,6 +132,7 @@ async function resolveConversationGitWorkspaceUncached(
   conversations: Pick<ConversationRepository, 'getRecordById' | 'getDeliveryConflictOrigin'>,
   submissions: Pick<ConversationSubmissionRepository, 'listByConversation'>,
   allowPartialRead = false,
+  recovery?: Pick<ConversationWorktreeRecoveryRepository, 'list'>,
 ): Promise<ResolvedConversationGitWorkspace> {
   /** 会话目录的业务错误码供交付、归档和恢复识别。 */
   const unavailableCode = 'ZEUS_CONVERSATION_WORKTREE_UNAVAILABLE';
@@ -150,16 +152,19 @@ async function resolveConversationGitWorkspaceUncached(
     const conflict = conversations.getDeliveryConflictOrigin(conversation.id);
     if (conflict) {
       if ((await realpath(conflict.integrationPath)) !== cwd) throw unavailable();
-      const original: { repositories: Array<{ id: string; relativePath: string; localPath: string; repositoryPath: string }> } = await resolveConversationGitWorkspace(
-        project,
-        conflict.conversationId,
-        conversations,
-        submissions,
-        allowPartialRead,
-      );
+      let originalRepositories: Array<{ id: string; relativePath: string; localPath: string; repositoryPath: string }>;
+      try {
+        const original = await resolveConversationGitWorkspace(project, conflict.conversationId, conversations, submissions, allowPartialRead, recovery);
+        originalRepositories = original.repositories;
+      } catch (error) {
+        if ((error as { code?: string } | null)?.code !== unavailableCode || !recovery) throw error;
+        const recovered = await resolveRecoveredConversationGitRepositories(project, { conversationId: conflict.conversationId }, conversations, submissions, recovery);
+        if (!recovered.length) throw error;
+        originalRepositories = recovered.map((item) => ({ id: item.id, relativePath: item.relativePath, localPath: item.localPath, repositoryPath: item.localPath }));
+      }
       /** 普通目录交付还可使用服务端登记身份，路径必须属于原会话的已验证成员。 */
       const registeredPath = conflict.repositoryPath ? await realpath(conflict.repositoryPath) : null;
-      const source = original.repositories.find(
+      const source = originalRepositories.find(
         (member) => matchesConversationRepositoryId(conflict.repositoryId, conflict.conversationId, member) || projectGitRepositoryId(project.id, member.relativePath) === conflict.repositoryId || member.localPath === registeredPath,
       );
       const member = (await discover(cwd)).find((entry) => entry.localPath === cwd);
@@ -269,34 +274,85 @@ export function recoverySourceHeadReference(plan: ConversationWorktreeRecovery):
   return `${recoveryReferencePrefix(plan)}source-head/${snapshot}`;
 }
 
-/** 优先使用已保护的起点，旧记录只查询仍指向原提交的分支创建记录。 */
-async function readRecoveredSourceHead(plan: ConversationWorktreeRecovery): Promise<string | null> {
-  if (!plan.branchName) return null;
+/** 回收记录解析后的单仓状态，供只读审阅与保留分支交付共用。 */
+export interface RecoveredConversationGitRepository {
+  id: string;
+  name: string;
+  relativePath: string;
+  localPath: string;
+  branchName: string;
+  headSha: string;
+  /** 来源仓库中仍存在的本地分支最新提交；分支已删除或原为分离 HEAD 时为空。 */
+  liveHeadSha: string | null;
+  /** 原本地分支是否仍保留在来源仓库。 */
+  branchRetained: boolean;
+  /** 分支创建时记录的来源分支名。 */
+  sourceBranch: string | null;
+  /** 固定比较起点提交。 */
+  sourceHeadSha: string | null;
+  /** 保留分支配置的上游引用。 */
+  upstream: string | null;
+  /** 保留分支相对上游领先的提交数。 */
+  ahead: number;
+  /** 保留分支相对上游落后的提交数。 */
+  behind: number;
+  /** 比较与只读预览使用的目标提交，优先保留分支当前头。 */
+  targetCommit: string;
+}
+
+/** 一次查询同时核对保护起点、本地分支存活及上游领先落后状态。 */
+async function readRecoveredBranchState(plan: ConversationWorktreeRecovery): Promise<{
+  liveHeadSha: string | null;
+  branchRetained: boolean;
+  sourceBranch: string | null;
+  sourceHeadSha: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+}> {
+  if (!plan.branchName) return { liveHeadSha: null, branchRetained: false, sourceBranch: null, sourceHeadSha: null, upstream: null, ahead: 0, behind: 0 };
   /** 成果提交引用存在时，本次比较只使用同一快照固定的起点。 */
   const headReference = `${recoveryReferencePrefix(plan)}${plan.headSha}`;
   const sourceHeadReference = recoverySourceHeadReference(plan);
   const branchReference = `refs/heads/${plan.branchName}`;
-  const { stdout } = await execute('git', ['for-each-ref', '--format=%(refname) %(objectname)', headReference, sourceHeadReference, branchReference], {
+  const { stdout } = await execute('git', ['for-each-ref', '--format=%(refname)%09%(objectname)%09%(upstream:short)%09%(upstream:track)', headReference, sourceHeadReference, branchReference], {
     cwd: plan.repositoryPath,
     timeout: 15_000,
-    env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' },
+    env: { ...process.env, LANG: 'C', LC_ALL: 'C', GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' },
   });
-  const refs = stdout.trim().split(/\r?\n/);
-  /** 精确匹配完整引用，避免把同一前缀下的其他分支当作来源。 */
-  const readRef = (reference: string): string | undefined => refs.find((line) => line.startsWith(`${reference} `))?.slice(reference.length + 1);
-  if (readRef(headReference) === plan.headSha) return readRef(sourceHeadReference) ?? null;
-  if (readRef(branchReference) !== plan.headSha) return null;
-  return withLocalGitObjects(() => readGitBranchSourceHead(plan.repositoryPath, plan.branchName));
+  const rows = new Map(
+    stdout
+      .trim()
+      .split(/\r?\n/u)
+      .filter(Boolean)
+      .map((line) => {
+        const [ref = '', sha = '', upstream = '', track = ''] = line.split('\t');
+        return [ref, { sha, upstream, track }] as const;
+      }),
+  );
+  const headEntry = rows.get(headReference);
+  const sourceHeadEntry = rows.get(sourceHeadReference);
+  const branchEntry = rows.get(branchReference);
+  const liveHeadSha = branchEntry?.sha || null;
+  const branchRetained = Boolean(liveHeadSha);
+  const upstream = branchEntry?.upstream || null;
+  const ahead = Number.parseInt(branchEntry?.track.match(/\bahead (\d+)\b/u)?.[1] ?? '0', 10) || 0;
+  const behind = Number.parseInt(branchEntry?.track.match(/\bbehind (\d+)\b/u)?.[1] ?? '0', 10) || 0;
+  let sourceHeadSha: string | null = null;
+  if (headEntry?.sha === plan.headSha) sourceHeadSha = sourceHeadEntry?.sha || null;
+  else if (liveHeadSha === plan.headSha) sourceHeadSha = await withLocalGitObjects(() => readGitBranchSourceHead(plan.repositoryPath, plan.branchName));
+  const sourceBranch = await readGitBranchSource(plan.repositoryPath, plan.branchName).catch(() => null);
+  return { liveHeadSha, branchRetained, sourceBranch, sourceHeadSha, upstream, ahead, behind };
 }
 
-/** 回收记录仅为 Git 只读比较指向项目来源仓库，执行与清理仍要求真实工作树。 */
+/** 回收记录仅指向项目来源仓库；仅当本地分支仍保留时允许合入、推送与组合交付。 */
 export async function resolveRecoveredConversationGitRepositories(
   project: ZeusProjectRecord,
   conversationKey: { conversationId: string } | { repositoryKey: string },
   conversations: Pick<ConversationRepository, 'getRecordById'>,
   submissions: Pick<ConversationSubmissionRepository, 'listByConversation'>,
   recovery: Pick<ConversationWorktreeRecoveryRepository, 'list'>,
-) {
+): Promise<RecoveredConversationGitRepository[]> {
   const conversation = 'conversationId' in conversationKey ? conversations.getRecordById(conversationKey.conversationId) : conversationForRepositoryKey(conversationKey.repositoryKey, conversations);
   if (!conversation || conversation.projectId !== project.id || conversation.workspaceId || conversation.environmentId) return [];
   const context = conversationExecutionWorkspace(conversation.id, submissions);
@@ -324,13 +380,32 @@ export async function resolveRecoveredConversationGitRepositories(
     return [{ source, id, plan }];
   });
   /** 单个仓库无法核对起点时，交付窗口仍可读取其他仓库。 */
-  return mapWithConcurrency(repositories, async ({ source, id, plan }) => ({
-    ...source,
-    id,
-    branchName: plan.branchName,
-    headSha: plan.headSha,
-    sourceHeadSha: await readRecoveredSourceHead(plan).catch(() => null),
-  }));
+  return mapWithConcurrency(repositories, async ({ source, id, plan }) => {
+    const state = await readRecoveredBranchState(plan).catch(() => ({
+      liveHeadSha: null,
+      branchRetained: false,
+      sourceBranch: null,
+      sourceHeadSha: null,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+    }));
+    const targetCommit = state.liveHeadSha ?? plan.headSha;
+    return {
+      ...source,
+      id,
+      branchName: plan.branchName,
+      headSha: targetCommit,
+      liveHeadSha: state.liveHeadSha,
+      branchRetained: state.branchRetained,
+      sourceBranch: state.sourceBranch,
+      sourceHeadSha: state.sourceHeadSha,
+      upstream: state.upstream,
+      ahead: state.ahead,
+      behind: state.behind,
+      targetCommit,
+    };
+  });
 }
 
 /** 先匹配持久会话 ID，成员后缀只用于匹配仓库身份。 */
@@ -345,9 +420,10 @@ export async function resolveConversationGitRepository(
   conversations: Pick<ConversationRepository, 'getRecordById' | 'getDeliveryConflictOrigin'>,
   submissions: Pick<ConversationSubmissionRepository, 'listByConversation'>,
   allowPartialRead = false,
+  recovery?: Pick<ConversationWorktreeRecoveryRepository, 'list'>,
 ) {
   const conversationId = conversationForRepositoryKey(repositoryKey, conversations)?.id ?? repositoryKey;
-  const workspace = await resolveConversationGitWorkspace(project, conversationId, conversations, submissions, allowPartialRead);
+  const workspace = await resolveConversationGitWorkspace(project, conversationId, conversations, submissions, allowPartialRead, recovery);
   const repository = workspace.repositories.find((member) => matchesConversationRepositoryId(`${conversationGitRepositoryPrefix}${repositoryKey}`, conversationId, member));
   if (!repository) throw Object.assign(new Error('仓库已不存在或不属于当前会话工作目录。'), { code: 'ZEUS_CONVERSATION_WORKTREE_UNAVAILABLE', statusCode: 409 });
   return repository;

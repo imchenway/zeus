@@ -1,4 +1,4 @@
-import { conversationExecutionWorkspace, resolveConversationGitRepository } from './conversationGitWorkspace.js';
+import { conversationExecutionWorkspace, resolveConversationGitRepository, resolveRecoveredConversationGitRepositories } from './conversationGitWorkspace.js';
 import { inspectConversationWorktrees, removeConversationWorktrees } from './conversationWorktreeLifecycle.js';
 import { createAiRuntimeSessionManager, isManagedAgentKind, parseModelRef, type AiRuntimeSession, type ManagedAgentKind } from '@zeus/ai-runtime';
 import {
@@ -28,6 +28,7 @@ import {
   getTaskWorkspaceReview,
   type GitRepositoryContext,
   type GitWorktreeEntry,
+  type ProjectGitAction,
   prepareTaskWorktree,
   pushLocalBranch,
   pushTaskWorkspace,
@@ -50,6 +51,7 @@ import {
   ConversationRepository,
   ConversationSubmissionRepository,
   ConversationTurnRepository,
+  ConversationWorktreeRecoveryRepository,
   ProjectRepository,
   ProjectRepositoryRegistrationRepository,
   ProjectSharedPathRepository,
@@ -171,6 +173,21 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     taskWorkspaces,
     tasks,
   } = dependencies;
+  /** 已回收会话仅允许推送自身仍保留的本地分支，共用同一恢复记录仓库。 */
+  const conversationWorktreeRecovery = new ConversationWorktreeRecoveryRepository(db);
+
+  /** 工作台命令优先核验活跃会话工作树；已回收会话只放行保留分支的安全推送。 */
+  async function resolveConversationWorkbenchActionRepository(project: ZeusProjectRecord, repositoryKey: string, action: ProjectGitAction) {
+    try {
+      return { ...(await resolveConversationGitRepository(project, repositoryKey, conversations, conversationSubmissions, false, conversationWorktreeRecovery)), projectId: project.id, recovered: false as const };
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code !== 'ZEUS_CONVERSATION_WORKTREE_UNAVAILABLE') throw error;
+      if (action.type !== 'push' || !action.sourceBranch || action.pushAllTags) throw error;
+      const [recovered] = await resolveRecoveredConversationGitRepositories(project, { repositoryKey }, conversations, conversationSubmissions, conversationWorktreeRecovery);
+      if (!recovered?.branchRetained || action.sourceBranch !== recovered.branchName) throw error;
+      return { ...recovered, projectId: project.id, recovered: true as const };
+    }
+  }
   function taskPushRepositoryRevision(repositories: ZeusProjectRepositoryRecord[]): string {
     return createHash('sha256')
       .update(
@@ -1294,21 +1311,22 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
       const repositoryId = requireWorkspaceGitIdentity(input.repositoryId, 'repositoryId');
       const project = projects.getById(projectId);
       if (!project) workspaceGitReject(404, 'ZEUS_PROJECT_NOT_FOUND', 'Project not found');
+      let parsedAction: ProjectGitAction | undefined;
+      if (input.commandType === workspaceGitCommandTypes.workbenchAction) {
+        try {
+          parsedAction = parseProjectGitAction(input.value);
+        } catch (error) {
+          workspaceGitReject(400, taskGitErrorCode(error), error instanceof Error ? error.message : 'A supported Git action is required.');
+        }
+      }
       const repository =
         input.commandType === workspaceGitCommandTypes.workbenchAction && repositoryId.startsWith('conversation:')
-          ? { ...(await resolveConversationGitRepository(project, repositoryId.slice('conversation:'.length), conversations, conversationSubmissions)), projectId: project.id }
+          ? await resolveConversationWorkbenchActionRepository(project, repositoryId.slice('conversation:'.length), parsedAction!)
           : projectRepositories.getById(repositoryId);
       if (!repository || repository.projectId !== project.id) workspaceGitReject(404, 'ZEUS_PROJECT_REPOSITORY_NOT_FOUND', 'Project repository not found');
       opaque.projectId = project.id;
       opaque.repositoryId = repository.id;
       resourceId = `git_repository:${repository.id}`;
-      if (input.commandType === workspaceGitCommandTypes.workbenchAction) {
-        try {
-          parseProjectGitAction(input.value);
-        } catch (error) {
-          workspaceGitReject(400, taskGitErrorCode(error), error instanceof Error ? error.message : 'A supported Git action is required.');
-        }
-      }
       if (input.commandType === workspaceGitCommandTypes.taskPushRepositoryRefreshRemote) {
         const taskId = requireWorkspaceGitIdentity(input.value.taskId, 'taskId');
         const task = tasks.getById(taskId);
@@ -1499,20 +1517,33 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
 
   async function executeWorkspaceGitWorkbenchAction(opaque: WorkspaceGitPreparedOpaque, value: Record<string, unknown>): Promise<WorkspaceGitRouteExecution> {
     const project = requirePreparedProject(opaque);
+    const action: ProjectGitAction = parseProjectGitAction(value);
     const repository = opaque.repositoryId?.startsWith('conversation:')
-      ? { ...(await resolveConversationGitRepository(project, opaque.repositoryId.slice('conversation:'.length), conversations, conversationSubmissions)), projectId: project.id }
+      ? await resolveConversationWorkbenchActionRepository(project, opaque.repositoryId.slice('conversation:'.length), action)
       : opaque.repositoryId
         ? projectRepositories.getById(opaque.repositoryId)
         : null;
     if (!repository || repository.projectId !== project.id) workspaceGitReject(404, 'ZEUS_PROJECT_REPOSITORY_NOT_FOUND', 'Project repository not found');
-    const action = parseProjectGitAction(value);
     const result = await executeProjectGitAction(repository.localPath, action);
+    const snapshot =
+      'recovered' in repository && repository.recovered
+        ? {
+            ...(await getProjectGitRepositorySnapshot(repository.localPath, false, undefined, true)),
+            branch: repository.branchName,
+            headSha: await getGitBranchHead(repository.localPath, repository.branchName),
+            detached: false,
+            clean: true,
+            fileStatuses: [],
+            conflictFiles: [],
+            integrationState: null,
+          }
+        : await getProjectGitRepositorySnapshot(repository.localPath);
     return workspaceGitResponse({
       projectId: project.id,
       repositoryId: repository.id,
       repositoryName: repository.name,
       result,
-      snapshot: await getProjectGitRepositorySnapshot(repository.localPath),
+      snapshot,
     });
   }
 

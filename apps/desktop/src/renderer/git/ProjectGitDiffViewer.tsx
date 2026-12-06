@@ -254,7 +254,7 @@ function TextSideBySideDiff(props: SideBySideDiffProps & { /** 共享文件操�
   const selectedIndex = Math.min(hunkIndex, Math.max(0, file.hunks.length - 1));
   /** 操作目标始终来自原始片段，不能使用补齐后的全文补丁。 */
   const selectedHunk = file.hunks[selectedIndex];
-  /** 没有完整预览来源的快照只展示已有片段，并明确说明范围。 */
+  /** 没有完整预览来源的快照只展示已有片段，工具栏已置灰全文开关。 */
   const visibleFile = continuous?.file ?? file;
   /** 正文读取失败或发生变化时禁止对旧片段执行操作。 */
   const actionsDisabled = props.hunkActionsDisabled || preview?.editing?.dirty || preview?.editing?.saving || Boolean(props.previewRequest && !continuous?.file);
@@ -294,7 +294,6 @@ function TextSideBySideDiff(props: SideBySideDiffProps & { /** 共享文件操�
           <p role="alert">{props.zh ? continuous.error : 'The complete file could not be matched to this diff. Refresh the file and try again.'}</p>
         ) : (
           <>
-            {!props.previewRequest ? <p role="status">{props.zh ? '此快照仅包含差异片段。' : 'This snapshot contains changed sections only.'}</p> : null}
             {selectedHunk && props.onHunkAction && !props.items?.some((item) => item.submodule) ? (
               <div className="project-git-diff-hunk-commands">
                 <ZeusSelect

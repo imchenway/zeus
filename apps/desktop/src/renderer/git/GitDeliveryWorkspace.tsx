@@ -156,8 +156,10 @@ export function DeliveryRepositoryFileTree(props: {
   taskDirectory?: { unavailableRepositories: UnavailableTaskRepository[] };
   detailStates: Record<string, 'loading' | 'error'>;
   diffScope: DiffScope;
-  /** 历史交付只保存已提交文件，可查看差异但无法勾选提交。 */
+  /** 历史交付只保存已提交文件，无活跃工作区文件列表。 */
   committedOnly?: boolean;
+  /** 仅允许只读查看（隐藏仓库勾选和右侧交付操作）；缺省沿用 committedOnly。 */
+  readOnly?: boolean;
   totalWorkingFiles: number | null;
   /** 未完成或失败的比较没有可靠计数，不能显示为零。 */
   totalCommittedFiles: number | null;
@@ -236,11 +238,18 @@ export function DeliveryRepositoryFileTree(props: {
   const visibleGroups = props.taskDirectory ? props.groups : props.groups.filter((group) => group.files.length > 0 || group.loadState || props.detailStates[group.workspace.id]);
   /** 分支全选只作用于当前文件范围中的可见仓库。 */
   const branchGroups = groupRepositoriesByBranch(visibleGroups, (group) => group.workspace.branchName);
+  /** 仅当无保留分支可交付时隐藏勾选框。 */
+  const readOnly = props.readOnly ?? Boolean(props.committedOnly);
   return (
     <aside className="task-git-delivery-file-browser" aria-label={props.zh ? '按仓库分组的交付文件' : 'Delivery files grouped by repository'}>
-      <header className="task-git-review-pane-title task-git-delivery-diff-tabs">
-        <span role="group" aria-label={props.zh ? '文件范围' : 'File scope'}>
-          {!props.committedOnly ? (
+      {props.committedOnly ? (
+        <header className="task-git-review-pane-title">
+          <strong>{props.zh ? '已提交成果' : 'Committed result'}</strong>
+          <small>{props.totalCommittedFiles ?? '—'}</small>
+        </header>
+      ) : (
+        <header className="task-git-review-pane-title task-git-delivery-diff-tabs">
+          <span role="group" aria-label={props.zh ? '文件范围' : 'File scope'}>
             <Button
               unstyled
               type="button"
@@ -252,20 +261,20 @@ export function DeliveryRepositoryFileTree(props: {
             >
               <span>{props.zh ? '本机未提交' : 'Local uncommitted'}</span> <small>{props.totalWorkingFiles ?? '—'}</small>
             </Button>
-          ) : null}
-          <Button
-            unstyled
-            type="button"
-            className={props.diffScope === 'committed' ? 'is-active' : ''}
-            aria-pressed={props.diffScope === 'committed'}
-            data-icon-tooltip={props.zh ? '已提交成果' : 'Committed result'}
-            onClick={() => props.onScopeChange('committed')}
-            disabled={props.disabled}
-          >
-            <span>{props.zh ? '已提交成果' : 'Committed result'}</span> <small>{props.totalCommittedFiles ?? '—'}</small>
-          </Button>
-        </span>
-      </header>
+            <Button
+              unstyled
+              type="button"
+              className={props.diffScope === 'committed' ? 'is-active' : ''}
+              aria-pressed={props.diffScope === 'committed'}
+              data-icon-tooltip={props.zh ? '已提交成果' : 'Committed result'}
+              onClick={() => props.onScopeChange('committed')}
+              disabled={props.disabled}
+            >
+              <span>{props.zh ? '已提交成果' : 'Committed result'}</span> <small>{props.totalCommittedFiles ?? '—'}</small>
+            </Button>
+          </span>
+        </header>
+      )}
       <div className="task-git-delivery-file-tree">
         {visibleGroups.length === 0 && !props.taskDirectory?.unavailableRepositories.length ? <p className="task-git-delivery-repository-state">{props.zh ? '当前范围没有变动文件。' : 'No changed files in this scope.'}</p> : null}
         {branchGroups.map((branchGroup) => {
@@ -286,7 +295,7 @@ export function DeliveryRepositoryFileTree(props: {
             <section key={branchGroup.branchName} className={`task-git-delivery-branch${currentConversation ? ' is-current-conversation' : ''}`}>
               <header>
                 <label>
-                  {!props.committedOnly ? (
+                  {!readOnly ? (
                     <input
                       type="checkbox"
                       checked={allSelected}
@@ -332,7 +341,7 @@ export function DeliveryRepositoryFileTree(props: {
                   <details open data-file-root={group.localPath} key={workspaceId} className={`task-git-delivery-repository${props.focusedWorkspaceId === workspaceId ? ' is-focused' : ''}`}>
                     <summary onContextMenu={(event) => fileMenu.openMenu(event, group, group.files)} onKeyDown={(event) => fileMenu.onKeyDown(event, group, group.files)}>
                       <label>
-                        {!props.committedOnly ? (
+                        {!readOnly ? (
                           <input
                             type="checkbox"
                             checked={workspaceChecked}
@@ -741,8 +750,10 @@ export function GitDeliveryWorkspace(props: {
   zh: boolean;
   fileBrowser: ReactNode;
   actions: ReactNode;
-  /** 历史交付只保留文件浏览和差异区域。 */
+  /** 无活跃工作树时仅展示已提交成果。 */
   committedOnly?: boolean;
+  /** 无可交付分支时隐藏右侧交付操作区；缺省沿用 committedOnly。 */
+  readOnly?: boolean;
   selectedFile: string;
   diffTitle: string;
   /** 与文件树使用同一状态，未跟踪文件不由补丁推断。 */
@@ -765,12 +776,13 @@ export function GitDeliveryWorkspace(props: {
   /** 文本差异还需加载编辑器，等正文提交；空状态、二进制和失败可直接显示。 */
   const awaitingDiff = props.diffLoading || Boolean(props.diff?.fileDiffs.some((file) => file.hunks.some((hunk) => hunk.lines.length > 0)));
   useGitDeliveryWindowFrame(props.contentReady && (!awaitingDiff || props.diffError != null));
+  const readOnly = props.readOnly ?? Boolean(props.committedOnly);
   return (
     <div className="task-git-delivery-content">
-      <div className={`task-git-review-layout task-git-delivery-layout${props.committedOnly ? ' has-no-actions' : ''}`}>
+      <div className={`task-git-review-layout task-git-delivery-layout${readOnly ? ' has-no-actions' : ''}`}>
         {props.fileBrowser}
-        {props.committedOnly ? null : props.actions}
-        {props.committedOnly ? null : <GitPaneSeparator name="delivery-actions" label={props.zh ? '调整操作区宽度' : 'Resize actions'} unit="px" initial={320} min={240} max={960} reverse />}
+        {readOnly ? null : props.actions}
+        {readOnly ? null : <GitPaneSeparator name="delivery-actions" label={props.zh ? '调整操作区宽度' : 'Resize actions'} unit="px" initial={320} min={240} max={960} reverse />}
         <GitPaneSeparator name="delivery-height" label={props.zh ? '调整文件区与差异区高度' : 'Resize files and diff'} axis="y" initial={42} min={15} max={80} />
         <main className="task-git-review-main task-git-delivery-diff-main">
           <header className="task-git-review-pane-title">

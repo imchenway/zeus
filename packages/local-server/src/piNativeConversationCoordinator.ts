@@ -4025,10 +4025,14 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     });
   }
 
-  /** 恢复产品归档标记，工作目录在下一次实际派发前统一准备。 */
-  async function restoreArchivedConversation(input: { conversationId: string }): Promise<void> {
+  /** 恢复产品归档标记，并立即重建已回收的会话工作树。 */
+  async function restoreArchivedConversation(input: { conversationId: string; beforeExternalWrite?: () => void; beforeLocalRestore?: () => void }): Promise<void> {
     const conversation = requirePiConversation(input.conversationId);
     if (!conversation.archived) return;
+    if (conversation.nativeSessionId || conversation.workspaceId || conversation.environmentId || options.submissions.listByConversation(conversation.id).length > 0) {
+      await options.ensureExecutionContext({ conversationId: conversation.id, mode: 'restore', beforeWorkspaceWrite: input.beforeExternalWrite });
+    }
+    input.beforeLocalRestore?.();
     options.conversations.restore(conversation.id);
     await options.db.save();
     publish('conversation.thread.unarchived', conversation.id, {

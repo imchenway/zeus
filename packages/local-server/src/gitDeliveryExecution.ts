@@ -43,6 +43,7 @@ import {
   type ConversationRepository,
   type ConversationSubmissionRepository,
   type ConversationTurnRepository,
+  type ConversationWorktreeRecoveryRepository,
   type ZeusConversationRecord,
   type ZeusTaskWorkspaceRecord,
 } from '@zeus/storage';
@@ -68,7 +69,7 @@ import {
 } from '@zeus/git-core';
 import { commandCenterCommandTypes } from './commandCenterCommandApplication.js';
 import { AutomationMutationApplication } from './automationMutationApplication.js';
-import { matchesConversationRepositoryId, resolveConversationGitWorkspace } from './conversationGitWorkspace.js';
+import { matchesConversationRepositoryId, resolveConversationGitWorkspace, resolveRecoveredConversationGitRepositories } from './conversationGitWorkspace.js';
 import { readCommitFingerprint } from './gitCommitContext.js';
 import { buildGitConflictIntentContext, readConversationConflictRuntimeSelection } from './taskConflictAi.js';
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
@@ -105,6 +106,8 @@ interface DeliveryExecutionDependencies {
   conversations: ConversationRepository;
   /** 会话归属和执行目录来源。 */
   conversationSubmissions: ConversationSubmissionRepository;
+  /** 已回收工作树保留分支交付依赖的恢复记录。 */
+  conversationWorktreeRecovery?: Pick<ConversationWorktreeRecoveryRepository, 'list'>;
   /** 原轮次用于中断与确认无排队消息时可以续跑。 */
   conversationTurns?: Pick<ConversationTurnRepository, 'getLatestActiveByConversation' | 'listByConversation'>;
   /** 按会话执行入口的规则核对恢复目录。 */
@@ -133,6 +136,8 @@ interface DeliveryRepositoryContext {
   name: string;
   /** 同一仓库公共写锁使用来源目录，不随任务工作树回收变化。 */
   repositoryPath?: string;
+  /** 工作树已回收但本地分支仍保留在来源仓库时的分支身份。 */
+  recoveredBranch?: { branchName: string; headSha: string; upstream: string | null };
 }
 
 /** 对参数或已知前置条件失败给出明确拒绝，不误报未知写入。 */
@@ -981,10 +986,14 @@ export class GitDeliveryExecution {
       }
       /** 核对当前 Git 事实并保存观察，不把状态干净误认为原写入成功。 */
       const observed = context
-        ? await getProjectGitRepositorySnapshot(context.path)
-            .catch(() => getProjectGitRepositorySnapshot(context.repositoryPath ?? context.path))
-            .then((current) => ({ branch: current.branch, headSha: current.headSha, clean: current.clean, conflictFiles: current.conflictFiles }))
-            .catch(() => null)
+        ? context.recoveredBranch
+          ? await getGitBranchHead(context.repositoryPath ?? context.path, context.recoveredBranch.branchName)
+              .then((headSha) => ({ branch: context.recoveredBranch!.branchName, headSha, clean: true, conflictFiles: [] as string[] }))
+              .catch(() => null)
+          : await getProjectGitRepositorySnapshot(context.path)
+              .catch(() => getProjectGitRepositorySnapshot(context.repositoryPath ?? context.path))
+              .then((current) => ({ branch: current.branch, headSha: current.headSha, clean: current.clean, conflictFiles: current.conflictFiles }))
+              .catch(() => null)
         : null;
       this.repository.updateStep(step, {
         state: 'unknown',
@@ -1053,6 +1062,7 @@ export class GitDeliveryExecution {
         : null;
     const actualPath = taskSnapshot?.worktreePath && !['merged', 'reclaimed'].includes(taskSnapshot.state) ? taskSnapshot.worktreePath : taskSnapshot ? context.repositoryPath! : context.path;
     const actual = await getProjectGitRepositorySnapshot(actualPath);
+    const recoveredHeadSha = context.recoveredBranch ? await getGitBranchHead(context.repositoryPath ?? context.path, context.recoveredBranch.branchName) : null;
     const snapshot = taskSnapshot
       ? {
           ...actual,
@@ -1063,7 +1073,18 @@ export class GitDeliveryExecution {
           detached: false,
           integrationState: null,
         }
-      : actual;
+      : context.recoveredBranch
+        ? {
+            ...actual,
+            branch: context.recoveredBranch.branchName,
+            headSha: recoveredHeadSha ?? '',
+            clean: true,
+            conflictFiles: [],
+            detached: !recoveredHeadSha,
+            integrationState: null,
+            upstream: actual.branchUpstreams?.[context.recoveredBranch.branchName] || context.recoveredBranch.upstream,
+          }
+        : actual;
     if (snapshot.branch !== selection.expectedBranch || snapshot.detached) throw deliveryError('当前分支已变化，请重新审阅交付范围。');
     const previousSteps = this.repository.get(run.id)!.steps.filter((item) => item.repositoryId === selection.repositoryId && item.state === 'succeeded');
     const committed = previousSteps.find((item) => item.action === 'commit')?.result?.phases as Record<string, Record<string, unknown>> | undefined;
@@ -1532,6 +1553,11 @@ export class GitDeliveryExecution {
     }
     const conversation = this.options.conversations.getRecordById(run.scope.conversationId);
     if (!conversation || conversation.taskId || conversation.projectId !== run.projectId) throw deliveryError('会话归属已变化，不能自动归档。');
+    /** 已归档会话幂等完成，不因重复归档中断组合收尾。 */
+    if (conversation.archived) {
+      this.succeed(step);
+      return;
+    }
     this.repository.updateStep(step, { state: 'running' });
     await this.command(
       run,
@@ -1668,7 +1694,22 @@ export class GitDeliveryExecution {
       };
     }
     const { conversationId } = input.scope;
-    const workspace = await resolveConversationGitWorkspace(project, conversationId, this.options.conversations, this.options.conversationSubmissions);
+    let workspace: Awaited<ReturnType<typeof resolveConversationGitWorkspace>>;
+    try {
+      workspace = await resolveConversationGitWorkspace(project, conversationId, this.options.conversations, this.options.conversationSubmissions, false, this.options.conversationWorktreeRecovery);
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code !== 'ZEUS_CONVERSATION_WORKTREE_UNAVAILABLE' || !this.options.conversationWorktreeRecovery) throw error;
+      if (selection.paths.length > 0) throw deliveryError('工作树已回收，不能提交未提交文件。');
+      const recovered = await resolveRecoveredConversationGitRepositories(project, { conversationId }, this.options.conversations, this.options.conversationSubmissions, this.options.conversationWorktreeRecovery);
+      const member = recovered.find((repository) => matchesConversationRepositoryId(selection.repositoryId, conversationId, repository));
+      if (!member || !member.branchRetained || !member.liveHeadSha) throw deliveryError('仓库本地分支已不存在，无法继续交付。');
+      return {
+        path: member.localPath,
+        repositoryPath: member.localPath,
+        name: member.name,
+        recoveredBranch: { branchName: member.branchName, headSha: member.liveHeadSha, upstream: member.upstream },
+      };
+    }
     const member = workspace.repositories.find((repository) => matchesConversationRepositoryId(selection.repositoryId, conversationId, repository));
     if (member) return { path: member.localPath, repositoryPath: member.repositoryPath, name: member.name };
     if (workspace.workspaceMode !== 'direct') throw deliveryError('不能扩大会话工作树的交付范围。');

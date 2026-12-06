@@ -931,8 +931,8 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
   /** 回收记录为工作台提供已移除工作树的 Git 提交身份。 */
   const conversationWorktreeRecovery = new ConversationWorktreeRecoveryRepository(db);
   const projectGitQueries = new ProjectGitQueryApplication({
-    resolveConversationWorkspace: (project, conversationId) => resolveConversationGitWorkspace(project, conversationId, conversations, conversationSubmissions, true),
-    resolveConversationRepository: (project, repositoryKey) => resolveConversationGitRepository(project, repositoryKey, conversations, conversationSubmissions, true),
+    resolveConversationWorkspace: (project, conversationId) => resolveConversationGitWorkspace(project, conversationId, conversations, conversationSubmissions, true, conversationWorktreeRecovery),
+    resolveConversationRepository: (project, repositoryKey) => resolveConversationGitRepository(project, repositoryKey, conversations, conversationSubmissions, true, conversationWorktreeRecovery),
     resolveRecoveredConversationRepositories: (project, key) => resolveRecoveredConversationGitRepositories(project, key, conversations, conversationSubmissions, conversationWorktreeRecovery),
     projects,
     repositories: projectRepositories,
@@ -2998,8 +2998,25 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         if (!project || typeof input.repositoryId !== 'string' || !input.repositoryId.startsWith('conversation:')) throw new Error('会话工作树预览身份无效。');
         if (input.stage !== undefined && !['combined', 'staged', 'unstaged'].includes(input.stage)) throw new Error('文件预览暂存范围无效。');
         if (input.comparisonMode !== undefined && !['current', 'working-tree'].includes(input.comparisonMode)) throw new Error('文件预览比较范围无效。');
-        const repository = await resolveConversationGitRepository(project, input.repositoryId.slice('conversation:'.length), conversations, conversationSubmissions);
-        intent = { sides: await getGitFilePreviewSources(repository.localPath, input) };
+        const repositoryKey = input.repositoryId.slice('conversation:'.length);
+        try {
+          const repository = await resolveConversationGitRepository(project, repositoryKey, conversations, conversationSubmissions, false, conversationWorktreeRecovery);
+          intent = { sides: await getGitFilePreviewSources(repository.localPath, input) };
+        } catch (error) {
+          if ((error as { code?: string } | null)?.code !== 'ZEUS_CONVERSATION_WORKTREE_UNAVAILABLE' || input.comparisonMode !== 'current' || !input.comparisonRef) throw error;
+          const [recovered] = await resolveRecoveredConversationGitRepositories(project, { repositoryKey }, conversations, conversationSubmissions, conversationWorktreeRecovery);
+          if (!recovered || !recovered.sourceHeadSha || input.comparisonRef !== recovered.sourceHeadSha) throw error;
+          /** 已回收工作树从来源仓 Git 对象只读构造两侧全文，revisions 模式自动禁用编辑。 */
+          intent = {
+            sides: await withLocalGitObjects(() =>
+              getGitFilePreviewSources(recovered.localPath, {
+                kind: 'project-git',
+                path: input.path,
+                revisions: [recovered.sourceHeadSha!, recovered.targetCommit],
+              }),
+            ),
+          };
+        }
       } else if (input.kind === 'task-git') {
         if (!['working', 'committed'].includes(input.scope)) throw new Error('交付预览范围无效。');
         const resolved = resolveTaskWorkspaceRequest(input.taskId, input.workspaceId);
@@ -3909,6 +3926,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     taskIntegrationAttempts,
     conversations,
     conversationSubmissions,
+    conversationWorktreeRecovery,
     commands: workspaceGitCommands,
     conversationTurns,
     resolveConflictExecutionRoot: resolveNativeConversationExecutionRoot,

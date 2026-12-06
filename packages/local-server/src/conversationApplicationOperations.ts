@@ -860,8 +860,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
   /** 按执行器恢复会话，任务命令可分别观察工作树与会话状态的写入。 */
   async function restoreNativeConversation(conversation: ZeusConversationRecord, beforeExternalWrite?: () => void, beforeLocalRestore?: () => void): Promise<void> {
     if (isManagedAgentKind(conversation.agentKind)) {
-      beforeLocalRestore?.();
-      await sdkCoordinator(conversation.agentKind).restoreArchivedConversation({ conversationId: conversation.id });
+      await sdkCoordinator(conversation.agentKind).restoreArchivedConversation({ conversationId: conversation.id, beforeExternalWrite, beforeLocalRestore });
       return;
     }
     if (conversation.agentKind !== null && conversation.agentKind !== 'codex') {

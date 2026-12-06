@@ -6,7 +6,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { deliveryWorkspacesForConversationBranch, userFacingErrorCause, type GitEnvironmentScope, type GitEnvironmentSummary, type GitEnvironmentStatus } from '@zeus/shared';
-import { buildTaskEnvironmentRootPath, getGitCommonDirectory, getGitWorktreeClean, getTaskWorkspaceReview, readGitBranchSource, type TaskWorkspaceReview } from '@zeus/git-core';
+import { buildTaskEnvironmentRootPath, getGitCommonDirectory, getGitWorktreeClean, getTaskWorkspaceReview, type TaskWorkspaceReview } from '@zeus/git-core';
 import type {
   ProjectRepository,
   TaskRepository,
@@ -192,8 +192,10 @@ export class GitEnvironmentSummaryService {
     let workingBranches: Array<{ repositoryRelativePath: string; branch: string | null; workspaceId?: string }> = [];
     /** 已完成仓库仍属于整次交付范围。 */
     let repositoryCount = 0;
-    /** 正常回收的物理工作树仅保留只读分支与已提交成果，不作为目录故障上报。 */
+    /** 正常回收的物理工作树仅保留分支与已提交成果，不作为目录故障上报。 */
     let reclaimed = false;
+    /** 工作树已回收但本地分支仍保留时，仍可继续合入、推送与组合交付。 */
+    let deliverable = false;
     /** 目录只来源于项目、工作区或独立会话的持久记录。 */
     let cwd = project.localPath;
     if (scope.taskId) {
@@ -208,6 +210,7 @@ export class GitEnvironmentSummaryService {
       if (!selected.length) throw new Error('任务工作区关联已失效，请在代码交付页检查。');
       repositoryCount = selected.length;
       reclaimed = selected.every((item) => !item.worktreePath && ['merged', 'reclaimed', 'discarded'].includes(item.state));
+      deliverable = reclaimed && selected.some((item) => item.state === 'reclaimed');
       sourceBranches = selected.map((item) => ({ repositoryRelativePath: item.repositoryRelativePath, branch: item.sourceBranch || null }));
       workingBranches = selected.map((item) => ({ repositoryRelativePath: item.repositoryRelativePath, branch: item.branchName || null, workspaceId: item.id }));
       sources = selected.flatMap((item) => {
@@ -228,7 +231,7 @@ export class GitEnvironmentSummaryService {
       if (scope.conversationId) {
         try {
           /** 会话摘要与代码交付使用同一组已核验仓库。 */
-          const repository = await resolveConversationGitWorkspace(project, scope.conversationId, this.options.conversations, this.options.submissions);
+          const repository = await resolveConversationGitWorkspace(project, scope.conversationId, this.options.conversations, this.options.submissions, false, this.options.recovery);
           cwd = repository.localPath;
           discovered = repository.repositories;
           sourceBranches = repository.sourceBranches;
@@ -237,14 +240,13 @@ export class GitEnvironmentSummaryService {
           const recovered = await resolveRecoveredConversationGitRepositories(project, { conversationId: scope.conversationId }, this.options.conversations, this.options.submissions, this.options.recovery);
           if (!recovered.length) throw error;
           reclaimed = true;
+          deliverable = recovered.some((repository) => repository.branchRetained);
           cwd = '';
           repositoryCount = recovered.length;
-          sourceBranches = await Promise.all(
-            recovered.map(async (repository) => ({
-              repositoryRelativePath: repository.relativePath,
-              branch: repository.branchName ? await readGitBranchSource(repository.localPath, repository.branchName).catch(() => null) : null,
-            })),
-          );
+          sourceBranches = recovered.map((repository) => ({
+            repositoryRelativePath: repository.relativePath,
+            branch: repository.sourceBranch,
+          }));
           workingBranches = recovered.map((repository) => ({ repositoryRelativePath: repository.relativePath, branch: repository.branchName || null }));
           sources = [];
         }
@@ -276,6 +278,7 @@ export class GitEnvironmentSummaryService {
       repositoryCount,
       repositoryName: discovered?.[0]?.name,
       ...(reclaimed ? { reclaimed: true } : {}),
+      ...(deliverable ? { deliverable: true } : {}),
     };
     return { sources, summary, discovered, workingBranches };
   }

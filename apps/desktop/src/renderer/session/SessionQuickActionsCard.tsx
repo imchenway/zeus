@@ -246,8 +246,9 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   /** 审查入口核对原工作区身份，不借用其他仓库。 */
   const workspace = summary?.workspace ?? props.conversation.workspace ?? null;
   const exactReviewWorkspace = workspace && workspace.id === props.conversation.workspaceId && workspace.environmentId === props.conversation.environmentId ? workspace : null;
-  /** 工作目录已正常回收时收敛为只读归档视图，仅保留分支与已提交成果。 */
+  /** 工作目录已正常回收时隐藏工作目录、终端和审查；仅当无保留分支可交付时降级为「已提交成果」。 */
   const reclaimed = Boolean(summary?.reclaimed || (workspaceState !== 'error' && workspace && !workspace.worktreePath && ['merged', 'reclaimed', 'discarded'].includes(workspace.state)));
+  const deliveryReadOnly = reclaimed && !summary?.deliverable;
   /** 首次摘要到达前显示会话根目录；单次命令进入子仓库不改变工作区身份。 */
   const executionContext = props.state.snapshot?.executionContext;
   /** 执行上下文保留只读审查、冲突处理等精确范围；已回收目录不再暴露失效路径。 */
@@ -302,7 +303,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
       ? {
           icon: 'loading',
           state: 'loading',
-          label: reclaimed ? (zh ? '正在打开已提交成果…' : 'Opening committed result…') : zh ? '正在打开代码交付…' : 'Opening code delivery…',
+          label: deliveryReadOnly ? (zh ? '正在打开已提交成果…' : 'Opening committed result…') : zh ? '正在打开代码交付…' : 'Opening code delivery…',
         }
       : !summary && (workspaceState === 'idle' || workspaceState === 'loading')
         ? { icon: 'loading', state: 'loading', label: zh ? '正在读取 Git 状态…' : 'Loading Git status…' }
@@ -559,7 +560,7 @@ export function SessionQuickActionsCard(props: SessionQuickActionsCardProps) {
   }
 
   /** 两种摆放位置共用入口名称、忙碌状态、开窗和预热；已回收工作区按只读成果命名。 */
-  const deliveryLabel = reclaimed ? (zh ? '已提交成果' : 'Committed result') : zh ? '代码交付' : 'Code delivery';
+  const deliveryLabel = deliveryReadOnly ? (zh ? '已提交成果' : 'Committed result') : zh ? '代码交付' : 'Code delivery';
   const deliveryOpening = openingDelivery?.conversationId === props.conversation.id;
   const deliveryButtonProps = {
     type: 'button' as const,

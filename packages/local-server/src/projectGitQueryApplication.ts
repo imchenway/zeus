@@ -30,11 +30,28 @@ interface ProjectGitQueryPorts {
     conversationId: string,
   ): Promise<{ repositories: Array<{ id: string; name: string; relativePath: string; localPath: string }>; sourceBranches?: GitEnvironmentSummary['sourceBranches']; unavailableRepositories?: string[] }>;
   resolveConversationRepository(project: ZeusProjectRecord, conversationId: string): Promise<{ id: string; name: string; relativePath: string; localPath: string }>;
-  /** 回收历史仅供交付读视图使用，来源路径不作为会话执行位置。 */
+  /** 回收历史供交付读视图与保留分支交付使用，来源路径不作为会话执行位置。 */
   resolveRecoveredConversationRepositories(
     project: ZeusProjectRecord,
     key: { conversationId: string } | { repositoryKey: string },
-  ): Promise<Array<{ id: string; name: string; relativePath: string; localPath: string; branchName: string; headSha: string; sourceHeadSha: string | null }>>;
+  ): Promise<
+    Array<{
+      id: string;
+      name: string;
+      relativePath: string;
+      localPath: string;
+      branchName: string;
+      headSha: string;
+      liveHeadSha?: string | null;
+      branchRetained?: boolean;
+      sourceBranch?: string | null;
+      sourceHeadSha: string | null;
+      upstream?: string | null;
+      ahead?: number;
+      behind?: number;
+      targetCommit?: string;
+    }>
+  >;
 }
 
 /** Project Git 查询拥有者：只组合已登记仓库与显式只读 Git effect。 */
@@ -59,7 +76,7 @@ export class ProjectGitQueryApplication {
     conversationId?: string,
     includePatches = true,
     deliveryOnly = false,
-  ): Promise<{ projectId: string; projectName: string; refreshedAt: string; committedOnly?: true; unavailableRepositories?: string[]; repositories: Array<Record<string, unknown>> }> {
+  ): Promise<{ projectId: string; projectName: string; refreshedAt: string; committedOnly?: true; readOnly?: true; unavailableRepositories?: string[]; repositories: Array<Record<string, unknown>> }> {
     const project = this.requireProject(projectId);
     const header = { projectId: project.id, projectName: project.name };
     /** 会话来源与环境卡片复用同一份已核验记录。 */
@@ -71,13 +88,29 @@ export class ProjectGitQueryApplication {
         if (!isConversationWorktreeUnavailable(error)) throw error;
         const recovered = await this.ports.resolveRecoveredConversationRepositories(project, { conversationId });
         if (!recovered.length) throw error;
-        const repositories = recovered.map(({ id, name, relativePath, branchName, headSha, sourceHeadSha }) => ({
-          id,
-          name,
-          relativePath,
-          snapshot: committedOnlySnapshot(branchName, headSha, sourceHeadSha),
-        }));
-        return { ...header, refreshedAt: this.ports.now().toISOString(), committedOnly: true, repositories };
+        const repositories = await mapWithConcurrency(recovered, async (item) => {
+          if (item.branchRetained && item.liveHeadSha) {
+            const sourceSnapshot = (await this.ports.effects.readRepositorySnapshot(item.localPath, false, true).catch(() => null)) as ProjectGitRepositorySnapshot | null;
+            if (sourceSnapshot) {
+              return {
+                id: item.id,
+                name: item.name,
+                relativePath: item.relativePath,
+                sourceBranch: item.sourceBranch ?? null,
+                snapshot: retainedBranchSnapshot(sourceSnapshot, item.branchName, item.liveHeadSha, item.sourceHeadSha, item.upstream ?? null, item.ahead ?? 0, item.behind ?? 0),
+              };
+            }
+          }
+          return {
+            id: item.id,
+            name: item.name,
+            relativePath: item.relativePath,
+            sourceBranch: item.sourceBranch ?? null,
+            snapshot: committedOnlySnapshot(item.branchName, item.headSha, item.sourceHeadSha),
+          };
+        });
+        const hasDeliverableBranch = repositories.some((item) => Boolean(item.snapshot.branch) && item.snapshot.localBranches.includes(item.snapshot.branch));
+        return { ...header, refreshedAt: this.ports.now().toISOString(), committedOnly: true, ...(hasDeliverableBranch ? {} : { readOnly: true as const }), repositories };
       }
     }
     const repositories = workspace?.repositories ?? this.ports.repositories.listByProject(project.id);
@@ -93,15 +126,32 @@ export class ProjectGitQueryApplication {
   }
 
   async readCommit(projectId: string, repositoryId: string, commitHash: string): Promise<unknown> {
-    const repository = await this.requireRepository(this.requireProject(projectId), repositoryId);
-    return this.ports.effects.readCommit(repository.localPath, commitHash);
+    const project = this.requireProject(projectId);
+    try {
+      const repository = await this.requireRepository(project, repositoryId);
+      return this.ports.effects.readCommit(repository.localPath, commitHash);
+    } catch (error) {
+      if (!repositoryId.startsWith('conversation:') || !isConversationWorktreeUnavailable(error)) throw error;
+      const [recovered] = await this.ports.resolveRecoveredConversationRepositories(project, { repositoryKey: repositoryId.slice('conversation:'.length) });
+      if (!recovered?.branchRetained) throw error;
+      return this.ports.effects.readCommit(recovered.localPath, commitHash);
+    }
   }
 
   /** 会话工作树和已登记项目仓库均由既有解析器确定路径。 */
   async readPushPreview(projectId: string, repositoryId: string, input: ProjectGitPushPreviewInput): Promise<unknown> {
     /** 不允许 HTTP 请求指定磁盘路径。 */
-    const repository = await this.requireRepository(this.requireProject(projectId), repositoryId);
-    return this.ports.effects.readPushPreview(repository.localPath, input);
+    const project = this.requireProject(projectId);
+    try {
+      const repository = await this.requireRepository(project, repositoryId);
+      return this.ports.effects.readPushPreview(repository.localPath, input);
+    } catch (error) {
+      if (!repositoryId.startsWith('conversation:') || !isConversationWorktreeUnavailable(error)) throw error;
+      const [recovered] = await this.ports.resolveRecoveredConversationRepositories(project, { repositoryKey: repositoryId.slice('conversation:'.length) });
+      /** 已回收会话仅允许预览自身保留的本地分支，不暴露来源仓库的其他分支。 */
+      if (!recovered?.branchRetained || input.sourceBranch !== recovered.branchName) throw error;
+      return this.ports.effects.readPushPreview(recovered.localPath, input);
+    }
   }
 
   async readComparison(projectId: string, repositoryId: string, rawRef: string | undefined, rawMode: string | undefined, path?: string, summaryOnly = false): Promise<unknown> {
@@ -120,7 +170,7 @@ export class ProjectGitQueryApplication {
       /** 清单和单文件比较由同一回收记录提供两端提交。 */
       const base = recovered.sourceHeadSha;
       if (!base || ref !== base) throw queryError('ZEUS_GIT_REF_REQUIRED', '无法确认已提交成果的比较基线。', 409);
-      return this.ports.effects.readComparison(recovered.localPath, base, 'current', path, summaryOnly, recovered.headSha);
+      return this.ports.effects.readComparison(recovered.localPath, base, 'current', path, summaryOnly, recovered.targetCommit ?? recovered.headSha);
     }
     return this.ports.effects.readComparison(repository.localPath, ref, mode, path, summaryOnly);
   }
@@ -175,6 +225,38 @@ export class ProjectGitQueryApplication {
 /** 只有工作树不可用时才尝试读取回收记录。 */
 function isConversationWorktreeUnavailable(error: unknown): boolean {
   return (error as { code?: string } | null)?.code === 'ZEUS_CONVERSATION_WORKTREE_UNAVAILABLE';
+}
+
+/** 工作树已回收但本地分支仍保留时，复用来源仓的分支与远端列表，同时屏蔽主仓工作区状态。 */
+function retainedBranchSnapshot(
+  sourceSnapshot: ProjectGitRepositorySnapshot,
+  branch: string,
+  headSha: string,
+  sourceHeadSha: string | null,
+  upstream: string | null,
+  ahead: number,
+  behind: number,
+): ProjectGitRepositorySnapshot {
+  const emptyDiff: GitDiffSummary = { isRepository: true, files: [], diffText: '', fileDiffs: [] };
+  return {
+    ...sourceSnapshot,
+    branch,
+    headSha,
+    sourceHeadSha,
+    detached: false,
+    clean: true,
+    ahead,
+    behind,
+    upstream,
+    headTags: [],
+    integrationState: null,
+    fileStatuses: [],
+    conflictFiles: [],
+    branchUpstreams: { ...(sourceSnapshot.branchUpstreams ?? {}), ...(upstream ? { [branch]: upstream } : {}) },
+    diff: emptyDiff,
+    stagedDiff: emptyDiff,
+    unstagedDiff: emptyDiff,
+  };
 }
 
 /** 回收结果只展示持久提交；工作树、分支动作和暂存字段没有数据。 */

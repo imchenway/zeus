@@ -125,8 +125,9 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
   const [focus, setFocus] = useState({ repositoryId: '', path: '' });
   /** 两种入口采用相同文件范围。 */
   const [selectedScope, setScope] = useState<DiffScope>('working');
-  /** 回收的工作树始终展示已提交成果。 */
+  /** 回收的工作树始终展示已提交成果；本地分支已不存在时才降级为只读视图。 */
   const committedOnly = snapshot?.committedOnly === true;
+  const readOnly = committedOnly && snapshot?.readOnly === true;
   const scope = committedOnly ? 'committed' : selectedScope;
   /** 单独合入与组合交付使用同一合入方式。 */
   const [mode, setMode] = useState<GitDeliveryInput['mode']>(defaultGitDeliveryMergeMode);
@@ -263,12 +264,12 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
     onError: setError,
   });
 
-  /** 独立交付窗与页头在已回收只读态同步为「已提交成果」。 */
-  const windowHeading = committedOnly ? (zh ? '已提交成果' : 'Committed result') : zh ? '代码交付' : 'Code Delivery';
+  /** 独立交付窗与页头仅在无保留分支的只读态同步为「已提交成果」。 */
+  const windowHeading = readOnly ? (zh ? '已提交成果' : 'Committed result') : zh ? '代码交付' : 'Code Delivery';
   useEffect(() => {
-    if (!standaloneWindow || !committedOnly) return;
+    if (!standaloneWindow || !snapshot) return;
     document.title = `${windowHeading} · ${props.conversation?.title || props.project.name}`;
-  }, [standaloneWindow, committedOnly, windowHeading, props.conversation?.title, props.project.name]);
+  }, [standaloneWindow, snapshot, windowHeading, props.conversation?.title, props.project.name]);
 
   /** 同一仓库文件树用于文件选择、计数和差异定位。 */
   const groups = useMemo<DeliveryRepositoryGroup[]>(
@@ -296,7 +297,20 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
             ? zh
               ? `${repository.snapshot.conflictFiles.length} 个冲突待处理`
               : 'Conflicts pending'
-            : ((scope === 'committed' ? comparisonErrors[repository.id] : undefined) ?? (committedOnly ? '' : repository.snapshot.clean ? (zh ? '工作目录干净' : 'Clean worktree') : zh ? '有未提交修改' : 'Uncommitted changes')),
+            : ((scope === 'committed' ? comparisonErrors[repository.id] : undefined) ??
+              (committedOnly
+                ? repository.snapshot.branch && repository.snapshot.localBranches.includes(repository.snapshot.branch)
+                  ? zh
+                    ? '本地分支已保留'
+                    : 'Local branch retained'
+                  : ''
+                : repository.snapshot.clean
+                  ? zh
+                    ? '工作目录干净'
+                    : 'Clean worktree'
+                  : zh
+                    ? '有未提交修改'
+                    : 'Uncommitted changes')),
         };
       }),
     [snapshot, scope, committedOnly, committed, comparisonErrors, comparisonLoading, zh, props.project.localPath, props.pathPrefix],
@@ -326,19 +340,17 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
       if (!base || !path) return null;
       return {
         key: JSON.stringify([props.project.id, repositoryId, path, scope, snapshot?.refreshedAt]),
-        previewRequest: committedOnly
-          ? undefined
-          : {
-              kind: 'project-git',
-              projectId: props.project.id,
-              repositoryId,
-              path,
-              ...(scope === 'committed' ? { comparisonRef: base, comparisonMode: 'current' } : {}),
-            },
+        previewRequest: {
+          kind: 'project-git',
+          projectId: props.project.id,
+          repositoryId,
+          path,
+          ...(scope === 'committed' ? { comparisonRef: base, comparisonMode: 'current' } : {}),
+        },
         load: () => props.client.loadProjectGitComparisonDiff(props.project.id, repositoryId, base, scope === 'working' ? 'working-tree' : 'current', path),
       };
     },
-    [props.client, props.project.id, scope, snapshot, committedOnly],
+    [props.client, props.project.id, scope, snapshot],
   );
   /** 当前仓库附近三十二项保持可读，后台逐个处理，不并发扫描整个项目。 */
   const readAheadTargets = useMemo(() => {
@@ -607,6 +619,7 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
             zh={zh}
             busy={Boolean(busyAction)}
             committedOnly={committedOnly}
+            readOnly={readOnly}
             fileStatus={groups.find((group) => group.workspace.id === focus.repositoryId)?.files.find((file) => file.path === focus.path)?.status}
             selectedFile={focus.path}
             diffTitle={focusedRepository ? `${focusedRepository.name} / ${focus.path}` : zh ? '差异对比' : 'Diff'}
@@ -614,7 +627,7 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
             revision={snapshot.refreshedAt}
             onFileSaved={() => refresh()}
             previewRequest={
-              focusedRepository && !committedOnly
+              focusedRepository && focus.path && (!committedOnly || Boolean(committedBase(focusedRepository)))
                 ? {
                     kind: 'project-git',
                     projectId: props.project.id,
@@ -649,6 +662,7 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
                 detailStates={{}}
                 diffScope={scope}
                 committedOnly={committedOnly}
+                readOnly={readOnly}
                 totalWorkingFiles={snapshot.repositories.reduce((count, repository) => count + visibleRepositoryFiles(repository, snapshot.repositories).length, 0)}
                 totalCommittedFiles={comparisonLoading || Object.keys(comparisonErrors).length ? null : Object.values(committed).reduce((count, value) => count + value.files.length, 0)}
                 focusedWorkspaceId={focus.repositoryId}
@@ -666,9 +680,10 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
                 onOpenFile={async (repositoryId, path) => {
                   try {
                     if (!window.zeus?.openProjectGitDiffWindow) throw new Error(zh ? '独立差异窗口需要桌面应用。' : 'A separate diff window requires the desktop app.');
-                    /** 历史差异在当前窗口读取，用现有补丁快照交给独立窗口。 */
-                    const savedDiff = committedOnly ? await fileDiffTarget(repositoryId, path)?.load() : undefined;
-                    if (committedOnly && !savedDiff?.diffText) return;
+                    const comparisonRef = scope === 'committed' ? committedBase(snapshot.repositories.find((repository) => repository.id === repositoryId)) : undefined;
+                    /** 缺少比较基线的历史差异回退为补丁快照交给独立窗口。 */
+                    const savedDiff = committedOnly && !comparisonRef ? await fileDiffTarget(repositoryId, path)?.load() : undefined;
+                    if (committedOnly && !comparisonRef && !savedDiff?.diffText) return;
                     await window.zeus.openProjectGitDiffWindow({
                       conversationId: props.conversationWorkspaceMode !== 'direct' ? props.conversation?.id : undefined,
                       projectId: props.project.id,
@@ -676,12 +691,7 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
                       filePath: path,
                       stage: 'combined',
                       ...(savedDiff ? { diffText: savedDiff.diffText } : {}),
-                      ...(scope === 'committed'
-                        ? {
-                            comparisonRef: committedBase(snapshot.repositories.find((repository) => repository.id === repositoryId)),
-                            comparisonMode: 'current',
-                          }
-                        : {}),
+                      ...(comparisonRef ? { comparisonRef, comparisonMode: 'current' } : {}),
                     });
                   } catch (reason) {
                     setError(reason);
@@ -728,7 +738,17 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
                 }))}
                 onMergeTargetChange={(id, branch) => setSelectedTargetBranches((current) => ({ ...current, [id]: branch }))}
                 onCopyBranch={copyBranchName}
-                mergeDisabled={!props.conversation || selected.length === 0 || selected.some((repository) => repository.snapshot.detached || Boolean(repository.snapshot.integrationState) || repository.snapshot.conflictFiles.length > 0)}
+                mergeDisabled={
+                  !props.conversation ||
+                  selected.length === 0 ||
+                  selected.some(
+                    (repository) =>
+                      repository.snapshot.detached ||
+                      Boolean(repository.snapshot.integrationState) ||
+                      repository.snapshot.conflictFiles.length > 0 ||
+                      (committedOnly && (!repository.snapshot.branch || !repository.snapshot.localBranches.includes(repository.snapshot.branch))),
+                  )
+                }
                 mode={mode}
                 onModeChange={setMode}
                 mergeCount={props.conversation ? selected.length : 0}
@@ -761,7 +781,7 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
           />
         )}
       </div>
-      {pushSelections && snapshot && !committedOnly ? (
+      {pushSelections && snapshot && !readOnly ? (
         <PushDialog
           open
           zh={zh}
@@ -771,6 +791,7 @@ export function RepositoryGitDeliveryContent(props: RepositoryGitDeliveryContent
           repositories={snapshot.repositories}
           selectedRepository={snapshot.repositories.find((repository) => repository.id === focus.repositoryId) ?? null}
           initialSelections={pushSelections}
+          fixedTargets={committedOnly}
           busy={busyAction === 'push' ? { repositoryId: '', action: 'push' } : null}
           results={pushResults}
           onClose={() => setPushSelections(null)}

@@ -16383,11 +16383,11 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
 }
 
 /* 文本差异把预览操作、文件身份和差异操作收进同一行，避免三层工具栏重复占高。 */
-.macos-ai-app .task-git-delivery-diff-main:has(> .file-preview > .project-git-diff-preview) {
+.macos-ai-app .task-git-delivery-diff-main:has(> :is(.file-preview > .project-git-diff-preview, .project-git-diff-preview)) {
   grid-template-rows: minmax(0, 1fr);
 }
 
-.macos-ai-app .task-git-delivery-diff-main:has(> .file-preview > .project-git-diff-preview) > .task-git-review-pane-title {
+.macos-ai-app .task-git-delivery-diff-main:has(> :is(.file-preview > .project-git-diff-preview, .project-git-diff-preview)) > .task-git-review-pane-title {
   display: none;
 }
 
@@ -16396,7 +16396,7 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   grid-template-rows: auto auto minmax(0, 1fr);
 }
 
-.macos-ai-app .task-git-delivery-diff-main:has(> .task-git-review-error):has(> .file-preview > .project-git-diff-preview) {
+.macos-ai-app .task-git-delivery-diff-main:has(> .task-git-review-error):has(> :is(.file-preview > .project-git-diff-preview, .project-git-diff-preview)) {
   grid-template-rows: auto minmax(0, 1fr);
 }
 

@@ -161,8 +161,10 @@ export interface ProjectGitWorkbenchSnapshot {
   projectId: string;
   projectName: string;
   refreshedAt: string;
-  /** 工作树已回收，仓库列表只用于查看保存的提交。 */
+  /** 工作树已回收，仅展示已提交成果范围。 */
   committedOnly?: true;
+  /** 工作树已回收且本地分支已不存在，仅支持只读审阅。 */
+  readOnly?: true;
   /** Git 元数据已失效、未纳入当前只读快照的仓库相对路径。 */
   unavailableRepositories?: string[];
   repositories: ProjectGitRepositoryWorkbenchItem[];
