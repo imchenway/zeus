@@ -357,7 +357,7 @@ export function NewConversationExecutionContext(props: NewConversationExecutionC
         </p>
       ) : null}
       <div className="session-new-conversation-context" aria-label={zh ? '新对话的工作位置' : 'Work location for the new conversation'}>
-        <span className="session-new-conversation-context-control">
+        <span className="session-new-conversation-context-control" data-icon-tooltip={temporary ? selectedProject?.localPath : undefined}>
           <ZeusSelect
             ariaLabel={zh ? `工作目录：${selectedProject?.name ?? '不可用'}` : `Project: ${selectedProject?.name ?? 'Unavailable'}`}
             className="session-new-conversation-context-select"
@@ -385,141 +385,143 @@ export function NewConversationExecutionContext(props: NewConversationExecutionC
           />
         </span>
         {!temporary ? (
-          <span className="session-new-conversation-context-control">
-            <ZeusSelect
-              ariaLabel={zh ? '工作位置' : 'Work location'}
-              className="session-new-conversation-context-select"
-              value={props.workspaceMode}
-              onChange={(value) => props.onWorkspaceModeChange(value === 'worktree' ? 'worktree' : 'direct')}
-              options={[
-                { value: 'direct', label: zh ? '项目目录' : 'Project folder' },
-                { value: 'worktree', label: zh ? '新建工作树' : 'New worktree', disabled: !worktreeAvailable },
-              ]}
-              triggerIcon={props.workspaceMode === 'worktree' ? <GitBranch /> : <Folder />}
-              triggerLabel={props.workspaceMode === 'worktree' ? (zh ? '新建工作树' : 'New worktree') : zh ? '项目目录' : 'Project folder'}
-              size="compact"
-              popoverMinWidth={220}
-              disabled={props.disabled || refreshing || branchBusy || projectBusy}
-            />
-          </span>
-        ) : null}
-        {temporary ? (
-          <span className="session-new-conversation-context-note" data-icon-tooltip={selectedProject?.localPath}>
-            {zh ? '文件保存在默认目录' : 'Files saved in the default folder'}
-          </span>
-        ) : (
-          <span className="session-new-conversation-context-control session-new-conversation-context-branch">
-            <BranchSwitcher
-              key={`${props.projectId}:${props.workspaceMode}`}
-              openOnHover
-              cascadeRepositories={repositories.length > 1}
-              zh={zh}
-              repositories={branchList?.repositories ?? []}
-              selectedRepository={sourceMode && scopeIsAll && repositories.length > 1 ? null : (branchList?.repositories.find((repository) => repository.id === selectedRepository?.id) ?? null)}
-              triggerRef={branchTriggerRef}
-              triggerLabel={branchLabel}
-              triggerRefs={branchRefs.length > 1 ? branchRefs : undefined}
-              triggerPrefix={sourceMode ? sourceLabel : undefined}
-              triggerKind={triggerKind}
-              disabled={props.disabled || projectBusy || loadState === 'loading' || !gitQueries?.references || (!sourceMode && !props.onExecuteProjectGit)}
-              onOpen={() => void readBranchList().catch(() => undefined)}
-              menuStatus={
-                branchList ? undefined : references?.error ? (
-                  <div className="session-new-branch-menu-status">
-                    <span role="alert">
-                      <VisibleApplicationError error={references.error} language={zh ? 'zh-CN' : 'en'} />
-                    </span>
-                    <Button variant="secondary" size="compact" onClick={() => readBranchList().catch(() => undefined)}>
-                      {zh ? '重试' : 'Retry'}
+          <>
+            <span className="session-new-conversation-context-sep" aria-hidden="true">
+              /
+            </span>
+            <span className="session-new-conversation-context-control" data-workspace-mode={props.workspaceMode}>
+              <ZeusSelect
+                ariaLabel={zh ? '工作位置' : 'Work location'}
+                className="session-new-conversation-context-select"
+                value={props.workspaceMode}
+                onChange={(value) => props.onWorkspaceModeChange(value === 'worktree' ? 'worktree' : 'direct')}
+                options={[
+                  { value: 'direct', label: zh ? '项目目录' : 'Project folder' },
+                  { value: 'worktree', label: zh ? '新建工作树' : 'New worktree', disabled: !worktreeAvailable },
+                ]}
+                triggerIcon={props.workspaceMode === 'worktree' ? <GitBranch /> : <Folder />}
+                triggerLabel={props.workspaceMode === 'worktree' ? (zh ? '新建工作树' : 'New worktree') : zh ? '项目目录' : 'Project folder'}
+                size="compact"
+                popoverMinWidth={220}
+                disabled={props.disabled || refreshing || branchBusy || projectBusy}
+              />
+            </span>
+            <span className="session-new-conversation-context-sep" aria-hidden="true">
+              /
+            </span>
+            <span className="session-new-conversation-context-control session-new-conversation-context-branch">
+              <BranchSwitcher
+                key={`${props.projectId}:${props.workspaceMode}`}
+                openOnHover
+                cascadeRepositories={repositories.length > 1}
+                zh={zh}
+                repositories={branchList?.repositories ?? []}
+                selectedRepository={sourceMode && scopeIsAll && repositories.length > 1 ? null : (branchList?.repositories.find((repository) => repository.id === selectedRepository?.id) ?? null)}
+                triggerRef={branchTriggerRef}
+                triggerLabel={branchLabel}
+                triggerRefs={branchRefs.length > 1 ? branchRefs : undefined}
+                triggerPrefix={sourceMode ? sourceLabel : undefined}
+                triggerKind={triggerKind}
+                disabled={props.disabled || projectBusy || loadState === 'loading' || !gitQueries?.references || (!sourceMode && !props.onExecuteProjectGit)}
+                onOpen={() => void readBranchList().catch(() => undefined)}
+                menuStatus={
+                  branchList ? undefined : references?.error ? (
+                    <div className="session-new-branch-menu-status">
+                      <span role="alert">
+                        <VisibleApplicationError error={references.error} language={zh ? 'zh-CN' : 'en'} />
+                      </span>
+                      <Button variant="secondary" size="compact" onClick={() => readBranchList().catch(() => undefined)}>
+                        {zh ? '重试' : 'Retry'}
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="session-new-branch-menu-status" role="status">
+                      <CircleNotch aria-hidden="true" className="project-git-spinner" />
+                      {zh ? '正在读取分支…' : 'Loading branches…'}
+                    </div>
+                  )
+                }
+                searchAction={
+                  sourceMode ? (
+                    <Button
+                      unstyled
+                      type="button"
+                      className="session-new-branch-refresh"
+                      aria-label={refreshLabel}
+                      data-icon-tooltip={refreshLabel}
+                      data-busy-behavior="background"
+                      busy={refreshing}
+                      aria-disabled={refreshing || undefined}
+                      disabled={props.disabled || projectBusy || (branchBusy && !refreshing) || (!branchList && !refreshing) || !scopedRepositories.some((repository) => repository.snapshot.remotes?.length) || !props.onExecuteProjectGit}
+                      onClick={() => {
+                        if (!refreshing) void executeBranchAction({ type: 'fetch' });
+                      }}
+                    >
+                      {refreshing ? <CircleNotch aria-hidden="true" className="project-git-spinner" /> : <ArrowsClockwise aria-hidden="true" />}
                     </Button>
-                  </div>
-                ) : (
-                  <div className="session-new-branch-menu-status" role="status">
-                    <CircleNotch aria-hidden="true" className="project-git-spinner" />
-                    {zh ? '正在读取分支…' : 'Loading branches…'}
-                  </div>
-                )
-              }
-              searchAction={
-                sourceMode ? (
-                  <Button
-                    unstyled
-                    type="button"
-                    className="session-new-branch-refresh"
-                    aria-label={refreshLabel}
-                    data-icon-tooltip={refreshLabel}
-                    data-busy-behavior="background"
-                    busy={refreshing}
-                    aria-disabled={refreshing || undefined}
-                    disabled={props.disabled || projectBusy || (branchBusy && !refreshing) || (!branchList && !refreshing) || !scopedRepositories.some((repository) => repository.snapshot.remotes?.length) || !props.onExecuteProjectGit}
-                    onClick={() => {
-                      if (!refreshing) void executeBranchAction({ type: 'fetch' });
-                    }}
-                  >
-                    {refreshing ? <CircleNotch aria-hidden="true" className="project-git-spinner" /> : <ArrowsClockwise aria-hidden="true" />}
-                  </Button>
-                ) : undefined
-              }
-              busy={branchBusy ? { repositoryId: selectedRepository?.id ?? '', action: refreshing ? 'fetch' : 'checkout' } : null}
-              onSelectRepository={(repositoryId) => {
-                /** 自动创建任务开启时无需缩小底部编辑范围，点击仓库行只展开其分支子菜单。 */
-                if (!sourceMode || !props.createTask) setScopeIds([repositoryId]);
-              }}
-              onSelectAllRepositories={sourceMode && !props.createTask ? () => setScopeIds([]) : undefined}
-              referenceSelection={{
-                mode: sourceMode ? 'source' : 'checkout',
-                selectedSource: selectionForRepository,
-                isSourcePinned: sourceMode ? (repository) => pinnedSources.has(repository.id) : undefined,
-                onSelect: async (targets, ref, kind) => {
-                  if (props.disabled || projectBusy || branchBusyRef.current) return false;
-                  if (sourceMode) return updateSelection({ sourceKind: kind, sourceRef: ref }, targets, true);
-                  setScopeIds(targets.length === repositories.length ? [] : targets.map((repository) => repository.id));
-                  return executeBranchAction({ type: 'checkout', branchName: ref }, targets);
-                },
-              }}
-              onOpenNewBranch={
-                props.workspaceMode === 'direct'
-                  ? (_baseRef, repositoryId) => {
-                      setScopeIds(repositoryId ? [repositoryId] : []);
-                      setCreateBranchOpen(true);
-                    }
-                  : undefined
-              }
-              footer={
-                sourceMode && ((!props.createTask && selectedRepository) || (selection && !sourceAvailable)) ? (
-                  <span className="session-new-worktree-fields">
-                    {!props.createTask ? (
-                      <>
-                        <label>
-                          <span className="session-new-worktree-field-head">
-                            <span>{zh ? '工作树分支名' : 'Worktree branch name'}</span>
-                            <small>{scopeLabel}</small>
-                          </span>
-                          <input
-                            aria-label={zh ? '工作树分支名' : 'Worktree branch name'}
-                            value={commonBranchName}
-                            placeholder={selection && !commonBranchName ? (zh ? '多个分支名' : 'Multiple branch names') : `${props.taskBranchPrefix}/conversation-example`}
-                            spellCheck={false}
-                            disabled={props.disabled || projectBusy || branchBusy || !selection}
-                            onChange={(event) => {
-                              if (selection) updateSelection({ branchName: event.currentTarget.value });
-                            }}
-                          />
-                        </label>
-                        {commonBranchName.trim() && (!commonBranchName.trim().startsWith(branchNamespace) || commonBranchName.trim().length <= branchNamespace.length) ? (
-                          <span role="alert">{zh ? `分支名须以 ${branchNamespace} 开头。` : `Branch name must start with ${branchNamespace}.`}</span>
-                        ) : scopedRepositories.some((repository, index) => !repository.snapshot.headSha && selections[index]?.sourceKind === 'local' && selections[index]?.sourceRef === repository.snapshot.branch) ? (
-                          <small>{zh ? '空仓库会把当前项目文件带入工作树。' : 'Current project files will seed this empty repository worktree.'}</small>
-                        ) : null}
-                      </>
-                    ) : null}
-                    {selection && !sourceAvailable && loadState === 'ready' ? <span role="alert">{zh ? '来源分支已不可用，请重新选择。' : 'The source branch is no longer available. Choose another branch.'}</span> : null}
-                  </span>
-                ) : undefined
-              }
-            />
-          </span>
-        )}
+                  ) : undefined
+                }
+                busy={branchBusy ? { repositoryId: selectedRepository?.id ?? '', action: refreshing ? 'fetch' : 'checkout' } : null}
+                onSelectRepository={(repositoryId) => {
+                  /** 自动创建任务开启时无需缩小底部编辑范围，点击仓库行只展开其分支子菜单。 */
+                  if (!sourceMode || !props.createTask) setScopeIds([repositoryId]);
+                }}
+                onSelectAllRepositories={sourceMode && !props.createTask ? () => setScopeIds([]) : undefined}
+                referenceSelection={{
+                  mode: sourceMode ? 'source' : 'checkout',
+                  selectedSource: selectionForRepository,
+                  isSourcePinned: sourceMode ? (repository) => pinnedSources.has(repository.id) : undefined,
+                  onSelect: async (targets, ref, kind) => {
+                    if (props.disabled || projectBusy || branchBusyRef.current) return false;
+                    if (sourceMode) return updateSelection({ sourceKind: kind, sourceRef: ref }, targets, true);
+                    setScopeIds(targets.length === repositories.length ? [] : targets.map((repository) => repository.id));
+                    return executeBranchAction({ type: 'checkout', branchName: ref }, targets);
+                  },
+                }}
+                onOpenNewBranch={
+                  props.workspaceMode === 'direct'
+                    ? (_baseRef, repositoryId) => {
+                        setScopeIds(repositoryId ? [repositoryId] : []);
+                        setCreateBranchOpen(true);
+                      }
+                    : undefined
+                }
+                footer={
+                  sourceMode && ((!props.createTask && selectedRepository) || (selection && !sourceAvailable)) ? (
+                    <span className="session-new-worktree-fields">
+                      {!props.createTask ? (
+                        <>
+                          <label>
+                            <span className="session-new-worktree-field-head">
+                              <span>{zh ? '工作树分支名' : 'Worktree branch name'}</span>
+                              <small>{scopeLabel}</small>
+                            </span>
+                            <input
+                              aria-label={zh ? '工作树分支名' : 'Worktree branch name'}
+                              value={commonBranchName}
+                              placeholder={selection && !commonBranchName ? (zh ? '多个分支名' : 'Multiple branch names') : `${props.taskBranchPrefix}/conversation-example`}
+                              spellCheck={false}
+                              disabled={props.disabled || projectBusy || branchBusy || !selection}
+                              onChange={(event) => {
+                                if (selection) updateSelection({ branchName: event.currentTarget.value });
+                              }}
+                            />
+                          </label>
+                          {commonBranchName.trim() && (!commonBranchName.trim().startsWith(branchNamespace) || commonBranchName.trim().length <= branchNamespace.length) ? (
+                            <span role="alert">{zh ? `分支名须以 ${branchNamespace} 开头。` : `Branch name must start with ${branchNamespace}.`}</span>
+                          ) : scopedRepositories.some((repository, index) => !repository.snapshot.headSha && selections[index]?.sourceKind === 'local' && selections[index]?.sourceRef === repository.snapshot.branch) ? (
+                            <small>{zh ? '空仓库会把当前项目文件带入工作树。' : 'Current project files will seed this empty repository worktree.'}</small>
+                          ) : null}
+                        </>
+                      ) : null}
+                      {selection && !sourceAvailable && loadState === 'ready' ? <span role="alert">{zh ? '来源分支已不可用，请重新选择。' : 'The source branch is no longer available. Choose another branch.'}</span> : null}
+                    </span>
+                  ) : undefined
+                }
+              />
+            </span>
+          </>
+        ) : null}
         <label className="session-new-conversation-create-task">
           <span>{zh ? '自动创建任务' : 'Automatically create task'}</span>
           <span className="settings-switch-state">

@@ -2108,6 +2108,7 @@ const labels = {
     interrupting: '正在停止',
     turnFailed: '本轮失败',
     newConversation: '新建会话',
+    newGreeting: '今天想做什么？',
     newInput: '发送消息',
     newPlaceholder: '输入消息，Enter 发送，Shift+Enter 换行',
     send: '发送',
@@ -2161,6 +2162,7 @@ const labels = {
     interrupting: 'Stopping',
     turnFailed: 'Turn failed',
     newConversation: 'New conversation',
+    newGreeting: 'What do you want to work on today?',
     newInput: 'Send a message',
     newPlaceholder: 'Type a message. Enter to send, Shift+Enter for a newline.',
     send: 'Send',
@@ -5157,6 +5159,11 @@ export function NewConversationComposer(props: {
     generate: props.onGenerateInputSuggestion,
   });
 
+  /** 首发创建中或已有本草稿错误记录时展示正文流，输入区随之退出居中落底。 */
+  const showDraftTranscript = Boolean(startingTranscript || (firstSubmittedAt && draftSystemMessages.some((message) => message.occurredAt >= firstSubmittedAt)));
+  /** 仅独立新对话空白画布居中展示标语与顶托，任务内嵌与已发送态保持原排布。 */
+  const showCenteredHero = !props.docked && props.owner?.kind !== 'task' && !showDraftTranscript;
+
   const composer = (
     <section
       className="session-composer-shell session-new-conversation-composer"
@@ -5175,37 +5182,37 @@ export function NewConversationComposer(props: {
           {offlineSubmission === 'unconfirmed' ? (props.language === 'zh-CN' ? '暂未确认发送结果，联网后可重试。' : 'Delivery is unconfirmed. Retry when you’re back online.') : offlineNetworkNotice(props.language)}
         </InlineNotice>
       ) : null}
-      <ConversationComposerAttachments
-        attachments={composerState.attachments}
-        pendingResources={inputResources.pendingResources}
-        language={props.language}
-        disabled={submitting || inputResources.processing}
-        onRemove={(attachment) => setAttachments((current) => current.filter((candidate) => candidate !== attachment))}
-      />
       {composerState.browserSubmission ? (
         <BrowserSubmissionAttachment submission={composerState.browserSubmission} language={props.language} disabled={submitting} onRemove={() => setBrowserDraft((current) => ({ ...current, submission: null }))} />
       ) : null}
+      {props.owner?.kind === 'project' && props.projects?.length ? (
+        <NewConversationExecutionContext
+          language={props.language}
+          taskBranchPrefix={props.taskBranchPrefix ?? 'zeus'}
+          projectId={props.owner.projectId}
+          projects={props.projects}
+          createTask={createTask}
+          onCreateTaskChange={(enabled) => changeCreationPreferences({ createTask: enabled })}
+          workspaceMode={workspaceMode}
+          worktree={worktree}
+          pinnedSourceRepositoryIds={pinnedWorktreeSources}
+          onWorktreeChange={updateWorktree}
+          onWorkspaceModeChange={(mode) => changeCreationPreferences({ workspaceMode: mode })}
+          disabled={submitting}
+          onSelectProject={props.onSelectProject}
+          projectGitClient={props.projectGitClient}
+          onExecuteProjectGit={props.onExecuteProjectGit}
+          onBusyChange={setExecutionContextBusy}
+        />
+      ) : null}
       <div className="session-composer-input-frame" data-goal-input={goalInputActive ? 'true' : 'false'}>
-        {props.owner?.kind === 'project' && props.projects?.length ? (
-          <NewConversationExecutionContext
-            language={props.language}
-            taskBranchPrefix={props.taskBranchPrefix ?? 'zeus'}
-            projectId={props.owner.projectId}
-            projects={props.projects}
-            createTask={createTask}
-            onCreateTaskChange={(enabled) => changeCreationPreferences({ createTask: enabled })}
-            workspaceMode={workspaceMode}
-            worktree={worktree}
-            pinnedSourceRepositoryIds={pinnedWorktreeSources}
-            onWorktreeChange={updateWorktree}
-            onWorkspaceModeChange={(mode) => changeCreationPreferences({ workspaceMode: mode })}
-            disabled={submitting}
-            onSelectProject={props.onSelectProject}
-            projectGitClient={props.projectGitClient}
-            onExecuteProjectGit={props.onExecuteProjectGit}
-            onBusyChange={setExecutionContextBusy}
-          />
-        ) : null}
+        <ConversationComposerAttachments
+          attachments={composerState.attachments}
+          pendingResources={inputResources.pendingResources}
+          language={props.language}
+          disabled={submitting || inputResources.processing}
+          onRemove={(attachment) => setAttachments((current) => current.filter((candidate) => candidate !== attachment))}
+        />
         {goalInputActive ? (
           <div className="session-goal-compose-context">
             <Target aria-hidden="true" weight="regular" />
@@ -5332,19 +5339,22 @@ export function NewConversationComposer(props: {
           <span className="session-composer-leading-actions">
             {/* 新建会话与共享输入框使用同一可见提示。 */}
             {props.onChooseAttachments ? (
-              <IconTooltip label={copy.attach}>
-                <Button
-                  unstyled
-                  type="button"
-                  className="session-attachment-button"
-                  aria-label={copy.attach}
-                  disabled={submitting || inputResources.processing || !props.owner}
-                  aria-haspopup="menu"
-                  onClick={inputResources.chooseAttachments}
-                >
-                  <Paperclip aria-hidden="true" weight="regular" />
-                </Button>
-              </IconTooltip>
+              <>
+                <IconTooltip label={copy.attach}>
+                  <Button
+                    unstyled
+                    type="button"
+                    className="session-attachment-button"
+                    aria-label={copy.attach}
+                    disabled={submitting || inputResources.processing || !props.owner}
+                    aria-haspopup="menu"
+                    onClick={inputResources.chooseAttachments}
+                  >
+                    <Paperclip aria-hidden="true" weight="regular" />
+                  </Button>
+                </IconTooltip>
+                <span className="session-composer-action-divider" aria-hidden="true" />
+              </>
             ) : null}
             <PermissionModeControl
               language={props.language}
@@ -5423,6 +5433,7 @@ export function NewConversationComposer(props: {
                   <ComposerDropdown
                     label={props.language === 'zh-CN' ? '推理强度' : 'Reasoning effort'}
                     triggerLabel={`${props.language === 'zh-CN' ? '推理强度' : 'Reasoning effort'}：${selectedEffort}`}
+                    className="session-composer-effort-dropdown"
                     value={selectedEffort}
                     options={(selectedModel?.supportedReasoningEfforts ?? []).map((effort) => ({ value: effort, label: effort }))}
                     disabled={submitting || !props.owner || !selectedEffort}
@@ -5468,6 +5479,7 @@ export function NewConversationComposer(props: {
   return (
     <section
       className="session-new-conversation-workspace session-sidecar-layout"
+      data-centered={showCenteredHero || undefined}
       data-context-open={browserPresent ? browserVisible : undefined}
       style={{ '--session-context-width': `${browserPresent ? browserWidth : 0}px` } as CSSProperties}
       onPointerDownCapture={(event) => {
@@ -5504,8 +5516,8 @@ export function NewConversationComposer(props: {
         </div>
       </header>
       <div ref={browserLayoutRef} className="session-conversation-browser-layout" data-browser-open={browserVisible || undefined} data-browser-expanded={(browserVisible && browserExpanded) || undefined}>
-        <div className="session-conversation-pane" inert={browserCoversConversation}>
-          {startingTranscript || (firstSubmittedAt && draftSystemMessages.some((message) => message.occurredAt >= firstSubmittedAt)) ? (
+        <div className="session-conversation-pane" data-centered={showCenteredHero || undefined} inert={browserCoversConversation}>
+          {showDraftTranscript ? (
             <ConversationTranscript
               state={startingTranscript ?? emptyDraftTranscript}
               draftSystemMessageScope={systemScope}
@@ -5515,12 +5527,12 @@ export function NewConversationComposer(props: {
               creationStatus={startingTranscript ? { state: 'creating', message: props.language === 'zh-CN' ? '正在创建会话' : 'Creating conversation' } : undefined}
             />
           ) : null}
-          <div className="session-new-conversation-draft" data-starting={Boolean(startingTranscript) || undefined}>
+          <div className="session-new-conversation-draft" data-starting={showDraftTranscript || undefined}>
             {props.docked ? (
               composer
             ) : (
-              <section className="session-new-conversation">
-                <span className="session-new-conversation-spacer" aria-hidden="true" />
+              <section className="session-new-conversation" data-centered={showCenteredHero || undefined}>
+                {showCenteredHero ? <h1 className="session-new-conversation-heading">{copy.newGreeting}</h1> : null}
                 {composer}
               </section>
             )}

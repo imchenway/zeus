@@ -545,11 +545,14 @@ export function ConversationComposer(props: ConversationComposerProps) {
           <span className="session-composer-leading-actions">
             {/* 附件入口直接显示功能提示，禁用时仍可识别用途。 */}
             {props.onChooseAttachments ? (
-              <IconTooltip label={copy.attach}>
-                <Button unstyled type="button" className="session-attachment-button" aria-label={copy.attach} aria-haspopup="menu" onClick={inputResources.chooseAttachments} disabled={!inputWritable || busy || inputResources.processing}>
-                  <Paperclip aria-hidden="true" weight="regular" />
-                </Button>
-              </IconTooltip>
+              <>
+                <IconTooltip label={copy.attach}>
+                  <Button unstyled type="button" className="session-attachment-button" aria-label={copy.attach} aria-haspopup="menu" onClick={inputResources.chooseAttachments} disabled={!inputWritable || busy || inputResources.processing}>
+                    <Paperclip aria-hidden="true" weight="regular" />
+                  </Button>
+                </IconTooltip>
+                <span className="session-composer-action-divider" aria-hidden="true" />
+              </>
             ) : null}
             <PermissionModeControl
               language={props.language}
@@ -707,6 +710,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                 <ComposerDropdown
                   label={copy.effort}
                   triggerLabel={`${copy.effort}：${selectedEffort || '…'}`}
+                  className="session-composer-effort-dropdown"
                   value={selectedEffort}
                   options={effortOptions}
                   disabled={!settingsWritable}
