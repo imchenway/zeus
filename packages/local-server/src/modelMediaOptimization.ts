@@ -9,17 +9,23 @@ import { promisify } from 'node:util';
 
 const executeFile = promisify(execFile);
 
-/** 超过 4 MiB 的视频在投递模型前生成轻量副本，避免大录屏被无状态接口反复上传。 */
-const MODEL_VIDEO_OPTIMIZE_MIN_BYTES = 4 * 1024 * 1024;
-/** 超过 1 MiB 的静态图片在投递模型前按长边与质量压缩，减少高清截图上传体积。 */
+/** 超过 4 MiB 的视频在入库托管目录时统一压缩为均衡版单份 MP4，回放、预览与模型共用。 */
+const INGEST_VIDEO_OPTIMIZE_MIN_BYTES = 4 * 1024 * 1024;
+/** 模型投递侧兜底阈值：仅当视频仍超过 8 MiB（如历史老文件、超长录屏或项目引用文件）时再生成轻量模型副本。 */
+const MODEL_VIDEO_FALLBACK_MIN_BYTES = 8 * 1024 * 1024;
+/** 超过 1 MiB 的静态图片在入库与模型投递兜底时按长边与质量压缩，减少高清截图体积。 */
 const MODEL_IMAGE_OPTIMIZE_MIN_BYTES = 1 * 1024 * 1024;
 /** 超过 128 KiB 的系统工具截图（浏览器/桌面/MCP）在热投影阶段同像素转 JPEG，避免大 PNG 多轮重传。 */
 const MODEL_TOOL_IMAGE_OPTIMIZE_MIN_BYTES = 128 * 1024;
-/** 模型视频副本最长边像素上限，保证桌面 UI 文字可辨认。 */
+/** 视频最长边像素上限，保证桌面 UI 文字可辨认。 */
 const MODEL_VIDEO_MAX_EDGE_PX = 1280;
-/** 模型视频副本帧率，高于多模态默认 1fps 采样以保留界面跳动与闪烁细节。 */
+/** 入库单份视频帧率，兼顾界面回放流畅度与存储体积。 */
+const INGEST_VIDEO_FPS = 15;
+/** 入库单份视频 H.264 质量参数，数值越小越清晰。 */
+const INGEST_VIDEO_CRF = 26;
+/** 模型兜底视频副本帧率，高于多模态默认 1fps 采样以保留界面跳动与闪烁细节。 */
 const MODEL_VIDEO_FPS = 4;
-/** H.264 视觉质量参数，数值越小越清晰。 */
+/** 模型兜底视频 H.264 视觉质量参数，数值越小越清晰。 */
 const MODEL_VIDEO_CRF = 28;
 /** 模型图片副本最长边像素上限。 */
 const MODEL_IMAGE_MAX_EDGE_PX = 1920;
@@ -54,19 +60,18 @@ const toolImageMimeExtensions: Readonly<Record<string, string>> = {
 /** 同路径并发投递共用一次转码，避免重复启动编码进程。 */
 const inFlightMediaOptimizations = new Map<string, Promise<string>>();
 
-/** 从已授权根目录或源文件路径本身解析受管附件根目录，确保计划修改等延迟出队场景也能命中缓存目录且不污染代码仓库。 */
+/** 优先从源文件路径向上归位所属受管附件目录，找不到时再回退已授权根目录，避免对话缓存误落入任务附件目录。 */
 export function resolveModelMediaCacheRoot(allowedRoots: readonly string[], sourcePath?: string): string | null {
-  const fromAllowed = allowedRoots.find((root) => managedAttachmentDirectoryNames.has(basename(root)));
-  if (fromAllowed) return fromAllowed;
-  if (!sourcePath) return null;
-  let current = dirname(sourcePath);
-  for (let depth = 0; depth < 3; depth += 1) {
-    if (managedAttachmentDirectoryNames.has(basename(current))) return current;
-    const parent = dirname(current);
-    if (parent === current) break;
-    current = parent;
+  if (sourcePath) {
+    let current = dirname(sourcePath);
+    for (let depth = 0; depth < 5; depth += 1) {
+      if (managedAttachmentDirectoryNames.has(basename(current))) return current;
+      const parent = dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
   }
-  return null;
+  return allowedRoots.find((root) => managedAttachmentDirectoryNames.has(basename(root))) ?? null;
 }
 
 function isVideoAttachment(mime: string, filePath: string): boolean {
@@ -212,12 +217,185 @@ async function materializeCachedModelMedia(input: {
   }
 }
 
+function replaceMediaFileExtension(fileName: string, extension: '.mp4' | '.jpg'): string {
+  const currentExtension = extname(fileName);
+  const stem = currentExtension ? fileName.slice(0, -currentExtension.length) : fileName;
+  return `${stem || 'attachment'}${extension}`;
+}
+
+function inferTempMediaExtension(fileName: string, mime: string): string {
+  const currentExtension = extname(fileName).toLowerCase();
+  if (currentExtension && currentExtension.length <= 16) return currentExtension;
+  const normalizedMime = mime.trim().toLowerCase();
+  if (normalizedMime === 'image/jpeg') return '.jpg';
+  if (normalizedMime in toolImageMimeExtensions) return toolImageMimeExtensions[normalizedMime]!;
+  if (normalizedMime === 'video/quicktime') return '.mov';
+  if (normalizedMime === 'video/webm') return '.webm';
+  if (normalizedMime.startsWith('video/')) return '.mp4';
+  return '.bin';
+}
+
+async function transcodeVideoToMp4(sourcePath: string, outputPath: string, options: { fps: number; crf: number }, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const ffmpegPath = findExecutable('ffmpeg', env);
+  let converted = false;
+  if (ffmpegPath) {
+    converted = await runMediaCommand(
+      ffmpegPath,
+      [
+        '-nostdin',
+        '-y',
+        '-i',
+        sourcePath,
+        '-vf',
+        `scale=w='min(${MODEL_VIDEO_MAX_EDGE_PX},iw)':h='min(${MODEL_VIDEO_MAX_EDGE_PX},ih)':force_original_aspect_ratio=decrease,scale=w='max(2,trunc(iw/2)*2)':h='max(2,trunc(ih/2)*2)'`,
+        '-r',
+        String(options.fps),
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        String(options.crf),
+        '-pix_fmt',
+        'yuv420p',
+        '-movflags',
+        '+faststart',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '32k',
+        '-ac',
+        '1',
+        outputPath,
+      ],
+      MODEL_VIDEO_TRANSCODE_TIMEOUT_MS,
+      env,
+    );
+  }
+  if (!converted && process.platform === 'darwin') {
+    converted = await runMediaCommand('/usr/bin/avconvert', ['--source', sourcePath, '--preset', 'Preset1280x720', '--output', outputPath, '--replace'], MODEL_VIDEO_TRANSCODE_TIMEOUT_MS, env);
+  }
+  return converted;
+}
+
+export interface IngestedMediaFileResult {
+  optimized: boolean;
+  outputPath: string;
+  fileName: string;
+  mime: string;
+  size: number;
+  extension: string;
+}
+
+export interface IngestedMediaBufferResult {
+  optimized: boolean;
+  bytes: Buffer;
+  fileName: string;
+  mime: string;
+}
+
+function resolveIngestedMediaTarget(mime: string, fileName: string, size: number): { kind: 'video' | 'image'; extension: '.mp4' | '.jpg'; mime: string } | null {
+  if (size > INGEST_VIDEO_OPTIMIZE_MIN_BYTES && isVideoAttachment(mime, fileName)) {
+    return { kind: 'video', extension: '.mp4', mime: 'video/mp4' };
+  }
+  if (size > MODEL_IMAGE_OPTIMIZE_MIN_BYTES && isOptimizableStaticImage(mime, fileName)) {
+    return { kind: 'image', extension: '.jpg', mime: 'image/jpeg' };
+  }
+  return null;
+}
+
 /**
- * 为大体积视频生成仅用于模型投递的轻量 MP4 副本，不修改原始附件文件。
+ * 附件进入 Zeus 托管目录时统一压缩大视频（> 4 MiB → 1280p/15fps MP4）与静态大图（> 1 MiB 非 GIF → 1920px JPEG），
+ * 使界面预览、回放与模型共用唯一紧凑副本；压缩失败、超时或体积未缩小时安全回退原文件。
+ * 产物默认落在源文件同目录，保证后续原子硬链接发布不跨文件系统。
+ */
+export async function optimizeIngestedMediaFile(input: {
+  sourcePath: string;
+  fileName: string;
+  mime: string;
+  size: number;
+  outputDirectory?: string;
+}): Promise<IngestedMediaFileResult> {
+  const fallback: IngestedMediaFileResult = {
+    optimized: false,
+    outputPath: input.sourcePath,
+    fileName: input.fileName,
+    mime: input.mime,
+    size: input.size,
+    extension: extname(input.fileName),
+  };
+  const target = resolveIngestedMediaTarget(input.mime, input.fileName, input.size);
+  if (!target) return fallback;
+
+  const outputPath = join(input.outputDirectory ?? dirname(input.sourcePath), `.zeus-ingest-${randomUUID()}${target.extension}`);
+  try {
+    const env = mediaToolEnvironment();
+    const converted =
+      target.kind === 'video'
+        ? await transcodeVideoToMp4(input.sourcePath, outputPath, { fps: INGEST_VIDEO_FPS, crf: INGEST_VIDEO_CRF }, env)
+        : await transcodeStaticImageToJpeg(input.sourcePath, outputPath, env);
+    if (!converted) {
+      await unlink(outputPath).catch(() => undefined);
+      return fallback;
+    }
+    const produced = await stat(outputPath);
+    if (!produced.isFile() || produced.size <= 0 || produced.size >= input.size) {
+      await unlink(outputPath).catch(() => undefined);
+      return fallback;
+    }
+    await chmod(outputPath, 0o600).catch(() => undefined);
+    return {
+      optimized: true,
+      outputPath,
+      fileName: replaceMediaFileExtension(input.fileName, target.extension),
+      mime: target.mime,
+      size: produced.size,
+      extension: target.extension,
+    };
+  } catch {
+    await unlink(outputPath).catch(() => undefined);
+    return fallback;
+  }
+}
+
+/**
+ * 为内存字节载荷（剪贴板截图、拖放二进制、Telegram 远程下载）执行与磁盘入库一致的媒体压缩。
+ * 未超过阈值或非目标媒体类型直接零拷贝返回，不产生磁盘 I/O。
+ */
+export async function optimizeIngestedMediaBuffer(input: { bytes: Buffer; fileName: string; mime: string }): Promise<IngestedMediaBufferResult> {
+  const fallback: IngestedMediaBufferResult = { optimized: false, bytes: input.bytes, fileName: input.fileName, mime: input.mime };
+  if (!resolveIngestedMediaTarget(input.mime, input.fileName, input.bytes.byteLength)) return fallback;
+
+  const sourceExt = inferTempMediaExtension(input.fileName, input.mime);
+  const inputPath = join(tmpdir(), `zeus-ingest-in-${randomUUID()}${sourceExt}`);
+  let producedPath: string | null = null;
+  try {
+    await writeFile(inputPath, input.bytes, { mode: 0o600 });
+    const result = await optimizeIngestedMediaFile({
+      sourcePath: inputPath,
+      fileName: input.fileName,
+      mime: input.mime,
+      size: input.bytes.byteLength,
+      outputDirectory: tmpdir(),
+    });
+    if (!result.optimized) return fallback;
+    producedPath = result.outputPath;
+    const optimizedBytes = await readFile(result.outputPath);
+    if (optimizedBytes.byteLength <= 0 || optimizedBytes.byteLength >= input.bytes.byteLength) return fallback;
+    return { optimized: true, bytes: optimizedBytes, fileName: result.fileName, mime: result.mime };
+  } catch {
+    return fallback;
+  } finally {
+    await Promise.allSettled([unlink(inputPath), ...(producedPath ? [unlink(producedPath)] : [])]);
+  }
+}
+
+/**
+ * 为仍超过 8 MiB 的大视频（如历史未压缩录屏、超长视频或项目引用文件）生成仅用于模型投递的轻量 MP4 副本，不修改源文件。
  * 优先使用 ffmpeg，macOS 下自动回退系统自带 avconvert；失败或体积未缩小则回退原路径。
  */
 export async function optimizeModelVideoPath(input: { sourcePath: string; mime: string; size: number; cacheRoot: string | null }): Promise<string> {
-  if (!input.cacheRoot || input.size <= MODEL_VIDEO_OPTIMIZE_MIN_BYTES || !isVideoAttachment(input.mime, input.sourcePath)) {
+  if (!input.cacheRoot || input.size <= MODEL_VIDEO_FALLBACK_MIN_BYTES || !isVideoAttachment(input.mime, input.sourcePath)) {
     return input.sourcePath;
   }
   return materializeCachedModelMedia({
@@ -226,48 +404,7 @@ export async function optimizeModelVideoPath(input: { sourcePath: string; mime: 
     cacheRoot: input.cacheRoot,
     profile: MODEL_VIDEO_CACHE_PROFILE,
     extension: '.mp4',
-    produce: async (tmpPath, env) => {
-      const ffmpegPath = findExecutable('ffmpeg', env);
-      let converted = false;
-      if (ffmpegPath) {
-        converted = await runMediaCommand(
-          ffmpegPath,
-          [
-            '-nostdin',
-            '-y',
-            '-i',
-            input.sourcePath,
-            '-vf',
-            `scale=w='min(${MODEL_VIDEO_MAX_EDGE_PX},iw)':h='min(${MODEL_VIDEO_MAX_EDGE_PX},ih)':force_original_aspect_ratio=decrease,scale=w='max(2,trunc(iw/2)*2)':h='max(2,trunc(ih/2)*2)'`,
-            '-r',
-            String(MODEL_VIDEO_FPS),
-            '-c:v',
-            'libx264',
-            '-preset',
-            'veryfast',
-            '-crf',
-            String(MODEL_VIDEO_CRF),
-            '-pix_fmt',
-            'yuv420p',
-            '-movflags',
-            '+faststart',
-            '-c:a',
-            'aac',
-            '-b:a',
-            '32k',
-            '-ac',
-            '1',
-            tmpPath,
-          ],
-          MODEL_VIDEO_TRANSCODE_TIMEOUT_MS,
-          env,
-        );
-      }
-      if (!converted && process.platform === 'darwin') {
-        converted = await runMediaCommand('/usr/bin/avconvert', ['--source', input.sourcePath, '--preset', 'Preset1280x720', '--output', tmpPath, '--replace'], MODEL_VIDEO_TRANSCODE_TIMEOUT_MS, env);
-      }
-      return converted;
-    },
+    produce: (tmpPath, env) => transcodeVideoToMp4(input.sourcePath, tmpPath, { fps: MODEL_VIDEO_FPS, crf: MODEL_VIDEO_CRF }, env),
   });
 }
 

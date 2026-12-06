@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { chmod, link, mkdir, open, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createConversationAttachmentGrant, resolveConversationAttachmentGrant } from '@zeus/local-server/conversation-attachment-grant';
+import { optimizeIngestedMediaBuffer, optimizeIngestedMediaFile } from '@zeus/local-server/model-media-optimization';
 import {
   buildTaskAttachmentPreviewDataUrl,
   coerceTaskClipboardAttachmentBuffer,
@@ -139,13 +140,13 @@ export function createConversationInputResourceBroker(options: CreateConversatio
           }
           if (pathStat.isDirectory()) throw new Error('目录请通过“引用项目目录”添加；普通附件只保存文件副本。');
           if (pathStat.size > maximumResourceBytes || batchBytes + pathStat.size > maximumBatchBytes) throw new Error('附件超过大小限制：单个文件 100 MiB，单批 256 MiB。');
-          /** 流式读取不把整个普通文件装入内存；首次读取成功后才开始落盘。 */
-          const saved = await copyResourceFile(canonicalPath, attachmentRoot, `${operationKey}-${index + 1}`, maximumBatchBytes - batchBytes, async () => {
+          /** 流式读取不把整个普通文件装入内存；首次读取成功后才开始落盘，大视频与静态大图落盘前统一压为单份紧凑文件。 */
+          const saved = await copyResourceFile(canonicalPath, attachmentRoot, `${operationKey}-${index + 1}`, mime, maximumBatchBytes - batchBytes, async () => {
             await command.markWriteStarted();
             persistenceStarted = true;
           });
           batchBytes += saved.size;
-          resources.push({ name: basename(canonicalPath), mime, size: saved.size, kind: isSupportedImageInputMimeType(mime) ? 'image' : 'file', source, localPath: saved.path });
+          resources.push({ name: saved.name, mime: saved.mime, size: saved.size, kind: isSupportedImageInputMimeType(saved.mime) ? 'image' : 'file', source, localPath: saved.path });
         } catch (error) {
           if (!persistenceStarted && fallbackImage && inferTaskClipboardAttachmentMimeType(sourcePath).startsWith('image/') && isUnreadableSourceError(error)) return this.materialize([{ ...fallbackImage, source }], command);
           throw new Error(`附件无法保存：${userFacingErrorCause(error).message}`, { cause: error });
@@ -182,21 +183,26 @@ export function createConversationInputResourceBroker(options: CreateConversatio
         batchBytes += data.byteLength;
         /** 粘贴正文与普通二进制文件采用不同展示类型。 */
         const pastedText = text !== undefined || payload.kind === 'pasted_text';
+        const rawSafeName = sanitizeResourceName(payload.name || (pastedText ? 'Pasted text.txt' : `pasted-resource-${index + 1}`));
+        const rawMime = pastedText ? 'text/plain' : normalizeMime(payload.type, rawSafeName);
+        /** 剪贴板大截图与拖放媒体入库前统一压缩，使预览与模型投递共用单份文件。 */
+        const optimized = pastedText ? null : await optimizeIngestedMediaBuffer({ bytes: data, fileName: rawSafeName, mime: rawMime });
+        const finalData = optimized?.optimized ? optimized.bytes : data;
         /** 副本文件名满足两端长度限制。 */
-        const safeName = sanitizeResourceName(payload.name || (pastedText ? 'Pasted text.txt' : `pasted-resource-${index + 1}`));
+        const safeName = sanitizeResourceName(optimized?.optimized ? optimized.fileName : rawSafeName);
+        /** MIME 沿用实际落盘结果。 */
+        const mime = optimized?.optimized ? optimized.mime : rawMime;
         /** 内容摘要用于禁止同名文件被不同内容覆盖。 */
-        const contentHash = createHash('sha256').update(data).digest('hex');
+        const contentHash = createHash('sha256').update(finalData).digest('hex');
         /** 每次导入独立命名，不复用其他消息的可删除路径。 */
         const filePath = join(attachmentRoot, `${operationKey}-${index + 1}-${contentHash.slice(0, 16)}-${safeName}`);
         await command.markWriteStarted();
         await mkdir(attachmentRoot, { recursive: true, mode: 0o700 });
-        await writeAtomicResourceFile(filePath, data, contentHash);
-        /** MIME 沿用实际输入和扩展名，不因保存副本改变类型。 */
-        const mime = pastedText ? 'text/plain' : normalizeMime(payload.type, filePath);
+        await writeAtomicResourceFile(filePath, finalData, contentHash);
         resources.push({
           name: safeName,
           mime,
-          size: data.byteLength,
+          size: finalData.byteLength,
           kind: pastedText ? 'pasted_text' : isSupportedImageInputMimeType(mime) ? 'image' : 'file',
           source,
           ...(pastedText ? { characterCount: text?.length ?? 0 } : {}),
@@ -335,12 +341,23 @@ export function createConversationInputResourceBroker(options: CreateConversatio
   };
 }
 
-/** 从已经打开的源文件流式生成副本，校验期间变化的文件不会作为成功结果发布。 */
-async function copyResourceFile(sourcePath: string, root: string, operationKey: string, remainingBytes: number, beforeWrite: () => Promise<void>): Promise<{ path: string; size: number }> {
+/** 从已经打开的源文件流式生成副本，校验期间变化的文件不会作为成功结果发布；大视频与静态大图压缩后仅落盘单份。 */
+async function copyResourceFile(
+  sourcePath: string,
+  root: string,
+  operationKey: string,
+  sourceMime: string,
+  remainingBytes: number,
+  beforeWrite: () => Promise<void>,
+): Promise<{ path: string; size: number; name: string; mime: string }> {
   /** 文件句柄固定本次读取对象，不在复制过程中重新打开同名路径。 */
   const source = await open(sourcePath, 'r');
-  /** 临时文件只归当前导入所有，失败时可以安全释放。 */
-  const temporaryPath = join(root, `.${operationKey}-${randomUUID()}.tmp`);
+  const sourceName = basename(sourcePath);
+  const rawExt = extname(sourceName).replace(/[^\p{L}\p{N}._-]+/gu, '');
+  const tempExt = rawExt.length > 1 && rawExt.length <= 16 ? rawExt : '.tmp';
+  /** 临时文件保留原后缀供转码工具识别容器，仅归当前导入所有。 */
+  const temporaryPath = join(root, `.${operationKey}-${randomUUID()}${tempExt}`);
+  let optimizedPath: string | null = null;
   try {
     /** 纳秒时间与长度用于发现读取期间的源文件修改。 */
     const initial = await source.stat({ bigint: true });
@@ -375,15 +392,30 @@ async function copyResourceFile(sourcePath: string, root: string, operationKey: 
     } finally {
       await target.close();
     }
+    const optimized = await optimizeIngestedMediaFile({ sourcePath: temporaryPath, fileName: sourceName, mime: sourceMime, size, outputDirectory: root });
+    if (optimized.optimized) {
+      optimizedPath = optimized.outputPath;
+      const syncHandle = await open(optimizedPath, 'r+');
+      try {
+        await syncHandle.sync();
+      } finally {
+        await syncHandle.close();
+      }
+      const fingerprint = await resourceFingerprint(optimizedPath);
+      const path = join(root, `${operationKey}-${fingerprint.sha256.slice(0, 16)}-${sanitizeResourceName(optimized.fileName)}`);
+      await publishResourceFile(optimizedPath, path, fingerprint.sha256);
+      return { path, size: fingerprint.size, name: optimized.fileName, mime: optimized.mime };
+    }
     /** 完整内容摘要进入独立命令的文件名，不跨草稿共享可删除路径。 */
     const sha256 = hash.digest('hex');
     /** 最终路径仅位于当前受管目录。 */
-    const path = join(root, `${operationKey}-${sha256.slice(0, 16)}-${sanitizeResourceName(basename(sourcePath))}`);
+    const path = join(root, `${operationKey}-${sha256.slice(0, 16)}-${sanitizeResourceName(sourceName)}`);
     await publishResourceFile(temporaryPath, path, sha256);
-    return { path, size };
+    return { path, size, name: sourceName, mime: sourceMime };
   } finally {
     await source.close();
     await unlink(temporaryPath).catch(() => undefined);
+    if (optimizedPath) await unlink(optimizedPath).catch(() => undefined);
   }
 }
 

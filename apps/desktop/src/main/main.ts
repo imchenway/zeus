@@ -106,6 +106,7 @@ import { businessProcessEnvironment, codexRemoteControlBootstrapTimeoutMs, norma
 import { createReleaseUpdateController, type ReleaseUpdateController, type ReleaseUpdateIndicatorState } from './releaseUpdateController.js';
 import { type AutomaticUpdateScheduler, createAutomaticUpdateScheduler, isAutomaticCodexUpdateTarget, type ReserveAutomaticCodexUpdate } from './automaticUpdateScheduler.js';
 import { createZeusDataLayout, type ZeusDataLayout } from '@zeus/local-server/zeus-data-layout';
+import { optimizeIngestedMediaBuffer, optimizeIngestedMediaFile } from '@zeus/local-server/model-media-optimization';
 import { closeNetworkProxyRuntime, createInputSuggestionDiagnosticLog, createPlatformSecretStore, readUnifiedConversationStoreMigrationStatus } from '@zeus/local-server';
 import { getFileBlame, type GitDiffSummary, parseGitUnifiedDiff } from '@zeus/git-core';
 import { applyDesktopNetworkProxy, checkNetworkProxyConnection, parseDesktopNetworkProxyAddress } from './networkProxy.js';
@@ -4267,7 +4268,8 @@ async function saveTaskResourcePaths(paths: string[], commandId: string): Promis
       batchBytes += summary.bytes;
       const safeName = sanitizeTaskAttachmentFileName(basename(canonicalPath) || 'task-resource');
       const destination = join(attachmentDirectory, `${operationKey}-${index + 1}-${safeName}`);
-      const staging = join(attachmentDirectory, `.${basename(destination)}.${randomUUID()}.tmp`);
+      const rawExt = extname(safeName).replace(/[^\p{L}\p{N}._-]+/gu, '');
+      const staging = join(attachmentDirectory, `.${basename(destination)}.${randomUUID()}${rawExt.length > 1 && rawExt.length <= 16 ? rawExt : '.tmp'}`);
       if (sourceStat.isDirectory()) {
         try {
           await cp(canonicalPath, staging, {
@@ -4291,24 +4293,44 @@ async function saveTaskResourcePaths(paths: string[], commandId: string): Promis
         });
         continue;
       }
+      const sourceMimeType = inferTaskClipboardAttachmentMimeType(canonicalPath);
+      let finalSafeName = safeName;
+      let finalDestination = destination;
+      let finalMimeType = sourceMimeType;
+      let finalSize = sourceStat.size;
+      let optimizedStaging: string | null = null;
       try {
         await copyFile(canonicalPath, staging, fsConstants.COPYFILE_EXCL);
-        await chmod(staging, 0o600);
-        await syncFile(staging);
-        await publishTaskResourceFile(staging, destination, attachmentDirectory);
-      } catch (error) {
+        const optimized = await optimizeIngestedMediaFile({
+          sourcePath: staging,
+          fileName: safeName,
+          mime: sourceMimeType,
+          size: sourceStat.size,
+          outputDirectory: attachmentDirectory,
+        });
+        const finalStaging = optimized.optimized ? optimized.outputPath : staging;
+        if (optimized.optimized) {
+          optimizedStaging = optimized.outputPath;
+          finalSafeName = sanitizeTaskAttachmentFileName(optimized.fileName);
+          finalDestination = join(attachmentDirectory, `${operationKey}-${index + 1}-${finalSafeName}`);
+          finalMimeType = optimized.mime;
+          finalSize = optimized.size;
+        }
+        await chmod(finalStaging, 0o600);
+        await syncFile(finalStaging);
+        await publishTaskResourceFile(finalStaging, finalDestination, attachmentDirectory);
+      } finally {
         await unlink(staging).catch(() => undefined);
-        throw error;
+        if (optimizedStaging) await unlink(optimizedStaging).catch(() => undefined);
       }
-      const mimeType = inferTaskClipboardAttachmentMimeType(destination);
-      const kind = isSupportedImageInputMimeType(mimeType) ? 'image' : 'file';
-      const previewUrl = kind === 'image' && sourceStat.size <= maximumTaskResourceBytes ? buildTaskAttachmentPreviewDataUrl(await readFile(destination), mimeType) : undefined;
+      const kind = isSupportedImageInputMimeType(finalMimeType) ? 'image' : 'file';
+      const previewUrl = kind === 'image' && finalSize <= maximumTaskResourceBytes ? buildTaskAttachmentPreviewDataUrl(await readFile(finalDestination), finalMimeType) : undefined;
       resources.push({
-        path: destination,
-        name: safeName,
+        path: finalDestination,
+        name: finalSafeName,
         kind,
-        mimeType,
-        size: sourceStat.size,
+        mimeType: finalMimeType,
+        size: finalSize,
         ...(previewUrl ? { previewUrl } : {}),
       });
     } catch {
@@ -4355,14 +4377,20 @@ async function saveTaskAttachmentPayloads(attachments: TaskResourcePayload[], co
       continue;
     }
     batchBytes += attachmentBuffer.byteLength;
-    const safeName = sanitizeTaskAttachmentFileName(attachment.name || `pasted-task-attachment-${index + 1}`);
-    const contentHash = createHash('sha256').update(attachmentBuffer).digest('hex');
+    const pastedText = text !== undefined || attachment.kind === 'pasted_text';
+    const rawSafeName = sanitizeTaskAttachmentFileName(attachment.name || `pasted-task-attachment-${index + 1}`);
+    const rawMimeType = pastedText ? 'text/plain' : attachment.type || inferTaskClipboardAttachmentMimeType(rawSafeName);
+    const optimized = pastedText ? null : await optimizeIngestedMediaBuffer({ bytes: attachmentBuffer, fileName: rawSafeName, mime: rawMimeType });
+    const finalBuffer = optimized?.optimized ? optimized.bytes : attachmentBuffer;
+    const safeName = sanitizeTaskAttachmentFileName(optimized?.optimized ? optimized.fileName : rawSafeName);
+    const mimeType = optimized?.optimized ? optimized.mime : rawMimeType;
+    const contentHash = createHash('sha256').update(finalBuffer).digest('hex');
     const filePath = join(attachmentDirectory, `${operationKey}-${index + 1}-${contentHash.slice(0, 16)}-${safeName}`);
     const staging = join(attachmentDirectory, `.${basename(filePath)}.${randomUUID()}.tmp`);
     // 粘贴得到的是剪贴板二进制内容；Main 进程落到本机 userData 后，只把路径回传给任务上下文。
     const handle = await open(staging, 'wx', 0o600);
     try {
-      await handle.writeFile(attachmentBuffer);
+      await handle.writeFile(finalBuffer);
       await handle.sync();
     } finally {
       await handle.close();
@@ -4373,18 +4401,16 @@ async function saveTaskAttachmentPayloads(attachments: TaskResourcePayload[], co
       await unlink(staging).catch(() => undefined);
       throw error;
     }
-    const mimeType = attachment.type || inferTaskClipboardAttachmentMimeType(filePath);
-    const pastedText = text !== undefined || attachment.kind === 'pasted_text';
     const kind: TaskStoredResourceKind = pastedText ? 'pasted_text' : isSupportedImageInputMimeType(mimeType) ? 'image' : 'file';
     savedAttachments.push({
       path: filePath,
       name: safeName,
       kind,
       mimeType,
-      size: attachmentBuffer.byteLength,
+      size: finalBuffer.byteLength,
       ...(pastedText ? { characterCount: text?.length ?? 0 } : {}),
       ...(pastedText && text !== undefined && text.length <= maximumTaskRestorableTextCharacters ? { restorableText: text } : {}),
-      ...(kind === 'image' ? { previewUrl: buildTaskAttachmentPreviewDataUrl(attachmentBuffer, mimeType) } : {}),
+      ...(kind === 'image' ? { previewUrl: buildTaskAttachmentPreviewDataUrl(finalBuffer, mimeType) } : {}),
     });
   }
   return savedAttachments;

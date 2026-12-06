@@ -29,6 +29,7 @@ import {
   type ZeusTaskRecord,
 } from '@zeus/storage';
 import type { SecretStore } from './securityCore.js';
+import { optimizeIngestedMediaBuffer } from './modelMediaOptimization.js';
 import {
   createTelegramBotMessageClient,
   createTelegramLongPollingClient,
@@ -1809,22 +1810,39 @@ export class ImTelegramService {
       const bytes = await downloadTelegramRemoteFile({ token, filePath: remote.filePath, maximumBytes: imAttachmentLimits.maximumFileBytes });
       total += bytes.byteLength;
       if (total > imAttachmentLimits.maximumIntentBytes) throw imError('ZEUS_IM_ATTACHMENT_TOTAL_EXCEEDED', '单次附件总量不能超过 100 MiB。', 413);
-      const mime = sniffMime(bytes, attachment);
-      const baseName = safeAttachmentName(attachment, index, mime);
-      const name = baseName;
+      const rawMime = sniffMime(bytes, attachment);
+      const rawName = safeAttachmentName(attachment, index, rawMime);
+      const optimized = await optimizeIngestedMediaBuffer({ bytes: Buffer.from(bytes), fileName: rawName, mime: rawMime });
+      const finalBytes: Uint8Array = optimized.optimized ? optimized.bytes : bytes;
+      const mime = optimized.optimized ? optimized.mime : rawMime;
+      // 压缩产物文件名绑定源字节短哈希，保证崩溃恢复遇 EEXIST 时仍区分来源内容而不受编码器微差影响。
+      const name = optimized.optimized
+        ? (() => {
+            const extension = extname(optimized.fileName);
+            const stem = extension ? optimized.fileName.slice(0, -extension.length) : optimized.fileName;
+            const sourceShortHash = createHash('sha256').update(bytes).digest('hex').slice(0, 12);
+            return `${stem}-${sourceShortHash}${extension}`;
+          })()
+        : rawName;
       const localPath = resolve(realIntentRoot, name);
       if (!isPathInside(localPath, realIntentRoot)) throw imError('ZEUS_IM_ATTACHMENT_PATH_INVALID', '附件文件名未通过路径身份校验。', 400);
+      let expectedSize = finalBytes.byteLength;
       try {
-        await writeFile(localPath, bytes, { flag: 'wx' });
+        await writeFile(localPath, finalBytes, { flag: 'wx' });
       } catch (error) {
         if (!(error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST')) throw error;
         const existing = await readFile(localPath);
-        if (!sameBytes(existing, bytes)) throw imError('ZEUS_IM_ATTACHMENT_INTEGRITY_FAILED', '恢复中的附件与已下载文件身份不一致。', 409);
+        if (optimized.optimized) {
+          if (existing.byteLength === 0) throw imError('ZEUS_IM_ATTACHMENT_INTEGRITY_FAILED', '恢复中的附件与已下载文件身份不一致。', 409);
+          expectedSize = existing.byteLength;
+        } else if (!sameBytes(existing, finalBytes)) {
+          throw imError('ZEUS_IM_ATTACHMENT_INTEGRITY_FAILED', '恢复中的附件与已下载文件身份不一致。', 409);
+        }
       }
       const realFile = await realpath(localPath);
       const fileStat = await stat(realFile);
-      if (!isPathInside(realFile, realAllowedRoot) || !fileStat.isFile() || fileStat.size !== bytes.byteLength) throw imError('ZEUS_IM_ATTACHMENT_INTEGRITY_FAILED', '附件未通过真实路径、类型或实际大小校验。', 409);
-      downloaded.push({ name, mime, size: bytes.byteLength, localPath: realFile });
+      if (!isPathInside(realFile, realAllowedRoot) || !fileStat.isFile() || fileStat.size !== expectedSize) throw imError('ZEUS_IM_ATTACHMENT_INTEGRITY_FAILED', '附件未通过真实路径、类型或实际大小校验。', 409);
+      downloaded.push({ name, mime, size: expectedSize, localPath: realFile });
     }
     return downloaded;
   }

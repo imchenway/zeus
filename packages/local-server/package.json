@@ -13,6 +13,10 @@
       "types": "./dist/conversationAttachmentGrant.d.ts",
       "import": "./dist/conversationAttachmentGrant.js"
     },
+    "./model-media-optimization": {
+      "types": "./dist/modelMediaOptimization.d.ts",
+      "import": "./dist/modelMediaOptimization.js"
+    },
     "./conversation-snapshot-v2-api": {
       "types": "./dist/conversationSnapshotV2Api.d.ts",
       "import": "./dist/conversationSnapshotV2Api.js"
