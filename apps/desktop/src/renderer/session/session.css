@@ -14369,6 +14369,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   }
 
   .session-codex-parity-v1 .session-composer-model-dropdown .zeus-select-value,
+  .session-codex-parity-v1 .session-composer-model-dropdown .zeus-select-trigger-suffix,
   .session-codex-parity-v1 .session-composer-model-dropdown .zeus-select-chevron {
     display: none;
   }

@@ -973,6 +973,7 @@ export function TaskModelPushModal(props: {
                   value={modelValue}
                   options={modelPresentation.options}
                   pinning={modelPresentation.pinning}
+                  groupRail={modelPresentation.groupRail}
                   triggerLabel={modelValue ? modelPresentation.triggerLabel : zh ? '选择或接入模型' : 'Choose or connect a model'}
                   triggerIcon={modelValue ? modelProviderOptionForRef(modelValue).icon : undefined}
                   onChange={onModelChange}

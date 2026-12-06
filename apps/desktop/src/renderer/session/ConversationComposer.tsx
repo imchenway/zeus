@@ -27,7 +27,7 @@ import { CollaborationModeControl } from './CollaborationModeControl.js';
 import { ConversationComposerAttachments } from './ConversationComposerAttachments.js';
 import { ContextUsageIndicator } from './ContextUsageIndicator.js';
 import { IconTooltip } from '../ui/IconTooltip.js';
-import { ServiceTierSelect } from './ServiceTierSelect.js';
+import { ComposerModelEnergyDeck, ComposerModelTriggerMeta } from './ComposerModelEnergyDeck.js';
 import { conversationSuggestionModelRef, resolveModelCapability } from './modelSelection.js';
 import { useConversationInputResources } from './useConversationInputResources.js';
 import { normalizeServiceTierSelection, selectionFromEffectiveServiceTier, serviceTierSelectionValue, serviceTierWireOverride } from './serviceTierSelection.js';
@@ -213,7 +213,6 @@ export function ConversationComposer(props: ConversationComposerProps) {
   const modelSelectionWritable = !settingsLoading && props.readOnly !== true && props.inputBlocked !== true && modelPresentation.options.length > 0;
   const modelOptions = modelPresentation.options;
   const selectedModelLabel = settingsLoading && !selectedModel ? (props.language === 'zh-CN' ? '读取中…' : 'Loading…') : modelPresentation.triggerLabel || copy.unsynced;
-  const effortOptions = selectedCapability?.supportedReasoningEfforts.map((effort) => ({ value: effort, label: effort })) ?? [];
   const inputResources = useConversationInputResources({
     attachments: props.state.attachments,
     language: props.language === 'zh-CN' ? 'zh-CN' : 'en',
@@ -627,34 +626,50 @@ export function ConversationComposer(props: ConversationComposerProps) {
                 unifiedUsage={props.state.unifiedUsage}
                 language={props.language}
               />
-              <ServiceTierSelect
-                language={props.language}
-                model={selectedCapability}
-                value={selectedServiceTier}
-                disabled={!settingsWritable}
-                onChange={(selection) => {
-                  setSelectedServiceTier(selection);
-                  return props.onRuntimeSettingsChange?.({
-                    contextCapacityTokens: selectedCapacity,
-                    model: effectiveModel,
-                    effort: selectedEffort,
-                    ...serviceTierWireOverride(selection),
-                    permissionMode: props.permissionMode,
-                    collaborationMode: props.collaborationMode,
-                  });
-                }}
-              />
               <ComposerDropdown
                 label={copy.model}
                 triggerLabel={`${copy.model}：${selectedModelLabel}`}
                 displayLabel={selectedModelLabel}
                 // 当前选择暂时没有目录选项时，用通用图标保留模型入口。
                 triggerIcon={<ModelBrainIcon />}
+                triggerSuffix={<ComposerModelTriggerMeta language={props.language} model={selectedCapability} effort={selectedEffort} serviceTier={selectedServiceTier} />}
                 className="session-composer-model-dropdown"
                 triggerRef={modelTriggerRef}
                 value={effectiveModel}
                 options={modelOptions}
                 pinning={modelPresentation.pinning}
+                groupRail={modelPresentation.groupRail}
+                footer={
+                  <ComposerModelEnergyDeck
+                    language={props.language}
+                    model={selectedCapability}
+                    effort={selectedEffort}
+                    serviceTier={selectedServiceTier}
+                    disabled={!settingsWritable}
+                    onEffortChange={(effort) => {
+                      setSelectedEffort(effort);
+                      return props.onRuntimeSettingsChange?.({
+                        contextCapacityTokens: selectedCapacity,
+                        model: effectiveModel,
+                        effort,
+                        ...serviceTierWireOverride(selectedServiceTier),
+                        permissionMode: props.permissionMode,
+                        collaborationMode: props.collaborationMode,
+                      });
+                    }}
+                    onServiceTierChange={(selection) => {
+                      setSelectedServiceTier(selection);
+                      return props.onRuntimeSettingsChange?.({
+                        contextCapacityTokens: selectedCapacity,
+                        model: effectiveModel,
+                        effort: selectedEffort,
+                        ...serviceTierWireOverride(selection),
+                        permissionMode: props.permissionMode,
+                        collaborationMode: props.collaborationMode,
+                      });
+                    }}
+                  />
+                }
                 disabled={!modelSelectionWritable}
                 searchable
                 searchPlaceholder={copy.searchModel}
@@ -706,27 +721,6 @@ export function ConversationComposer(props: ConversationComposerProps) {
                   });
                 }}
               />
-              {effortOptions.length > 0 ? (
-                <ComposerDropdown
-                  label={copy.effort}
-                  triggerLabel={`${copy.effort}：${selectedEffort || '…'}`}
-                  className="session-composer-effort-dropdown"
-                  value={selectedEffort}
-                  options={effortOptions}
-                  disabled={!settingsWritable}
-                  onChange={(effort) => {
-                    setSelectedEffort(effort);
-                    return props.onRuntimeSettingsChange?.({
-                      contextCapacityTokens: selectedCapacity,
-                      model: effectiveModel,
-                      effort,
-                      ...serviceTierWireOverride(selectedServiceTier),
-                      permissionMode: props.permissionMode,
-                      collaborationMode: props.collaborationMode,
-                    });
-                  }}
-                />
-              ) : null}
             </span>
             <span className="session-primary-command-slot" data-primary-command-slot="true">
               {showSendCommand ? (

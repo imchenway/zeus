@@ -18,6 +18,10 @@ export interface ZeusSelectOption<T extends string> {
   color?: string;
   disabled?: boolean;
   group?: string;
+  /** 分组对应的真实供应商连接身份，供底部只读额度条精确匹配。 */
+  groupSourceId?: string;
+  /** 紧跟标题的紧凑能力标签，如 1M、高速、Flash。 */
+  badges?: readonly string[];
   searchText?: string;
   /** 置顶后仍显示来源，避免不同供应商的同名选项混淆。 */
   description?: string;
@@ -37,6 +41,14 @@ export interface ZeusSelectPinning {
   saveErrorLabel: string;
 }
 
+/** 可选的左侧分组快捷栏；多分组且空间足够时支持悬停切换，并可在底栏展示当前分组只读额度。 */
+export interface ZeusSelectGroupRail {
+  /** 左侧分组栏的无障碍名称。 */
+  ariaLabel: string;
+  /** 可选的最底部只读额度栏渲染器，随当前悬停分组动态切换。 */
+  renderQuota?: (context: { activeSourceId: string; selectedSourceId: string; open: boolean }) => ReactNode;
+}
+
 export interface ZeusSelectProps<T extends string> {
   ariaLabel: string;
   ariaDescribedBy?: string;
@@ -46,6 +58,8 @@ export interface ZeusSelectProps<T extends string> {
   onChange: (value: T) => void;
   triggerLabel?: string;
   triggerIcon?: ReactNode;
+  /** 触发器文字后的紧凑状态标记（如加速闪电与当前推理档位）。 */
+  triggerSuffix?: ReactNode;
   triggerClassName?: string;
   triggerTitle?: string;
   /** 显式功能提示优先于 triggerTitle，两种入口均使用统一延迟气泡。 */
@@ -65,6 +79,8 @@ export interface ZeusSelectProps<T extends string> {
   popoverArrowAlignment?: 'start' | 'center' | 'end';
   /** 启用后使用包含选择与置顶按钮的对话框，避免在选项内嵌套按钮。 */
   pinning?: ZeusSelectPinning;
+  /** 启用后在多分组且宽屏时展示左侧分组快捷栏，支持悬停零点击切换。 */
+  groupRail?: ZeusSelectGroupRail;
   /** 弹层的局部外观，不影响同一选择器的其他使用位置。 */
   popoverClassName?: string;
   /** 列表之外的标题和操作区域，清除操作不应作为可选值。 */
@@ -84,6 +100,40 @@ interface ZeusSelectPopoverLayout {
   width: number;
   arrowLeft: number;
   placement: 'top' | 'bottom';
+  /** 当前可用宽度足够时启用双栏分组模式。 */
+  dualPane: boolean;
+}
+
+/** 左侧快捷栏置顶分组的内部键值，与真实供应商名称隔离。 */
+const pinnedRailKey = '__zeus_select_pinned__';
+/** 双栏最小可用宽度（CSS 像素），窄于此值自动退回单列。 */
+const groupRailMinPopoverWidth = 400;
+/** 双栏紧凑模式默认宽度（CSS 像素），保证底部通栏额度单行舒展。 */
+const groupRailDefaultWidth = 458;
+/** 鼠标斜向移向右栏列表时的防误触保护时长（毫秒）。 */
+const groupRailAimDelayMs = 170;
+
+interface PointerPoint {
+  x: number;
+  y: number;
+}
+
+function triangleCross(p1: PointerPoint, p2: PointerPoint, p3: PointerPoint): number {
+  return (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+}
+
+/** 判断指针是否正从左栏斜向移向右栏列表，避免擦过相邻分组时误切。 */
+function isMovingTowardRightPane(current: PointerPoint, trail: readonly PointerPoint[], listbox: HTMLElement | null): boolean {
+  if (trail.length < 2 || !listbox) return false;
+  const prev = trail[0]!;
+  if (current.x <= prev.x + 1) return false;
+  const rect = listbox.getBoundingClientRect();
+  const topCorner: PointerPoint = { x: rect.left, y: rect.top - 12 };
+  const bottomCorner: PointerPoint = { x: rect.left, y: rect.bottom + 12 };
+  const d1 = triangleCross(current, prev, topCorner);
+  const d2 = triangleCross(current, topCorner, bottomCorner);
+  const d3 = triangleCross(current, bottomCorner, prev);
+  return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
 }
 
 const tabbableSelector = ['a[href]', 'button:not([disabled])', 'input:not([disabled]):not([type="hidden"])', 'select:not([disabled])', 'textarea:not([disabled])', '[contenteditable="true"]', '[tabindex]:not([tabindex="-1"])'].join(',');
@@ -162,7 +212,11 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
   const fallbackTriggerRef = useRef<HTMLButtonElement | null>(null);
   const triggerRef = props.triggerRef ?? fallbackTriggerRef;
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const listboxRef = useRef<HTMLSpanElement | null>(null);
   const optionRefs = useRef(new Map<T, HTMLButtonElement>());
+  const railButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const pointerTrailRef = useRef<PointerPoint[]>([]);
+  const aimTimerRef = useRef<number | undefined>(undefined);
   const popoverContentWidthRef = useRef(0);
   const enabledOptions = useMemo(() => props.options.filter((option) => !option.disabled), [props.options]);
   const selectedValues = useMemo(() => new Set(props.selectedValues), [props.selectedValues]);
@@ -180,6 +234,8 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
   /** 只有持久化成功才更新置顶状态。 */
   const [pinSaveFailed, setPinSaveFailed] = useState(false);
   const [popoverLayout, setPopoverLayout] = useState<ZeusSelectPopoverLayout | null>(null);
+  /** 左侧分组栏当前停靠的分组键（置顶区或具体供应商名）。 */
+  const [activeRailGroup, setActiveRailGroup] = useState('');
   /** 已不可用的身份只保留偏好，不重新插入当前可选目录。 */
   const pinnedOptions = useMemo(() => {
     if (!props.pinning) return [];
@@ -187,9 +243,60 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
     const pinned = new Set(pinnedValues);
     return props.options.filter((option) => !option.disabled && pinned.has(option.value));
   }, [pinnedValues, props.options, props.pinning]);
+  /** 提取多分组目录与无分组前置项（如项目默认模型），供左侧快捷栏和右栏顶部复用。 */
+  const { providerGroups, ungroupedOptions } = useMemo(() => {
+    const groupMap = new Map<string, { key: string; label: string; icon?: ReactNode; sourceId?: string; options: ZeusSelectOption<T>[] }>();
+    const ungrouped: ZeusSelectOption<T>[] = [];
+    for (const option of props.options) {
+      if (!option.group) {
+        ungrouped.push(option);
+        continue;
+      }
+      const existing = groupMap.get(option.group);
+      if (existing) {
+        existing.options.push(option);
+        if (!existing.sourceId && option.groupSourceId) existing.sourceId = option.groupSourceId;
+      } else {
+        groupMap.set(option.group, { key: option.group, label: option.group, icon: option.icon, sourceId: option.groupSourceId, options: [option] });
+      }
+    }
+    return { providerGroups: [...groupMap.values()], ungroupedOptions: ungrouped };
+  }, [props.options]);
+  const hasMultipleGroups = Boolean(props.groupRail && providerGroups.length > 1);
+  const isSearching = Boolean(searchable && query.trim());
+  /** 首次隐藏测量按双栏试算，避免宽屏打开首帧先按单列高度定位再跳动。 */
+  const dualPaneLayout = hasMultipleGroups && (popoverLayout ? popoverLayout.dualPane : true);
+  const showGroupRail = dualPaneLayout && !isSearching;
+  const railEntries = useMemo(() => {
+    if (!hasMultipleGroups) return [];
+    const isSelected = (option: ZeusSelectOption<T>) => (multiple ? selectedValues.has(option.value) : option.value === props.value);
+    const entries: Array<{ key: string; label: string; icon?: ReactNode; isPinned: boolean; hasSelected: boolean }> = [];
+    if (props.pinning && pinnedOptions.length > 0) {
+      entries.push({ key: pinnedRailKey, label: props.pinning.groupLabel, isPinned: true, hasSelected: pinnedOptions.some(isSelected) });
+    }
+    for (const group of providerGroups) {
+      entries.push({ key: group.key, label: group.label, icon: group.icon, isPinned: false, hasSelected: group.options.some(isSelected) });
+    }
+    return entries;
+  }, [hasMultipleGroups, multiple, pinnedOptions, props.pinning, props.value, providerGroups, selectedValues]);
+  /** 兜底确保左侧当前分组始终有效；取消最后一项置顶时自动落回当前模型所属供应商。 */
+  const effectiveRailGroup = useMemo(() => {
+    if (!showGroupRail) return '';
+    if (railEntries.some((entry) => entry.key === activeRailGroup)) return activeRailGroup;
+    if (props.pinning && pinnedOptions.length > 0) return pinnedRailKey;
+    const selectedGroup = props.options.find((option) => option.value === props.value)?.group;
+    return selectedGroup && railEntries.some((entry) => entry.key === selectedGroup) ? selectedGroup : (railEntries[0]?.key ?? '');
+  }, [activeRailGroup, pinnedOptions.length, props.options, props.pinning, props.value, railEntries, showGroupRail]);
   /** 置顶项只出现一次，未置顶项沿用业务原有分组顺序。 */
   const orderedOptions = useMemo(() => [...pinnedOptions, ...props.options.filter((option) => !pinnedOptions.includes(option))], [pinnedOptions, props.options]);
-  const visibleOptions = useMemo(() => (searchable ? filterSelectOptions(orderedOptions, query) : orderedOptions), [orderedOptions, query, searchable]);
+  const visibleOptions = useMemo(() => {
+    if (isSearching) return filterSelectOptions(orderedOptions, query);
+    if (showGroupRail) {
+      const railItems = effectiveRailGroup === pinnedRailKey ? pinnedOptions : (providerGroups.find((group) => group.key === effectiveRailGroup)?.options ?? []);
+      return [...ungroupedOptions, ...railItems];
+    }
+    return orderedOptions;
+  }, [effectiveRailGroup, isSearching, orderedOptions, pinnedOptions, providerGroups, query, showGroupRail, ungroupedOptions]);
   const enabledVisibleOptions = useMemo(() => visibleOptions.filter((option) => !option.disabled), [visibleOptions]);
   const rootId = `zeus-select-${generatedId}`;
   const listboxId = `${rootId}-listbox`;
@@ -197,8 +304,30 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
   const activeOptionId = activeOptionIndex >= 0 ? `${listboxId}-option-${activeOptionIndex}` : undefined;
   const searchPlaceholder = props.searchPlaceholder ?? props.ariaLabel;
   const emptyLabel = props.emptyLabel ?? 'No matching options';
+  const dialogPopover = Boolean(props.pinning || props.groupRail);
+  const compositePopover = Boolean(dialogPopover || props.header || props.footer);
 
   const focusOption = (value: T) => focusElement(optionRefs.current.get(value));
+
+  const clearAimTimer = useCallback(() => {
+    if (aimTimerRef.current !== undefined) {
+      window.clearTimeout(aimTimerRef.current);
+      aimTimerRef.current = undefined;
+    }
+  }, [window]);
+
+  const switchRailGroup = useCallback(
+    (key: string) => {
+      clearAimTimer();
+      setActiveRailGroup((current) => {
+        if (current !== key && listboxRef.current) listboxRef.current.scrollTop = 0;
+        return key;
+      });
+    },
+    [clearAimTimer],
+  );
+
+  useEffect(() => () => clearAimTimer(), [clearAimTimer]);
 
   const focusAdjacentTabStop = (direction: 1 | -1): boolean => {
     const trigger = triggerRef.current;
@@ -227,12 +356,20 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
     const minLeft = Math.max(0, boundaryRect?.left ?? 0) + viewportPadding;
     /** 右侧留白同时受窗口和所属面板约束，单位为 CSS 像素。 */
     const maxRight = Math.min(window.innerWidth, boundaryRect?.right ?? window.innerWidth) - viewportPadding;
-    /** 模型长名称截断显示，避免单个长名称把菜单撑成横跨页面的大面板。 */
-    const maxWidth = Math.max(0, Math.min(maxRight - minLeft, props.pinning ? 360 : Number.POSITIVE_INFINITY));
-    if (popoverRef.current) {
-      popoverContentWidthRef.current = Math.max(popoverContentWidthRef.current, measurePopoverContentWidth(popoverRef.current, maxWidth));
+    const availableWidth = Math.max(0, maxRight - minLeft);
+    const dualPane = Boolean(hasMultipleGroups && availableWidth >= groupRailMinPopoverWidth);
+    let width: number;
+    if (dualPane) {
+      /** 双栏采用稳定宽度，悬停切换供应商或搜索时浮层不左右跳动。 */
+      width = Math.min(Math.max(triggerRect.width, props.popoverMinWidth ?? 0, groupRailDefaultWidth), availableWidth);
+    } else {
+      /** 模型长名称截断显示，避免单个长名称把菜单撑成横跨页面的大面板。 */
+      const maxWidth = Math.max(0, Math.min(availableWidth, props.pinning ? 360 : Number.POSITIVE_INFINITY));
+      if (popoverRef.current) {
+        popoverContentWidthRef.current = Math.max(popoverContentWidthRef.current, measurePopoverContentWidth(popoverRef.current, maxWidth));
+      }
+      width = Math.min(Math.max(triggerRect.width, props.popoverMinWidth ?? 0, popoverContentWidthRef.current), maxWidth);
     }
-    const width = Math.min(Math.max(triggerRect.width, props.popoverMinWidth ?? 0, popoverContentWidthRef.current), maxWidth);
     const left = Math.min(Math.max(triggerRect.left, minLeft), Math.max(minLeft, maxRight - width));
     const triggerInset = Math.min(14, triggerRect.width / 2);
     const arrowAnchor = props.popoverArrowAlignment === 'start' ? triggerRect.left + triggerInset : props.popoverArrowAlignment === 'end' ? triggerRect.right - triggerInset : triggerRect.left + triggerRect.width / 2;
@@ -249,16 +386,26 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
       width,
       arrowLeft,
       placement,
+      dualPane,
     };
     setPopoverLayout((currentLayout) => {
-      if (currentLayout?.top === nextLayout.top && currentLayout.left === nextLayout.left && currentLayout.width === nextLayout.width && currentLayout.arrowLeft === nextLayout.arrowLeft && currentLayout.placement === nextLayout.placement) {
+      if (
+        currentLayout?.top === nextLayout.top &&
+        currentLayout.left === nextLayout.left &&
+        currentLayout.width === nextLayout.width &&
+        currentLayout.arrowLeft === nextLayout.arrowLeft &&
+        currentLayout.placement === nextLayout.placement &&
+        currentLayout.dualPane === nextLayout.dualPane
+      ) {
         return currentLayout;
       }
       return nextLayout;
     });
-  }, [props.popoverArrowAlignment, props.popoverBoundarySelector, props.popoverMinWidth, props.pinning]);
+  }, [hasMultipleGroups, props.popoverArrowAlignment, props.popoverBoundarySelector, props.popoverMinWidth, props.pinning]);
 
   const closeListbox = (restoreFocus = true) => {
+    clearAimTimer();
+    pointerTrailRef.current = [];
     setOpen(false);
     if (restoreFocus) focusElement(triggerRef.current ?? undefined);
     props.onOpenChange?.(false);
@@ -270,10 +417,18 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
     const resolvedActiveValue = filtered.some((option) => option.value === nextActiveValue) ? nextActiveValue : (filtered[0]?.value ?? enabledOptions[0]?.value);
     if (resolvedActiveValue === undefined) return;
     setQuery(initialQuery);
-    if (props.pinning) setPinnedValues(readPinnedValues(props.pinning.storageKey));
+    const nextPinnedValues = props.pinning ? readPinnedValues(props.pinning.storageKey) : [];
+    if (props.pinning) setPinnedValues(nextPinnedValues);
+    if (hasMultipleGroups) {
+      const nextPinnedSet = new Set(nextPinnedValues);
+      const hasPinned = Boolean(props.pinning && props.options.some((option) => !option.disabled && nextPinnedSet.has(option.value)));
+      const targetGroup = props.options.find((option) => option.value === resolvedActiveValue)?.group;
+      setActiveRailGroup(hasPinned ? pinnedRailKey : (targetGroup ?? providerGroups[0]?.key ?? ''));
+    }
     setPinSaveFailed(false);
     setActiveValue(resolvedActiveValue);
     popoverContentWidthRef.current = 0;
+    pointerTrailRef.current = [];
     setPopoverLayout(null);
     setOpen(true);
     props.onOpenChange?.(true);
@@ -304,10 +459,14 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
       setPinnedValues(next);
       setPinSaveFailed(false);
       window.requestAnimationFrame(() => {
-        button.focus({ preventScroll: true });
-        // 新置顶先展示顶部分组；大量置顶时仍确保当前图钉处于可见区域。
-        if (next.includes(option.value)) popoverRef.current?.querySelector('.zeus-select-listbox')?.scrollTo({ top: 0 });
-        button.scrollIntoView({ block: 'nearest' });
+        if (button.isConnected) {
+          button.focus({ preventScroll: true });
+          // 单列模式新置顶先展示顶部分组；双栏在具体供应商内保持当前滚动位置。
+          if (!showGroupRail && next.includes(option.value)) listboxRef.current?.scrollTo({ top: 0 });
+          button.scrollIntoView({ block: 'nearest' });
+        } else {
+          focusElement(optionRefs.current.values().next().value ?? searchRef.current ?? undefined);
+        }
       });
     } catch {
       setPinSaveFailed(true);
@@ -326,14 +485,14 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
     }
   };
 
-  /** 顶部操作、选项、置顶与底部开关共用 Tab 顺序，并支持任意非输入焦点键入自动回流搜索框。 */
+  /** 顶部操作、分组栏、选项、置顶与底部开关共用 Tab 顺序，并支持任意非输入焦点键入自动回流搜索框。 */
   const handlePopoverKeyDown = (event: ReactKeyboardEvent<HTMLSpanElement>) => {
     if (event.defaultPrevented) return;
-    if ((props.pinning || props.header || props.footer) && event.key === 'Escape') {
+    if (compositePopover && event.key === 'Escape') {
       handleEscape(event);
       return;
     }
-    if ((props.pinning || props.header || props.footer) && event.key === 'Tab') {
+    if (compositePopover && event.key === 'Tab') {
       event.preventDefault();
       /** 普通列表保留单焦点导航，置顶对话框保留每个可用按钮的停靠点。 */
       const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(tabbableSelector)).filter((element) => element.tabIndex >= 0 && !element.matches(':disabled, [aria-disabled="true"]') && element.checkVisibility());
@@ -393,9 +552,33 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
     }
   };
 
+  const handleRailKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.key === 'Escape') {
+      handleEscape(event);
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? railEntries.length - 1 : Math.min(Math.max(index + (event.key === 'ArrowDown' ? 1 : -1), 0), railEntries.length - 1);
+      const nextEntry = railEntries[nextIndex];
+      if (nextEntry) {
+        switchRailGroup(nextEntry.key);
+        focusElement(railButtonRefs.current.get(nextEntry.key));
+      }
+    } else if (event.key === 'ArrowRight' || event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      const firstOption = enabledVisibleOptions[0]?.value;
+      if (firstOption !== undefined) {
+        setActiveValue(firstOption);
+        focusOption(firstOption);
+      }
+    }
+  };
+
   const handleOptionKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, option: ZeusSelectOption<T>) => {
     if (event.key === 'Escape') {
       handleEscape(event);
+    } else if (showGroupRail && event.key === 'ArrowLeft') {
+      event.preventDefault();
+      focusElement(railButtonRefs.current.get(effectiveRailGroup));
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       moveActiveOption(1);
@@ -411,7 +594,7 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       if (!option.disabled) selectOption(option.value);
-    } else if (event.key === 'Tab' && !props.pinning && !props.header && !props.footer) {
+    } else if (event.key === 'Tab' && !compositePopover) {
       event.preventDefault();
       closeListbox(false);
       if (!focusAdjacentTabStop(event.shiftKey ? -1 : 1)) focusElement(triggerRef.current ?? undefined);
@@ -448,7 +631,7 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
         event.preventDefault();
         selectOption(activeOption.value);
       }
-    } else if (event.key === 'Tab' && !props.pinning && !props.header && !props.footer) {
+    } else if (event.key === 'Tab' && !compositePopover) {
       event.preventDefault();
       closeListbox(false);
       if (!focusAdjacentTabStop(event.shiftKey ? -1 : 1)) focusElement(triggerRef.current ?? undefined);
@@ -481,7 +664,13 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
       window.removeEventListener('resize', syncPopoverLayout);
       document.removeEventListener('scroll', syncPopoverLayout, true);
     };
-  }, [open, props.popoverBoundarySelector, searchPlaceholder, searchable, syncPopoverLayout, visibleOptions]);
+  }, [dualPaneLayout ? null : visibleOptions, open, props.popoverBoundarySelector, searchPlaceholder, searchable, syncPopoverLayout]);
+
+  useEffect(() => {
+    if (showGroupRail && effectiveRailGroup && activeRailGroup !== effectiveRailGroup) {
+      setActiveRailGroup(effectiveRailGroup);
+    }
+  }, [activeRailGroup, effectiveRailGroup, showGroupRail]);
 
   // 只在打开时自动聚焦；方向键移动后不能把焦点抢回搜索框。
   useEffect(() => {
@@ -501,16 +690,145 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
 
   const portalHost = typeof document === 'undefined' ? null : (rootRef.current?.closest('.macos-ai-app') ?? document.body);
   useNativeViewportOverlay(popoverRef, popoverPresent);
+  const activeRailLabel = effectiveRailGroup === pinnedRailKey ? props.pinning?.groupLabel : effectiveRailGroup;
+  const selectedSourceId = selectedOption?.groupSourceId ?? '';
+  const activeSourceId = showGroupRail
+    ? effectiveRailGroup === pinnedRailKey
+      ? selectedSourceId
+      : (providerGroups.find((group) => group.key === effectiveRailGroup)?.sourceId ?? '')
+    : selectedSourceId;
+  const listbox = (
+    <span
+      ref={listboxRef}
+      id={listboxId}
+      className="zeus-select-listbox"
+      role={props.pinning ? 'list' : 'listbox'}
+      aria-label={props.ariaLabel}
+      aria-multiselectable={(!props.pinning && multiple) || undefined}
+      onPointerEnter={showGroupRail ? clearAimTimer : undefined}
+    >
+      {visibleOptions.length > 0 ? (
+        visibleOptions.map((option, index) => {
+          const selected = multiple ? selectedValues.has(option.value) : option.value === props.value;
+          /** 置顶区与供应商区分开判断，避免名称碰巧相同时合并标题。 */
+          const pinned = pinnedOptions.includes(option);
+          /** 跨供应商置顶使用统一标题，来源仍显示在模型名称下面。 */
+          const group = pinned ? props.pinning?.groupLabel : option.group;
+          /** 操作文案包含来源与能力标签，读屏与悬停均能区分同名模型。 */
+          const badgeText = option.badges?.length ? ` ${option.badges.join(' ')}` : '';
+          const optionLabel = `${option.description ?? option.group ?? ''} ${option.label}${badgeText}`.trim();
+          /** 双栏切到单一供应商时隐藏每行下方重复的供应商小字，仅置顶区、搜索和单列保留。 */
+          const showDescription = !showGroupRail || effectiveRailGroup === pinnedRailKey;
+          const isRailGroupStart = showGroupRail && index === ungroupedOptions.length;
+          return (
+            <Fragment key={option.value}>
+              {isRailGroupStart && ungroupedOptions.length > 0 ? <span className="zeus-select-group-divider" role="presentation" /> : null}
+              {isRailGroupStart && activeRailLabel ? (
+                <span className="zeus-select-pane-heading" role="presentation">
+                  {effectiveRailGroup === pinnedRailKey ? <PushPinIcon size={12} weight="fill" aria-hidden="true" /> : null}
+                  {activeRailLabel}
+                </span>
+              ) : null}
+              {!showGroupRail && group && (index === 0 || pinned !== pinnedOptions.includes(visibleOptions[index - 1]!) || (!pinned && visibleOptions[index - 1]?.group !== group)) ? (
+                <span className="zeus-select-option-group" role="presentation">
+                  {pinned ? <PushPinIcon size={12} weight="fill" aria-hidden="true" /> : null}
+                  {group}
+                </span>
+              ) : null}
+              <span className={props.pinning ? 'zeus-select-option-row' : undefined} role={props.pinning ? 'listitem' : 'presentation'}>
+                <Button
+                  unstyled
+                  ref={(element) => {
+                    if (element) optionRefs.current.set(option.value, element);
+                    else optionRefs.current.delete(option.value);
+                  }}
+                  id={`${listboxId}-option-${index}`}
+                  type="button"
+                  className="zeus-select-option"
+                  role={props.pinning ? undefined : 'option'}
+                  aria-label={optionLabel}
+                  aria-selected={props.pinning ? undefined : selected}
+                  aria-pressed={props.pinning ? selected : undefined}
+                  data-selected={selected}
+                  tabIndex={open && (props.pinning || option.value === activeValue) ? 0 : -1}
+                  disabled={option.disabled}
+                  data-value={option.value}
+                  data-icon-tooltip={optionLabel}
+                  data-icon-tooltip-provider={option.showIconInTrigger || undefined}
+                  onFocus={() => setActiveValue(option.value)}
+                  onClick={() => selectOption(option.value)}
+                  onKeyDown={(event) => handleOptionKeyDown(event, option)}
+                >
+                  {option.icon ? (
+                    <span className="zeus-select-option-icon" aria-hidden="true">
+                      {option.icon}
+                    </span>
+                  ) : null}
+                  {option.color ? <span className="zeus-select-option-color" style={{ backgroundColor: option.color }} aria-hidden="true" /> : null}
+                  <span className="zeus-select-option-label">
+                    {option.badges?.length ? (
+                      <span className="zeus-select-option-title-line">
+                        <span className="zeus-select-option-title-text">{option.label}</span>
+                        {option.badges.map((badge) => (
+                          <span className="zeus-select-option-badge" key={badge}>
+                            {badge}
+                          </span>
+                        ))}
+                      </span>
+                    ) : (
+                      option.label
+                    )}
+                    {showDescription && (option.description || (pinned && option.group)) ? <small className="zeus-select-option-description">{option.description ?? option.group}</small> : null}
+                  </span>
+                  <span className="zeus-select-option-check" aria-hidden="true">
+                    {selected ? '✓' : ''}
+                  </span>
+                </Button>
+                {props.pinning && option.value && !option.disabled ? (
+                  <Button
+                    unstyled
+                    type="button"
+                    className="zeus-select-pin"
+                    aria-label={`${pinned ? props.pinning.unpinLabel : props.pinning.pinLabel} ${optionLabel}`}
+                    data-icon-tooltip={`${pinned ? props.pinning.unpinLabel : props.pinning.pinLabel} ${optionLabel}`}
+                    data-icon-tooltip-provider={option.showIconInTrigger ? 'parent' : undefined}
+                    aria-pressed={pinned}
+                    onClick={(event) => togglePin(option, event.currentTarget)}
+                  >
+                    <PushPinIcon size={15} weight={pinned ? 'fill' : 'regular'} aria-hidden="true" />
+                  </Button>
+                ) : null}
+              </span>
+            </Fragment>
+          );
+        })
+      ) : (
+        <span className="zeus-select-empty" role="status">
+          {emptyLabel}
+        </span>
+      )}
+    </span>
+  );
   const popover = popoverPresent ? (
     <span className={portalHost === document.body ? 'macos-ai-app zeus-select-portal-root' : 'zeus-select-portal-root'} data-zeus-primitive="select-popover" data-control-size={props.size} inert={!open} aria-hidden={!open}>
       <span
         ref={popoverRef}
-        id={props.pinning ? `${rootId}-dialog` : undefined}
-        role={props.pinning ? 'dialog' : undefined}
-        aria-label={props.pinning ? props.ariaLabel : undefined}
+        id={dialogPopover ? `${rootId}-dialog` : undefined}
+        role={dialogPopover ? 'dialog' : undefined}
+        aria-label={dialogPopover ? props.ariaLabel : undefined}
         className={`zeus-select-popover${props.popoverClassName ? ` ${props.popoverClassName}` : ''}`}
         data-pinnable={props.pinning ? 'true' : undefined}
+        data-dual-pane={dualPaneLayout ? 'true' : undefined}
         onKeyDown={handlePopoverKeyDown}
+        onPointerMove={
+          showGroupRail
+            ? (event) => {
+                const trail = pointerTrailRef.current;
+                trail.push({ x: event.clientX, y: event.clientY });
+                if (trail.length > 3) trail.shift();
+              }
+            : undefined
+        }
         data-motion-surface="popover"
         data-motion-state={open ? 'open' : 'closing'}
         data-zeus-select-placement={popoverLayout?.placement ?? 'bottom'}
@@ -550,87 +868,63 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
             {props.pinning?.saveErrorLabel}
           </span>
         ) : null}
-        <span id={listboxId} className="zeus-select-listbox" role={props.pinning ? 'list' : 'listbox'} aria-label={props.ariaLabel} aria-multiselectable={(!props.pinning && multiple) || undefined}>
-          {visibleOptions.length > 0 ? (
-            visibleOptions.map((option, index) => {
-              const selected = multiple ? selectedValues.has(option.value) : option.value === props.value;
-              /** 置顶区与供应商区分开判断，避免名称碰巧相同时合并标题。 */
-              const pinned = pinnedOptions.includes(option);
-              /** 跨供应商置顶使用统一标题，来源仍显示在模型名称下面。 */
-              const group = pinned ? props.pinning?.groupLabel : option.group;
-              /** 操作文案包含来源，读屏与悬停均能区分同名模型。 */
-              const optionLabel = `${option.description ?? option.group ?? ''} ${option.label}`.trim();
-              return (
-                <Fragment key={option.value}>
-                  {group && (index === 0 || pinned !== pinnedOptions.includes(visibleOptions[index - 1]!) || (!pinned && visibleOptions[index - 1]?.group !== group)) ? (
-                    <span className="zeus-select-option-group" role="presentation">
-                      {pinned ? <PushPinIcon size={12} weight="fill" aria-hidden="true" /> : null}
-                      {group}
-                    </span>
-                  ) : null}
-                  <span className={props.pinning ? 'zeus-select-option-row' : undefined} role={props.pinning ? 'listitem' : 'presentation'}>
+        {dualPaneLayout ? (
+          <span className="zeus-select-split-body" data-searching={isSearching ? 'true' : undefined}>
+            {showGroupRail ? (
+              <span className="zeus-select-group-rail" role="tablist" aria-label={props.groupRail?.ariaLabel} aria-orientation="vertical" onPointerLeave={clearAimTimer}>
+                {railEntries.map((entry, index) => (
+                  <Fragment key={entry.key}>
+                    {index === 1 && railEntries[0]?.isPinned ? <span className="zeus-select-group-rail-divider" role="presentation" /> : null}
                     <Button
                       unstyled
                       ref={(element) => {
-                        if (element) optionRefs.current.set(option.value, element);
-                        else optionRefs.current.delete(option.value);
+                        if (element) railButtonRefs.current.set(entry.key, element);
+                        else railButtonRefs.current.delete(entry.key);
                       }}
-                      id={`${listboxId}-option-${index}`}
                       type="button"
-                      className="zeus-select-option"
-                      role={props.pinning ? undefined : 'option'}
-                      aria-label={optionLabel}
-                      aria-selected={props.pinning ? undefined : selected}
-                      aria-pressed={props.pinning ? selected : undefined}
-                      data-selected={selected}
-                      tabIndex={open && (props.pinning || option.value === activeValue) ? 0 : -1}
-                      disabled={option.disabled}
-                      data-value={option.value}
-                      data-icon-tooltip={optionLabel}
-                      data-icon-tooltip-provider={option.showIconInTrigger || undefined}
-                      onFocus={() => setActiveValue(option.value)}
-                      onClick={() => selectOption(option.value)}
-                      onKeyDown={(event) => handleOptionKeyDown(event, option)}
+                      role="tab"
+                      className="zeus-select-group-rail-item"
+                      aria-selected={entry.key === effectiveRailGroup}
+                      tabIndex={open && entry.key === effectiveRailGroup ? 0 : -1}
+                      data-icon-tooltip={entry.label}
+                      data-icon-tooltip-provider={entry.isPinned ? undefined : true}
+                      onPointerEnter={(event) => {
+                        if (entry.key === effectiveRailGroup) {
+                          clearAimTimer();
+                          return;
+                        }
+                        clearAimTimer();
+                        const point: PointerPoint = { x: event.clientX, y: event.clientY };
+                        const target = event.currentTarget;
+                        if (isMovingTowardRightPane(point, pointerTrailRef.current, listboxRef.current)) {
+                          aimTimerRef.current = window.setTimeout(() => {
+                            aimTimerRef.current = undefined;
+                            if (target.isConnected && target.matches(':hover')) switchRailGroup(entry.key);
+                          }, groupRailAimDelayMs);
+                        } else {
+                          switchRailGroup(entry.key);
+                        }
+                      }}
+                      onClick={() => switchRailGroup(entry.key)}
+                      onKeyDown={(event) => handleRailKeyDown(event, index)}
                     >
-                      {option.icon ? (
-                        <span className="zeus-select-option-icon" aria-hidden="true">
-                          {option.icon}
-                        </span>
-                      ) : null}
-                      {option.color ? <span className="zeus-select-option-color" style={{ backgroundColor: option.color }} aria-hidden="true" /> : null}
-                      <span className="zeus-select-option-label">
-                        {option.label}
-                        {option.description || (pinned && option.group) ? <small className="zeus-select-option-description">{option.description ?? option.group}</small> : null}
+                      <span className="zeus-select-group-rail-icon" aria-hidden="true">
+                        {entry.isPinned ? <PushPinIcon size={13} weight="fill" aria-hidden="true" /> : entry.icon}
                       </span>
-                      <span className="zeus-select-option-check" aria-hidden="true">
-                        {selected ? '✓' : ''}
-                      </span>
+                      <span className="zeus-select-group-rail-name">{entry.label}</span>
+                      {entry.hasSelected ? <span className="zeus-select-group-rail-dot" aria-hidden="true" /> : null}
                     </Button>
-                    {props.pinning && option.value && !option.disabled ? (
-                      <Button
-                        unstyled
-                        type="button"
-                        className="zeus-select-pin"
-                        aria-label={`${pinned ? props.pinning.unpinLabel : props.pinning.pinLabel} ${optionLabel}`}
-                        data-icon-tooltip={`${pinned ? props.pinning.unpinLabel : props.pinning.pinLabel} ${optionLabel}`}
-                        data-icon-tooltip-provider={option.showIconInTrigger ? 'parent' : undefined}
-                        aria-pressed={pinned}
-                        onClick={(event) => togglePin(option, event.currentTarget)}
-                      >
-                        <PushPinIcon size={15} weight={pinned ? 'fill' : 'regular'} aria-hidden="true" />
-                      </Button>
-                    ) : null}
-                  </span>
-                </Fragment>
-              );
-            })
-          ) : (
-            <span className="zeus-select-empty" role="status">
-              {emptyLabel}
-            </span>
-          )}
-        </span>
+                  </Fragment>
+                ))}
+              </span>
+            ) : null}
+            {listbox}
+          </span>
+        ) : (
+          listbox
+        )}
         {props.footer ? <span className="zeus-select-footer">{props.footer}</span> : null}
+        {props.groupRail?.renderQuota?.({ activeSourceId, selectedSourceId, open })}
       </span>
     </span>
   ) : null;
@@ -653,13 +947,13 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
         ref={triggerRef}
         type="button"
         className={props.triggerClassName ? `zeus-select-trigger ${props.triggerClassName}` : 'zeus-select-trigger'}
-        role={props.pinning ? undefined : 'combobox'}
+        role={dialogPopover ? undefined : 'combobox'}
         aria-label={props.ariaLabel}
         aria-describedby={props.ariaDescribedBy}
-        aria-haspopup={props.pinning ? 'dialog' : 'listbox'}
+        aria-haspopup={dialogPopover ? 'dialog' : 'listbox'}
         aria-expanded={open}
-        aria-controls={props.pinning ? `${rootId}-dialog` : listboxId}
-        aria-activedescendant={open && !props.pinning ? activeOptionId : undefined}
+        aria-controls={dialogPopover ? `${rootId}-dialog` : listboxId}
+        aria-activedescendant={open && !dialogPopover ? activeOptionId : undefined}
         data-icon-tooltip={props.triggerTooltip || props.triggerTitle}
         data-icon-tooltip-provider={selectedOption?.showIconInTrigger || undefined}
         disabled={props.disabled}
@@ -673,6 +967,7 @@ export function ZeusSelect<T extends string>(props: ZeusSelectProps<T>) {
         ) : null}
         {selectedOption?.color ? <span className="zeus-select-value-color" style={{ backgroundColor: selectedOption.color }} aria-hidden="true" /> : null}
         {props.hideSelectedLabel ? null : <span className="zeus-select-value">{props.triggerLabel ?? selectedOption?.label ?? props.value}</span>}
+        {!props.hideSelectedLabel && props.triggerSuffix ? <span className="zeus-select-trigger-suffix">{props.triggerSuffix}</span> : null}
         <span className="zeus-select-chevron" aria-hidden="true" />
       </Button>
       {popover && portalHost ? createPortal(popover, portalHost) : popover}

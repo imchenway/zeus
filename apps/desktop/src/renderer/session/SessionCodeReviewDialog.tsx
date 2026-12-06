@@ -239,6 +239,7 @@ export function SessionCodeReviewDialog(props: SessionCodeReviewDialogProps) {
                 value={modelPresentation.selectedId || form?.model || ''}
                 options={modelPresentation.options}
                 pinning={modelPresentation.pinning}
+                groupRail={modelPresentation.groupRail}
                 triggerLabel={modelPresentation.triggerLabel}
                 onChange={changeModel}
                 disabled={!form || modelPresentation.options.length === 0 || busy}

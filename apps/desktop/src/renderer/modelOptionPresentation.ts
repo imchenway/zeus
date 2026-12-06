@@ -1,8 +1,9 @@
 import { createElement } from 'react';
 import { compareModelNames, compareModelOptions, parseModelRef, resolveModelCapability } from '@zeus/shared';
 export { compareModelNames, compareModelOptions } from '@zeus/shared';
-import type { ZeusSelectOption, ZeusSelectPinning } from './ZeusSelect.js';
+import type { ZeusSelectGroupRail, ZeusSelectOption, ZeusSelectPinning } from './ZeusSelect.js';
 import { ModelProviderBadge } from './modelProviderAppearance.js';
+import { ModelProviderQuotaFooter } from './modelProviderQuota.js';
 
 export interface ModelOptionSource {
   id: string;
@@ -24,7 +25,7 @@ export interface PresentedModelGroup<Model extends ModelOptionSource> {
   models: readonly Model[];
 }
 
-export interface PresentedModelOption extends Pick<ZeusSelectOption<string>, 'icon' | 'showIconInTrigger'> {
+export interface PresentedModelOption extends Pick<ZeusSelectOption<string>, 'icon' | 'showIconInTrigger' | 'badges' | 'groupSourceId'> {
   value: string;
   label: string;
   group?: string;
@@ -54,10 +55,15 @@ export interface ModelOptionPresentation<Model extends ModelOptionSource> {
   showProviderGroups: boolean;
   /** 所有运行模型入口共享本机置顶身份。 */
   pinning: ZeusSelectPinning;
+  /** 多供应商启用左侧快捷栏，所有模型入口共用底部官方额度条。 */
+  groupRail: ZeusSelectGroupRail;
 }
 
 function providerName(model: ModelOptionSource, zh: boolean): string {
-  return model.sourceName?.trim() || (zh ? '未命名供应商' : 'Unnamed provider');
+  const name = model.sourceName?.trim();
+  if (!name) return zh ? '未命名供应商' : 'Unnamed provider';
+  /** 下拉与触发器中精简品牌前缀，避免在窄侧栏和工具栏截断核心名称。 */
+  return name.replace(/^Google\s+Antigravity$/iu, 'Antigravity');
 }
 
 function modelName(model: ModelOptionSource): string {
@@ -118,9 +124,11 @@ export function presentModelOptions<Model extends ModelOptionSource>(
       return {
         value: model.id,
         ...modelProviderOption(model),
-        label: badges.length > 0 ? `${displayName} · ${badges.join(' · ')}` : displayName,
+        label: displayName,
+        ...(badges.length > 0 ? { badges } : {}),
         ...(showProviderGroups ? { group: group.providerName } : {}),
-        searchText: `${group.providerName} ${displayName} ${model.model}${contextBadge ? ' 1M' : ''}`,
+        ...(model.sourceId ? { groupSourceId: model.sourceId } : {}),
+        searchText: `${model.sourceName ?? ''} ${group.providerName} ${displayName} ${model.model}${badges.length > 0 ? ` ${badges.join(' ')}` : ''}`,
         description: group.providerName,
       } satisfies PresentedModelOption;
     }),
@@ -144,6 +152,16 @@ export function presentModelOptions<Model extends ModelOptionSource>(
           ? '没有可运行模型'
           : 'No runnable models',
     showProviderGroups,
+    groupRail: {
+      ariaLabel: zh ? '供应商' : 'Providers',
+      renderQuota: ({ activeSourceId, selectedSourceId, open }) =>
+        createElement(ModelProviderQuotaFooter, {
+          sourceId: activeSourceId || undefined,
+          fallbackSourceId: selectedSourceId || undefined,
+          language,
+          open,
+        }),
+    },
     pinning: {
       storageKey: 'zeus.model-pins',
       groupLabel: zh ? '已置顶' : 'Pinned',

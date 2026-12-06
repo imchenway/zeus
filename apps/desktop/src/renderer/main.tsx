@@ -3,6 +3,7 @@ import { type ComponentProps, Profiler, useEffect, useSyncExternalStore } from '
 import { createRoot } from 'react-dom/client';
 import { RendererErrorBoundary } from './ErrorBoundary.js';
 import { ModelProviderAppearanceScope } from './modelProviderAppearance.js';
+import { ModelProviderQuotaScope } from './modelProviderQuota.js';
 import './modelProviderAppearance.css';
 import { createDashboardClient, type DashboardClient, type WorkspaceSnapshot, type ReadOnlyValidationIdentity, ZeusApiError } from './apiClient.js';
 import { openSourceInMain, revealProjectInFinderInMain } from './appShellBridge.js';
@@ -94,6 +95,7 @@ async function renderWithClient(
   const errorLanguage = appShellSettings.appLanguage === 'zh-CN' ? 'zh-CN' : 'en';
   reactRoot.render(
     <ModelProviderAppearanceScope client={client}>
+      <ModelProviderQuotaScope client={client}>
       {readOnlyValidation ? (
         <aside
           data-zeus-read-only-validation="true"
@@ -366,6 +368,7 @@ async function renderWithClient(
         <RendererBootstrapReady />
       </RendererErrorBoundary>
       <ApplicationErrorDialogHost language={errorLanguage} />
+      </ModelProviderQuotaScope>
     </ModelProviderAppearanceScope>,
   );
 }
@@ -459,11 +462,13 @@ async function renderTaskGitDeliveryWithClient(client: DashboardClient, paramete
   const errorLanguage = appShellSettings.appLanguage === 'zh-CN' ? 'zh-CN' : 'en';
   createRoot(root).render(
     <ModelProviderAppearanceScope client={client}>
+      <ModelProviderQuotaScope client={client}>
       <RendererErrorBoundary appLanguage={appShellSettings.appLanguage} onFatalError={(error, info) => reportSurfaceFatalError(error, errorLanguage, 'TaskGitDeliveryWindow', info.componentStack ?? undefined)}>
         <TaskGitDeliveryWindow client={client} scope={scope} language={appShellSettings.appLanguage} appearance={appShellSettings.appearance} initialCurrentContext={currentContext} />
         <RendererBootstrapReady />
       </RendererErrorBoundary>
       <ApplicationErrorDialogHost language={errorLanguage} />
+      </ModelProviderQuotaScope>
     </ModelProviderAppearanceScope>,
   );
 }

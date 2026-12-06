@@ -1,16 +1,7 @@
 import type { ReactNode, RefObject } from 'react';
-import { ZeusSelect, type ZeusSelectProps } from '../ZeusSelect.js';
+import { ZeusSelect, type ZeusSelectOption, type ZeusSelectProps } from '../ZeusSelect.js';
 
-export interface ComposerDropdownOption<Value extends string = string> {
-  value: Value;
-  label: string;
-  description?: string;
-  /** 选项左侧图标由共享选择框统一布局。 */
-  icon?: ReactNode;
-  disabled?: boolean;
-  group?: string;
-  searchText?: string;
-}
+export type ComposerDropdownOption<Value extends string = string> = ZeusSelectOption<Value>;
 
 export interface ComposerDropdownProps<Value extends string = string> {
   label: string;
@@ -24,6 +15,8 @@ export interface ComposerDropdownProps<Value extends string = string> {
   triggerLabel?: string;
   displayLabel?: string;
   triggerIcon?: ReactNode;
+  /** 触发器文字后的紧凑状态标记（如加速闪电与当前推理强度）。 */
+  triggerSuffix?: ReactNode;
   hideSelectedLabel?: boolean;
   triggerRef?: RefObject<HTMLButtonElement | null>;
   searchable?: boolean;
@@ -31,6 +24,10 @@ export interface ComposerDropdownProps<Value extends string = string> {
   emptyLabel?: string;
   /** 模型入口透传共享置顶配置，其他会话下拉保持原有行为。 */
   pinning?: ZeusSelectProps<Value>['pinning'];
+  /** 多供应商模型入口透传左侧分组快捷栏配置。 */
+  groupRail?: ZeusSelectProps<Value>['groupRail'];
+  /** 浮层底部补充交互区，如会话模型的推理滑轨与速度切换。 */
+  footer?: ZeusSelectProps<Value>['footer'];
   onChange: (value: Value) => void | Promise<void>;
 }
 
@@ -42,6 +39,8 @@ export function ComposerDropdown<Value extends string>(props: ComposerDropdownPr
       className={['session-composer-dropdown', props.className].filter(Boolean).join(' ')}
       disabled={props.disabled}
       emptyLabel={props.emptyLabel}
+      footer={props.footer}
+      groupRail={props.groupRail}
       hideSelectedLabel={props.hideSelectedLabel}
       onChange={(value) => {
         if (value !== props.value) void props.onChange(value);
@@ -58,6 +57,7 @@ export function ComposerDropdown<Value extends string>(props: ComposerDropdownPr
       triggerIcon={props.triggerIcon}
       triggerLabel={props.displayLabel}
       triggerRef={props.triggerRef}
+      triggerSuffix={props.triggerSuffix}
       triggerTitle={props.title ?? props.triggerLabel}
       value={props.value}
     />

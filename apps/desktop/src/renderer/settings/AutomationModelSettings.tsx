@@ -127,6 +127,7 @@ export function AutomationModelSettings(props: {
                 triggerTitle={model ? presentation.triggerLabel : undefined}
                 options={options}
                 pinning={presentation.pinning}
+                groupRail={presentation.groupRail}
                 disabled={!props.client || status === 'saving'}
                 onChange={(value) => {
                   if (value === selectedId) return;

@@ -128,7 +128,7 @@ import { useInputSuggestion } from './useInputSuggestion.js';
 import { InputSuggestionButton } from './InputSuggestionControl.js';
 import { ContextUsageIndicator } from './ContextUsageIndicator.js';
 import { IconTooltip } from '../ui/IconTooltip.js';
-import { ServiceTierSelect } from './ServiceTierSelect.js';
+import { ComposerModelEnergyDeck, ComposerModelTriggerMeta } from './ComposerModelEnergyDeck.js';
 import { useConversationInputResources } from './useConversationInputResources.js';
 import { PERSISTENT_CARD_MIN_COLUMN_WIDTH, SessionQuickActionsCard } from './SessionQuickActionsCard.js';
 import type { SessionCodeReviewSelection } from './SessionCodeReviewDialog.js';
@@ -5432,35 +5432,36 @@ export function NewConversationComposer(props: {
                   unifiedUsage={null}
                   language={props.language}
                 />
-                <ServiceTierSelect language={props.language} model={selectedModel} value={serviceTierSelection} disabled={submitting || !props.owner} onChange={setServiceTierSelection} />
                 <ComposerDropdown
                   label={props.language === 'zh-CN' ? '模型' : 'Model'}
                   triggerLabel={`${props.language === 'zh-CN' ? '模型' : 'Model'}：${selectedModelLabel}`}
                   displayLabel={selectedModelLabel}
                   // 新建会话与已有会话共用窄输入框的模型图标布局。
                   triggerIcon={<ModelBrainIcon />}
+                  triggerSuffix={<ComposerModelTriggerMeta language={props.language} model={selectedModel} effort={selectedEffort} serviceTier={serviceTierSelection} />}
                   className="session-composer-model-dropdown"
                   triggerRef={modelTriggerRef}
                   value={modelPresentation.selectedId}
                   options={modelPresentation.options}
                   pinning={modelPresentation.pinning}
+                  groupRail={modelPresentation.groupRail}
+                  footer={
+                    <ComposerModelEnergyDeck
+                      language={props.language}
+                      model={selectedModel}
+                      effort={selectedEffort}
+                      serviceTier={serviceTierSelection}
+                      disabled={submitting || !props.owner}
+                      onEffortChange={setSelectedEffort}
+                      onServiceTierChange={setServiceTierSelection}
+                    />
+                  }
                   disabled={submitting || !props.owner}
                   searchable
                   searchPlaceholder={props.language === 'zh-CN' ? '搜索供应商或模型' : 'Search providers or models'}
                   emptyLabel={props.language === 'zh-CN' ? '没有匹配模型' : 'No matching models'}
                   onChange={changeNewConversationModel}
                 />
-                {selectedModel?.supportedReasoningEfforts.length ? (
-                  <ComposerDropdown
-                    label={props.language === 'zh-CN' ? '推理强度' : 'Reasoning effort'}
-                    triggerLabel={`${props.language === 'zh-CN' ? '推理强度' : 'Reasoning effort'}：${selectedEffort}`}
-                    className="session-composer-effort-dropdown"
-                    value={selectedEffort}
-                    options={(selectedModel?.supportedReasoningEfforts ?? []).map((effort) => ({ value: effort, label: effort }))}
-                    disabled={submitting || !props.owner || !selectedEffort}
-                    onChange={setSelectedEffort}
-                  />
-                ) : null}
               </span>
             ) : null}
             <span className="session-primary-command-slot" data-primary-command-slot="true">

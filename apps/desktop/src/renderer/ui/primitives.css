@@ -1339,6 +1339,10 @@ html[data-zeus-theme='dark'] .application-network-notice.macos-ai-app {
   min-inline-size: 0;
 }
 
+.macos-ai-app .zeus-select-option-row:not(:has(.zeus-select-pin)) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .macos-ai-app .zeus-select-pin {
   align-items: center;
   background: transparent;
@@ -1378,9 +1382,600 @@ html[data-zeus-theme='dark'] .application-network-notice.macos-ai-app {
   opacity: 1;
 }
 
+/* 模型类选择框的当前选中行铺一层柔和浅底，快速扫读即可定位。 */
+.macos-ai-app .zeus-select-popover[data-pinnable='true'] .zeus-select-option[data-selected='true'] {
+  background: var(--zeus-product-selected);
+}
+
+.macos-ai-app .zeus-select-popover[data-pinnable='true'] .zeus-select-option[data-selected='true']:hover:not(:disabled):not([aria-disabled='true']),
+.macos-ai-app .zeus-select-popover[data-pinnable='true'] .zeus-select-option[data-selected='true']:focus-visible {
+  background: color-mix(in srgb, var(--zeus-product-selected) 80%, var(--zeus-select-option-hover-bg));
+}
+
+.macos-ai-app .zeus-select-option-title-line {
+  align-items: center;
+  display: flex;
+  gap: 5px;
+  min-inline-size: 0;
+}
+
+.macos-ai-app .zeus-select-option-title-text {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.macos-ai-app .zeus-select-option-badge {
+  align-items: center;
+  background: color-mix(in srgb, var(--zeus-product-muted) 14%, transparent);
+  block-size: 16px;
+  border-radius: 4px;
+  color: var(--zeus-product-muted);
+  display: inline-flex;
+  flex: none;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 0 5px;
+}
+
 /* 小窗口给搜索和弹层边距留出空间，列表在内部滚动。 */
 .macos-ai-app .zeus-select-popover[data-pinnable='true'] .zeus-select-listbox {
-  max-block-size: min(340px, calc(100dvh - 100px));
+  max-block-size: min(320px, calc(100dvh - 180px));
+}
+
+/* 双栏分组主体锁定稳定高度，顶部弹出切换供应商时左栏不发生上下跳动。 */
+.macos-ai-app .zeus-select-split-body {
+  block-size: min(312px, calc(100dvh - 180px));
+  display: grid;
+  grid-template-columns: 122px minmax(0, 1fr);
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+.macos-ai-app .zeus-select-popover:has(.zeus-energy-deck) .zeus-select-split-body {
+  block-size: min(278px, calc(100dvh - 230px));
+}
+
+.macos-ai-app .zeus-select-footer:empty {
+  display: none;
+}
+
+.macos-ai-app .zeus-select-split-body[data-searching='true'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.macos-ai-app .zeus-select-popover[data-dual-pane='true'] .zeus-select-listbox {
+  align-content: start;
+  block-size: 100%;
+  max-block-size: none;
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+.macos-ai-app .zeus-select-group-rail {
+  align-content: start;
+  border-inline-end: 1px solid var(--zeus-product-line);
+  display: grid;
+  gap: 2px;
+  margin-inline-end: 4px;
+  min-block-size: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 5px 4px 2px;
+}
+
+.macos-ai-app .zeus-select-portal-root .zeus-select-popover .zeus-select-group-rail-item {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  box-shadow: none;
+  color: var(--zeus-product-muted);
+  display: grid;
+  font-size: 12px;
+  font-weight: 540;
+  gap: 6px;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  inline-size: 100%;
+  min-block-size: 30px;
+  min-inline-size: 0;
+  padding: 5px 6px;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.macos-ai-app .zeus-select-portal-root .zeus-select-popover .zeus-select-group-rail-item:hover {
+  background: var(--zeus-select-option-hover-bg);
+  color: var(--zeus-product-text);
+}
+
+.macos-ai-app .zeus-select-portal-root .zeus-select-popover .zeus-select-group-rail-item[aria-selected='true'] {
+  background: var(--zeus-product-selected);
+  color: var(--zeus-product-text);
+  font-weight: 640;
+}
+
+.macos-ai-app .zeus-select-portal-root .zeus-select-popover .zeus-select-group-rail-item:focus-visible {
+  outline: 1px solid var(--zeus-product-muted);
+  outline-offset: -1px;
+}
+
+.macos-ai-app .zeus-select-group-rail-icon {
+  align-items: center;
+  block-size: 16px;
+  display: inline-flex;
+  inline-size: 16px;
+  justify-content: center;
+}
+
+.macos-ai-app .zeus-select-group-rail-icon .model-provider-badge {
+  --model-provider-size: 16px;
+}
+
+.macos-ai-app .zeus-select-group-rail-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 轻量提示当前已选模型所在的分组，避免默认停在置顶区时丢失定位。 */
+.macos-ai-app .zeus-select-group-rail-dot {
+  background: var(--zeus-brand-text);
+  block-size: 5px;
+  border-radius: 999px;
+  inline-size: 5px;
+  opacity: 0.85;
+}
+
+.macos-ai-app .zeus-select-group-rail-divider,
+.macos-ai-app .zeus-select-group-divider {
+  background: var(--zeus-product-line);
+  block-size: 1px;
+  margin: 3px 6px;
+}
+
+.macos-ai-app .zeus-select-pane-heading {
+  align-items: center;
+  color: var(--zeus-product-muted);
+  display: flex;
+  font-size: 11px;
+  font-weight: 660;
+  gap: 6px;
+  letter-spacing: 0.02em;
+  padding: 4px 8px 5px;
+}
+
+/* 底部触发器尾部：加速闪电与推理强度胶囊。 */
+.macos-ai-app .zeus-select-trigger-suffix {
+  --zeus-energy-fast-color: #2563eb;
+  --zeus-energy-ultra-color: #7c3aed;
+  --zeus-energy-ultra-glow: rgb(139 92 246 / 0.55);
+  --zeus-energy-fast-pill-bg: rgb(37 99 235 / 0.12);
+  --zeus-energy-ultra-pill-bg: linear-gradient(90deg, rgb(59 130 246 / 0.16), rgb(147 51 234 / 0.22));
+  align-items: center;
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+}
+
+.macos-ai-app .zeus-trigger-speed-icon {
+  align-items: center;
+  display: inline-flex;
+  flex: none;
+}
+
+.macos-ai-app .zeus-trigger-speed-icon[data-speed='fast'] {
+  color: var(--zeus-energy-fast-color);
+}
+
+.macos-ai-app .zeus-trigger-speed-icon[data-speed='ultrafast'] {
+  color: var(--zeus-energy-ultra-color);
+  filter: drop-shadow(0 0 5px var(--zeus-energy-ultra-glow));
+}
+
+.macos-ai-app .zeus-trigger-effort-pill {
+  align-items: center;
+  background: color-mix(in srgb, var(--zeus-product-muted) 13%, transparent);
+  border-radius: 999px;
+  color: var(--zeus-product-muted);
+  display: inline-flex;
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 620;
+  line-height: 1;
+  padding: 2px 6px;
+}
+
+.macos-ai-app .zeus-trigger-effort-pill[data-energy='fast'] {
+  background: var(--zeus-energy-fast-pill-bg);
+  color: var(--zeus-energy-fast-color);
+}
+
+.macos-ai-app .zeus-trigger-effort-pill[data-energy='ultra'] {
+  background: var(--zeus-energy-ultra-pill-bg);
+  color: var(--zeus-energy-ultra-color);
+}
+
+/* 会话模型浮层内的推理强度 × 加速能量滑轨（风格 A：Codex 电光蓝紫星尘流体）。 */
+.macos-ai-app .zeus-energy-deck {
+  --zeus-energy-well-bg: color-mix(in srgb, var(--zeus-product-muted) 18%, var(--zeus-product-panel-muted));
+  --zeus-energy-well-inset: inset 0 1px 3px rgb(15 23 42 / 0.12), inset 0 0 0 1px rgb(15 23 42 / 0.05);
+  --zeus-energy-dot: rgb(100 116 139 / 0.38);
+  --zeus-energy-fast-color: #2563eb;
+  --zeus-energy-ultra-gradient: linear-gradient(90deg, #3b82f6, #7c3aed, #d946ef);
+  --zeus-energy-standard-active-bg: var(--zeus-product-panel);
+  --zeus-energy-standard-active-shadow: 0 1px 2px rgb(15 23 42 / 0.1);
+  border-block-start: 1px solid var(--zeus-product-line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-block-start: 2px;
+  padding: 8px 8px 6px;
+}
+
+.macos-ai-app .zeus-energy-deck[data-disabled='true'] {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.macos-ai-app .zeus-energy-top {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  min-block-size: 24px;
+}
+
+.macos-ai-app .zeus-energy-caption {
+  color: var(--zeus-product-muted);
+  font-size: 11.5px;
+  font-weight: 560;
+}
+
+.macos-ai-app .zeus-speed-switch {
+  align-items: center;
+  background: var(--zeus-product-panel-muted);
+  border: 1px solid var(--zeus-product-line);
+  border-radius: 999px;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+}
+
+.macos-ai-app .zeus-speed-btn {
+  align-items: center;
+  background: transparent;
+  block-size: 20px;
+  border: 0;
+  border-radius: 999px;
+  box-shadow: none;
+  color: var(--zeus-product-muted);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 10.5px;
+  font-weight: 580;
+  gap: 3px;
+  padding: 0 7px;
+  transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.macos-ai-app .zeus-speed-btn:hover:not(:disabled) {
+  color: var(--zeus-product-text);
+}
+
+.macos-ai-app .zeus-speed-btn[aria-pressed='true'] {
+  background: var(--zeus-energy-standard-active-bg);
+  box-shadow: var(--zeus-energy-standard-active-shadow);
+  color: var(--zeus-product-text);
+}
+
+.macos-ai-app .zeus-speed-btn[data-speed='fast'][aria-pressed='true'] {
+  background: linear-gradient(135deg, #2563eb, #0ea5e9);
+  box-shadow: 0 2px 10px -2px rgb(37 99 235 / 0.52);
+  color: #ffffff;
+}
+
+.macos-ai-app .zeus-speed-btn[data-speed='ultrafast'][aria-pressed='true'] {
+  background: linear-gradient(135deg, #4f46e5, #8b5cf6, #c026d3);
+  box-shadow: 0 2px 12px -2px rgb(139 92 246 / 0.7);
+  color: #ffffff;
+}
+
+.macos-ai-app .zeus-energy-label {
+  color: var(--zeus-product-text);
+  font-size: 12px;
+  font-weight: 680;
+  letter-spacing: -0.01em;
+}
+
+.macos-ai-app .zeus-energy-deck[data-energy='fast'] .zeus-energy-label {
+  color: var(--zeus-energy-fast-color);
+}
+
+.macos-ai-app .zeus-energy-deck[data-energy='ultra'] .zeus-energy-label {
+  background: var(--zeus-energy-ultra-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.macos-ai-app .zeus-energy-slider {
+  background: var(--zeus-energy-well-bg);
+  block-size: 30px;
+  border-radius: 999px;
+  box-shadow: var(--zeus-energy-well-inset);
+  cursor: grab;
+  position: relative;
+  touch-action: none;
+  transition: box-shadow 260ms ease;
+  user-select: none;
+}
+
+.macos-ai-app .zeus-energy-slider:focus-visible {
+  outline: 2px solid var(--zeus-brand-primary);
+  outline-offset: 2px;
+}
+
+.macos-ai-app .zeus-energy-slider.is-dragging {
+  cursor: grabbing;
+}
+
+.macos-ai-app .zeus-energy-deck[data-energy='fast'] .zeus-energy-slider {
+  box-shadow:
+    var(--zeus-energy-well-inset),
+    0 4px 16px -4px rgb(37 99 235 / 0.34);
+}
+
+.macos-ai-app .zeus-energy-deck[data-energy='ultra'] .zeus-energy-slider {
+  box-shadow:
+    var(--zeus-energy-well-inset),
+    0 0 0 1px rgb(139 92 246 / 0.28),
+    0 6px 22px -4px rgb(124 58 237 / 0.5),
+    0 0 16px -4px rgb(59 130 246 / 0.4);
+}
+
+.macos-ai-app .zeus-energy-dots {
+  align-items: center;
+  display: flex;
+  inset: 0 15px;
+  justify-content: space-between;
+  pointer-events: none;
+  position: absolute;
+}
+
+.macos-ai-app .zeus-energy-dot {
+  background: var(--zeus-energy-dot);
+  block-size: 4px;
+  border-radius: 999px;
+  inline-size: 4px;
+}
+
+.macos-ai-app .zeus-energy-canvas-mask {
+  border-radius: 999px;
+  box-shadow:
+    inset 0 1px 0.8px rgb(255 255 255 / 0.5),
+    inset 0 -1px 1px rgb(0 0 0 / 0.16);
+  inset: 2px auto 2px 2px;
+  min-inline-size: 26px;
+  overflow: hidden;
+  pointer-events: none;
+  position: absolute;
+}
+
+.macos-ai-app .zeus-energy-canvas {
+  display: block;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  position: absolute;
+}
+
+.macos-ai-app .zeus-energy-thumb {
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #f4f6fb 72%, #e2e8f0 100%);
+  block-size: 22px;
+  border-radius: 999px;
+  box-shadow:
+    0 2px 6px rgb(15 23 42 / 0.28),
+    0 0 0 1px rgb(255 255 255 / 0.85),
+    inset 0 1px 1px #ffffff;
+  inline-size: 22px;
+  inset-block-start: 4px;
+  pointer-events: none;
+  position: absolute;
+  transform: translateX(-50%) scale(1);
+  transition: transform 170ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 200ms ease;
+}
+
+.macos-ai-app .zeus-energy-slider:hover .zeus-energy-thumb {
+  transform: translateX(-50%) scale(1.07);
+}
+
+.macos-ai-app .zeus-energy-slider.is-dragging .zeus-energy-thumb {
+  box-shadow:
+    0 4px 14px rgb(124 58 237 / 0.48),
+    0 0 0 2.5px rgb(255 255 255 / 0.75);
+  transform: translateX(-50%) scale(1.15);
+}
+
+/* 最底部通栏只读官方额度条，无框呼吸感且保持稳定单行高度。 */
+.macos-ai-app .zeus-select-quota-footer {
+  --zeus-quota-ok: #16a34a;
+  --zeus-quota-warn: #d97706;
+  --zeus-quota-danger: #dc2626;
+  --zeus-quota-ring-track: rgb(148 163 184 / 0.28);
+  align-items: center;
+  border-block-start: 1px solid var(--zeus-product-line);
+  display: flex;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  gap: 8px;
+  justify-content: space-between;
+  min-block-size: 34px;
+  padding: 6px 8px 3px;
+}
+
+.macos-ai-app .zeus-select-popover:not([data-dual-pane='true']) .zeus-select-quota-footer {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.macos-ai-app .zeus-select-quota-who {
+  align-items: center;
+  color: var(--zeus-product-muted);
+  display: inline-flex;
+  flex: none;
+  font-weight: 580;
+  gap: 5px;
+}
+
+.macos-ai-app .zeus-select-quota-who .model-provider-badge {
+  --model-provider-size: 15px;
+}
+
+.macos-ai-app .zeus-select-quota-pools {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  justify-content: flex-end;
+  min-inline-size: 0;
+}
+
+.macos-ai-app .zeus-select-popover:not([data-dual-pane='true']) .zeus-select-quota-pools {
+  justify-content: space-between;
+}
+
+.macos-ai-app .zeus-select-quota-group {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.macos-ai-app .zeus-select-quota-gname {
+  color: var(--zeus-product-subtle);
+  font-size: 10.5px;
+  font-weight: 560;
+}
+
+.macos-ai-app .zeus-select-quota-cell {
+  align-items: center;
+  display: inline-flex;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.macos-ai-app .zeus-select-quota-k {
+  color: var(--zeus-product-subtle);
+  font-size: 10px;
+}
+
+.macos-ai-app .zeus-select-quota-v {
+  color: var(--zeus-product-text);
+  font-size: 11px;
+  font-weight: 660;
+}
+
+.macos-ai-app .zeus-select-quota-v[data-tone='ok'] {
+  color: var(--zeus-quota-ok);
+}
+
+.macos-ai-app .zeus-select-quota-v[data-tone='warn'] {
+  color: var(--zeus-quota-warn);
+}
+
+.macos-ai-app .zeus-select-quota-v[data-tone='danger'] {
+  color: var(--zeus-quota-danger);
+}
+
+.macos-ai-app .zeus-select-quota-ring {
+  block-size: 12px;
+  flex: none;
+  inline-size: 12px;
+  transform: rotate(-90deg);
+}
+
+.macos-ai-app .zeus-select-quota-ring-track {
+  fill: none;
+  stroke: var(--zeus-quota-ring-track);
+  stroke-width: 1.8;
+}
+
+.macos-ai-app .zeus-select-quota-ring-fill {
+  fill: none;
+  stroke: var(--zeus-quota-ok);
+  stroke-linecap: round;
+  stroke-width: 1.8;
+}
+
+.macos-ai-app .zeus-select-quota-ring[data-tone='warn'] .zeus-select-quota-ring-fill {
+  stroke: var(--zeus-quota-warn);
+}
+
+.macos-ai-app .zeus-select-quota-ring[data-tone='danger'] .zeus-select-quota-ring-fill {
+  stroke: var(--zeus-quota-danger);
+}
+
+.macos-ai-app .zeus-select-quota-sep {
+  background: var(--zeus-product-line);
+  block-size: 10px;
+  inline-size: 1px;
+}
+
+/* 深色主题语义变量适配（手动深色与跟随系统深色保持一致）。 */
+:is(.macos-ai-app.theme-dark, html[data-zeus-theme='dark'] .macos-ai-app) .zeus-select-trigger-suffix {
+  --zeus-energy-fast-color: #60a5fa;
+  --zeus-energy-ultra-color: #e9d5ff;
+  --zeus-energy-ultra-glow: rgb(192 132 252 / 0.65);
+  --zeus-energy-fast-pill-bg: rgb(59 130 246 / 0.22);
+  --zeus-energy-ultra-pill-bg: linear-gradient(90deg, rgb(59 130 246 / 0.26), rgb(168 85 247 / 0.34));
+}
+
+:is(.macos-ai-app.theme-dark, html[data-zeus-theme='dark'] .macos-ai-app) .zeus-energy-deck {
+  --zeus-energy-well-bg: #16161a;
+  --zeus-energy-well-inset: inset 0 1px 4px rgb(0 0 0 / 0.55), inset 0 0 0 1px rgb(255 255 255 / 0.07);
+  --zeus-energy-dot: rgb(255 255 255 / 0.24);
+  --zeus-energy-fast-color: #60a5fa;
+  --zeus-energy-ultra-gradient: linear-gradient(90deg, #60a5fa, #a78bfa, #f0abfc);
+  --zeus-energy-standard-active-bg: rgb(255 255 255 / 0.14);
+  --zeus-energy-standard-active-shadow: none;
+}
+
+:is(.macos-ai-app.theme-dark, html[data-zeus-theme='dark'] .macos-ai-app) .zeus-select-quota-footer {
+  --zeus-quota-ok: #4ade80;
+  --zeus-quota-warn: #fbbf24;
+  --zeus-quota-danger: #f87171;
+  --zeus-quota-ring-track: rgb(255 255 255 / 0.13);
+}
+
+@media (prefers-color-scheme: dark) {
+  .macos-ai-app.theme-system .zeus-select-trigger-suffix {
+    --zeus-energy-fast-color: #60a5fa;
+    --zeus-energy-ultra-color: #e9d5ff;
+    --zeus-energy-ultra-glow: rgb(192 132 252 / 0.65);
+    --zeus-energy-fast-pill-bg: rgb(59 130 246 / 0.22);
+    --zeus-energy-ultra-pill-bg: linear-gradient(90deg, rgb(59 130 246 / 0.26), rgb(168 85 247 / 0.34));
+  }
+
+  .macos-ai-app.theme-system .zeus-energy-deck {
+    --zeus-energy-well-bg: #16161a;
+    --zeus-energy-well-inset: inset 0 1px 4px rgb(0 0 0 / 0.55), inset 0 0 0 1px rgb(255 255 255 / 0.07);
+    --zeus-energy-dot: rgb(255 255 255 / 0.24);
+    --zeus-energy-fast-color: #60a5fa;
+    --zeus-energy-ultra-gradient: linear-gradient(90deg, #60a5fa, #a78bfa, #f0abfc);
+    --zeus-energy-standard-active-bg: rgb(255 255 255 / 0.14);
+    --zeus-energy-standard-active-shadow: none;
+  }
+
+  .macos-ai-app.theme-system .zeus-select-quota-footer {
+    --zeus-quota-ok: #4ade80;
+    --zeus-quota-warn: #fbbf24;
+    --zeus-quota-danger: #f87171;
+    --zeus-quota-ring-track: rgb(255 255 255 / 0.13);
+  }
 }
 
 .macos-ai-app .zeus-select[data-zeus-primitive='select'][data-control-size='regular'] > .zeus-select-trigger {
