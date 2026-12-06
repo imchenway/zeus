@@ -86,6 +86,12 @@
     background: var(--zeus-source-list-bg);
     overflow: hidden;
   }
+  .settings-sidebar-topbar {
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+    min-inline-size: 0;
+  }
   .settings-return-button {
     align-self: start;
     display: inline-flex;
@@ -98,6 +104,10 @@
     color: var(--zeus-product-muted);
     font: inherit;
     cursor: pointer;
+  }
+  .settings-return-button:hover:not(:disabled):not([aria-disabled='true']) {
+    background: var(--zeus-source-list-hover);
+    color: var(--zeus-product-text);
   }
   .settings-query-field {
     position: relative;
@@ -2682,6 +2692,63 @@
 }
 .macos-ai-app.zeus-shell .settings-reference-shell .memory-editor {
   min-inline-size: 0;
+}
+
+/* 经典布局下设置页共享 48px 顶栏：左栏返回按钮与交通灯同行，右栏清零死白顶距。 */
+.macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-sidebar-shell {
+  gap: 12px;
+  padding: 0 12px 20px;
+}
+
+.macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-sidebar-topbar {
+  block-size: var(--zeus-session-topbar-height);
+  border-block-end: 1px solid var(--zeus-product-line-soft);
+  box-sizing: border-box;
+  margin-inline: -12px;
+  padding-inline: var(--zeus-sidebar-brand-inset, 76px) 10px;
+}
+
+.macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-return-button {
+  align-self: center;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  white-space: nowrap;
+}
+
+.macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-return-button > span:last-child {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-detail-pane {
+  margin-block-start: 0;
+}
+
+.macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-content-column {
+  padding-block-start: 28px;
+}
+
+@media (max-width: 1100px) {
+  .macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-content-column {
+    padding-inline-end: max(24px, calc(var(--zeus-topbar-update-space) + 8px));
+  }
+}
+
+@media (max-width: 640px) {
+  .macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-sidebar-shell {
+    gap: 8px;
+    padding: 0 12px 12px;
+  }
+
+  .macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-sidebar-topbar {
+    padding-inline-end: calc(10px + var(--zeus-topbar-update-space));
+  }
+
+  .macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-content-column {
+    padding-block-start: 20px;
+    padding-inline-end: 16px;
+  }
 }
 
 /* 项目标题栏已提供拖拽区；设置分类和正文共用一个外层工作面。 */

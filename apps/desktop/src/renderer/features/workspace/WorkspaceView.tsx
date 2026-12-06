@@ -35,7 +35,7 @@ import { TerminalIcon } from '@phosphor-icons/react/dist/csr/Terminal';
 import { ArrowCircleUpIcon } from '@phosphor-icons/react/dist/csr/ArrowCircleUp';
 import { ArrowUUpLeftIcon } from '@phosphor-icons/react/dist/csr/ArrowUUpLeft';
 import { DatabaseIcon } from '@phosphor-icons/react/dist/csr/Database';
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ProjectToolsWorkspace } from './ProjectToolsWorkspace.js';
 import type { ProjectRecord, TaskTableColumnPreferences } from '../../apiClient.js';
 import { openAutomaticUpdateIndicatorInMain } from '../../appShellBridge.js';
@@ -752,8 +752,10 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   const sessionCodexParityVisible = upstreamMainLayout
     ? activeProjectSection === 'sessions' && activeNavTarget !== 'settings' && activeNavTarget !== 'skills' && activeNavTarget !== 'digital-employees' && activeNavTarget !== 'digital-teams' && activeNavTarget !== 'automations'
     : projectSessionSourceListVisible;
-  /** 经典会话页的来源列表、会话和右栏共用顶栏高度。 */
-  const sessionTopbar = upstreamMainLayout && sessionCodexParityVisible;
+  /** 经典布局各页面共用 48px 顶栏高度，避免切页时侧栏与右角跳动。 */
+  const classicTopbar = upstreamMainLayout;
+  /** 主侧栏可见时全局搜索固定在左栏顶行；仅独立设置页保留在右侧工具列。 */
+  const sidebarHeaderSearchVisible = classicTopbar && activeNavTarget !== 'settings';
 
   /** 项目工具与源码工作区共用应用语言。 */
   const codeWorkspaceZh = appShellSettings.appLanguage === 'zh-CN';
@@ -802,7 +804,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   );
   /** 搜索提示和读屏名称包含当前平台的快捷键。 */
   const workspaceSearchLabel = platformShortcutLabel(codeWorkspaceZh ? '搜索（⇧⌘F）' : 'Search (⇧⌘F)');
-  /** 经典会话在来源列表顶栏展示搜索，其他页面在右栏展示；保持引用稳定以命中 SidebarNav memo。 */
+  /** 经典布局带侧栏页面在左栏顶行展示搜索，其他页面在右栏展示；保持引用稳定以命中 SidebarNav memo。 */
   const workspaceSearchTrigger = useMemo(
     () => (
       <>
@@ -1076,7 +1078,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   /** 两种布局共用右侧入口、原有导航与草稿保护，不另存项目身份。 */
   const projectToolRail = (
     <nav className="project-workspace-tool-rail" data-workspace-tool-slot="right" aria-label={codeWorkspaceZh ? '工作区工具' : 'Workspace tools'}>
-      {sessionTopbar ? null : workspaceSearchTrigger}
+      {sidebarHeaderSearchVisible ? null : workspaceSearchTrigger}
       {projectToolsVisible && selectedProject ? (
         <>
           <Button
@@ -1173,7 +1175,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       data-theme={appShellSettings.appearance}
       data-language={appShellSettings.appLanguage}
       data-main-layout={appShellSettings.mainLayout}
-      data-session-topbar={sessionTopbar || undefined}
+      data-session-topbar={classicTopbar || undefined}
       data-project-tools-visible="true"
       data-project-sidebar-resizing={projectSidebarResizing ? 'true' : 'false'}
       style={projectSidebarShellStyle}
@@ -1405,7 +1407,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
       {activeNavTarget !== 'settings' && (upstreamMainLayout || !selectedProject || projectSessionSourceListVisible) ? (
         <SidebarNav
           notificationCenter={sidebarNotificationCenter}
-          headerSearch={sessionTopbar ? workspaceSearchTrigger : undefined}
+          headerSearch={sidebarHeaderSearchVisible ? workspaceSearchTrigger : undefined}
           mainLayout={appShellSettings.mainLayout}
           activeNavTarget={activeNavTarget}
           activeProjectId={activeProjectId}
@@ -2286,11 +2288,17 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
 
             {activeNavTarget === 'settings' ? (
               <section className="workspace-view workspace-view-settings settings-reference-shell" aria-label={settingsWorkspaceCopy.viewAria}>
-                <aside className="settings-sidebar-shell" aria-label={settingsWorkspaceCopy.categoryListAria}>
-                  <Button unstyled type="button" className="settings-return-button" onClick={() => handleMainNavigate(props.shellNavigation?.settingsReturnTarget ?? 'projects')}>
-                    <span aria-hidden="true">←</span>
-                    <span>{settingsWorkspaceCopy.returnToApp}</span>
-                  </Button>
+                <aside
+                  className="settings-sidebar-shell"
+                  aria-label={settingsWorkspaceCopy.categoryListAria}
+                  style={{ '--zeus-sidebar-brand-inset': isMacOSPlatform() ? '76px' : '14px' } as CSSProperties}
+                >
+                  <div className="settings-sidebar-topbar">
+                    <Button unstyled type="button" className="settings-return-button" onClick={() => handleMainNavigate(props.shellNavigation?.settingsReturnTarget ?? 'projects')}>
+                      <span aria-hidden="true">←</span>
+                      <span>{settingsWorkspaceCopy.returnToApp}</span>
+                    </Button>
+                  </div>
                   <span className="settings-query-field">
                     <MagnifyingGlass aria-hidden="true" weight="regular" />
                     <input

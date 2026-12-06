@@ -602,7 +602,7 @@ const projectConversationHeightMotion = { enterMs: 280, exitMs: 220, easing: 'cu
 export const SidebarNav = memo(function SidebarNav(props: {
   /** 通知状态驻留工作台，标题行仅承载全局入口。 */
   notificationCenter?: ReactNode;
-  /** 经典会话页把全局搜索放到品牌和通知同行。 */
+  /** 经典布局把全局搜索放到品牌和通知同行。 */
   headerSearch?: ReactNode;
   mainLayout?: 'current' | 'upstream';
   activeNavTarget: WorkspaceViewId;
@@ -922,7 +922,7 @@ export const SidebarNav = memo(function SidebarNav(props: {
     paddingBlockStart: 'var(--zeus-hidden-titlebar-safe-top, 44px)',
     paddingTop: 'var(--zeus-hidden-titlebar-safe-top, 44px)',
   } as CSSProperties;
-  /** 品牌和通知在经典布局各页面共用，只有会话页加入搜索。 */
+  /** 品牌、搜索与通知在经典布局带侧栏页面共用顶部 48px 栏。 */
   const brandRow = (
     <div className="project-sidebar-brand-row">
       <strong className="project-sidebar-brand">Zeus</strong>
