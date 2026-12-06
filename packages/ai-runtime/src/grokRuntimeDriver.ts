@@ -6,6 +6,7 @@ import { isAbsolute, delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { tokenUsageFields, validateCanonicalRequestUserInputAnswers, type CanonicalRequestUserInputQuestion, type CodexOfficialUsageSnapshot } from '@zeus/shared';
 import { type AcpConnection, acpError, launchAcpConnection } from './acpConnection.js';
+import type { AcpMcpHttpServerSpec } from './acpNativeMcpBridge.js';
 import { acpRecord as record } from './acpInteractions.js';
 import {
   AcpRuntimeDriver,
@@ -365,12 +366,13 @@ export class GrokRuntimeDriver extends AcpRuntimeDriver implements PiSdkRuntimeD
   }
 
   /** Grok 的规则字段是原生系统上下文；MCP 已由进程级 --plugin-dir 注入，此处保持空数组避免 session/new 重复连接。 */
-  protected override async sessionParameters(cwd: string, nativeSessionId?: string): Promise<Record<string, unknown>> {
+  protected override async sessionParameters(cwd: string, nativeSessionId?: string, _mcpServer?: AcpMcpHttpServerSpec, workspaceInstructions?: string): Promise<Record<string, unknown>> {
     const params = await super.sessionParameters(cwd, nativeSessionId);
-    const rules = await readFile(join(this.options.agentRulesDirectory, 'AGENTS.md'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+    const globalRules = await readFile(join(this.options.agentRulesDirectory, 'AGENTS.md'), 'utf8').catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return '';
       throw error;
     });
+    const rules = [globalRules.trim(), workspaceInstructions?.trim() ?? ''].filter(Boolean).join('\n\n');
     return { ...params, _meta: { ...(rules ? { rules } : {}), askUserQuestion: true, clientStatusLine: true } };
   }
 

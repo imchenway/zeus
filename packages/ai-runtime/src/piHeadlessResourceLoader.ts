@@ -10,6 +10,8 @@ interface PiHeadlessResourceLoaderOptions {
   /** Zeus 统一目录中的普通 Skill。 */
   skillCatalog?: PiPluginSkillResource[];
   pluginInstructions?: string;
+  /** 会话级工作区仓库布局提示，并入系统提示末尾。 */
+  workspaceInstructions?: string;
 }
 
 export interface PiPluginSkillResource {
@@ -57,6 +59,7 @@ export class PiHeadlessResourceLoader implements ResourceLoader {
   /** 每轮准备时替换，执行期间保持冻结。 */
   private skillCatalog: PiPluginSkillResource[];
   private readonly pluginInstructions: string;
+  private readonly workspaceInstructions: string;
 
   constructor(options: PiHeadlessResourceLoaderOptions) {
     this.cwd = resolve(options.cwd);
@@ -70,6 +73,7 @@ export class PiHeadlessResourceLoader implements ResourceLoader {
     this.skillCatalog = options.skillCatalog ?? [];
     this.pluginSkills = (options.pluginSkills ?? []).map(toPiSkill);
     this.pluginInstructions = options.pluginInstructions?.trim() ?? '';
+    this.workspaceInstructions = options.workspaceInstructions?.trim() ?? '';
   }
 
   getExtensions(): LoadExtensionsResult {
@@ -117,6 +121,7 @@ export class PiHeadlessResourceLoader implements ResourceLoader {
   getAppendSystemPrompt(): string[] {
     return [
       piConversationResourceInstructions,
+      ...(this.workspaceInstructions ? [this.workspaceInstructions] : []),
       ...(this.pluginInstructions ? [this.pluginInstructions] : []),
       ...(this.applicationContext
         ? [`Zeus application context manifest (application-owned):\n${this.applicationContext.manifest}`, ...(this.applicationContext.content ? [`Zeus application context (application-owned):\n${this.applicationContext.content}`] : [])]
@@ -127,6 +132,7 @@ export class PiHeadlessResourceLoader implements ResourceLoader {
   getAppendSystemPromptSources(): Array<{ path: string }> {
     return [
       { path: 'zeus-context://conversation-resource-instructions' },
+      ...(this.workspaceInstructions ? [{ path: 'zeus-context://workspace-repositories' }] : []),
       ...(this.pluginInstructions ? [{ path: 'zeus-plugin://activation-snapshot/instructions' }] : []),
       ...(this.applicationContext
         ? [{ path: `zeus-context://${this.applicationContext.fingerprint}/manifest` }, ...(this.applicationContext.content ? [{ path: `zeus-context://${this.applicationContext.fingerprint}/application` }] : [])]

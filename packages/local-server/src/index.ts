@@ -159,6 +159,7 @@ import { ConversationCommandApplication } from './conversationCommandApplication
 import { ConversationDispatchCommandApplication } from './conversationDispatchCommandApplication.js';
 import { createConversationExecutionContextOperations } from './conversationExecutionContextOperations.js';
 import { resolveWorktreeReadScope } from './worktreeReadScope.js';
+import { resolveWorkspaceRepositoryInstructions } from './workspaceRepositoryContext.js';
 import { ConversationExecutionCoordinator, type ConversationExecutionRoute } from './conversationExecutionCoordinator.js';
 import { ManagedConversationToolResultStore } from './conversationPortableContext.js';
 import { clearMcpStartupHistory, compactStoredCommandOutputs, compactStoredLargeToolPayloads } from './conversationStorageCompaction.js';
@@ -1571,6 +1572,17 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     },
   };
   /** Pi 与 Copilot 共用持久会话编排，运行时、账户和目标控制按真实身份创建。 */
+  const resolveWorkspaceInstructions = (input: { conversationId: string; projectId: string; cwd: string; environmentId?: string | null }) => {
+    const project = projects.getById(input.projectId);
+    if (!project) return null;
+    const environmentId = input.environmentId ?? conversations.getById(input.conversationId)?.environmentId ?? null;
+    return resolveWorkspaceRepositoryInstructions({
+      cwd: input.cwd,
+      project,
+      repositories: projectRepositories.listByProject(input.projectId),
+      environmentWorkspaces: environmentId ? taskWorkspaces.listByEnvironment(environmentId) : undefined,
+    });
+  };
   const createSdkCoordinator = (runtimeKind: ManagedAgentKind) =>
     createPiNativeConversationCoordinator({
       runtimeKind,
@@ -1719,6 +1731,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       },
       /** agy 原生加载项目与 Zeus 规则，额外资料仍需可核验的 ACP 模型窗口。 */
       compileDispatchContext: isAcpAgentKind(runtimeKind) ? undefined : compileProviderDispatchContext,
+      resolveWorkspaceInstructions,
     });
   const piNativeCoordinator = readOnlyValidation ? createReadOnlyValidationPiCoordinator(() => now().toISOString()) : createSdkCoordinator('pi');
   const copilotNativeCoordinator = readOnlyValidation ? createReadOnlyValidationPiCoordinator(() => now().toISOString()) : createSdkCoordinator('copilot');
@@ -2417,6 +2430,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         requireCodexDispatchModelBudget(modelId, providerGenerationId);
       },
       compileDispatchContext: compileProviderDispatchContext,
+      resolveWorkspaceInstructions,
       broadcast: publishNativeConversationEvent,
       now: () => now().toISOString(),
     });

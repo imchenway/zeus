@@ -63,6 +63,8 @@ export type AcpSessionConfiguration = Pick<SessionBinding, 'connection' | 'confi
 /** 业务轮和摘要轮共用 ACP 连接，启动环境由运行时提供。 */
 export interface AcpSessionConnectionOptions {
   skillManifest?: string;
+  /** 会话级工作区仓库布局提示，仅业务会话使用。 */
+  workspaceInstructions?: string;
   /** 仅业务连接携带 Zeus 原生回环 MCP 配置；摘要与账号探测不注入。 */
   mcpServer?: AcpMcpHttpServerSpec;
   /** 是否启用 ACP 进程级沙箱；未传或摘要连接默认开启。 */
@@ -112,6 +114,7 @@ interface SessionBinding {
   readOnly: boolean;
   skills: Map<string, AgentRunSkillActivation>;
   pluginInstructions: string;
+  workspaceInstructions: string;
   modelId: string | null;
   /** 已返回终态且没有迟到工具时，可以释放闲置进程。 */
   settled: boolean;
@@ -294,7 +297,7 @@ export abstract class AcpRuntimeDriver {
   protected questionExtension?(method: string, params: Record<string, unknown>): AcpQuestionExtension | undefined;
 
   /** 默认通过当前项目目录创建或恢复原生会话，业务会话按需附带 Zeus 回环 MCP 桥接。 */
-  protected async sessionParameters(cwd: string, nativeSessionId?: string, mcpServer?: AcpMcpHttpServerSpec): Promise<Record<string, unknown>> {
+  protected async sessionParameters(cwd: string, nativeSessionId?: string, mcpServer?: AcpMcpHttpServerSpec, _workspaceInstructions?: string): Promise<Record<string, unknown>> {
     return { cwd, mcpServers: mcpServer ? [mcpServer] : [], ...(nativeSessionId ? { sessionId: nativeSessionId } : {}) };
   }
 
@@ -360,11 +363,12 @@ export abstract class AcpRuntimeDriver {
     const skillManifest = this.skillManifest?.(skills) ?? '';
     const sandbox = requiresAcpSandbox(mode?.permissionMode, mode?.workMode);
     const pluginInstructions = typeof metadata?.zeusPluginDeveloperInstructions === 'string' ? metadata.zeusPluginDeveloperInstructions : '';
+    const workspaceInstructions = typeof metadata?.zeusWorkspaceInstructions === 'string' ? metadata.zeusWorkspaceInstructions.trim() : '';
     const sessionTools = this.mcpBridge ? toAcpMcpTools(this.nativeTools, readPluginDynamicTools(metadata)) : [];
     const present = nativeSessionId ? this.sessions.get(nativeSessionId) : undefined;
     if (present?.run) throw this.error('BUSY', `${this.name} 会话已有运行中的轮次。`);
     const catalog = new Map(skills.map((skill) => [skill.id, skill]));
-    if (present && present.skillManifest === skillManifest && present.cwd === cwd && present.sandbox === sandbox && (Boolean(present.mcpLease) || sessionTools.length === 0)) {
+    if (present && present.skillManifest === skillManifest && present.workspaceInstructions === workspaceInstructions && present.cwd === cwd && present.sandbox === sandbox && (Boolean(present.mcpLease) || sessionTools.length === 0)) {
       present.skills = catalog;
       present.pluginInstructions = pluginInstructions;
       present.mcpLease?.setTools(sessionTools);
@@ -377,13 +381,13 @@ export abstract class AcpRuntimeDriver {
     const mcpLease = this.mcpBridge && sessionTools.length > 0 ? await this.mcpBridge.allocateLease(sessionTools) : undefined;
     let connection: AcpConnection;
     try {
-      connection = await this.openConnection({ skillManifest, sandbox, ...(mcpLease ? { mcpServer: mcpLease.server } : {}) });
+      connection = await this.openConnection({ skillManifest, sandbox, ...(workspaceInstructions ? { workspaceInstructions } : {}), ...(mcpLease ? { mcpServer: mcpLease.server } : {}) });
     } catch (error) {
       mcpLease?.revoke();
       throw error;
     }
     try {
-      const config = record(await connection.request(nativeSessionId ? 'session/load' : 'session/new', await this.sessionParameters(cwd, nativeSessionId, mcpLease?.server)));
+      const config = record(await connection.request(nativeSessionId ? 'session/load' : 'session/new', await this.sessionParameters(cwd, nativeSessionId, mcpLease?.server, workspaceInstructions)));
       const sessionId = nativeSessionId ?? config.sessionId;
       if (typeof sessionId !== 'string' || !sessionId) throw this.error('PROTOCOL', `${this.name} CLI 未返回会话 ID。`);
       const identity = { agentKind: this.kind, runtimeInstanceId: connection.generationId, nativeSessionId: sessionId, nativeSessionPath: null };
@@ -392,7 +396,22 @@ export abstract class AcpRuntimeDriver {
         if (!current || current.connection !== connection || !current.run || current.run.abort.signal.aborted) return null;
         return { session: current.identity, nativeRunId: current.run.id, signal: current.run.abort.signal };
       });
-      this.sessions.set(sessionId, { identity, connection, ...(mcpLease ? { mcpLease } : {}), config, skillManifest, cwd, sandbox, readOnly: false, skills: catalog, pluginInstructions, modelId, settled: false, unfinished: new Map() });
+      this.sessions.set(sessionId, {
+        identity,
+        connection,
+        ...(mcpLease ? { mcpLease } : {}),
+        config,
+        skillManifest,
+        cwd,
+        sandbox,
+        readOnly: false,
+        skills: catalog,
+        pluginInstructions,
+        workspaceInstructions,
+        modelId,
+        settled: false,
+        unfinished: new Map(),
+      });
       return identity;
     } catch (error) {
       mcpLease?.revoke();

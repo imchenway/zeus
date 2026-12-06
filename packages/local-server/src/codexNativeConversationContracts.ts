@@ -99,6 +99,8 @@ export interface CreateCodexNativeConversationCoordinatorOptions {
   /** 实际目标发送或恢复前校验冻结预算；不按旧模型替代新路由。 */
   validateContextCapacity(budget: number | null, sourceId: string | null, modelId: string, runtime: 'codex' | 'pi' | 'copilot' | 'antigravity' | 'grok'): void;
   compileDispatchContext: ProviderDispatchContextCompiler;
+  /** 为多仓或嵌套仓库工作目录生成静态布局提示，单仓根返回 null。 */
+  resolveWorkspaceInstructions?: (input: { conversationId: string; projectId: string; cwd: string }) => string | null;
   preflightCodexModelBudget: (input: { modelId: string; modelSourceId: string | null; providerGenerationId: string | null }) => void;
 }
 

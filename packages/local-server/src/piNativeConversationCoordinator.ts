@@ -253,6 +253,8 @@ export interface CreatePiNativeConversationCoordinatorOptions {
   sourceContexts?: ConversationSourceContextReader;
   auditNativeTool?: (event: ZeusToolAuditEvent) => void | Promise<void>;
   compileDispatchContext?: ProviderDispatchContextCompiler;
+  /** 为多仓或嵌套仓库工作目录生成静态布局提示，单仓根返回 null。 */
+  resolveWorkspaceInstructions?: (input: { conversationId: string; projectId: string; cwd: string; environmentId?: string | null }) => string | null;
 }
 
 export interface StartPiConversationInput {
@@ -1092,7 +1094,17 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           });
         }
       }
-      providerMetadata = { ...piPluginMetadata(pluginPreparation, acp || input.segmentLifecycle?.contextCompactionPlan ? null : input.segmentLifecycle?.portableContext), zeusSkills: skillCatalog };
+      const workspaceInstructions = options.resolveWorkspaceInstructions?.({
+        conversationId: input.conversationId,
+        projectId: input.projectId,
+        cwd: input.cwd,
+        environmentId: input.environmentId ?? existingConversation?.environmentId ?? null,
+      });
+      providerMetadata = {
+        ...piPluginMetadata(pluginPreparation, acp || input.segmentLifecycle?.contextCompactionPlan ? null : input.segmentLifecycle?.portableContext),
+        ...(workspaceInstructions ? { zeusWorkspaceInstructions: workspaceInstructions } : {}),
+        zeusSkills: skillCatalog,
+      };
       compiledDispatchContext =
         !acp && options.compileDispatchContext
           ? await options.compileDispatchContext({
@@ -1582,7 +1594,17 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       skillCatalog = [...skillCatalog, ...(pluginPreparation?.skills ?? [])];
       selectedSkills = selectAcpSkills(skillCatalog, selectedSkills, pluginReferences, input.displayText ?? input.content);
     }
-    const providerMetadata = { ...piPluginMetadata(pluginPreparation), zeusSkills: skillCatalog };
+    const workspaceInstructions = options.resolveWorkspaceInstructions?.({
+      conversationId: input.conversation.id,
+      projectId: input.conversation.projectId,
+      cwd,
+      environmentId: input.conversation.environmentId ?? null,
+    });
+    const providerMetadata = {
+      ...piPluginMetadata(pluginPreparation),
+      ...(workspaceInstructions ? { zeusWorkspaceInstructions: workspaceInstructions } : {}),
+      zeusSkills: skillCatalog,
+    };
     if (!context || acp) {
       if (!input.conversation.nativeSessionId || (!acp && !input.conversation.nativeSessionPath)) throw piError('ZEUS_PI_SESSION_UNAVAILABLE', `${providerName} 会话缺少可恢复的原生身份。`);
       const session = await driver.resumeSession({

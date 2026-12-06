@@ -481,7 +481,8 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
       agentDir: options.agentDirectory,
       pluginSkills: readPluginSkills('metadata' in input ? input.metadata : undefined),
       skillCatalog: readPluginSkills('metadata' in input ? input.metadata : undefined, 'zeusSkills'),
-      pluginInstructions: readPluginInstructions('metadata' in input ? input.metadata : undefined),
+      pluginInstructions: readMetadataInstructions('metadata' in input ? input.metadata : undefined, 'zeusPluginDeveloperInstructions', 'Plugin developer instructions'),
+      workspaceInstructions: readMetadataInstructions('metadata' in input ? input.metadata : undefined, 'zeusWorkspaceInstructions', 'Workspace instructions'),
     });
     await resourceLoader.reload();
     if ('metadata' in input) seedPortableContext(sessionManager, input.metadata);
@@ -1326,10 +1327,10 @@ function readPluginSkills(metadata: Record<string, unknown> | undefined, key = '
   });
 }
 
-function readPluginInstructions(metadata: Record<string, unknown> | undefined): string {
-  const value = metadata?.zeusPluginDeveloperInstructions;
+function readMetadataInstructions(metadata: Record<string, unknown> | undefined, key: 'zeusPluginDeveloperInstructions' | 'zeusWorkspaceInstructions', label: string): string {
+  const value = metadata?.[key];
   if (value === undefined || (typeof value === 'string' && !value.trim())) return '';
-  return boundedMetadataText(value, 'Plugin developer instructions', maximumPiDispatchContextBytes);
+  return boundedMetadataText(value, label, maximumPiDispatchContextBytes);
 }
 
 function boundedMetadataText(value: unknown, label: string, maximum: number): string {

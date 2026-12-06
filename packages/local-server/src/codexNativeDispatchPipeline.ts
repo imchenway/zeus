@@ -348,7 +348,8 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
           )
         : undefined;
       /** 线程级指令只保存跨模式稳定规则，不能把执行清单永久带进后续计划轮。 */
-      const developerInstructions = [developerInstructionsFor(context, options.browserAutomation !== undefined), pluginPreparation?.developerInstructions ?? ''].filter(Boolean).join('\n');
+      const workspaceInstructions = options.resolveWorkspaceInstructions?.({ conversationId: conversation.id, projectId: context.projectId, cwd: context.projectLocalPath }) ?? '';
+      const developerInstructions = [developerInstructionsFor(context, options.browserAutomation !== undefined), workspaceInstructions, pluginPreparation?.developerInstructions ?? ''].filter(Boolean).join('\n');
       /** 默认轮补充执行清单规则；计划轮必须把协作模板完全交还 app-server。 */
       const turnDeveloperInstructions = context.workMode === 'default' ? [developerInstructions, defaultModeDeveloperInstructions()].filter(Boolean).join('\n') : null;
       const dynamicTools = codexConversationDynamicTools(zeusToolBroker, pluginPreparation?.codexDynamicTools);

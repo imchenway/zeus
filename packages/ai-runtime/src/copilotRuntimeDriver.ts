@@ -436,6 +436,8 @@ export class CopilotRuntimeDriver implements SupervisedAgentRuntimeDriver, PiSdk
         },
       };
     });
+    const workspaceInstructions = typeof metadata?.zeusWorkspaceInstructions === 'string' ? metadata.zeusWorkspaceInstructions.trim() : '';
+    const systemMessageContent = [workspaceInstructions, run?.applicationContext?.content].filter(Boolean).join('\n\n');
     return {
       workingDirectory: cwd,
       ...(model ? { model } : {}),
@@ -443,7 +445,7 @@ export class CopilotRuntimeDriver implements SupervisedAgentRuntimeDriver, PiSdk
       tools,
       skipCustomInstructions: true,
       onPermissionRequest: async () => ({ kind: 'reject', feedback: '仅允许 Zeus 已登记且经过当前会话授权的工具。' }),
-      ...(run?.applicationContext ? { systemMessage: { mode: 'append', content: run.applicationContext.content } } : {}),
+      ...(systemMessageContent ? { systemMessage: { mode: 'append', content: systemMessageContent } } : {}),
       ...(run?.skillCatalog?.length ? { skillDirectories: [...new Set(run.skillCatalog.map((skill) => dirname(skill.path)))] } : {}),
     };
   }

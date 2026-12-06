@@ -142,6 +142,8 @@ export async function openAntigravityConnection(
     agentRulesDirectory: string;
     portableHistoryDirectory?: string;
     skillManifest?: string;
+    /** 会话级工作区仓库布局提示，追加到当前会话独占的 AGENTS.md。 */
+    workspaceInstructions?: string;
     /** 是否开启 agy 进程级终端沙箱；摘要和未显式关闭时始终开启。 */
     sandbox?: boolean;
     summary?: boolean;
@@ -184,9 +186,10 @@ export async function openAntigravityConnection(
       );
       args.push('--agent', 'zeus-text');
     } else {
+      const workspaceSection = options.workspaceInstructions?.trim() ? `\n${options.workspaceInstructions.trim()}\n` : '';
       await writeFile(
         join(rulesDirectory, 'AGENTS.md'),
-        '# Zeus session rules\n\nUse the Zeus global rules below and the current project rules for this session. Personal global rules from the host Antigravity profile do not apply to this Zeus session.\n\n@[Zeus global rules](../AGENTS.md)\n',
+        `# Zeus session rules\n\nUse the Zeus global rules below and the current project rules for this session. Personal global rules from the host Antigravity profile do not apply to this Zeus session.\n\n@[Zeus global rules](../AGENTS.md)\n${workspaceSection}`,
         { mode: 0o400 },
       );
       if (options.skillManifest) {
