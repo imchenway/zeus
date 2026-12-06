@@ -293,6 +293,9 @@ function horizontalFlowchartDirectionOffset(source: string): number | undefined 
 /** 为图表预览设置共享字体和色板，流程图的绘制参数由当前布局决定。 */
 function handDrawnMermaidSource(source: string, isDark: boolean, layout?: MermaidFlowchartLayout): string {
   const colors = handDrawnMermaidColors[isDark ? 'dark' : 'light'];
+  const flowchartLayout = layout ? handDrawnFlowchartLayouts[layout] : undefined;
+  /** 分组标题依赖 Dagre 的 rankSpacing / 2 顶部留白；含 subgraph 时省略紧凑间距，沿用 Mermaid 默认 50px（ponytail: 仅保单行标题安全，多行/折行分组标题若仍遮挡再做 SVG 后置调整）。 */
+  const flowchart = flowchartLayout && /(?:^|;)[ \t]*subgraph\b/mu.test(source) ? { wrappingWidth: flowchartLayout.wrappingWidth } : flowchartLayout;
   const config = {
     look: 'handDrawn',
     handDrawnSeed: 1,
@@ -300,8 +303,8 @@ function handDrawnMermaidSource(source: string, isDark: boolean, layout?: Mermai
     fontFamily: handDrawnMermaidFont,
     /** 部分渲染器给标签单独设字体，绘制前覆盖其字体族以保持测量与显示一致。 */
     themeCSS: `text, tspan, .nodeLabel, .edgeLabel { font-family: ${handDrawnMermaidFont} !important; }`,
-    /** 原生纵图沿用 Mermaid 的默认布局参数。 */
-    flowchart: layout ? handDrawnFlowchartLayouts[layout] : undefined,
+    /** 原生纵图与含分组的响应式流程图沿用 Mermaid 默认节点间距。 */
+    flowchart,
     themeVariables: {
       darkMode: isDark,
       fontFamily: handDrawnMermaidFont,
