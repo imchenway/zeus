@@ -1983,9 +1983,36 @@
   min-inline-size: 0;
 }
 
-.session-codex-parity-v1 .session-activity-item-output > pre:focus-visible {
+.session-codex-parity-v1 .session-activity-item-output[hidden] {
+  display: none;
+}
+
+.session-codex-parity-v1 .session-activity-item-output[data-stacked='true'] {
+  border-block-start: 1px dashed var(--session-line-soft);
+}
+
+.session-codex-parity-v1 .session-activity-item-output[data-failed='true'] {
+  background: color-mix(in srgb, var(--session-danger) 6%, transparent);
+  border-inline-start: 2px solid var(--session-danger);
+}
+
+.session-codex-parity-v1 .session-activity-item-output[data-stacked='true'][data-failed='true'] {
+  border-block-start: 1px solid color-mix(in srgb, var(--session-danger) 24%, transparent);
+}
+
+.session-codex-parity-v1 .session-activity-item-output[data-failed='true'] > pre {
+  padding-inline-start: 8px;
+}
+
+.session-codex-parity-v1 .session-activity-item-output[data-failed='true'] .session-activity-diff-line {
+  margin-inline-start: -8px;
+  padding-inline-start: 8px;
+}
+
+.session-codex-parity-v1 .session-activity-item-output > pre:focus-visible,
+.session-codex-parity-v1 .session-activity-detail-command:focus-visible {
   outline: 2px solid var(--session-focus-outline);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 /* 会话报错与创建失败复用共享墨轨信标，左缘与「流光墨轨」共轴。 */
@@ -6397,7 +6424,8 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   .session-codex-parity-v1 .session-status-title-stage {
     max-inline-size: 100%;
   }
-  .session-codex-parity-v1 .session-activity-target-context {
+  .session-codex-parity-v1 .session-activity-target-context,
+  .session-codex-parity-v1 .session-activity-detail-cwd-inline {
     display: none;
   }
   .session-codex-parity-v1 .session-thread-item-user:not([data-question-answer]) {
@@ -6822,47 +6850,41 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   padding: 8px 10px;
 }
 
-.session-codex-parity-v1 .session-activity-detail-head {
+/* 固定单行顶栏承载切签、目录与复制，避免多行脚本拉高操作区。 */
+.session-codex-parity-v1 .session-activity-detail-bar {
   align-items: center;
   background: color-mix(in srgb, var(--session-text) 3.5%, var(--session-canvas));
   border-block-end: 1px solid var(--session-line-soft);
   display: flex;
   gap: 8px;
   justify-content: space-between;
-  padding: 5px 8px 5px 10px;
-}
-
-.session-codex-parity-v1 .session-activity-detail-head > code {
-  align-items: baseline;
-  color: var(--session-text);
-  display: inline-flex;
-  flex: 1 1 auto;
-  font-size: 11.5px;
-  gap: 6px;
-  line-height: 17px;
+  min-block-size: 28px;
   min-inline-size: 0;
+  padding: 3px 6px 3px 8px;
 }
 
-.session-codex-parity-v1 .session-activity-detail-prompt {
-  color: var(--zeus-brand-text, var(--zeus-brand-primary));
-  flex: 0 0 auto;
-  font-weight: 600;
-  user-select: none;
+.session-codex-parity-v1 .session-activity-detail-bar-meta {
+  align-items: center;
+  display: flex;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-inline-size: 0;
+  overflow: hidden;
 }
 
-.session-codex-parity-v1 .session-activity-detail-meta {
+.session-codex-parity-v1 .session-activity-detail-tabs {
   align-items: center;
   display: inline-flex;
   flex: 0 0 auto;
-  gap: 6px;
+  gap: 2px;
 }
 
-.session-codex-parity-v1 .session-activity-detail-copy {
+.session-codex-parity-v1 :is(.session-activity-detail-tab, .session-activity-detail-copy) {
   align-items: center;
   background: transparent;
+  block-size: 22px;
   border: 0;
   border-radius: 5px;
-  block-size: 22px;
   color: var(--session-text-muted);
   cursor: pointer;
   display: inline-flex;
@@ -6876,9 +6898,69 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
     color 140ms var(--session-ease-out);
 }
 
-.session-codex-parity-v1 .session-activity-detail-copy:hover {
+.session-codex-parity-v1 :is(.session-activity-detail-tab, .session-activity-detail-copy):hover {
   background: var(--session-control-hover);
   color: var(--session-text);
+}
+
+.session-codex-parity-v1 :is(.session-activity-detail-tab, .session-activity-detail-copy):focus-visible {
+  outline: 2px solid var(--session-focus-outline);
+  outline-offset: -1px;
+}
+
+.session-codex-parity-v1 .session-activity-detail-tab {
+  font-weight: 500;
+}
+
+.session-codex-parity-v1 .session-activity-detail-tab[aria-selected='true'] {
+  background: var(--session-canvas);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--session-text) 8%, transparent);
+  color: var(--session-text);
+  font-weight: 600;
+}
+
+.session-codex-parity-v1 .session-activity-detail-tab[data-tone='fail'][aria-selected='true'] {
+  color: var(--session-danger);
+}
+
+.session-codex-parity-v1 .session-activity-detail-cwd,
+.session-codex-parity-v1 .session-activity-detail-cwd-inline {
+  color: var(--session-text-muted);
+  font-family: var(--zeus-font-mono, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace);
+  font-size: 10.5px;
+  min-inline-size: 0;
+  opacity: 0.82;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-codex-parity-v1 .session-activity-detail-cwd {
+  padding-inline-start: 2px;
+}
+
+.session-codex-parity-v1 .session-activity-detail-cwd-inline {
+  flex: 0 1 auto;
+}
+
+.session-codex-parity-v1 .session-activity-detail-actions {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+/* 行内提示符仅作用于命令首行，多行脚本后续行自然左对齐。 */
+.session-codex-parity-v1 .session-activity-detail-prompt {
+  color: var(--zeus-brand-text, var(--zeus-brand-primary));
+  font-weight: 600;
+  margin-inline-end: 6px;
+  user-select: none;
+}
+
+.session-codex-parity-v1 .session-activity-detail-command.is-compact {
+  max-block-size: 96px;
+  padding: 6px 10px;
 }
 
 .session-codex-parity-v1 .session-activity-item-detail-body > small[role='status'],
@@ -6929,14 +7011,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
 .session-codex-parity-v1 .session-activity-diff-line[data-diff='hunk'] {
   background: color-mix(in srgb, var(--zeus-brand-primary, var(--session-accent)) 9%, transparent);
   color: var(--zeus-brand-text, var(--zeus-brand-primary));
-}
-
-.session-codex-parity-v1 .session-activity-detail-cwd {
-  border-block-start: 1px solid var(--session-line-soft);
-  color: var(--session-text-muted);
-  font-size: 10.5px;
-  opacity: 0.82;
-  padding: 5px 10px;
 }
 
 .session-codex-parity-v1 .session-plan-dock {

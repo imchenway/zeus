@@ -149,6 +149,9 @@ async function transcodeStaticImageToJpeg(sourcePath: string, outputPath: string
     [
       '-nostdin',
       '-y',
+      '-loglevel',
+      'error',
+      '-nostats',
       '-i',
       sourcePath,
       ...(preserveDimensions ? [] : ['-vf', `scale=w='min(${MODEL_IMAGE_MAX_EDGE_PX},iw)':h='min(${MODEL_IMAGE_MAX_EDGE_PX},ih)':force_original_aspect_ratio=decrease`]),
@@ -244,6 +247,9 @@ async function transcodeVideoToMp4(sourcePath: string, outputPath: string, optio
       [
         '-nostdin',
         '-y',
+        '-loglevel',
+        'error',
+        '-nostats',
         '-i',
         sourcePath,
         '-vf',

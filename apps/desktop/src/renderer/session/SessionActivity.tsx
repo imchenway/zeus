@@ -88,6 +88,9 @@ function useNamedSkillItems(items: NativeSessionItemBuffer[]): NativeSessionItem
 const operationalTypes = new Set(['commandexecution', 'command', 'mcptoolcall', 'dynamictoolcall', 'websearch', 'imageview', 'toolcall', 'tool', 'filechange', 'file', 'contextcompaction', 'providerevent']);
 /** 单次展示按四万个字符推进，关闭命令时不挂载长输出。 */
 const MAX_ACTIVITY_OUTPUT_CHARACTERS = 40_000;
+/** 超过该行数或字符数的命令与输出共用顶栏切签，避免长脚本把输出挤出视野。 */
+const DETAIL_TAB_COMMAND_LINE_LIMIT = 3;
+const DETAIL_TAB_COMMAND_CHAR_LIMIT = 240;
 
 export function isOperationalActivityItem(item: NativeSessionItemBuffer): boolean {
   if (isAssistantDeliverableItem(item)) return false;
@@ -345,14 +348,6 @@ const ActivityItemRow = memo(function ActivityItemRow(props: {
   const skillActivity = activitySkillNames([props.item]).length > 0;
   /** 打开处理过程不自动打开命令，也不提前读取截断正文。 */
   const [open, setOpen] = useReadingState(`activity:${props.item.key}`, false);
-  const [copiedCommand, setCopiedCommand] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-    },
-    [],
-  );
   const Icon = activityItemIcon(props.item);
   const toolResult = activityToolResult(props.item);
   const images = props.previewImages ? activityImageResources([props.item]) : [];
@@ -405,52 +400,18 @@ const ActivityItemRow = memo(function ActivityItemRow(props: {
             </summary>
             {liveTail ? <div className="session-activity-live-tail">{liveTail}</div> : null}
             {open ? (
-              <div className="session-activity-item-detail-body">
-                {/* 旧缓存可能只有详情句柄，读取完成前保留明确的进度反馈。 */}
-                {detail && !detail.command && !detail.cwd && !detail.output && detail.exitCode === null && !toolResult && props.item.payload.v2ContentTruncated === true ? (
-                  <small role="status">{props.language === 'zh-CN' ? '正在读取命令…' : 'Loading command…'}</small>
-                ) : null}
-                {detail?.command ? (
-                  <div className="session-activity-detail-head">
-                    <code title={detail.command}>
-                      <span className="session-activity-detail-prompt" aria-hidden="true">
-                        $
-                      </span>
-                      {detail.command}
-                    </code>
-                    <span className="session-activity-detail-meta">
-                      <Button
-                        unstyled
-                        type="button"
-                        className="session-activity-detail-copy"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(detail.command!).catch(() => undefined);
-                          setCopiedCommand(true);
-                          if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-                          copyTimerRef.current = window.setTimeout(() => {
-                            copyTimerRef.current = null;
-                            setCopiedCommand(false);
-                          }, 1200);
-                        }}
-                      >
-                        {copiedCommand ? (props.language === 'zh-CN' ? '已复制' : 'Copied') : props.language === 'zh-CN' ? '复制' : 'Copy'}
-                      </Button>
-                    </span>
-                  </div>
-                ) : null}
-                {detail?.output || toolResult ? (
-                  <ActivityItemOutput
-                    key={toolResult?.handle ?? props.item.key}
-                    identity={toolResult?.handle ?? props.item.key}
-                    output={detail?.output ?? null}
-                    toolResult={toolResult}
-                    language={props.language}
-                    onLoadToolResult={props.onLoadToolResult}
-                  />
-                ) : null}
-                {detail?.cwd ? <small className="session-activity-detail-cwd">{detail.cwd}</small> : null}
-                {images.length ? <ConversationResourceCards resources={images} language={props.language} onOpenResource={props.onOpenResource} onLoadResourcePreview={props.onLoadResourcePreview} /> : null}
-              </div>
+              <ActivityItemDetailBody
+                itemKey={props.item.key}
+                detail={detail}
+                toolResult={toolResult}
+                outcome={outcome}
+                images={images}
+                loadingTruncated={props.item.payload.v2ContentTruncated === true}
+                language={props.language}
+                onOpenResource={props.onOpenResource}
+                onLoadResourcePreview={props.onLoadResourcePreview}
+                onLoadToolResult={props.onLoadToolResult}
+              />
             ) : null}
           </details>
         ) : (
@@ -468,14 +429,165 @@ const ActivityItemRow = memo(function ActivityItemRow(props: {
   );
 });
 
+/** 命令详情仅在展开后挂载：固定顶栏承载切签、目录与复制，下方保持单一有界滚动区。 */
+function ActivityItemDetailBody(props: {
+  itemKey: string;
+  detail: ReturnType<typeof activityItemDetail>;
+  toolResult: ActivityToolResult | null;
+  outcome: ReturnType<typeof activityOutcome>;
+  images: ConversationResource[];
+  loadingTruncated: boolean;
+  language: SessionUiLanguage;
+  onOpenResource?: SessionActivityGroupProps['onOpenResource'];
+  onLoadResourcePreview?: SessionActivityGroupProps['onLoadResourcePreview'];
+  onLoadToolResult?: SessionActivityGroupProps['onLoadToolResult'];
+}) {
+  const zh = props.language === 'zh-CN';
+  const failed = props.outcome === 'failed';
+  const command = props.detail?.command ?? null;
+  const cwd = props.detail?.cwd ?? null;
+  const hasOutput = Boolean(props.detail?.output || props.toolResult);
+  const commandLines = command ? command.split(/\r?\n/u).length : 0;
+  /** 长命令且有输出时使用顶栏切签，默认先展示输出或报错，避免脚本占满整屏。 */
+  const useTabs = Boolean(command && hasOutput && (commandLines > DETAIL_TAB_COMMAND_LINE_LIMIT || command.length > DETAIL_TAB_COMMAND_CHAR_LIMIT));
+  const [tab, setTab] = useState<'output' | 'command'>('output');
+  const [copiedTarget, setCopiedTarget] = useState<'command' | 'output' | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  /** 同步记录分页后的最新输出正文，供顶栏复制按钮直接读取。 */
+  const resolvedOutputRef = useRef<string | null>(props.detail?.output ?? props.toolResult?.projection ?? null);
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
+  const activeView = useTabs ? tab : command && hasOutput ? 'both' : hasOutput ? 'output' : command ? 'command' : 'none';
+  const showBar = Boolean(command || hasOutput || cwd);
+  const showCommand = Boolean(command && (activeView === 'command' || activeView === 'both'));
+  const outputVisible = activeView !== 'command';
+
+  function copyContent(target: 'command' | 'output') {
+    const text = target === 'command' ? (command ?? '') : resolvedOutputRef.current || props.detail?.output || props.toolResult?.projection || '';
+    if (!text) return;
+    void navigator.clipboard?.writeText(text).catch(() => undefined);
+    setCopiedTarget(target);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedTarget(null);
+    }, 1200);
+  }
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const nextTab = tab === 'output' ? 'command' : 'output';
+    setTab(nextTab);
+    const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    buttons[nextTab === 'output' ? 0 : 1]?.focus();
+  }
+
+  return (
+    <div className="session-activity-item-detail-body">
+      {/* 旧缓存可能只有详情句柄，读取完成前保留明确的进度反馈。 */}
+      {props.detail && !command && !cwd && !props.detail.output && props.detail.exitCode === null && !props.toolResult && props.loadingTruncated ? (
+        <small role="status">{zh ? '正在读取命令…' : 'Loading command…'}</small>
+      ) : null}
+      {showBar ? (
+        <div className="session-activity-detail-bar">
+          <div className="session-activity-detail-bar-meta">
+            {useTabs ? (
+              <>
+                <div className="session-activity-detail-tabs" role="tablist" aria-label={zh ? '命令与输出视图' : 'Command and output view'} onKeyDown={handleTabKeyDown}>
+                  <Button
+                    unstyled
+                    type="button"
+                    role="tab"
+                    tabIndex={tab === 'output' ? 0 : -1}
+                    aria-selected={tab === 'output'}
+                    className="session-activity-detail-tab"
+                    data-tone={failed ? 'fail' : undefined}
+                    onClick={() => setTab('output')}
+                  >
+                    {failed ? (zh ? '报错输出' : 'Error output') : zh ? '输出' : 'Output'}
+                  </Button>
+                  <Button unstyled type="button" role="tab" tabIndex={tab === 'command' ? 0 : -1} aria-selected={tab === 'command'} className="session-activity-detail-tab" onClick={() => setTab('command')}>
+                    {commandLines > 1 ? (zh ? `命令（${commandLines} 行）` : `Command (${commandLines} lines)`) : zh ? '命令' : 'Command'}
+                  </Button>
+                </div>
+                {cwd ? (
+                  <span className="session-activity-detail-cwd-inline" title={cwd}>
+                    {cwd}
+                  </span>
+                ) : null}
+              </>
+            ) : cwd ? (
+              <span className="session-activity-detail-cwd" title={cwd}>
+                {cwd}
+              </span>
+            ) : null}
+          </div>
+          {activeView !== 'none' ? (
+            <span className="session-activity-detail-actions">
+              {activeView === 'both' ? (
+                <>
+                  <Button unstyled type="button" className="session-activity-detail-copy" onClick={() => copyContent('command')}>
+                    {copiedTarget === 'command' ? (zh ? '已复制' : 'Copied') : zh ? '复制命令' : 'Copy command'}
+                  </Button>
+                  <Button unstyled type="button" className="session-activity-detail-copy" onClick={() => copyContent('output')}>
+                    {copiedTarget === 'output' ? (zh ? '已复制' : 'Copied') : failed ? (zh ? '复制报错' : 'Copy error') : zh ? '复制输出' : 'Copy output'}
+                  </Button>
+                </>
+              ) : (
+                <Button unstyled type="button" className="session-activity-detail-copy" onClick={() => copyContent(activeView)}>
+                  {copiedTarget === activeView ? (zh ? '已复制' : 'Copied') : zh ? '复制' : 'Copy'}
+                </Button>
+              )}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {showCommand ? (
+        <pre className={activeView === 'both' ? 'session-activity-detail-command is-compact' : 'session-activity-detail-command'} tabIndex={0}>
+          <span className="session-activity-detail-prompt" aria-hidden="true">
+            $
+          </span>
+          {command}
+        </pre>
+      ) : null}
+      {hasOutput ? (
+        <ActivityItemOutput
+          key={props.toolResult?.handle ?? props.itemKey}
+          identity={props.toolResult?.handle ?? props.itemKey}
+          output={props.detail?.output ?? null}
+          toolResult={props.toolResult}
+          language={props.language}
+          failed={failed}
+          stacked={activeView === 'both'}
+          visible={outputVisible}
+          resolvedOutputRef={resolvedOutputRef}
+          onLoadToolResult={props.onLoadToolResult}
+        />
+      ) : null}
+      {props.images.length ? <ConversationResourceCards resources={props.images} language={props.language} onOpenResource={props.onOpenResource} onLoadResourcePreview={props.onLoadResourcePreview} /> : null}
+    </div>
+  );
+}
+
 /** 打开命令后按输出滚动位置补齐正文，不增加“展开剩余内容”等操作入口。 */
 function ActivityItemOutput(props: {
   identity: string;
   output: string | null;
   toolResult: ActivityToolResult | null;
   language: SessionUiLanguage;
+  failed?: boolean;
+  stacked?: boolean;
+  visible?: boolean;
+  resolvedOutputRef?: { current: string | null };
   onLoadToolResult?: (handle: string, offset?: number) => Promise<NativeConversationToolResultPage>;
 }) {
+  const visible = props.visible ?? true;
   /** 当前已读的不可变页，按真实偏移保留连续顺序。 */
   const [pages, setPages] = useState<NativeConversationToolResultPage[]>([]);
   /** 长的本地输出与远端输出使用相同的分段展示上限。 */
@@ -510,6 +622,7 @@ function ActivityItemOutput(props: {
   }, [pages, props.output, props.toolResult?.projection]);
   /** 已读完整页优先，首段正文尚未追上投影时保留原有可见内容。 */
   const sourceOutput = outputText.text;
+  if (props.resolvedOutputRef) props.resolvedOutputRef.current = sourceOutput;
   /** 同一滚动区逐段增加已读文本，避免首次挂载巨量输出。 */
   const outputPreview = activityOutputPreview(sourceOutput, visibleCharacters);
   /** 后续读取沿真实游标推进，结束页不再发起请求。 */
@@ -542,21 +655,22 @@ function ActivityItemOutput(props: {
     }
   }, [lastPage, props.onLoadToolResult, props.toolResult?.handle]);
   useEffect(() => {
-    /** 短的投影先读取正文；内容不足一屏时补齐，长输出等待用户继续滚动。 */
+    /** 短的投影先读取正文；隐藏切签时不触发自动翻页，长输出等待用户继续滚动。 */
     const output = outputRef.current;
-    if (!output || loading || loadError || !canLoadMore) return;
-    if (!lastPage || outputText.loadedCharacters < Math.min(visibleCharacters, outputText.projectedCharacters) || (!outputPreview.truncated && output.scrollHeight - output.clientHeight - output.scrollTop <= 24)) void loadNextPage();
-  }, [canLoadMore, lastPage, loadError, loadNextPage, loading, outputPreview.truncated, outputText.loadedCharacters, outputText.projectedCharacters, visibleCharacters]);
+    if (!visible || !output || loading || loadError || !canLoadMore) return;
+    if (!lastPage || outputText.loadedCharacters < Math.min(visibleCharacters, outputText.projectedCharacters) || (!outputPreview.truncated && output.clientHeight > 0 && output.scrollHeight - output.clientHeight - output.scrollTop <= 24)) void loadNextPage();
+  }, [canLoadMore, lastPage, loadError, loadNextPage, loading, outputPreview.truncated, outputText.loadedCharacters, outputText.projectedCharacters, visible, visibleCharacters]);
 
   const renderDiff = outputPreview.text.length <= 24_000 && looksLikeUnifiedDiff(outputPreview.text);
 
   return (
-    <div className="session-activity-item-output" aria-busy={loading || undefined}>
+    <div className="session-activity-item-output" hidden={!visible} data-failed={props.failed || undefined} data-stacked={props.stacked || undefined} aria-busy={loading || undefined}>
       <pre
         ref={bindOutput}
         tabIndex={0}
         onScroll={(event) => {
           /** 键盘和鼠标共用原生滚动，末尾每次只推进一个展示段或远端页。 */
+          if (!visible) return;
           const output = event.currentTarget;
           if (output.scrollHeight - output.clientHeight - output.scrollTop > 24) return;
           if (outputPreview.truncated) setVisibleCharacters((current) => current + MAX_ACTIVITY_OUTPUT_CHARACTERS);
