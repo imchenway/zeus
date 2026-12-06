@@ -119,15 +119,8 @@ export function acpToolProgress(call: Record<string, unknown>, defaultName?: str
     })
     .join('\n');
   /** 显式空串表示已确认无输出，不能因为 trim 为空而丢失字段。 */
-  const explicitEmptyOutput =
-    !textField(output.stderr) &&
-    (output.combinedOutput === '' ||
-      output.combined_output === '' ||
-      call.rawOutput === '' ||
-      (output.stdout === '' && (output.stderr === '' || output.stderr === undefined)));
-  const aggregatedOutput =
-    textField(output.combinedOutput, output.combined_output, output.stdout, output.stderr, typeof call.rawOutput === 'string' ? call.rawOutput : undefined, text) ??
-    (explicitEmptyOutput ? '' : undefined);
+  const explicitEmptyOutput = !textField(output.stderr) && (output.combinedOutput === '' || output.combined_output === '' || call.rawOutput === '' || (output.stdout === '' && (output.stderr === '' || output.stderr === undefined)));
+  const aggregatedOutput = textField(output.combinedOutput, output.combined_output, output.stdout, output.stderr, typeof call.rawOutput === 'string' ? call.rawOutput : undefined, text) ?? (explicitEmptyOutput ? '' : undefined);
   const exitCode = output.exitCode ?? output.exit_code;
   const command = tool.command ?? textField(output.commandLine, output.command_line);
   const cwd = tool.cwd ?? textField(output.workingDir, output.working_dir);

@@ -309,13 +309,7 @@ function resolveIngestedMediaTarget(mime: string, fileName: string, size: number
  * 使界面预览、回放与模型共用唯一紧凑副本；压缩失败、超时或体积未缩小时安全回退原文件。
  * 产物默认落在源文件同目录，保证后续原子硬链接发布不跨文件系统。
  */
-export async function optimizeIngestedMediaFile(input: {
-  sourcePath: string;
-  fileName: string;
-  mime: string;
-  size: number;
-  outputDirectory?: string;
-}): Promise<IngestedMediaFileResult> {
+export async function optimizeIngestedMediaFile(input: { sourcePath: string; fileName: string; mime: string; size: number; outputDirectory?: string }): Promise<IngestedMediaFileResult> {
   const fallback: IngestedMediaFileResult = {
     optimized: false,
     outputPath: input.sourcePath,
@@ -330,10 +324,7 @@ export async function optimizeIngestedMediaFile(input: {
   const outputPath = join(input.outputDirectory ?? dirname(input.sourcePath), `.zeus-ingest-${randomUUID()}${target.extension}`);
   try {
     const env = mediaToolEnvironment();
-    const converted =
-      target.kind === 'video'
-        ? await transcodeVideoToMp4(input.sourcePath, outputPath, { fps: INGEST_VIDEO_FPS, crf: INGEST_VIDEO_CRF }, env)
-        : await transcodeStaticImageToJpeg(input.sourcePath, outputPath, env);
+    const converted = target.kind === 'video' ? await transcodeVideoToMp4(input.sourcePath, outputPath, { fps: INGEST_VIDEO_FPS, crf: INGEST_VIDEO_CRF }, env) : await transcodeStaticImageToJpeg(input.sourcePath, outputPath, env);
     if (!converted) {
       await unlink(outputPath).catch(() => undefined);
       return fallback;

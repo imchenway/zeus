@@ -342,14 +342,7 @@ export function createConversationInputResourceBroker(options: CreateConversatio
 }
 
 /** 从已经打开的源文件流式生成副本，校验期间变化的文件不会作为成功结果发布；大视频与静态大图压缩后仅落盘单份。 */
-async function copyResourceFile(
-  sourcePath: string,
-  root: string,
-  operationKey: string,
-  sourceMime: string,
-  remainingBytes: number,
-  beforeWrite: () => Promise<void>,
-): Promise<{ path: string; size: number; name: string; mime: string }> {
+async function copyResourceFile(sourcePath: string, root: string, operationKey: string, sourceMime: string, remainingBytes: number, beforeWrite: () => Promise<void>): Promise<{ path: string; size: number; name: string; mime: string }> {
   /** 文件句柄固定本次读取对象，不在复制过程中重新打开同名路径。 */
   const source = await open(sourcePath, 'r');
   const sourceName = basename(sourcePath);
