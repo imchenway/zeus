@@ -931,8 +931,8 @@ function parseAntigravityOfficialUsage(stdout: string, fetchedAt: string): Codex
         resetsAt,
       });
     }
-    // 组内固定 5 小时窗口在前、周窗口在后，便于横向对齐比较。
-    groupWindows.sort((left, right) => (left.windowDurationMins ?? Number.MAX_SAFE_INTEGER) - (right.windowDurationMins ?? Number.MAX_SAFE_INTEGER));
+    // 组内固定周窗口在前、5 小时窗口在后，与菜单栏及用量详情顺序一致。
+    groupWindows.sort((left, right) => (right.windowDurationMins ?? -1) - (left.windowDurationMins ?? -1));
     windows.push(...groupWindows);
   }
   if (!windows.length) return null;

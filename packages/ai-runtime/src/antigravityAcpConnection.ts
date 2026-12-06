@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, mkdir, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, open, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acpRecord as record } from './acpInteractions.js';
@@ -135,6 +136,49 @@ export async function antigravityProcessEnvironment(): Promise<NodeJS.ProcessEnv
   return env;
 }
 
+/** 业务会话挂接全局规则使用的基础包装模板，附加工作区布局提示后一并参与目录哈希。 */
+const antigravitySessionRulesTemplate =
+  '# Zeus session rules\n\nUse the Zeus global rules below and the current project rules for this session. Personal global rules from the host Antigravity profile do not apply to this Zeus session.\n\n@[Zeus global rules](../AGENTS.md)\n';
+
+/** 按规则正文（含工作区布局提示）与 Skill 清单生成稳定只读目录，避免重连更换随机路径破坏系统提示词前缀缓存。 */
+async function ensureAntigravityRulesDirectory(agentRulesDirectory: string, options: { skillManifest?: string; workspaceInstructions?: string }): Promise<string> {
+  await mkdir(agentRulesDirectory, { recursive: true, mode: 0o700 });
+  const workspaceSection = options.workspaceInstructions?.trim() ? `\n${options.workspaceInstructions.trim()}\n` : '';
+  const rulesContent = `${antigravitySessionRulesTemplate}${workspaceSection}`;
+  const digest = createHash('sha256').update(rulesContent, 'utf8').update('\0').update(options.skillManifest ?? '', 'utf8').digest('hex').slice(0, 12);
+  const target = join(agentRulesDirectory, `.antigravity-${digest}`);
+  const hasRequiredFiles = async () => {
+    try {
+      await access(join(target, 'AGENTS.md'), constants.R_OK);
+      if (options.skillManifest) await access(join(target, '.agents', 'skills.json'), constants.R_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (await hasRequiredFiles()) return target;
+  // 先在同级临时目录落盘再原子重命名，避免并发启动读到半成品或覆写 0o400 只读文件报错。
+  // ponytail: 历史哈希目录暂不主动 GC，若 agent-rules 下长期堆积可按 mtime 清理过期目录。
+  const staging = await mkdtemp(join(agentRulesDirectory, '.antigravity-stage-'));
+  try {
+    await writeFile(join(staging, 'AGENTS.md'), rulesContent, { mode: 0o400 });
+    if (options.skillManifest) {
+      const agentsDirectory = join(staging, '.agents');
+      await mkdir(agentsDirectory, { mode: 0o700 });
+      await writeFile(join(agentsDirectory, 'skills.json'), options.skillManifest, { mode: 0o400 });
+    }
+    try {
+      await rename(staging, target);
+      return target;
+    } catch (error) {
+      if (await hasRequiredFiles()) return target;
+      throw error;
+    }
+  } finally {
+    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 /** 每个会话进程只挂载自己的 Skill 清单，账号仍由同一受管 CLI 读取。 */
 export async function openAntigravityConnection(
   options: {
@@ -142,7 +186,7 @@ export async function openAntigravityConnection(
     agentRulesDirectory: string;
     portableHistoryDirectory?: string;
     skillManifest?: string;
-    /** 会话级工作区仓库布局提示，追加到当前会话独占的 AGENTS.md。 */
+    /** 会话级工作区仓库布局提示，追加到当前会话对应的 AGENTS.md 并参与目录哈希。 */
     workspaceInstructions?: string;
     /** 是否开启 agy 进程级终端沙箱；摘要和未显式关闭时始终开启。 */
     sandbox?: boolean;
@@ -164,11 +208,12 @@ export async function openAntigravityConnection(
   if (!executable) throw agyError('ZEUS_AGY_MISSING', '点击登录 Google，Zeus 会准备 Antigravity CLI。');
   const diagnosticDirectory = await mkdtemp(join(tmpdir(), 'zeus-antigravity-'));
   const diagnosticPath = join(diagnosticDirectory, 'acp.log');
-  let rulesDirectory: string | undefined;
-  /** 只回收本进程创建的临时目录。 */
-  const cleanup = () => Promise.allSettled([rm(diagnosticDirectory, { recursive: true, force: true }), ...(rulesDirectory ? [rm(rulesDirectory, { recursive: true, force: true })] : [])]);
+  let temporaryRulesDirectory: string | undefined;
+  /** 只回收本进程创建的临时目录；业务会话的确定性规则目录跨连接复用，不随退出删除。 */
+  const cleanup = () => Promise.allSettled([rm(diagnosticDirectory, { recursive: true, force: true }), ...(temporaryRulesDirectory ? [rm(temporaryRulesDirectory, { recursive: true, force: true })] : [])]);
   try {
-    rulesDirectory = await mkdtemp(join(options.summary ? tmpdir() : options.agentRulesDirectory, '.antigravity-'));
+    if (options.summary) temporaryRulesDirectory = await mkdtemp(join(tmpdir(), '.antigravity-'));
+    const rulesDirectory = temporaryRulesDirectory ?? (await ensureAntigravityRulesDirectory(options.agentRulesDirectory, { skillManifest: options.skillManifest, workspaceInstructions: options.workspaceInstructions }));
     const sandbox = options.summary ? true : (options.sandbox ?? true);
     // 禁用内置 Clearcut 遥测上报，避免 agy 持续向 play.googleapis.com 产生大量纯上行流量。
     const args = ['acp', ...(sandbox ? ['--sandbox'] : []), '--disable-telemetry', '--add-dir', rulesDirectory, '--log-file', diagnosticPath];
@@ -185,18 +230,6 @@ export async function openAntigravityConnection(
         { mode: 0o400 },
       );
       args.push('--agent', 'zeus-text');
-    } else {
-      const workspaceSection = options.workspaceInstructions?.trim() ? `\n${options.workspaceInstructions.trim()}\n` : '';
-      await writeFile(
-        join(rulesDirectory, 'AGENTS.md'),
-        `# Zeus session rules\n\nUse the Zeus global rules below and the current project rules for this session. Personal global rules from the host Antigravity profile do not apply to this Zeus session.\n\n@[Zeus global rules](../AGENTS.md)\n${workspaceSection}`,
-        { mode: 0o400 },
-      );
-      if (options.skillManifest) {
-        const directory = join(rulesDirectory, '.agents');
-        await mkdir(directory);
-        await writeFile(join(directory, 'skills.json'), options.skillManifest, { mode: 0o400 });
-      }
     }
     const cwd = options.summary ? rulesDirectory : options.probeDirectory;
     return await launchAcpConnection({

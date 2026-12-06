@@ -855,10 +855,12 @@ function AntigravityQuotaMatrix(props: { provider: UsageProviderSummary; languag
           const fullGroupName = windows[0].limitName || id || name;
           const shortGroupName = compactQuotaGroupName(fullGroupName);
           const groupTooltip = windows[0].limitDescription ? `${fullGroupName} · ${windows[0].limitDescription}` : fullGroupName;
+          /** 兜底按长周期在前排序，使旧本地缓存升级后也立即显示 7 日在上、5 小时在下。 */
+          const orderedWindows = [...windows].sort((left, right) => (right.windowDurationMins ?? -1) - (left.windowDurationMins ?? -1));
           return (
             <section key={id} className="menu-bar-usage-quota-tile" aria-label={fullGroupName} data-icon-tooltip={groupTooltip}>
               <h3>{shortGroupName}</h3>
-              {windows.map((window, index) => {
+              {orderedWindows.map((window, index) => {
                 const duration = compactWindowDurationLabel(window, language);
                 const tone = officialQuotaRemainingTone(window.remainingPercent);
                 const quotaHeading = `${fullGroupName} · ${duration} · ${text.quota}`;
