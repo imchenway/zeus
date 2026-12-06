@@ -385,6 +385,8 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
   const question = nativeOperation ? copy.toolQuestion : readFiles ? copy.readQuestion : props.kind === 'command' ? copy.commandQuestion : copy.fileQuestion;
   const mode = permissionModeLabel(props.permissionMode, props.language);
   const Icon = readFiles ? Eye : props.kind === 'command' ? TerminalWindow : PencilSimple;
+  const sourceAgentRaw = stringValue(props.request.payload.sourceAgentName) ?? stringValue(props.request.payload.sourceSessionId)?.slice(0, 8) ?? null;
+  const sourceAgent = sourceAgentRaw ? (sourceAgentRaw.startsWith('@') ? sourceAgentRaw : `@${sourceAgentRaw}`) : null;
   return (
     <section className="session-pending-request session-approval-request is-compact-approval" aria-busy={props.busy || undefined}>
       <fieldset disabled={props.busy}>
@@ -393,6 +395,7 @@ function CompactApprovalPanel(props: CompactApprovalPanelProps) {
           <span className="session-compact-approval-identity">
             <Icon aria-hidden="true" />
             <span>{label}</span>
+            {sourceAgent ? <span className="session-compact-approval-source">{sourceAgent}</span> : null}
           </span>
           <span className="session-compact-approval-mode" data-icon-tooltip={`${copy.mode}: ${mode}`}>
             {mode}

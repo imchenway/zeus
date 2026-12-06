@@ -1,11 +1,12 @@
 import { MotionPresence, PopoverSurface } from '../ui/MotionPresence.js';
 import { formatVisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { type ClipboardEventHandler, type KeyboardEvent, type RefObject, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { ConversationNativeCommand } from '@zeus/shared';
 import type { SkillCatalog } from '../features/codex/codexContracts.js';
 import type { PluginSkillReference } from './sessionTypes.js';
 import { MarkdownComposerEditor, type ComposerInputHandle } from './MarkdownComposerEditor.js';
 
-type StructuredTokenKind = 'skill' | 'plugin' | 'plugin-skill' | 'computer';
+type StructuredTokenKind = 'skill' | 'plugin' | 'plugin-skill' | 'computer' | 'native-command';
 
 /** 保留标签展示范围、结构化身份与模型可识别的调用文本。 */
 export interface StructuredToken {
@@ -72,6 +73,10 @@ export interface StructuredComposerInputProps {
   goalActive?: boolean;
   computerAvailable?: boolean;
   computerUnavailableReason?: string;
+  /** 当前模型所属运行时主动公布的原生斜杠命令；切换到不支持模型时自动移除对应胶囊。 */
+  nativeCommands?: readonly ConversationNativeCommand[];
+  /** 原生命令菜单中的供应商分组名。 */
+  nativeCommandProviderLabel?: string;
   onPlanMode(): void;
   onGoalMode(): void;
   onOpenComputerSettings?(): void;
@@ -136,9 +141,33 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
   }, [props.projectId]);
 
   useEffect(() => {
-    setTokens((current) => current.filter((token) => props.value.slice(token.start, token.end) === token.label));
+    setTokens((current) => {
+      const source = props.tokenDraft?.current && props.tokenDraft.current.length > 0 && props.tokenDraft.current.every((token) => props.value.slice(token.start, token.end) === token.label) ? props.tokenDraft.current : current;
+      return source.filter((token) => props.value.slice(token.start, token.end) === token.label);
+    });
     if (!props.value) setTrigger(null);
-  }, [props.value]);
+  }, [props.tokenDraft, props.value]);
+
+  // 切换到不支持对应原生命令的模型时，直接移除已失效胶囊并保留用户正文。
+  useEffect(() => {
+    const supported = new Set((props.nativeCommands ?? []).map((command) => command.name.toLowerCase()));
+    const unsupported = tokens.filter((token) => token.kind === 'native-command' && !supported.has(token.stableId.toLowerCase()));
+    if (unsupported.length === 0) return;
+    let nextValue = props.value;
+    let nextTokens = [...tokens];
+    for (const token of [...unsupported].sort((left, right) => right.start - left.start)) {
+      if (nextValue.slice(token.start, token.end) !== token.label) continue;
+      let removeEnd = token.end;
+      if (nextValue[removeEnd] === ' ') removeEnd += 1;
+      const delta = -(removeEnd - token.start);
+      nextValue = `${nextValue.slice(0, token.start)}${nextValue.slice(removeEnd)}`;
+      nextTokens = nextTokens.filter((candidate) => candidate.id !== token.id).map((candidate) => (candidate.start >= removeEnd ? { ...candidate, start: candidate.start + delta, end: candidate.end + delta } : candidate));
+    }
+    setTokens(nextTokens);
+    if (props.tokenDraft) props.tokenDraft.current = nextTokens;
+    props.onSelectionChange(selectionFromTokens(nextValue, nextTokens));
+    if (nextValue !== props.value) props.onValueChange(nextValue);
+  }, [props.nativeCommands, props.onSelectionChange, props.onValueChange, props.tokenDraft, props.value, tokens]);
 
   useEffect(() => {
     if (props.tokenDraft) props.tokenDraft.current = tokens;
@@ -199,6 +228,23 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
         action: 'computer-settings',
       });
     }
+    for (const command of props.nativeCommands ?? []) {
+      const normalized = command.name.toLowerCase();
+      // plan / goal 已由固定模式分组提供，避免同菜单重复出现。
+      if (normalized === 'plan' || normalized === 'goal') continue;
+      const label = `/${command.name}`;
+      const detail = command.description || (command.inputHint ? `${label} ${command.inputHint}` : label);
+      const haystack = `${label} ${detail} ${props.nativeCommandProviderLabel ?? ''}`.toLocaleLowerCase();
+      if (query && !haystack.includes(query)) continue;
+      values.push({
+        id: `native-command:${normalized}`,
+        group: props.nativeCommandProviderLabel || (zh ? '原生命令' : 'Native'),
+        label,
+        detail,
+        disabled: selectedIds.has(`native-command:${command.name}`),
+        token: { kind: 'native-command', label, stableId: command.name, invocation: label },
+      });
+    }
     for (const option of fixed) {
       const haystack = `${option.label} ${option.detail} ${option.group}`.toLocaleLowerCase();
       if (!query || haystack.includes(query)) values.push(option);
@@ -240,7 +286,20 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
       const leftRank = commandMatchRank(left.label, query);
       return leftRank - commandMatchRank(right.label, query) || (leftRank < 3 ? left.label.length - right.label.length : 0);
     });
-  }, [catalog?.plugins, catalog?.skills, computerEnabled, props.computerAvailable, props.computerUnavailableReason, props.goalAvailable, props.onOpenComputerSettings, tokens, trigger, zh]);
+  }, [
+    catalog?.plugins,
+    catalog?.skills,
+    computerEnabled,
+    props.computerAvailable,
+    props.computerUnavailableReason,
+    props.goalAvailable,
+    props.nativeCommandProviderLabel,
+    props.nativeCommands,
+    props.onOpenComputerSettings,
+    tokens,
+    trigger,
+    zh,
+  ]);
 
   useEffect(() => {
     const nextKey = options.map((option) => option.id).join('\u0000');
@@ -267,6 +326,7 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
     /** 润色及其原生撤销效果保留引用；普通输入继续沿用既有位置规则。 */
     const nextTokens = restoredTokens ?? reconcileTokens(props.value, nextValue, tokens);
     setTokens(nextTokens);
+    if (props.tokenDraft) props.tokenDraft.current = nextTokens;
     props.onSelectionChange(selectionFromTokens(nextValue, nextTokens));
     props.onValueChange(nextValue);
     setTrigger(composingRef.current ? null : findTrigger(nextValue, caret));
@@ -302,6 +362,7 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
     const token: StructuredToken = { ...option.token, id: createTokenId(), start: trigger.start, end: trigger.start + option.token.label.length };
     const nextTokens = [...shifted, token].sort((left, right) => left.start - right.start);
     setTokens(nextTokens);
+    if (props.tokenDraft) props.tokenDraft.current = nextTokens;
     props.onSelectionChange(selectionFromTokens(next, nextTokens));
     setTrigger(null);
     props.onValueChange(next);
@@ -411,7 +472,7 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
               >
                 <div className="structured-composer-option-heading">
                   <strong>{option.label}</strong>
-                  {option.token?.kind === 'plugin' || option.token?.kind === 'plugin-skill' ? <span className="structured-composer-option-group">{option.group}</span> : null}
+                  {option.token?.kind === 'plugin' || option.token?.kind === 'plugin-skill' || option.token?.kind === 'native-command' ? <span className="structured-composer-option-group">{option.group}</span> : null}
                 </div>
                 <small>{option.disabledReason || option.detail}</small>
               </div>
@@ -426,6 +487,31 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
       </MotionPresence>
     </div>
   );
+}
+
+/** 在草稿开头插入、替换或移除原生协作命令胶囊，并保留正文内容与其他标签坐标。 */
+export function applyLeadingNativeCommand(value: string, tokens: readonly StructuredToken[], command: ConversationNativeCommand | null): { value: string; tokens: StructuredToken[]; caret: number } {
+  let nextValue = value;
+  let nextTokens = [...tokens];
+  const existing = nextTokens.filter((token) => token.kind === 'native-command').sort((left, right) => right.start - left.start);
+  for (const token of existing) {
+    if (nextValue.slice(token.start, token.end) !== token.label) continue;
+    let removeEnd = token.end;
+    if (nextValue[removeEnd] === ' ') removeEnd += 1;
+    const delta = -(removeEnd - token.start);
+    nextValue = `${nextValue.slice(0, token.start)}${nextValue.slice(removeEnd)}`;
+    nextTokens = nextTokens.filter((candidate) => candidate.id !== token.id).map((candidate) => (candidate.start >= removeEnd ? { ...candidate, start: candidate.start + delta, end: candidate.end + delta } : candidate));
+  }
+  if (!command) return { value: nextValue, tokens: nextTokens, caret: 0 };
+  const label = `/${command.name}`;
+  const prefix = `${label} `;
+  const shifted = nextTokens.map((token) => ({ ...token, start: token.start + prefix.length, end: token.end + prefix.length }));
+  const inserted: StructuredToken = { id: createTokenId(), kind: 'native-command', start: 0, end: label.length, label, stableId: command.name, invocation: label };
+  return {
+    value: `${prefix}${nextValue}`,
+    tokens: [inserted, ...shifted],
+    caret: prefix.length,
+  };
 }
 
 /** 按标签原位置保留显式调用意图，并继续独立提交展示文本和结构化引用。 */

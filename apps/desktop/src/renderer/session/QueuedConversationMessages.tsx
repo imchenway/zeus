@@ -14,7 +14,7 @@ import { useQueuedMessageReorder, type ReorderQueuedMessages } from './useQueued
 import type { NativeConversationAttachment, NativeQueuedSubmission, NativeSessionState } from './sessionTypes.js';
 import type { SessionUiLanguage } from './ThreadItemView.js';
 import { useConversationInputResources } from './useConversationInputResources.js';
-import { formatAsyncQuestionAnswer } from '@zeus/shared';
+import { formatAsyncQuestionAnswer, isAcpAgentKind } from '@zeus/shared';
 import { Form } from '../ui/Form.js';
 import { Button } from '../ui/Button.js';
 import { type ComposerQueuedSubmission, queuedSubmissionIdentity } from './conversationQueuePresentation.js';
@@ -36,6 +36,8 @@ export interface QueuedConversationMessagesProps {
   onResumeQueue?: () => void | Promise<void>;
   /** 调序回执用于等待权威队列接管即时位置。 */
   onReorder?: ReorderQueuedMessages;
+  /** 当前运行中的子智能体数量；ACP 中断并发送前用于防误触确认。 */
+  activeSubagentCount?: number;
 }
 
 /** 排队卡片只保留当前操作需要的短文案。 */
@@ -59,6 +61,11 @@ const labels = {
     cancel: '取消',
     steer: '引导到当前回复',
     steerHelp: '补充给当前回复，不中断当前执行',
+    stopAndSend: '停止并发送',
+    stopAndSendHelp: '先停止当前轮次并安全收口，再立即发送此消息',
+    stopAndSendConfirm: (count: number) => `当前有 ${count} 个子智能体仍在运行，确认先停止本轮并立即发送吗？`,
+    confirmStopAndSend: '确认停止并发送',
+    keepQueued: '继续排队',
     remove: '删除排队消息',
     moveUp: '上移排队消息',
     moveDown: '下移排队消息',
@@ -86,6 +93,11 @@ const labels = {
     cancel: 'Cancel',
     steer: 'Steer into the current response',
     steerHelp: 'Add to the current response without interrupting it',
+    stopAndSend: 'Stop and send',
+    stopAndSendHelp: 'Stop the current turn safely, then send this message immediately',
+    stopAndSendConfirm: (count: number) => `${count} subagent${count === 1 ? ' is' : 's are'} still running. Stop the current turn and send now?`,
+    confirmStopAndSend: 'Stop and send',
+    keepQueued: 'Keep queued',
     remove: 'Delete queued message',
     moveUp: 'Move queued message up',
     moveDown: 'Move queued message down',
@@ -123,6 +135,10 @@ export function QueuedConversationMessages(props: QueuedConversationMessagesProp
   const [actionErrors, setActionErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
   /** 原消息的高亮与辅助播报使用稳定提交身份。 */
   const [reorderFeedback, setReorderFeedback] = useState<{ submissionId: string } | null>(null);
+  /** ACP 多子智能体活跃时，在对应队首卡片内展开一次轻确认，防止误点打断长任务。 */
+  const [confirmingStopSendId, setConfirmingStopSendId] = useState<string | null>(null);
+  const isAcpRuntime = isAcpAgentKind(props.state.snapshot?.agent?.kind);
+  const activeSubagentCount = props.activeSubagentCount ?? 0;
   /** 移动后在当前排队区查找原消息，不依赖改变后的行号。 */
   const regionRef = useRef<HTMLDivElement>(null);
   /** 换位后立即恢复原按钮焦点，不等待保存回执。 */
@@ -326,8 +342,12 @@ export function QueuedConversationMessages(props: QueuedConversationMessagesProp
           const steerTurnId = submission.status === 'queued' ? props.state.activeTurnId : null;
           /** 中断后继续原队列，活动轮次使用点击时显示的轮次。 */
           const sendAction = resumable ? props.onResumeQueue : steerTurnId && props.onSendNow ? () => props.onSendNow?.(submission.id, steerTurnId, submission.localOnly) : undefined;
-          /** 操作名称明确区分引导当前回复与继续整个队列。 */
-          const sendLabel = resumable ? copy.resume : copy.steer;
+          /** 操作名称明确区分引导当前回复、ACP 停止并发送与继续整个队列。 */
+          const stopAndSend = isAcpRuntime && !resumable;
+          const sendLabel = resumable ? copy.resume : stopAndSend ? copy.stopAndSend : copy.steer;
+          const sendHelp = resumable ? copy.resumeHelp : stopAndSend ? copy.stopAndSendHelp : copy.steerHelp;
+          const needsStopConfirm = stopAndSend && activeSubagentCount > 0;
+          const showingStopConfirm = confirmingStopSendId === identity && needsStopConfirm && !editing;
           /** 上移只允许与相邻普通排队项交换。 */
           const canMoveUp = ordering.canMove(identity, -1);
           /** 下移只允许与相邻普通排队项交换。 */
@@ -394,8 +414,14 @@ export function QueuedConversationMessages(props: QueuedConversationMessagesProp
                           data-busy-behavior="background"
                           busy={resumable ? actions.has(`resume:${identity}`) : steering}
                           data-icon-tooltip={sendLabel}
-                          aria-label={`${sendLabel}. ${resumable ? copy.resumeHelp : copy.steerHelp}`}
-                          onClick={() => void runAction(submission, resumable ? 'resume' : 'steer', sendAction)}
+                          aria-label={`${sendLabel}. ${sendHelp}`}
+                          onClick={() => {
+                            if (needsStopConfirm) {
+                              setConfirmingStopSendId((current) => (current === identity ? null : identity));
+                              return;
+                            }
+                            void runAction(submission, resumable ? 'resume' : 'steer', sendAction);
+                          }}
                         >
                           <ArrowBendUpRight aria-hidden="true" weight="bold" />
                         </Button>
@@ -427,6 +453,27 @@ export function QueuedConversationMessages(props: QueuedConversationMessagesProp
                     </footer>
                   ) : null}
                   {submission.browserComments?.length ? <BrowserCommentPreview comments={submission.browserComments} zh={props.language === 'zh-CN'} /> : null}
+                  {showingStopConfirm && sendAction ? (
+                    <div className="session-queued-stop-confirm" role="alert">
+                      <span>{copy.stopAndSendConfirm(activeSubagentCount)}</span>
+                      <span className="session-queued-stop-confirm-actions">
+                        <Button
+                          unstyled
+                          type="button"
+                          className="session-queued-stop-confirm-primary"
+                          onClick={() => {
+                            setConfirmingStopSendId(null);
+                            void runAction(submission, 'steer', sendAction);
+                          }}
+                        >
+                          {copy.confirmStopAndSend}
+                        </Button>
+                        <Button unstyled type="button" className="session-queued-stop-confirm-cancel" onClick={() => setConfirmingStopSendId(null)}>
+                          {copy.keepQueued}
+                        </Button>
+                      </span>
+                    </div>
+                  ) : null}
                   {rowError ? (
                     <small className="session-queued-message-error" role="alert">
                       <VisibleApplicationError error={rowError} language={props.language === 'zh-CN' ? 'zh-CN' : 'en'} />

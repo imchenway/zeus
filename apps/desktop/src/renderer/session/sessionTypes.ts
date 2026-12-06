@@ -202,6 +202,8 @@ export interface NativeSubagentListSnapshot {
   conversationId: string;
   parentThreadId: string;
   items: NativeSubagentSummary[];
+  /** 仅在 Swarm 官方 plan.json 或原生协作发帖存在时提供只读总览。 */
+  swarmOverview?: import('@zeus/shared').ConversationSwarmOverview;
 }
 
 export interface NativeSubagentThreadTurn {
@@ -1147,6 +1149,8 @@ export interface CodexTaskPushModelCapability {
   imageInput?: 'supported' | 'unsupported' | 'unverified';
   /** 服务端按执行内核、已注册工具和接口给出的产品能力。 */
   features?: ConversationFeatureCatalog;
+  /** 该模型所属运行时通过协议公布的原生斜杠命令。 */
+  nativeCommands?: import('@zeus/shared').ConversationNativeCommand[];
   supportedReasoningEfforts: string[];
   defaultReasoningEffort?: string | null;
   serviceTiers: Array<{ id: string; name: string; description: string }>;

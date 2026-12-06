@@ -1,5 +1,5 @@
 import { modelResponseRetryPolicy } from '@zeus/ai-runtime';
-import { antigravityTextHash, readVerifiedAntigravityRequests, type AntigravityRequestUsage } from './antigravityRequestUsage.js';
+import { antigravityTextHash, readVerifiedAntigravityDescendantRequests, readVerifiedAntigravityRequests, type AntigravityRequestUsage } from './antigravityRequestUsage.js';
 import { estimateAntigravityTurn, estimateAntigravityUsage, repairAntigravityTurn, repriceAntigravityRequests } from './antigravityUsagePricing.js';
 import { piSdkBinaryVersion } from '@zeus/ai-runtime';
 import { compactLargeToolPayload, LARGE_TOOL_PAYLOAD_COMPACT_BYTES } from './conversationStorageCompaction.js';
@@ -524,7 +524,10 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   async function handleAcpInteraction(request: PiZeusToolRequest, interaction: AcpInteraction): Promise<unknown> {
     const context = contexts.get(request.session.nativeSessionId);
     if (!context || context.session.runtimeInstanceId !== request.session.runtimeInstanceId) throw piError(runtimeKind === 'grok' ? 'ZEUS_GROK_SESSION' : 'ZEUS_AGY_SESSION', `原 ${providerName} 会话已断开。`);
-    if (interaction.kind === 'question') return requestInteraction(context, request, 'request_user_input', { questions: interaction.questions }, interaction.delivered);
+    const sourceAgentName = typeof request.args.sourceAgentName === 'string' && request.args.sourceAgentName.trim() ? request.args.sourceAgentName.trim() : undefined;
+    const sourceSessionId = typeof request.args.sourceSessionId === 'string' && request.args.sourceSessionId.trim() ? request.args.sourceSessionId.trim() : undefined;
+    const sourceMeta = { ...(sourceAgentName ? { sourceAgentName } : {}), ...(sourceSessionId ? { sourceSessionId } : {}) };
+    if (interaction.kind === 'question') return requestInteraction(context, request, 'request_user_input', { questions: interaction.questions, ...sourceMeta }, interaction.delivered);
     const { tool, decisions } = interaction;
     const read = tool.kind === 'read' || (tool.kind === 'search' && tool.paths.length > 0);
     const file = !tool.command && (read || ['edit', 'delete', 'move'].includes(tool.kind));
@@ -586,6 +589,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         args,
         cwd,
         ...(file ? { path: paths[0], paths, fileAccess: read ? 'read' : 'write' } : nativeTool ? { nativeTool: true } : { command: tool.command }),
+        ...sourceMeta,
         availableDecisions: actionable ? decisions : decisions.filter((value) => value !== 'accept'),
       },
       interaction.delivered,
@@ -2320,38 +2324,47 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     });
   }
 
-  /** 原生请求合计与同一轮 ACP 回执相符后，保存每笔费率和可验证的正文计时。调用方统一提交事务。 */
+  /** 原生请求合计与同一轮 ACP 回执相符后，保存主会话及递归子会话的每笔费率和可验证的正文计时。调用方统一提交事务。 */
   function applyAntigravityRequests(
     row: UpsertCodexUsageLedgerInput,
     turn: ZeusConversationTurnRecord,
     requests: readonly AntigravityRequestUsage[],
     backfilledAt?: string,
     contextWindow: number | null = null,
+    descendantRequests: readonly AntigravityRequestUsage[] = [],
   ): UpsertCodexUsageLedgerInput | null {
     const fields = row.estimate.reportedTokenFields;
     if (!requests.length || turn.conversationId !== row.conversationId || turn.agentKind !== 'antigravity' || !fields?.includes('totalTokens')) return null;
-    const usage = emptyTokenUsageBreakdown();
-    for (const request of requests) addUsage(usage, request.usage);
-    /** 旧账本的输入列保存普通输入；测量来源必须能还原同一份回执。 */
-    const oldInput = fields.includes('inputTokens') && row.usage.inputTokens !== usage.inputTokens;
-    const cacheRead = oldInput ? Math.min(row.usage.inputTokens, usage.cachedInputTokens) : usage.cachedInputTokens;
-    const cacheWrite = oldInput ? Math.min(row.usage.inputTokens - cacheRead, usage.cacheWriteInputTokens) : usage.cacheWriteInputTokens;
+    const parentUsage = emptyTokenUsageBreakdown();
+    const seenResponseIds = new Set<string>();
+    for (const request of requests) {
+      addUsage(parentUsage, request.usage);
+      if (request.responseId) seenResponseIds.add(request.responseId);
+    }
+    /** 旧账本的输入列保存普通输入；测量来源必须能还原同一份主会话回执。 */
+    const oldInput = fields.includes('inputTokens') && row.usage.inputTokens !== parentUsage.inputTokens;
+    const cacheRead = oldInput ? Math.min(row.usage.inputTokens, parentUsage.cachedInputTokens) : parentUsage.cachedInputTokens;
+    const cacheWrite = oldInput ? Math.min(row.usage.inputTokens - cacheRead, parentUsage.cacheWriteInputTokens) : parentUsage.cacheWriteInputTokens;
     if (
-      (oldInput && row.usage.inputTokens !== usage.inputTokens - usage.cachedInputTokens - usage.cacheWriteInputTokens) ||
+      (oldInput && row.usage.inputTokens !== parentUsage.inputTokens - parentUsage.cachedInputTokens - parentUsage.cacheWriteInputTokens) ||
       (fields.includes('cachedInputTokens') && row.usage.cachedInputTokens !== cacheRead) ||
       (fields.includes('cacheWriteInputTokens') && row.usage.cacheWriteInputTokens !== cacheWrite)
     )
       return null;
     if (
-      !usage.totalTokens ||
-      usage.totalTokens !== row.usage.totalTokens ||
-      (fields.includes('outputTokens') && usage.outputTokens !== row.usage.outputTokens) ||
-      (fields.includes('reasoningOutputTokens') && usage.reasoningOutputTokens !== row.usage.reasoningOutputTokens)
+      !parentUsage.totalTokens ||
+      parentUsage.totalTokens !== row.usage.totalTokens ||
+      (fields.includes('outputTokens') && parentUsage.outputTokens !== row.usage.outputTokens) ||
+      (fields.includes('reasoningOutputTokens') && parentUsage.reasoningOutputTokens !== row.usage.reasoningOutputTokens)
     )
       return null;
+    const extraChildren = descendantRequests.filter((request) => !request.responseId || !seenResponseIds.has(request.responseId));
+    const allRequests = [...requests, ...extraChildren];
+    const usage = { ...parentUsage };
+    for (const request of extraChildren) addUsage(usage, request.usage);
     const segment = options.execution.segmentByNativeSession(row.providerThreadId, row.conversationId);
     const replies = options.providerItems.listCompletedTextTimings(row.conversationId, turn.id).map(({ text, ...times }) => ({ ...times, hash: antigravityTextHash(text) }));
-    const prices = requests.map((request, index): UsageRequestPriceSnapshot => {
+    const prices = allRequests.map((request, index): UsageRequestPriceSnapshot => {
       const model = request.model ?? row.model;
       /** 已按同一模型固定单价结算的轮次拆成请求时，保留当时冻结的单价。 */
       const frozen = row.estimate.rateSnapshot;
@@ -2360,7 +2373,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           ? estimateCodexUsageWithRateSnapshot(request.usage, { ...frozen })
           : estimateAntigravityUsage(model, request.usage, request.startedAt, request.model !== null);
       if (backfilledAt && estimate.apiEquivalentUsd !== null) estimate.rateSnapshot.backfilledAt = backfilledAt;
-      const until = requests[index + 1]?.startedAt ?? row.occurredAt;
+      const until = allRequests[index + 1]?.startedAt ?? row.occurredAt;
       const matches = request.textHashes.length ? replies.filter((reply) => request.textHashes.includes(reply.hash) && reply.startedAt >= request.startedAt && reply.completedAt <= until) : [];
       const reply = matches.length === 1 && request.model ? matches[0] : undefined;
       const requestContextWindow = (model === row.model ? contextWindow : null) ?? antigravityDriver?.readAvailableModels().find((entry) => entry.id === model)?.contextWindow ?? null;
@@ -2434,16 +2447,22 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       recordConversationUsage(group[0]!.row.conversationId, () => {
         const verifiedRequests = readVerifiedAntigravityRequests(sessionId, group[0]!.turn.startedAt!, group.at(-1)!.row.occurredAt);
         const requests = verifiedRequests ?? [];
+        const allDescendants = readVerifiedAntigravityDescendantRequests(sessionId, group[0]!.turn.startedAt!, group.at(-1)!.row.occurredAt);
         const changed = new Set<string>();
         let cursor = 0;
+        let childCursor = 0;
         options.db.durableTransactionSync(() => {
           for (const { row, turn } of group) {
             while (cursor < requests.length && requests[cursor]!.startedAt < turn.startedAt!) cursor++;
             const start = cursor;
             while (cursor < requests.length && requests[cursor]!.completedAt <= row.occurredAt) cursor++;
+            while (childCursor < allDescendants.length && allDescendants[childCursor]!.startedAt < turn.startedAt!) childCursor++;
+            const childStart = childCursor;
+            while (childCursor < allDescendants.length && allDescendants[childCursor]!.completedAt <= row.occurredAt) childCursor++;
             const current = options.usageLedger.findByProviderTurn('antigravity', sessionId, row.providerTurnId);
             if (!current || current.estimate.requests?.length) continue;
             const observed = requests.slice(start, cursor);
+            const observedChildren = allDescendants.slice(childStart, childCursor);
             // 原生会话文件可核对且本轮确实零请求时，清除被拒/空转误记的零用量记录。
             if (!current.usage.totalTokens && !current.usageComplete) {
               if (verifiedRequests !== null && observed.length === 0) {
@@ -2456,7 +2475,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             const previousSnapshot = options.conversations.getProviderTokenUsageSnapshot(row.conversationId);
             const knownWindow = (previousSnapshot?.generationId === sessionId ? previousSnapshot.modelContextWindow : null) ?? antigravityDriver?.readAvailableModels().find((entry) => entry.id === current.model)?.contextWindow ?? null;
             const repaired =
-              applyAntigravityRequests(current, turn, observed, backfilledAt, knownWindow) ?? (observed.every((request) => request.model === current.model) ? repairAntigravityTurn(current, turn.startedAt, backfilledAt) : null);
+              applyAntigravityRequests(current, turn, observed, backfilledAt, knownWindow, observedChildren) ??
+              (observed.every((request) => request.model === current.model) ? repairAntigravityTurn(current, turn.startedAt, backfilledAt) : null);
             if (!repaired) continue;
             options.usageLedger.upsert(repaired);
             changed.add(row.conversationId);
@@ -3200,8 +3220,9 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       }
       if (!recoveringFromWriteFailure && (turnAccounting || run.priceRequests.length > 0)) {
         const verifiedNativeRequests = runtimeKind === 'antigravity' && existingTurn?.startedAt ? readVerifiedAntigravityRequests(run.providerThreadId, existingTurn.startedAt, event.createdAt) : null;
+        const descendantNativeRequests = runtimeKind === 'antigravity' && existingTurn?.startedAt ? readVerifiedAntigravityDescendantRequests(run.providerThreadId, existingTurn.startedAt, event.createdAt) : [];
         // Antigravity 在发出模型请求前被限流、验权拦截或取消时，原生轨迹核实零请求，不写入污染完整性的零用量账本。
-        if (runtimeKind === 'antigravity' && !turnUsage && run.usage.totalTokens === 0 && (failed || interrupted) && verifiedNativeRequests !== null && verifiedNativeRequests.length === 0) {
+        if (runtimeKind === 'antigravity' && !turnUsage && run.usage.totalTokens === 0 && (failed || interrupted) && verifiedNativeRequests !== null && verifiedNativeRequests.length === 0 && descendantNativeRequests.length === 0) {
           run.usageComplete = true;
         } else {
           const nativeRequests = verifiedNativeRequests ?? [];
@@ -3225,13 +3246,16 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
               const previous = turnAccounting ? options.usageLedger.findByProviderTurn(usageIdentity.providerId, run.providerThreadId, run.providerTurnId) : undefined;
               const receipt = previous?.usageComplete && !entry.usageComplete ? previous : entry;
               const antigravityWindow = run.contextWindow ?? (runtimeKind === 'antigravity' ? (antigravityDriver?.readAvailableModels().find((entry) => entry.id === run.modelId)?.contextWindow ?? null) : null);
-              const detailed = existingTurn && !previous?.estimate.requests?.length ? applyAntigravityRequests(receipt, existingTurn, nativeRequests, undefined, antigravityWindow) : null;
+              const detailed = existingTurn && !previous?.estimate.requests?.length ? applyAntigravityRequests(receipt, existingTurn, nativeRequests, undefined, antigravityWindow, descendantNativeRequests) : null;
               const saved = previous?.estimate.requests?.length ? previous : options.usageLedger.upsert(detailed ?? receipt);
               if (turnAccounting) {
                 run.usage = saved.usage;
                 run.usageComplete = saved.usageComplete;
               }
-              const last = saved.estimate.requests?.at(-1);
+              // 上下文快照只取主会话最近一次真实请求，不把子智能体请求误当成主会话上下文读数。
+              const parentPrefix = `agy:${run.providerThreadId}:`;
+              const savedRequests = saved.estimate.requests;
+              const last = (runtimeKind === 'antigravity' ? savedRequests?.filter((item) => item.id.startsWith(parentPrefix)).at(-1) : undefined) ?? savedRequests?.at(-1);
               const snapshot = buildPiUsageSnapshot({
                 rows: options.usageLedger.list({ conversationId: run.conversationId }),
                 // last 只包含最后一次真实请求，轮次级回执不能当作单次请求用量。
@@ -4174,6 +4198,17 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     if (!run || (input.expectedTurnId && run.providerTurnId !== input.expectedTurnId)) {
       throw Object.assign(piError('ZEUS_PI_RUN_NOT_ACTIVE', '原轮次已结束，消息仍按队列处理。'), { statusCode: 409 });
     }
+    if (!hasUnwrittenSubmissionEvidence(options.commandDeliveries, submission)) throw piError('ZEUS_NATIVE_SUBMISSION_DELIVERY_UNCONFIRMED', '消息是否送达尚未确认，请先检查处理状态。');
+    if (isAcpAgentKind(runtimeKind)) {
+      // ACP 一次只运行单个在途提示词：先安全中断并收口旧轮次，再恢复并派发当前队首消息。
+      await interruptTurn({ conversation, providerTurnId: run.providerTurnId });
+      const afterInterrupt = options.submissions.getById(submission.id);
+      if (afterInterrupt?.status === 'paused' && afterInterrupt.pausedReason === 'interrupted') {
+        await resumeQueue({ conversationId: conversation.id, reason: 'interrupted' });
+      }
+      void dispatchNextQueued(conversation.id).catch(() => undefined);
+      return { conversationId: conversation.id, submissionId: submission.id, providerThreadId: conversation.providerThreadId, providerTurnId: null, status: 'queued' as const };
+    }
     /** 带资源输入保持原记录，任务推送布局由独立轮次处理。 */
     const persisted = asRecord(JSON.parse(submission.inputJson));
     if (persisted.taskPushLayout) throw piError('ZEUS_PI_STEER_RESOURCES_UNSUPPORTED', '任务推送需要独立执行轮次，已保留在队列中。');
@@ -4184,7 +4219,6 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     /** 路由指纹包含模型、权限和工作目录。 */
     const currentSnapshot = segment?.executionSnapshotId ? options.execution.getExecutionSnapshot(segment.executionSnapshotId) : undefined;
     if (!snapshot || snapshot.routeFingerprint !== currentSnapshot?.routeFingerprint) throw piError('ZEUS_NATIVE_SUBMISSION_REROUTE_REQUIRED', '这条消息使用不同的执行配置，请等待下一轮发送。');
-    if (!hasUnwrittenSubmissionEvidence(options.commandDeliveries, submission)) throw piError('ZEUS_NATIVE_SUBMISSION_DELIVERY_UNCONFIRMED', '消息是否送达尚未确认，请先检查处理状态。');
     return steerMessage({
       fromQueue: true,
       attachments: Array.isArray(persisted.attachments) ? (persisted.attachments as NativeConversationAttachmentInput[]) : [],
@@ -4203,6 +4237,94 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       clientUserMessageId: submission.clientMessageId,
       providerWriteLifecycle: input.providerWriteLifecycle,
     });
+  }
+
+  async function interruptTurn(input: { conversation: ZeusConversationWithMessagesRecord; providerTurnId: string }): Promise<{ submissionId: string | null }> {
+    const run = runs.get(input.providerTurnId);
+    if (!run || run.conversationId !== input.conversation.id) throw piError('ZEUS_PI_RUN_NOT_ACTIVE', '目标 Pi 轮次当前未在执行。');
+    const context = input.conversation.nativeSessionId ? contexts.get(input.conversation.nativeSessionId) : undefined;
+    if (!context) throw piError('ZEUS_PI_SESSION_NOT_LOADED', '目标 Pi 会话当前未载入运行内核。');
+    // 子任务或桌面桥失败不能阻止主模型收到中断；各自结果仍如实报告。
+    const controlStop = Promise.all([options.stopSubagents(input.conversation.id), options.browserAutomation?.endComputerUse?.({ conversationId: input.conversation.id, turnId: input.providerTurnId })]).then(
+      () => null,
+      (error: unknown) => ({ error }),
+    );
+    const persistedTurn = options.turns.getById(run.turnId);
+    const command = providerCommands.prepare({
+      operation: 'run_interrupt',
+      commandKey: input.providerTurnId,
+      scope: { kind: 'turn', id: run.turnId },
+      idempotencyKey: `interrupt:${input.providerTurnId}`,
+      issuedAt: persistedTurn?.createdAt ?? persistedTurn?.startedAt ?? options.now(),
+      resourceId: run.turnId,
+      requestIdentity: {
+        nativeSessionId: context.session.nativeSessionId,
+        nativeRunId: input.providerTurnId,
+      },
+      providerGenerationId: context.session.runtimeInstanceId,
+    });
+    interruptedRuns.add(input.providerTurnId);
+    options.processes.stopOwned(input.conversation.id);
+    try {
+      command.markProviderWriteStarted();
+      await driver.interruptRun({ session: context.session, nativeRunId: input.providerTurnId, traceIdentity: command.traceIdentity });
+      // 先收口已接收的输出与终态，再返回停止回执，避免图片保存晚于停止投影。
+      await eventTails.get(input.providerTurnId);
+    } catch (error) {
+      command.recordFailure(error, {
+        explicitlyRejected: isPiProviderExplicitRejection(error),
+        nativeSessionId: context.session.nativeSessionId,
+        nativeTurnId: input.providerTurnId,
+      });
+      interruptedRuns.delete(input.providerTurnId);
+      throw error;
+    }
+    if (runs.has(input.providerTurnId)) {
+      const timestamp = options.now();
+      try {
+        command.recordTurnAcceptedAtomically(
+          {
+            nativeSessionId: context.session.nativeSessionId,
+            nativeTurnId: input.providerTurnId,
+            acceptedAt: timestamp,
+          },
+          {
+            durableTransactionSync: (operation) => options.db.durableTransactionSync(operation),
+            projectTurn: () => {
+              const turn = options.turns.getById(run.turnId);
+              if (turn) options.turns.upsert({ ...turn, status: 'interrupted', completedAt: timestamp, updatedAt: timestamp, agentKind: runtimeKind, nativeRunId: input.providerTurnId });
+              settleInterruptedRun(run, timestamp);
+              options.conversations.markAttentionUnread(run.conversationId, {
+                kind: 'interrupted',
+                turnId: run.providerTurnId,
+                occurredAt: timestamp,
+              });
+            },
+          },
+        );
+      } catch (error) {
+        command.recordFailure(error, {
+          explicitlyRejected: false,
+          nativeSessionId: context.session.nativeSessionId,
+          nativeTurnId: input.providerTurnId,
+        });
+        throw error;
+      }
+      runs.delete(input.providerTurnId);
+      interruptedRuns.delete(input.providerTurnId);
+      publish('conversation.turn.completed', run.conversationId, { turnId: run.providerTurnId, submissionId: run.submissionId, status: 'interrupted', completedAt: timestamp, notificationEligible: true });
+      publish('conversation.queue.changed', run.conversationId, { turnId: run.providerTurnId, submissionId: run.submissionId });
+    } else {
+      command.recordTurnAccepted({
+        nativeSessionId: context.session.nativeSessionId,
+        nativeTurnId: input.providerTurnId,
+        acceptedAt: options.now(),
+      });
+    }
+    // 模型停止后仍如实报告桌面撤销失败，不将两者混同为全部停止。
+    const controlStopFailure = await controlStop;
+    if (controlStopFailure) throw controlStopFailure.error;
+    return { submissionId: run.submissionId };
   }
 
   return {
@@ -4245,93 +4367,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     resumeQueue,
     archiveConversation,
     restoreArchivedConversation,
-    async interruptTurn(input: { conversation: ZeusConversationWithMessagesRecord; providerTurnId: string }): Promise<{ submissionId: string | null }> {
-      const run = runs.get(input.providerTurnId);
-      if (!run || run.conversationId !== input.conversation.id) throw piError('ZEUS_PI_RUN_NOT_ACTIVE', '目标 Pi 轮次当前未在执行。');
-      const context = input.conversation.nativeSessionId ? contexts.get(input.conversation.nativeSessionId) : undefined;
-      if (!context) throw piError('ZEUS_PI_SESSION_NOT_LOADED', '目标 Pi 会话当前未载入运行内核。');
-      // 子任务或桌面桥失败不能阻止主模型收到中断；各自结果仍如实报告。
-      const controlStop = Promise.all([options.stopSubagents(input.conversation.id), options.browserAutomation?.endComputerUse?.({ conversationId: input.conversation.id, turnId: input.providerTurnId })]).then(
-        () => null,
-        (error: unknown) => ({ error }),
-      );
-      const persistedTurn = options.turns.getById(run.turnId);
-      const command = providerCommands.prepare({
-        operation: 'run_interrupt',
-        commandKey: input.providerTurnId,
-        scope: { kind: 'turn', id: run.turnId },
-        idempotencyKey: `interrupt:${input.providerTurnId}`,
-        issuedAt: persistedTurn?.createdAt ?? persistedTurn?.startedAt ?? options.now(),
-        resourceId: run.turnId,
-        requestIdentity: {
-          nativeSessionId: context.session.nativeSessionId,
-          nativeRunId: input.providerTurnId,
-        },
-        providerGenerationId: context.session.runtimeInstanceId,
-      });
-      interruptedRuns.add(input.providerTurnId);
-      options.processes.stopOwned(input.conversation.id);
-      try {
-        command.markProviderWriteStarted();
-        await driver.interruptRun({ session: context.session, nativeRunId: input.providerTurnId, traceIdentity: command.traceIdentity });
-        // 先收口已接收的输出与终态，再返回停止回执，避免图片保存晚于停止投影。
-        await eventTails.get(input.providerTurnId);
-      } catch (error) {
-        command.recordFailure(error, {
-          explicitlyRejected: isPiProviderExplicitRejection(error),
-          nativeSessionId: context.session.nativeSessionId,
-          nativeTurnId: input.providerTurnId,
-        });
-        interruptedRuns.delete(input.providerTurnId);
-        throw error;
-      }
-      if (runs.has(input.providerTurnId)) {
-        const timestamp = options.now();
-        try {
-          command.recordTurnAcceptedAtomically(
-            {
-              nativeSessionId: context.session.nativeSessionId,
-              nativeTurnId: input.providerTurnId,
-              acceptedAt: timestamp,
-            },
-            {
-              durableTransactionSync: (operation) => options.db.durableTransactionSync(operation),
-              projectTurn: () => {
-                const turn = options.turns.getById(run.turnId);
-                if (turn) options.turns.upsert({ ...turn, status: 'interrupted', completedAt: timestamp, updatedAt: timestamp, agentKind: runtimeKind, nativeRunId: input.providerTurnId });
-                settleInterruptedRun(run, timestamp);
-                options.conversations.markAttentionUnread(run.conversationId, {
-                  kind: 'interrupted',
-                  turnId: run.providerTurnId,
-                  occurredAt: timestamp,
-                });
-              },
-            },
-          );
-        } catch (error) {
-          command.recordFailure(error, {
-            explicitlyRejected: false,
-            nativeSessionId: context.session.nativeSessionId,
-            nativeTurnId: input.providerTurnId,
-          });
-          throw error;
-        }
-        runs.delete(input.providerTurnId);
-        interruptedRuns.delete(input.providerTurnId);
-        publish('conversation.turn.completed', run.conversationId, { turnId: run.providerTurnId, submissionId: run.submissionId, status: 'interrupted', completedAt: timestamp, notificationEligible: true });
-        publish('conversation.queue.changed', run.conversationId, { turnId: run.providerTurnId, submissionId: run.submissionId });
-      } else {
-        command.recordTurnAccepted({
-          nativeSessionId: context.session.nativeSessionId,
-          nativeTurnId: input.providerTurnId,
-          acceptedAt: options.now(),
-        });
-      }
-      // 模型停止后仍如实报告桌面撤销失败，不将两者混同为全部停止。
-      const controlStopFailure = await controlStop;
-      if (controlStopFailure) throw controlStopFailure.error;
-      return { submissionId: run.submissionId };
-    },
+    interruptTurn,
     /** 将会话权限变更实时同步到当前运行中的工具与 ACP 上下文。 */
     applyPermissionMode(conversationId: string, permissionMode: 'read-only' | 'auto' | 'auto-review' | 'full-access'): void {
       for (const context of contexts.values()) {

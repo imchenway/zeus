@@ -1,6 +1,7 @@
-import { classifyAssistantMessage } from '@zeus/shared';
+import { classifyAssistantMessage, type ConversationSwarmOverview } from '@zeus/shared';
 import { isManagedAgentKind, readCodexTurnItems, type CodexAppServerManager, type CodexThreadListInput, type CodexThreadSnapshot, type CodexThreadsPage, type CodexTransportState } from '@zeus/ai-runtime';
 import type { ConversationProviderItemRepository, ConversationRepository, ConversationRuntimeRepository, ConversationTurnRepository, ConversationExecutionRepository, ZeusConversationRecord } from '@zeus/storage';
+import { listAntigravitySubagents, readAntigravitySubagentThread } from './antigravitySubagentProjection.js';
 import { readSubagentInputMessage, type CodexSubagentRuntimeReadPort, type SubagentInputMessage, type SubagentRuntimeDetails } from './codexSubagentRuntimeProjection.js';
 import { sanitizeConversationItemPayload } from './conversationResources.js';
 
@@ -47,6 +48,17 @@ export class CodexSubagentQueryApplication {
     const conversation = this.ports.conversations.getById(conversationId);
     if (!conversation || conversation.projectId !== projectId) throw queryError('ZEUS_CONVERSATION_NOT_FOUND', '会话不存在。', 404);
     const owned = this.ports.owned?.list(conversation.id) ?? [];
+    if (conversation.agentKind === 'antigravity') {
+      const parentThreadId = conversation.providerThreadId ?? conversation.id;
+      const native = conversation.providerThreadId ? listAntigravitySubagents(conversation.providerThreadId) : { items: [] };
+      const ownedIds = new Set(owned.map((item) => item.id));
+      return {
+        conversationId,
+        parentThreadId,
+        items: [...native.items.filter((item) => !ownedIds.has(item.id)), ...owned],
+        ...(native.swarmOverview ? { swarmOverview: native.swarmOverview } : {}),
+      };
+    }
     if (isManagedAgentKind(conversation.agentKind)) return { conversationId, parentThreadId: conversation.id, items: owned };
     const parent = this.requireCodexConversation(projectId, conversationId);
     // 托管子任务由本地会话执行，原生目录暂不可读时仍可展示其真实进度。
@@ -62,6 +74,11 @@ export class CodexSubagentQueryApplication {
     if (!parent || parent.projectId !== projectId) throw queryError('ZEUS_CONVERSATION_NOT_FOUND', '会话不存在。', 404);
     const owned = this.ports.owned?.list(conversationId).find((item) => item.id === threadId);
     if (owned) return this.readOwned(parent, owned);
+    if (parent.agentKind === 'antigravity') {
+      const nativeThread = parent.providerThreadId ? readAntigravitySubagentThread(conversationId, parent.providerThreadId, threadId) : null;
+      if (!nativeThread) throw queryError('ZEUS_CODEX_SUBAGENT_NOT_FOUND', 'Subagent thread not found.', 404);
+      return nativeThread;
+    }
     const conversation = this.requireCodexConversation(projectId, conversationId);
     const activity = this.readActivity(conversation.id);
     const snapshot = await this.load(conversation, activity);
@@ -416,6 +433,8 @@ export interface ConversationSubagentsSnapshot {
   conversationId: string;
   parentThreadId: string;
   items: ConversationSubagentSummary[];
+  /** 仅在 Swarm 官方 plan.json 或原生协作发帖实际存在时提供只读总览。 */
+  swarmOverview?: ConversationSwarmOverview;
 }
 
 interface SubagentTurn {

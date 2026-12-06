@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { lowestPortableHistoryEffort, lowestTextReasoningEffort, portableHistoryInputBudget, type CanonicalRequestUserInputQuestion, type PortableHistoryCompactionControl } from '@zeus/shared';
+import { lowestPortableHistoryEffort, lowestTextReasoningEffort, portableHistoryInputBudget, type CanonicalRequestUserInputQuestion, type ConversationNativeCommand, type PortableHistoryCompactionControl } from '@zeus/shared';
 import type {
   AcceptedAgentRun,
   AcpAgentKind,
@@ -89,6 +89,9 @@ interface AcpPromptDiagnostics {
   retry?: AcpPromptRetryPolicy;
 }
 
+/** ACP 主动公布的原生斜杠命令。 */
+export type AcpAvailableCommand = ConversationNativeCommand;
+
 /** ACP 返回的模型身份，Zeus 使用该身份发送模型选择。 */
 export interface AcpModel {
   id: string;
@@ -166,6 +169,8 @@ export abstract class AcpRuntimeDriver {
   private readonly listeners = new Set<(event: AgentRuntimeEvent) => void>();
   private readonly mcpBridge: AcpNativeMcpBridge | null;
   private readonly nativeTools: readonly PiZeusToolDefinitionSpec[];
+  /** 当前账号或活跃会话最近通过 ACP available_commands_update 公布的原生斜杠命令。 */
+  private availableCommands: AcpAvailableCommand[] = [];
   private sequence = 0;
 
   constructor(
@@ -206,6 +211,41 @@ export abstract class AcpRuntimeDriver {
     const account = this.readAccount();
     return account.status === 'ready' ? account.models : [];
   }
+
+  /** 读取当前账号最近由 ACP 公布的原生斜杠命令列表。 */
+  readAvailableCommands(): readonly AcpAvailableCommand[] {
+    return this.readAccount().status === 'ready' ? this.availableCommands : [];
+  }
+
+  /** 清空已缓存的原生斜杠命令（账号退出或销毁时调用）。 */
+  protected resetAvailableCommands(): void {
+    this.availableCommands = [];
+  }
+
+  /** 记录 ACP available_commands_update 公布的原生斜杠命令，变化时通知子类。 */
+  protected updateAvailableCommands(raw: unknown): void {
+    if (!Array.isArray(raw)) return;
+    const seen = new Set<string>();
+    const next: AcpAvailableCommand[] = [];
+    for (const item of raw) {
+      const entry = record(item);
+      const name = typeof entry.name === 'string' ? entry.name.trim().replace(/^\/+/u, '') : '';
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const description = typeof entry.description === 'string' ? entry.description.trim() : '';
+      const input = record(entry.input);
+      const inputHint = typeof input.hint === 'string' && input.hint.trim() ? input.hint.trim() : undefined;
+      next.push({ name, description, ...(inputHint ? { inputHint } : {}) });
+    }
+    if (JSON.stringify(next) === JSON.stringify(this.availableCommands)) return;
+    this.availableCommands = next;
+    this.onAvailableCommandsChanged?.(next);
+  }
+
+  /** 原生命令目录变化时的可选回调。 */
+  protected onAvailableCommandsChanged?(commands: readonly AcpAvailableCommand[]): void;
 
   /** 能力探测仅陈述当前观察到的账号和连接状态。 */
   async probe(): Promise<AgentRuntimeProbe> {
@@ -452,10 +492,15 @@ export abstract class AcpRuntimeDriver {
         return `本轮显式 Skill ${JSON.stringify({ name: skill.name, path: skill.path })}：\n${await readFile(skill.path, 'utf8')}`;
       }),
     );
-    /** 交接历史放在本轮请求之后，日志只保留开头时也能看到当前任务。 */
+    /** 交接历史放在本轮请求之后，日志只保留开头时也能看到当前任务；原生斜杠命令必须置首行，避免前置 Skill 说明挡住 ACP 识别。 */
     const history = input.untrustedContext?.content;
+    const trimmedInput = input.content.trimStart();
+    const leadingCommand = /^\/([^\s/]+)(?:\s|$)/u.exec(trimmedInput)?.[1]?.toLowerCase();
+    const startsWithNativeCommand = Boolean(leadingCommand && this.availableCommands.some((cmd) => cmd.name.toLowerCase() === leadingCommand));
     const currentRequest = history ? `本轮用户请求：\n${input.content}` : input.content;
-    const text = [session.pluginInstructions, ...explicitSkills, currentRequest, history].filter(Boolean).join('\n\n');
+    const text = startsWithNativeCommand
+      ? [trimmedInput, session.pluginInstructions, ...explicitSkills, history].filter(Boolean).join('\n\n')
+      : [session.pluginInstructions, ...explicitSkills, currentRequest, history].filter(Boolean).join('\n\n');
     const prompt = [{ type: 'text', text }, ...(input.images ?? []).map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType }))];
     const historyBytes = history ? Buffer.byteLength(history, 'utf8') : 0;
     const textBytes = Buffer.byteLength(text, 'utf8');
@@ -816,10 +861,11 @@ export abstract class AcpRuntimeDriver {
     if ('id' in message) {
       const form = message.method === 'elicitation/create';
       const question = this.questionExtension?.(message.method, params);
-      if (form && params.sessionId === undefined) {
-        // 部分 agy 表单省略会话身份，只在同一进程内能唯一归属时交给用户。
+      if (!session && (form || question || message.method === 'session/request_permission')) {
+        // 子智能体请求或省略 sessionId 的表单，仅在同一进程内能唯一归属到活跃会话时交给用户。
         const active = [...this.sessions.values()].filter((item) => item.connection === connection && item.run && !item.run.abort.signal.aborted);
-        const owners = typeof params.toolCallId === 'string' ? active.filter((item) => item.run!.tools.has(params.toolCallId as string)) : [];
+        const toolCallId = typeof params.toolCallId === 'string' ? params.toolCallId : typeof record(params.toolCall).toolCallId === 'string' ? (record(params.toolCall).toolCallId as string) : undefined;
+        const owners = toolCallId ? active.filter((item) => item.run!.tools.has(toolCallId)) : [];
         session = owners.length === 1 ? owners[0] : active.length === 1 ? active[0] : undefined;
       }
       const reply =
@@ -829,8 +875,14 @@ export abstract class AcpRuntimeDriver {
       void reply.catch(() => connection.close());
       return;
     }
-    if (message.method !== 'session/update' || !session) return;
+    if (message.method !== 'session/update') return;
     const update = record(params.update);
+    // 探测会话与业务会话均可能推送原生命令目录，先于会话绑定检查捕获。
+    if (update.sessionUpdate === 'available_commands_update') {
+      this.updateAvailableCommands(update.availableCommands);
+      return;
+    }
+    if (!session) return;
     if (update.sessionUpdate === 'config_option_update') this.updateSessionConfig(session, update.configOptions);
     if (update.sessionUpdate === 'current_mode_update' && typeof update.currentModeId === 'string') session.config.modes = { ...record(session.config.modes), currentModeId: update.currentModeId };
     if (typeof update.toolCallId === 'string' && update.sessionUpdate === 'tool_call_update') {
@@ -985,13 +1037,18 @@ export abstract class AcpRuntimeDriver {
     try {
       const call = !question && toolId ? this.projectTool(session, run, toolId, tool) : tool;
       const operation = readAcpTool(call, this.name);
+      // 若协议提供子会话或来源成员身份，原样附入参数供审批卡标注来源，不猜测未提供字段。
+      const rawSessionId = typeof params.sessionId === 'string' && params.sessionId !== session.identity.nativeSessionId ? params.sessionId : undefined;
+      const meta = { ...record(params._meta), ...record(tool._meta) };
+      const rawAgentName = [params.agentName, params.sourceAgent, tool.agentName, meta.agentName, meta.agent_name].find((value): value is string => typeof value === 'string' && Boolean(value.trim()));
+      const interactionArgs = rawSessionId || rawAgentName ? { ...operation.args, ...(rawSessionId ? { sourceSessionId: rawSessionId } : {}), ...(rawAgentName ? { sourceAgentName: rawAgentName.trim() } : {}) } : operation.args;
       const request: PiZeusToolRequest = {
         session: session.identity,
         nativeRunId: run.id,
         requestId: `acp:${id}`,
         toolCallId: toolId ?? String(params.toolCallId ?? id),
         toolName: operation.toolName,
-        args: operation.args,
+        args: interactionArgs,
         signal: run.abort.signal,
       };
       if (extension) {

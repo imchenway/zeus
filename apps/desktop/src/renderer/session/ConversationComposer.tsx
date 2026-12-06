@@ -35,7 +35,7 @@ import { browserProjectModelPreferenceStorage, readProjectModelPreferences } fro
 import { contextCapacitySelectionAllowed } from './contextCapacitySelection.js';
 import { presentModelOptions } from '../modelOptionPresentation.js';
 import { systemMessageScope, recordSystemMessage, recoverSystemMessage, useConversationSystemMessages, handledMessageDeliveryErrors } from './conversationSystemMessages.js';
-import { StructuredComposerInput, type StructuredComposerSelection } from './StructuredComposerInput.js';
+import { applyLeadingNativeCommand, StructuredComposerInput, type StructuredComposerSelection, type StructuredToken } from './StructuredComposerInput.js';
 import type { ComposerInputHandle } from './MarkdownComposerEditor.js';
 import { useInputSuggestion } from './useInputSuggestion.js';
 import { InputSuggestionButton } from './InputSuggestionControl.js';
@@ -155,7 +155,9 @@ export function ConversationComposer(props: ConversationComposerProps) {
   /** 输入建议跟随会话时沿用原模型选择框。 */
   const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
   const composingRef = useRef(false);
+  const composerTokenDraftRef = useRef<StructuredToken[]>([]);
   const structuredSelectionRef = useRef<StructuredComposerSelection>({ displayText: props.state.draft, promptText: props.state.draft, skillReferences: [], pluginReferences: [], computerUseRequested: false });
+  const [activeNativeCommand, setActiveNativeCommand] = useState<string | null>(null);
   const [isComposing, setIsComposing] = useState(false);
   /** 输入 DOM 可复用，但草稿本地值必须跟随实际会话归属。 */
   const editorScopeKey = JSON.stringify([props.state.projectId, props.state.conversationId]);
@@ -489,9 +491,12 @@ export function ConversationComposer(props: ConversationComposerProps) {
             ) : null}
             <StructuredComposerInput
               value={editorValue}
+              tokenDraft={composerTokenDraftRef}
               onValueChange={changeDraft}
               onSelectionChange={(selection) => {
                 structuredSelectionRef.current = selection;
+                const nextCommand = selection.composerTokens?.find((token) => token.kind === 'native-command')?.stableId ?? null;
+                setActiveNativeCommand((current) => (current === nextCommand ? current : nextCommand));
               }}
               textareaRef={textareaRef}
               projectId={props.projectId}
@@ -507,6 +512,8 @@ export function ConversationComposer(props: ConversationComposerProps) {
               goalAvailable={props.goalAvailable}
               computerAvailable={props.computerAvailable}
               computerUnavailableReason={props.computerUnavailableReason}
+              nativeCommands={selectedCapability?.nativeCommands}
+              nativeCommandProviderLabel={providerLabel}
               onPlanMode={() =>
                 props.onRuntimeSettingsChange?.({
                   model: effectiveModel,
@@ -563,6 +570,8 @@ export function ConversationComposer(props: ConversationComposerProps) {
               language={props.language}
               value={props.collaborationMode}
               formalPlanReady={props.state.planImplementationRequests.length > 0}
+              nativeCommands={selectedCapability?.nativeCommands}
+              activeNativeCommand={activeNativeCommand}
               disabled={props.readOnly === true || props.inputBlocked === true || !props.onRuntimeSettingsChange}
               onChange={(collaborationMode) =>
                 props.onRuntimeSettingsChange?.({
@@ -573,6 +582,16 @@ export function ConversationComposer(props: ConversationComposerProps) {
                   collaborationMode,
                 })
               }
+              onSelectNativeCommand={(command) => {
+                const applied = applyLeadingNativeCommand(editorValue, composerTokenDraftRef.current, command);
+                composerTokenDraftRef.current = applied.tokens;
+                setActiveNativeCommand(command?.name ?? null);
+                changeDraft(applied.value);
+                requestAnimationFrame(() => {
+                  textareaRef.current?.focus();
+                  textareaRef.current?.setSelectionRange(applied.caret, applied.caret);
+                });
+              }}
             />
             {props.goalAvailable ? (
               <IconTooltip label={props.goal ? copy.goal : goalInputActive ? copy.exitGoal : copy.createGoal}>

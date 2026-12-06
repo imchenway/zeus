@@ -1,11 +1,12 @@
 export { resolveModelCapability } from '@zeus/shared';
-import { resolveModelCapability, isAcpAgentKind, type AcpAgentKind, type ConversationFeatureCatalog, type ConversationFeatureAvailability, type TaskPushNoteOption } from '@zeus/shared';
+import { resolveModelCapability, isAcpAgentKind, type AcpAgentKind, type ConversationFeatureCatalog, type ConversationFeatureAvailability, type ConversationNativeCommand, type TaskPushNoteOption } from '@zeus/shared';
 import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import {
   readPiBuiltinToolCatalog,
   buildAiRuntimePrompt,
   modelRef,
+  type AcpAvailableCommand,
   type AcpModel,
   type CodexAccountSnapshot,
   type CodexCapabilitiesSnapshot,
@@ -84,6 +85,8 @@ interface ConversationCapabilityQueryPorts {
   };
   /** 项目会话只展示当前 ACP 账号实际返回的模型。 */
   readAcpModels?: (kind: AcpAgentKind) => AcpModel[];
+  /** 读取当前 ACP 运行时通过 available_commands_update 公布的原生斜杠命令。 */
+  readAcpCommands?: (kind: AcpAgentKind) => readonly AcpAvailableCommand[];
   git: TaskPushGitReadPort;
   taskContext: {
     read(project: ZeusProjectRecord, task: ZeusTaskRecord): TaskPushContextProjection;
@@ -122,6 +125,8 @@ export interface ConversationCapabilityModel {
   authenticationScheme?: unknown;
   /** 同一界面按接入能力显示入口，不按供应商品牌判断。 */
   features?: ConversationFeatureCatalog;
+  /** 该模型所属运行时主动公布的原生斜杠命令（仅实际支持时存在）。 */
+  nativeCommands?: ConversationNativeCommand[];
 }
 
 export interface ConversationCapabilitiesSnapshot {
@@ -175,6 +180,8 @@ export class ConversationCapabilityQueryApplication {
       this.ports.copilotCatalog.readAccount()?.authenticated ? this.ports.copilotCatalog.readModels() : [],
       this.ports.readAcpModels?.('antigravity'),
       this.ports.readAcpModels?.('grok'),
+      this.ports.readAcpCommands?.('antigravity'),
+      this.ports.readAcpCommands?.('grok'),
     ).map((model) => ({ ...model, contextCapacity: this.ports.readContextCapacitySupport?.(model) }));
     const preferred = this.ports.readDefaultModel();
     const snapshot = {
@@ -297,6 +304,8 @@ export class ConversationCapabilityQueryApplication {
       this.ports.copilotCatalog.readAccount()?.authenticated ? this.ports.copilotCatalog.readModels() : [],
       this.ports.readAcpModels?.('antigravity'),
       this.ports.readAcpModels?.('grok'),
+      this.ports.readAcpCommands?.('antigravity'),
+      this.ports.readAcpCommands?.('grok'),
     ).map((model) => ({
       ...model,
       contextCapacity: this.ports.readContextCapacitySupport?.(model),
@@ -484,6 +493,8 @@ function mapConversationCapabilityModels(
   copilotCatalog: CopilotModelInfo[],
   antigravityCatalog: AcpModel[] = [],
   grokCatalog: AcpModel[] = [],
+  antigravityCommands: readonly AcpAvailableCommand[] = [],
+  grokCommands: readonly AcpAvailableCommand[] = [],
 ): ConversationCapabilityModel[] {
   const codexModels: ConversationCapabilityModel[] = (codexCapabilities?.models ?? []).map((model) => ({
     id: model.id,
@@ -548,10 +559,10 @@ function mapConversationCapabilityModels(
   /** 两个 ACP 目录均保留各自服务分配的模型 ID 和名称。 */
   const acpModels = (
     [
-      { kind: 'antigravity', name: 'Google Antigravity', auth: 'google_oauth', models: antigravityCatalog },
-      { kind: 'grok', name: 'Grok Build', auth: 'grok_oauth', models: grokCatalog },
+      { kind: 'antigravity', name: 'Google Antigravity', auth: 'google_oauth', models: antigravityCatalog, commands: antigravityCommands },
+      { kind: 'grok', name: 'Grok Build', auth: 'grok_oauth', models: grokCatalog, commands: grokCommands },
     ] as const
-  ).flatMap(({ kind, name, auth, models }): ConversationCapabilityModel[] =>
+  ).flatMap(({ kind, name, auth, models, commands }): ConversationCapabilityModel[] =>
     models.map((model) => ({
       id: modelRef(kind, model.id),
       model: model.id,
@@ -569,6 +580,7 @@ function mapConversationCapabilityModels(
       runtimeAdapter: `${kind}_acp`,
       protocolFamily: `${kind}_acp`,
       authenticationScheme: auth,
+      ...(commands.length ? { nativeCommands: commands.map((command) => ({ ...command })) } : {}),
     })),
   );
   const piTools = new Set(readPiBuiltinToolCatalog().map((tool) => tool.name));
@@ -593,7 +605,7 @@ function conversationFeatureCatalog(model: ConversationCapabilityModel, piTools:
       processes: localOnly,
       steering: localOnly,
       goals: localOnly,
-      subagents: localOnly,
+      subagents: grok ? localOnly : available('支持查看 Antigravity 原生子智能体与 Swarm 成员只读轨迹。'),
       autoReview: grok ? unavailable('Grok Build 的工具审批由用户处理。') : unknown('优先使用当前 Antigravity 会话公布的 Auto 审查，需确认时转人工。'),
       mcp: unknown('以本轮已启用的 Zeus Plugin MCP 和实际工具目录为准；调用时返回具体配置或接口错误。'),
       search: localOnly,

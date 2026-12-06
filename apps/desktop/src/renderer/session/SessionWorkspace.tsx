@@ -145,7 +145,7 @@ import { NewConversationExecutionContext } from './NewConversationExecutionConte
 import { formatVisibleApplicationError, modelSetupRequestedEvent, reportApplicationError, resolveInlineApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { InlineNotice, NoticeActionButton } from '../ui/InlineNotice.js';
 import type { ConversationModelSetupContext } from '../settings/useModelSetup.js';
-import { reconcileTokens, selectionFromTokens, StructuredComposerInput, type StructuredComposerSelection } from './StructuredComposerInput.js';
+import { applyLeadingNativeCommand, reconcileTokens, selectionFromTokens, StructuredComposerInput, type StructuredComposerSelection } from './StructuredComposerInput.js';
 import { isSessionTerminalShortcut, SessionTerminalPanel, type SessionTerminalClient } from './SessionTerminal.js';
 import { useSessionTerminalVisibility } from './useSessionTerminalVisibility.js';
 import { createSideQuestionState, replaceArchivedSideQuestion, restoreSideQuestionWorkspace, useSessionContextWorkspace, writeSideQuestionOpenPreference, type SessionContextWorkspace } from './useSessionContextWorkspace.js';
@@ -703,8 +703,9 @@ export const ConnectedSessionWorkspace = memo(function ConnectedSessionWorkspace
   /** 只刷新当前露出的真实会话。 */
   const readSubagents = controllerEnabled && Boolean(props.client.loadNativeSubagents) && props.conversation.transportKind === 'codex_native' && effectiveContentVisible;
   const operationAgentRunning = props.conversation.operationAgentRunning === true;
-  /** 父轮次可以先结束，子任务列表继续刷新到子任务完成为止。 */
-  const pollSubagents = readSubagents && (operationAgentRunning || Boolean(subagentListSnapshot?.items.some((item) => activeNativeSubagentStatuses.has(item.status))));
+  /** 父轮次可以先结束，子任务列表继续刷新到子任务完成为止；Antigravity 活跃轮次也轮询原生子智能体。 */
+  const activeAntigravityTurn = (state.snapshot?.agent?.kind ?? props.conversation.agent?.kind) === 'antigravity' && (state.conversationState === 'active_prework' || state.conversationState === 'active_final_answer');
+  const pollSubagents = readSubagents && (operationAgentRunning || activeAntigravityTurn || Boolean(subagentListSnapshot?.items.some((item) => activeNativeSubagentStatuses.has(item.status))));
   useEffect(() => {
     if (!readSubagents) return;
     // 子代理列表延后到切入动画之后补读，避免与首屏正文争抢服务端。
@@ -3532,11 +3533,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
   /** 普通排队消息固定靠近底部输入区，所有操作继续使用权威提交身份。 */
   function renderQueuedConversationMessages(): ReactNode {
     if (!props.state || props.historyOnly || props.suppressComposer) return null;
+    const activeSubagentCount = (props.subagentListSnapshot?.items ?? []).filter((item) => activeNativeSubagentStatuses.has(item.status)).length;
     return (
       <SessionQueueProjection
         state={props.state}
         controller={props.stateController}
         language={props.language}
+        activeSubagentCount={activeSubagentCount}
         onEdit={transcriptInteractionsEnabled ? actions.onEditQueuedSubmission : undefined}
         onDelete={transcriptInteractionsEnabled ? actions.onDeleteQueuedSubmission : undefined}
         onSendNow={transcriptInteractionsEnabled ? actions.onSendQueuedNow : undefined}
@@ -4514,6 +4517,7 @@ export function NewConversationComposer(props: {
   const [attachments, setAttachments] = useState<NativeConversationAttachment[]>(() => [...(restoredDraft?.attachments ?? props.initialAttachments ?? [])]);
   const [permissionMode, setPermissionMode] = useState<NativePermissionMode>(() => restoredDraft?.permissionMode ?? 'auto');
   const [collaborationMode, setCollaborationMode] = useState<NativeCollaborationMode>(() => restoredDraft?.collaborationMode ?? 'default');
+  const [activeNativeCommand, setActiveNativeCommand] = useState<string | null>(() => tokenDraft.current.find((token) => token.kind === 'native-command')?.stableId ?? null);
   /** 订阅登录完成后重读能力，保留输入、附件和模型偏好。 */
   const capabilitiesRevision = useCodexCapabilitiesRevision();
   const [capabilities, setCapabilities] = useState<CodexConversationCapabilities | null>(props.capabilities ?? null);
@@ -5263,6 +5267,8 @@ export function NewConversationComposer(props: {
               onSelectionChange={(selection) => {
                 structuredSelectionRef.current = selection;
                 if (!startingTranscript && selection.composerTokens) tokenDraft.current = selection.composerTokens;
+                const nextCommand = selection.composerTokens?.find((token) => token.kind === 'native-command')?.stableId ?? null;
+                setActiveNativeCommand((current) => (current === nextCommand ? current : nextCommand));
               }}
               textareaRef={textareaRef}
               projectId={props.owner?.projectId}
@@ -5279,6 +5285,8 @@ export function NewConversationComposer(props: {
               goalAvailable={goalAvailable}
               computerAvailable={computerAvailable}
               computerUnavailableReason={computerUnavailableReason}
+              nativeCommands={selectedModel?.nativeCommands}
+              nativeCommandProviderLabel={selectedModel?.sourceName}
               onPlanMode={() => setCollaborationMode((current) => (current === 'plan' ? 'default' : 'plan'))}
               onGoalMode={() => {
                 if (!goalAvailable) return;
@@ -5345,7 +5353,24 @@ export function NewConversationComposer(props: {
               disabled={submitting || !props.owner}
               onChange={setPermissionMode}
             />
-            <CollaborationModeControl language={props.language} value={collaborationMode} disabled={submitting || !props.owner} onChange={setCollaborationMode} />
+            <CollaborationModeControl
+              language={props.language}
+              value={collaborationMode}
+              nativeCommands={selectedModel?.nativeCommands}
+              activeNativeCommand={activeNativeCommand}
+              disabled={submitting || !props.owner}
+              onChange={setCollaborationMode}
+              onSelectNativeCommand={(command) => {
+                const applied = applyLeadingNativeCommand(content, tokenDraft.current, command);
+                tokenDraft.current = applied.tokens;
+                setActiveNativeCommand(command?.name ?? null);
+                setContent(applied.value);
+                requestAnimationFrame(() => {
+                  textareaRef.current?.focus();
+                  textareaRef.current?.setSelectionRange(applied.caret, applied.caret);
+                });
+              }}
+            />
             {goalAvailable ? (
               <IconTooltip label={goalInputActive ? copy.exitGoal : copy.createGoal}>
                 <Button

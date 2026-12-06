@@ -1388,5 +1388,5 @@ function requireRuntimeSession(sessions: Map<string, AiRuntimeSession>, sessionI
 export * from './antigravityRuntimeDriver.js';
 export { zeusAcpMcpServerName } from './acpNativeMcpBridge.js';
 export { acpHistoryWindow, acpHistoryContent, acpMaxPromptUtf8Bytes, defaultPortableInlineHistoryBytes, estimateAcpTextTokens } from './acpPortableHistory.js';
-export type { AcpInteraction, AcpModel, AcpRuntimeOptions } from './acpRuntimeDriver.js';
+export type { AcpAvailableCommand, AcpInteraction, AcpModel, AcpRuntimeOptions } from './acpRuntimeDriver.js';
 export * from './grokRuntimeDriver.js';

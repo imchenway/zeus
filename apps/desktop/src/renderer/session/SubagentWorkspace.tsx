@@ -55,6 +55,9 @@ export function SubagentWorkspace(props: SubagentWorkspaceProps) {
   const [snapshot, setSnapshot] = useState<NativeSubagentListSnapshot | null>(props.initialSnapshot ?? null);
   const [selectedThreadId, setSelectedThreadId] = useReadingState<string | null>(`subagent:${props.conversationId}`, null);
   const [drilled, setDrilled] = useState(Boolean(props.threadRequest));
+  /** 仅在 Swarm 原生结构总览/看板数据存在时展示双页签。 */
+  const [listTab, setListTab] = useState<'board' | 'members'>('board');
+  const [boardFilter, setBoardFilter] = useState('all');
   const titleRef = useRef<HTMLSpanElement>(null);
   const selectedRowRef = useRef<HTMLButtonElement>(null);
   const focusTarget = useRef<'title' | 'row' | null>(null);
@@ -326,40 +329,105 @@ export function SubagentWorkspace(props: SubagentWorkspaceProps) {
           <nav ref={listScroll} className="session-subagent-list" aria-label={zh ? '智能体列表' : 'Agent list'}>
             {listError ? renderError(listError, () => refreshList(true)) : null}
             {loadingList && !snapshot ? <SubagentStatus busy label={zh ? '正在读取智能体…' : 'Loading agents…'} /> : null}
-            {!loadingList && snapshot && !snapshot.items.length ? <SubagentStatus label={zh ? '暂无智能体' : 'No agents'} /> : null}
-            {(
-              [
-                ['active', zh ? '进行中' : 'Active'],
-                ['done', zh ? '已结束' : 'Finished'],
-              ] as const
-            ).map(([key, label]) =>
-              grouped[key].length ? (
-                <section className="session-subagent-group" key={key}>
-                  <header>
-                    <strong>{label}</strong>
-                    <span>{grouped[key].length}</span>
-                  </header>
-                  {grouped[key].map((agent) => {
-                    const selected = selectedThreadId === agent.id;
-                    const preview = props.taskPreviews?.get(agent.id) ?? (selected && thread ? selectedTask : readPreviews.current.get(agent.id));
-                    return (
-                      <Button key={agent.id} ref={selected ? selectedRowRef : undefined} unstyled type="button" className="session-subagent-row" aria-current={selected} onClick={() => selectAgent(agent)}>
-                        <SubagentAvatar agent={agent} />
-                        <span className="session-subagent-row-copy">
-                          <span className="session-subagent-row-heading">
-                            <strong title={agent.title}>{agent.title}</strong>
-                            {agent.role ? <small title={agent.role}>{agent.role}</small> : null}
-                            <span className="session-subagent-row-meta" data-tone={agentTone(agent)} title={statusLabel(agent, props.language)}>
-                              <AgentRowTime agent={agent} language={props.language} />
-                            </span>
+            {snapshot?.swarmOverview ? (
+              <div className="session-subagent-swarm-tabs" role="tablist" aria-label={zh ? 'Swarm 视图切换' : 'Swarm views'}>
+                <Button unstyled type="button" role="tab" className="session-subagent-swarm-tab" aria-selected={listTab === 'board'} onClick={() => setListTab('board')}>
+                  {zh ? `看板 (${snapshot.swarmOverview.posts.length})` : `Board (${snapshot.swarmOverview.posts.length})`}
+                </Button>
+                <Button unstyled type="button" role="tab" className="session-subagent-swarm-tab" aria-selected={listTab === 'members'} onClick={() => setListTab('members')}>
+                  {zh ? `成员 (${snapshot.items.length})` : `Members (${snapshot.items.length})`}
+                </Button>
+              </div>
+            ) : null}
+            {snapshot?.swarmOverview && listTab === 'board' ? (
+              <div className="session-subagent-swarm-board">
+                {snapshot.swarmOverview.goal || snapshot.swarmOverview.threads?.length ? (
+                  <section className="session-subagent-swarm-plan">
+                    {snapshot.swarmOverview.goal ? (
+                      <>
+                        <strong>{snapshot.swarmOverview.goal.title}</strong>
+                        {snapshot.swarmOverview.goal.line ? <p>{snapshot.swarmOverview.goal.line}</p> : null}
+                      </>
+                    ) : null}
+                    {snapshot.swarmOverview.threads?.length ? (
+                      <div className="session-subagent-swarm-threads">
+                        {snapshot.swarmOverview.threads.map((item) => (
+                          <span key={item.id} className="session-subagent-swarm-thread" title={item.goal || item.title}>
+                            {item.title}
+                            {item.tasks.length ? ` · ${item.tasks.map((name) => `@${name.replace(/^@+/u, '')}`).join(' ')}` : ''}
                           </span>
-                          {preview ? <span className="session-subagent-row-preview">{preview}</span> : null}
-                        </span>
-                      </Button>
-                    );
-                  })}
-                </section>
-              ) : null,
+                        ))}
+                      </div>
+                    ) : null}
+                  </section>
+                ) : null}
+                {snapshot.swarmOverview.posts.length > 0 ? (
+                  <>
+                    <div className="session-subagent-swarm-filters">
+                      {['all', ...new Set(snapshot.swarmOverview.posts.flatMap((post) => [post.from, post.to]).filter((handle) => handle && handle !== '@all'))].map((handle) => (
+                        <Button unstyled key={handle} type="button" className="session-subagent-swarm-filter" aria-pressed={boardFilter === handle} onClick={() => setBoardFilter(handle)}>
+                          {handle === 'all' ? (zh ? '全部' : 'All') : handle}
+                        </Button>
+                      ))}
+                    </div>
+                    <div className="session-subagent-swarm-posts">
+                      {snapshot.swarmOverview.posts
+                        .filter((post) => boardFilter === 'all' || post.from === boardFilter || post.to === boardFilter)
+                        .map((post) => (
+                          <article key={post.id} className="session-subagent-swarm-post">
+                            <header>
+                              <span>
+                                <strong>{post.from}</strong> → <strong>{post.to}</strong>
+                              </span>
+                              {post.timestamp ? <time>{new Date(post.timestamp).toLocaleTimeString(props.language, { hour: '2-digit', minute: '2-digit' })}</time> : null}
+                            </header>
+                            <p>{post.text}</p>
+                          </article>
+                        ))}
+                    </div>
+                  </>
+                ) : (
+                  <SubagentStatus label={zh ? '暂无共享消息板记录' : 'No board posts yet'} />
+                )}
+              </div>
+            ) : (
+              <>
+                {!loadingList && snapshot && !snapshot.items.length ? <SubagentStatus label={zh ? '暂无智能体' : 'No agents'} /> : null}
+                {(
+                  [
+                    ['active', zh ? '进行中' : 'Active'],
+                    ['done', zh ? '已结束' : 'Finished'],
+                  ] as const
+                ).map(([key, label]) =>
+                  grouped[key].length ? (
+                    <section className="session-subagent-group" key={key}>
+                      <header>
+                        <strong>{label}</strong>
+                        <span>{grouped[key].length}</span>
+                      </header>
+                      {grouped[key].map((agent) => {
+                        const selected = selectedThreadId === agent.id;
+                        const preview = props.taskPreviews?.get(agent.id) ?? (selected && thread ? selectedTask : readPreviews.current.get(agent.id)) ?? (agent.preview || undefined);
+                        return (
+                          <Button key={agent.id} ref={selected ? selectedRowRef : undefined} unstyled type="button" className="session-subagent-row" aria-current={selected} onClick={() => selectAgent(agent)}>
+                            <SubagentAvatar agent={agent} />
+                            <span className="session-subagent-row-copy">
+                              <span className="session-subagent-row-heading">
+                                <strong title={agent.title}>{agent.title}</strong>
+                                {agent.role ? <small title={agent.role}>{agent.role}</small> : null}
+                                <span className="session-subagent-row-meta" data-tone={agentTone(agent)} title={statusLabel(agent, props.language)}>
+                                  <AgentRowTime agent={agent} language={props.language} />
+                                </span>
+                              </span>
+                              {preview ? <span className="session-subagent-row-preview">{preview}</span> : null}
+                            </span>
+                          </Button>
+                        );
+                      })}
+                    </section>
+                  ) : null,
+                )}
+              </>
             )}
           </nav>
           <div className="session-subagent-detail">

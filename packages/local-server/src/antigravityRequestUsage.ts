@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { TokenUsageBreakdown } from '@zeus/shared';
+import { listAntigravityDescendantIds } from './antigravitySubagentProjection.js';
 
 /** agy 每次模型生成的稳定身份、Token 和可与 Zeus 正文核对的摘要。 */
 export interface AntigravityRequestUsage {
@@ -237,4 +238,26 @@ export function readVerifiedAntigravityRequests(sessionId: string, since: string
 /** 读取指定原生会话和时间段的实际请求。旧格式、文件缺失或锁冲突时仍可使用 ACP 轮次回执。 */
 export function readAntigravityRequests(sessionId: string, since: string, through: string): AntigravityRequestUsage[] {
   return readVerifiedAntigravityRequests(sessionId, since, through) ?? [];
+}
+
+/** 递归读取主会话名下所有原生子智能体在时间窗内的真实请求，并按 responseId 去重。 */
+export function readVerifiedAntigravityDescendantRequests(parentSessionId: string, since: string, through: string, excludeResponseIds?: ReadonlySet<string>): AntigravityRequestUsage[] {
+  const childIds = listAntigravityDescendantIds(parentSessionId);
+  if (!childIds.length) return [];
+  const seenResponseIds = new Set<string>(excludeResponseIds ?? []);
+  const seenIds = new Set<string>();
+  const merged: AntigravityRequestUsage[] = [];
+  for (const childId of childIds) {
+    const childRequests = readVerifiedAntigravityRequests(childId, since, through);
+    if (!childRequests?.length) continue;
+    for (const request of childRequests) {
+      if (seenIds.has(request.id)) continue;
+      if (request.responseId && seenResponseIds.has(request.responseId)) continue;
+      seenIds.add(request.id);
+      if (request.responseId) seenResponseIds.add(request.responseId);
+      // 子智能体正文不参与主会话回复测速比对，避免误匹配。
+      merged.push(request.textHashes.length ? { ...request, textHashes: [] } : request);
+    }
+  }
+  return merged.sort((left, right) => left.startedAt.localeCompare(right.startedAt) || left.completedAt.localeCompare(right.completedAt) || left.id.localeCompare(right.id));
 }

@@ -1588,6 +1588,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       listSelectableModels: (selectedModelRef) => modelConnections.listSelectableModels(selectedModelRef),
     },
     readAcpModels: (kind) => (kind === 'grok' ? grokNativeCoordinator.grokDriver : antigravityNativeCoordinator.antigravityDriver)?.readAvailableModels() ?? [],
+    readAcpCommands: (kind) => (kind === 'grok' ? grokNativeCoordinator.grokDriver : antigravityNativeCoordinator.antigravityDriver)?.readAvailableCommands() ?? [],
     copilotCatalog: {
       readAccount: () => copilotRuntimeManager.readAccount(),
       readModels: () => copilotRuntimeManager.readModels(),

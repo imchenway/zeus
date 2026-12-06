@@ -301,6 +301,7 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
       this.googleAccountSelected = false;
       this.verificationUrl = null;
       this.resetOfficialUsage();
+      this.resetAvailableCommands();
       this.setAccountCatalog({ status: 'sign_in_required', models: [] });
       for (const connection of this.processes) connection.close();
       return this.catalog;
@@ -534,6 +535,7 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
     this.accountRevision++;
     this.installationAbort?.abort();
     this.resetOfficialUsage();
+    this.resetAvailableCommands();
     for (const connection of this.processes) connection.close();
     await this.closeMcpBridge();
     this.catalog = { status: 'idle', models: [] };
@@ -642,7 +644,7 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
     this.setAccountCatalog({ status: 'verification_required', models, verificationAvailable: Boolean(url), message: antigravityVerificationError().message });
   }
 
-  /** 退出登录或销毁驱动时清空内存额度快照并中止在途查询。 */
+  /** 退出登录或销毁驱动时清空内存额度与原生命令快照并中止在途查询。 */
   private resetOfficialUsage(): void {
     this.officialRevision++;
     this.officialAbort?.abort();
@@ -651,11 +653,18 @@ export class AntigravityRuntimeDriver extends AcpRuntimeDriver implements PiSdkR
     this.officialAutoPaused = false;
   }
 
+  protected override onAvailableCommandsChanged(): void {
+    if (this.catalog.status === 'ready') this.options.onAccountCatalogChanged(this.catalog);
+  }
+
   /** 检查结果、账号退出和连接中断都使各窗口重新读取同一份目录。 */
   private setAccountCatalog(catalog: AntigravityAccountCatalog): void {
     const previous = this.catalog;
     this.catalog = catalog;
-    if (catalog.status === 'sign_in_required' || catalog.status === 'missing_cli') this.resetOfficialUsage();
+    if (catalog.status === 'sign_in_required' || catalog.status === 'missing_cli') {
+      this.resetOfficialUsage();
+      this.resetAvailableCommands();
+    }
     if (catalog.status !== 'ready' && this.textConnections.size) {
       const error = catalog.status === 'verification_required' ? antigravityVerificationError() : agyError('ZEUS_AGY_AUTH_REQUIRED', catalog.message ?? '请在模型供应商中登录 Google 账号。');
       for (const connection of this.textConnections.keys()) connection.close(error);
