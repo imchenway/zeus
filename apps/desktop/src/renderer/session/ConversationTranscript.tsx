@@ -404,8 +404,8 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   const tailSpacerRef = useRef<HTMLDivElement | null>(null);
   /** 当前顶部锚定舞台锁定的用户消息行键，切换会话或冷加载时清空。 */
   const stagedUserRowKeyRef = useRef<string | null>(null);
-  /** 临界阻尼弹簧平滑滚动状态，用户手滚时 0ms 立即取消。 */
-  const scrollSpringRef = useRef<{ val: number; vel: number; target: number; omega: number; lastTs: number; raf: number } | null>(null);
+  /** 临界阻尼弹簧平滑滚动状态，用户手滚时 0ms 立即取消；followBottom=true 时每帧追踪最新底高。 */
+  const scrollSpringRef = useRef<{ val: number; vel: number; target: number; omega: number; followBottom: boolean; lastTs: number; raf: number } | null>(null);
   const latestPositionFrameRef = useRef<number | null>(null);
   const latestPositionFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestPositionConvergenceRequestedRef = useRef(false);
@@ -1037,23 +1037,59 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
   });
   const synchronizeTranscriptViewport = viewportVirtualizer.synchronizeViewport;
   const getTranscriptRowElement = viewportVirtualizer.rowElement;
-  const springScrollTo = useCallback(
-    (container: HTMLElement, targetTop: number, omega = 13): void => {
+  /** 虚拟列表存在顶占位时记录连续底窗首行键，回底弹簧据此跳过未挂载空白区。 */
+  const firstBottomWindowRowKeyRef = useRef<string | null>(null);
+  firstBottomWindowRowKeyRef.current = viewportVirtualizer.projection.windowStartIndex > 0 ? (turnRowKeys[viewportVirtualizer.projection.windowStartIndex] ?? null) : null;
+  /** 滚离顶部时才激活顶缘微羽化，直接更新外壳属性不触发重渲染。 */
+  const syncScrolledTop = useCallback((container: HTMLElement | null): void => {
+    const shell = shellRef.current;
+    if (!shell || !container) return;
+    if (container.scrollTop > 8) shell.dataset.scrolledTop = 'true';
+    else delete shell.dataset.scrolledTop;
+  }, []);
+  /** 超长虚拟列表回底时先跃过未挂载顶占位，仅滑过已挂载连续底窗行，避免白屏与中途挂载卡顿。 */
+  const alignFollowBottomSpringStart = useCallback(
+    (container: HTMLElement): void => {
+      const spring = scrollSpringRef.current;
+      if (!spring?.followBottom) return;
+      const firstKey = firstBottomWindowRowKeyRef.current;
+      if (!firstKey) return;
+      const firstRow = getTranscriptRowElement(firstKey);
+      if (!firstRow) return;
       const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-      const clamped = Math.max(0, Math.min(maxScroll, targetTop));
+      const floorTop = Math.min(maxScroll, Math.max(0, Math.round(container.scrollTop + (firstRow.getBoundingClientRect().top - container.getBoundingClientRect().top))));
+      if (spring.val < floorTop) {
+        spring.val = floorTop;
+        spring.vel = 0;
+        container.scrollTop = floorTop;
+        syncScrolledTop(container);
+      }
+    },
+    [getTranscriptRowElement, syncScrolledTop],
+  );
+  const springScrollTo = useCallback(
+    (container: HTMLElement, targetTop: number, omega = 13, options?: { followBottom?: boolean }): void => {
+      const followBottom = options?.followBottom === true;
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      const clamped = followBottom ? maxScroll : Math.max(0, Math.min(maxScroll, targetTop));
       if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || Math.abs(container.scrollTop - clamped) < 1) {
         cancelScrollSpring();
         container.scrollTop = clamped;
         synchronizeTranscriptViewport(container);
+        syncScrolledTop(container);
+        if (followBottom) maintainLatestPositionRef.current();
         return;
       }
       if (scrollSpringRef.current) {
         scrollSpringRef.current.target = clamped;
         scrollSpringRef.current.omega = omega;
+        scrollSpringRef.current.followBottom = followBottom;
+        if (followBottom) alignFollowBottomSpringStart(container);
         return;
       }
-      const spring = { val: container.scrollTop, vel: 0, target: clamped, omega, lastTs: performance.now(), raf: 0 };
+      const spring = { val: container.scrollTop, vel: 0, target: clamped, omega, followBottom, lastTs: performance.now(), raf: 0 };
       scrollSpringRef.current = spring;
+      if (followBottom) alignFollowBottomSpringStart(container);
       const step = (now: number) => {
         if (scrollSpringRef.current !== spring || userScrollIntentRef.current) {
           if (scrollSpringRef.current === spring) scrollSpringRef.current = null;
@@ -1062,25 +1098,28 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
         const dt = Math.min(0.04, Math.max(0.001, (now - spring.lastTs) / 1000));
         spring.lastTs = now;
         const limit = Math.max(0, container.scrollHeight - container.clientHeight);
-        const goal = Math.max(0, Math.min(limit, spring.target));
+        const goal = spring.followBottom ? limit : Math.max(0, Math.min(limit, spring.target));
         const displacement = spring.val - goal;
         const decay = Math.exp(-spring.omega * dt);
         const slope = spring.vel + spring.omega * displacement;
         spring.val = goal + (displacement + slope * dt) * decay;
         spring.vel = (spring.vel - spring.omega * slope * dt) * decay;
         container.scrollTop = spring.val;
-        synchronizeTranscriptViewport(container);
+        if (!spring.followBottom) synchronizeTranscriptViewport(container);
+        syncScrolledTop(container);
         if (Math.abs(spring.val - goal) < 0.5 && Math.abs(spring.vel) < 2) {
           container.scrollTop = goal;
           synchronizeTranscriptViewport(container);
+          syncScrolledTop(container);
           scrollSpringRef.current = null;
+          if (spring.followBottom) maintainLatestPositionRef.current();
           return;
         }
         spring.raf = requestAnimationFrame(step);
       };
       spring.raf = requestAnimationFrame(step);
     },
-    [cancelScrollSpring, synchronizeTranscriptViewport],
+    [alignFollowBottomSpringStart, cancelScrollSpring, synchronizeTranscriptViewport, syncScrolledTop],
   );
   /** 仅在多轮发送后按窗口与消息高度自适应锚定：小屏保底回复跑道自然贴顶，中屏居中，超大屏封顶跑道防大片留白。 */
   const syncTailStage = useCallback(
@@ -1119,15 +1158,10 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
     },
     [scrollController, springScrollTo, synchronizeTranscriptViewport, viewportVirtualizer],
   );
-  /** 滚离顶部时才激活顶缘微羽化，直接更新外壳属性不触发重渲染。 */
-  const syncScrolledTop = useCallback((container: HTMLElement | null): void => {
-    const shell = shellRef.current;
-    if (!shell || !container) return;
-    if (container.scrollTop > 8) shell.dataset.scrolledTop = 'true';
-    else delete shell.dataset.scrolledTop;
-  }, []);
   const positionLatest = useCallback(
     (container: HTMLElement): void => {
+      // 硬贴底前先停止残留弹簧，防止旧动画结束后把滚动条往回拽。
+      cancelScrollSpring();
       if (scrollController.getState().mode !== 'turn_stage_top' && tailSpacerRef.current && tailSpacerRef.current.style.blockSize !== '0px') {
         stagedUserRowKeyRef.current = null;
         tailSpacerRef.current.style.blockSize = '0px';
@@ -1138,7 +1172,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       synchronizeTranscriptViewport(container);
       syncScrolledTop(container);
     },
-    [scrollController, synchronizeTranscriptViewport, syncScrolledTop],
+    [cancelScrollSpring, scrollController, synchronizeTranscriptViewport, syncScrolledTop],
   );
   const motionFocus = props.historyOnly ? null : resolveSessionMotionFocus(props.state, transcriptItems, showActiveStatus);
   const interactionAuthorityMissing = props.state.queue?.state.type === 'paused' && props.state.queue.state.reason === 'interaction_authority_missing' && Boolean(props.state.activeTurnId);
@@ -1626,6 +1660,11 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       if (immediate.type === 'stage_latest_turn') {
         if (!syncTailStage(container, false)) positionLatest(container);
       } else if (immediate.type === 'scroll_to_bottom') {
+        if (scrollSpringRef.current?.followBottom) {
+          alignFollowBottomSpringStart(container);
+          if (canRevealHistoryRef.current) setHistoryPositioned(true);
+          return;
+        }
         positionLatest(container);
       }
     }
@@ -1675,6 +1714,13 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
         scheduleLatestContentVisibility();
         return;
       }
+      if (effect.type === 'scroll_to_bottom' && scrollSpringRef.current?.followBottom) {
+        alignFollowBottomSpringStart(container);
+        latestPositionFrameRef.current = null;
+        latestPositionConvergenceRequestedRef.current = false;
+        if (canRevealHistoryRef.current) setHistoryPositioned(true);
+        return;
+      }
       const externallyRequested = latestPositionConvergenceRequestedRef.current;
       latestPositionConvergenceRequestedRef.current = false;
       const staged = effect.type === 'stage_latest_turn' && syncTailStage(container, false);
@@ -1697,7 +1743,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       if (canRevealHistoryRef.current) setHistoryPositioned(true);
     };
     schedulePass();
-  }, [positionLatest, scheduleLatestContentVisibility, scrollController, syncTailStage]);
+  }, [alignFollowBottomSpringStart, positionLatest, scheduleLatestContentVisibility, scrollController, syncTailStage]);
   maintainLatestPositionRef.current = maintainLatestPosition;
 
   useEffect(() => {
@@ -1740,7 +1786,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
       if (changed && maintainOnChange && isFollowingLatest()) maintainLatestPosition();
       if (changed) scheduleLatestContentVisibility();
     };
-    applyClearance(dockClearanceRef.current > 0);
+    applyClearance(dockClearanceRef.current > 0 || positionedConversationIdRef.current !== null);
     if (typeof ResizeObserver !== 'function') return;
     const observer = new ResizeObserver(() => applyClearance(true));
     observer.observe(dock);
@@ -2601,7 +2647,7 @@ function ConversationTranscriptContent(props: ConversationTranscriptProps) {
             if (tailSpacerRef.current) tailSpacerRef.current.style.blockSize = '0px';
             clearUserScrollIntent();
             setReturnToLatestVisible(false);
-            springScrollTo(container, container.scrollHeight - container.clientHeight, 14);
+            springScrollTo(container, container.scrollHeight - container.clientHeight, 14, { followBottom: true });
           }}
         >
           <ArrowDownIcon size={16} weight="bold" aria-hidden="true" />
