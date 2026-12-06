@@ -2295,7 +2295,8 @@ export function createConversationApplicationOperations(dependencies: Conversati
               // 跨会话延续时保留媒体，由模型接口返回实际支持结果。
               media: true,
               contextWindow: resolvedExecutionRoute.historyWindow,
-              currentInputUtf8Bytes: Buffer.byteLength(appendConversationResourceContext(providerContent, browserCommentContent, browserComments, conversationContext), 'utf8') + Buffer.byteLength(JSON.stringify({ attachments, browserComments }), 'utf8'),
+              currentInputUtf8Bytes:
+                Buffer.byteLength(appendConversationResourceContext(providerContent, browserCommentContent, browserComments, conversationContext), 'utf8') + Buffer.byteLength(JSON.stringify({ attachments, browserComments }), 'utf8'),
             },
             userHistoryContent: {
               text: providerContent,

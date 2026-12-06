@@ -282,11 +282,7 @@ export class BrowserCuaHost {
   }
 
   /** 复用当前轮次与标签的 CUA 精确绑定，避免观察和等待各自维护会话。 */
-  private async bindSession(
-    input: BrowserAutomationToolCall,
-    surface: BrowserCuaSurface,
-    observation: boolean,
-  ): Promise<{ key: string; session: BrowserCuaSession } | { failure: BrowserAutomationToolResult }> {
+  private async bindSession(input: BrowserAutomationToolCall, surface: BrowserCuaSurface, observation: boolean): Promise<{ key: string; session: BrowserCuaSession } | { failure: BrowserAutomationToolResult }> {
     const key = JSON.stringify([input.conversationId, input.threadId, input.turnId, input.arguments.tabId]);
     let session = this.sessions.get(key);
     if (!session) {
@@ -316,17 +312,7 @@ export class BrowserCuaHost {
   }
 
   /** 将元素引用或成对视口坐标规范为 CUA 指针参数，避免半组坐标或同时传入产生歧义。 */
-  private pointerLocation(
-    session: BrowserCuaSession,
-    args: Record<string, unknown>,
-    targetKey: string,
-    xKey: string,
-    yKey: string,
-    refOutKey: string,
-    xOutKey: string,
-    yOutKey: string,
-    label: string,
-  ): Record<string, unknown> {
+  private pointerLocation(session: BrowserCuaSession, args: Record<string, unknown>, targetKey: string, xKey: string, yKey: string, refOutKey: string, xOutKey: string, yOutKey: string, label: string): Record<string, unknown> {
     const hasTarget = args[targetKey] !== undefined;
     const hasX = args[xKey] !== undefined;
     const hasY = args[yKey] !== undefined;

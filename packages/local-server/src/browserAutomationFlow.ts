@@ -209,14 +209,7 @@ function actionFailure(tabId: string, actionStatus: string, details: BrowserAuto
 }
 
 /** 校验指针位置参数：必须二选一提供元素引用或成对有限坐标，避免半组坐标落到底层。 */
-function assignPointerPoint(
-  args: Record<string, unknown>,
-  output: Record<string, unknown>,
-  targetKey: string,
-  xKey: string,
-  yKey: string,
-  label: string,
-): void {
+function assignPointerPoint(args: Record<string, unknown>, output: Record<string, unknown>, targetKey: string, xKey: string, yKey: string, label: string): void {
   const hasTarget = args[targetKey] !== undefined;
   const hasX = args[xKey] !== undefined;
   const hasY = args[yKey] !== undefined;

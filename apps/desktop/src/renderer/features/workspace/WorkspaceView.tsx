@@ -2288,11 +2288,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
 
             {activeNavTarget === 'settings' ? (
               <section className="workspace-view workspace-view-settings settings-reference-shell" aria-label={settingsWorkspaceCopy.viewAria}>
-                <aside
-                  className="settings-sidebar-shell"
-                  aria-label={settingsWorkspaceCopy.categoryListAria}
-                  style={{ '--zeus-sidebar-brand-inset': isMacOSPlatform() ? '76px' : '14px' } as CSSProperties}
-                >
+                <aside className="settings-sidebar-shell" aria-label={settingsWorkspaceCopy.categoryListAria} style={{ '--zeus-sidebar-brand-inset': isMacOSPlatform() ? '76px' : '14px' } as CSSProperties}>
                   <div className="settings-sidebar-topbar">
                     <Button unstyled type="button" className="settings-return-button" onClick={() => handleMainNavigate(props.shellNavigation?.settingsReturnTarget ?? 'projects')}>
                       <span aria-hidden="true">←</span>

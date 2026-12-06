@@ -494,9 +494,7 @@ function ActivityItemDetailBody(props: {
   return (
     <div className="session-activity-item-detail-body">
       {/* 旧缓存可能只有详情句柄，读取完成前保留明确的进度反馈。 */}
-      {props.detail && !command && !cwd && !props.detail.output && props.detail.exitCode === null && !props.toolResult && props.loadingTruncated ? (
-        <small role="status">{zh ? '正在读取命令…' : 'Loading command…'}</small>
-      ) : null}
+      {props.detail && !command && !cwd && !props.detail.output && props.detail.exitCode === null && !props.toolResult && props.loadingTruncated ? <small role="status">{zh ? '正在读取命令…' : 'Loading command…'}</small> : null}
       {showBar ? (
         <div className="session-activity-detail-bar">
           <div className="session-activity-detail-bar-meta">
@@ -664,7 +662,8 @@ function ActivityItemOutput(props: {
     /** 短的投影先读取正文；隐藏切签时不触发自动翻页，长输出等待用户继续滚动。 */
     const output = outputRef.current;
     if (!visible || !output || loading || loadError || !canLoadMore) return;
-    if (!lastPage || outputText.loadedCharacters < Math.min(visibleCharacters, outputText.projectedCharacters) || (!outputPreview.truncated && output.clientHeight > 0 && output.scrollHeight - output.clientHeight - output.scrollTop <= 24)) void loadNextPage();
+    if (!lastPage || outputText.loadedCharacters < Math.min(visibleCharacters, outputText.projectedCharacters) || (!outputPreview.truncated && output.clientHeight > 0 && output.scrollHeight - output.clientHeight - output.scrollTop <= 24))
+      void loadNextPage();
   }, [canLoadMore, lastPage, loadError, loadNextPage, loading, outputPreview.truncated, outputText.loadedCharacters, outputText.projectedCharacters, visible, visibleCharacters]);
 
   const renderDiff = outputPreview.text.length <= 24_000 && looksLikeUnifiedDiff(outputPreview.text);

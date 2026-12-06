@@ -796,11 +796,7 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
                 event.currentTarget.closest('[role="tablist"]')?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex]?.focus();
               }}
             >
-              {tab.automation ? (
-                <span className="browser-tab-agent-dot" data-tone={tab.automation.phase === 'attention' ? 'warn' : undefined} aria-hidden="true" />
-              ) : (
-                <GlobeSimple aria-hidden="true" weight="regular" />
-              )}
+              {tab.automation ? <span className="browser-tab-agent-dot" data-tone={tab.automation.phase === 'attention' ? 'warn' : undefined} aria-hidden="true" /> : <GlobeSimple aria-hidden="true" weight="regular" />}
               <span>{tab.url === 'about:blank' ? labels.newTab : tab.title || tab.url}</span>
               {tab.loading ? <span className="browser-tab-loading" aria-hidden="true" /> : null}
             </Button>
@@ -883,11 +879,7 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
           </span>
         </div>
       ) : (
-        <div
-          className="browser-toolbar browser-navigation-toolbar"
-          data-agent-control={activeAutomation ? 'true' : undefined}
-          data-agent-tone={activeAutomation?.phase === 'attention' ? 'warn' : undefined}
-        >
+        <div className="browser-toolbar browser-navigation-toolbar" data-agent-control={activeAutomation ? 'true' : undefined} data-agent-tone={activeAutomation?.phase === 'attention' ? 'warn' : undefined}>
           <span className="browser-navigation-actions">
             <Button unstyled type="button" aria-label={labels.back} data-icon-tooltip={labels.back} disabled={!activeTab.canGoBack} onClick={() => command({ action: 'back' })}>
               <ArrowLeft aria-hidden="true" weight="regular" />
@@ -1103,11 +1095,7 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
       ) : null}
 
       {backgroundAutomationTab ? (
-        <div
-          className="browser-bg-automation-banner"
-          data-tone={backgroundAutomationTab.automation?.phase === 'attention' ? 'warn' : undefined}
-          role="status"
-        >
+        <div className="browser-bg-automation-banner" data-tone={backgroundAutomationTab.automation?.phase === 'attention' ? 'warn' : undefined} role="status">
           <span className="browser-automation-dot" data-tone={backgroundAutomationTab.automation?.phase === 'attention' ? 'warn' : undefined} aria-hidden="true" />
           <span className="browser-bg-automation-text">{labels.backgroundAutomation(backgroundAutomationTab.title || backgroundAutomationTab.url)}</span>
           <Button unstyled type="button" className="browser-bg-automation-jump" onClick={() => void activateTab(backgroundAutomationTab.id)}>
@@ -1117,11 +1105,7 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
       ) : null}
 
       <div className="browser-content-row">
-        <div
-          className="browser-viewport-frame"
-          data-agent-control={activeAutomation ? 'true' : undefined}
-          data-agent-tone={activeAutomation?.phase === 'attention' ? 'warn' : undefined}
-        >
+        <div className="browser-viewport-frame" data-agent-control={activeAutomation ? 'true' : undefined} data-agent-tone={activeAutomation?.phase === 'attention' ? 'warn' : undefined}>
           <div ref={viewportRef} className="browser-native-viewport" aria-label={activeTab.title || activeTab.url}>
             {viewportPreview?.tabId === activeTab.id ? <img className="browser-native-viewport-preview" src={viewportPreview.imageUrl} alt="" aria-hidden="true" draggable={false} /> : null}
           </div>
