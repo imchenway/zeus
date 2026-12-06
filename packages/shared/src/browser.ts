@@ -84,6 +84,17 @@ export interface ZeusBrowserComment {
   updatedAt: string;
 }
 
+/** 内置浏览器当前由 Zeus 操控的运行期状态；仅实时广播，不落盘持久化。 */
+export interface ZeusBrowserTabAutomation {
+  /** 所属轮次身份，用于轮次结束或用户停止时精确清理。 */
+  turnId: string;
+  /** thinking: 轮次进行中待下一步；acting: 正在执行具体工具；attention: 调用失败或超时需关注。 */
+  phase: 'thinking' | 'acting' | 'attention';
+  /** 最近或正在执行的浏览器工具名（如 click/type/snapshot/wait/navigate）。 */
+  tool: string;
+  updatedAt: string;
+}
+
 export interface ZeusBrowserTabSnapshot {
   id: string;
   conversationId: string;
@@ -97,6 +108,8 @@ export interface ZeusBrowserTabSnapshot {
   annotationMode: boolean;
   /** 译文只属于当前文档；刷新或导航后重新由用户开启。 */
   translation?: { state: 'working' | 'ready' | 'error'; serviceLabel: string; modelSourceId?: string; message?: string };
+  /** Zeus 自动化操控态；空闲时省略。 */
+  automation?: ZeusBrowserTabAutomation;
   comments: ZeusBrowserComment[];
   createdAt: string;
   updatedAt: string;
@@ -345,6 +358,8 @@ export type ZeusBrowserCommand =
   | { action: 'clear_comments' }
   | { action: 'delete_comment'; commentId: string }
   | { action: 'focus_comment'; commentId: string }
+  /** 立即撤销当前标签的自动化控制会话并收起视觉反馈。 */
+  | { action: 'stop_automation' }
   /** 下载操作只作用于当前会话内由宿主记录的项目。 */
   | { action: 'download'; downloadId: string; operation: 'pause' | 'resume' | 'cancel' | 'reveal' };
 

@@ -28,7 +28,7 @@ import { publishFile } from '@zeus/storage/platform-security';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, open, readFile, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import { defaultBrowserTranslationService, isFreeBrowserTranslationService, parseModelRef, serializeBrowserComments, validBrowserTranslationSegments, type BrowserTranslationModelSource } from '@zeus/shared';
+import { browserAnnotationOverlayRootId, defaultBrowserTranslationService, isFreeBrowserTranslationService, parseModelRef, serializeBrowserComments, validBrowserTranslationSegments, type BrowserTranslationModelSource } from '@zeus/shared';
 import { normalizeModelConnectionIcon } from '@zeus/ai-runtime';
 import type { createBrowserTranslationClient } from './browserTranslationClient.js';
 import type {
@@ -43,6 +43,7 @@ import type {
   ZeusBrowserPageAnchor,
   ZeusBrowserPreparedSubmission,
   ZeusBrowserSettings,
+  ZeusBrowserTabAutomation,
   ZeusBrowserTabSnapshot,
 } from '@zeus/shared';
 import {
@@ -259,6 +260,22 @@ function emptyTabSnapshot(input: { id: string; conversationId: string; url: stri
   };
 }
 
+/** 仅保存在内存中的单标签自动化运行态，不随会话标签持久化到磁盘。 */
+interface LiveTabAutomationState {
+  conversationId: string;
+  turnId: string;
+  phase: ZeusBrowserTabAutomation['phase'];
+  tool: string;
+  updatedAt: string;
+  /** 同一标签在途工具调用计数，防止并发读取提前退出 acting。 */
+  activeCalls: number;
+  /** 异常断连漏发 endComputerUse 时的安全收起计时器。 */
+  idleTimer?: ReturnType<typeof setTimeout>;
+}
+
+/** 异常漏收结束事件时的自动收起时长（毫秒）。 */
+const automationIdleTimeoutMs = 90_000;
+
 export class BrowserHost implements BrowserAutomationPort {
   /** 页面自动化复用 CUA，Zeus 只保留标签与应用生命周期。 */
   private readonly cua: BrowserCuaHost;
@@ -267,6 +284,8 @@ export class BrowserHost implements BrowserAutomationPort {
   private readonly statePath: string;
   private readonly browserSession: Session;
   private readonly tabs = new Map<string, LiveBrowserTab>();
+  /** 按标签记录运行期自动化状态，供标签脉动、外框光晕和页内紫雾共用。 */
+  private readonly automationByTab = new Map<string, LiveTabAutomationState>();
   private readonly windows = new Map<number, BrowserWindow>();
   private readonly visibleTabByWindow = new Map<number, string>();
   private readonly activeTabByConversation = new Map<string, string>();
@@ -776,7 +795,8 @@ export class BrowserHost implements BrowserAutomationPort {
     });
     ipcMain.handle('zeus:browser-page:get-state', (event) => {
       const tab = this.requirePageTab(event);
-      return annotationFrameState(tab, event.senderFrame) ?? { comments: [], annotationMode: false };
+      const base = annotationFrameState(tab, event.senderFrame) ?? { comments: [], annotationMode: false };
+      return { ...base, automation: this.pageAutomationPayload(tab.snapshot.id) };
     });
     ipcMain.handle('zeus:browser-page:set-annotation-mode', (event, enabled: unknown) => {
       const tab = this.requirePageTab(event);
@@ -881,8 +901,12 @@ export class BrowserHost implements BrowserAutomationPort {
       this.assertAgentUrlAllowed(url, input.localFileScope);
       const window = this.preferredWindow(input.conversationId);
       const snapshot = await this.openConversationResource(window, { conversationId: input.conversationId, url });
-      if (url !== 'about:blank' && snapshot.activeTabId) {
-        await this.waitForTabReady(this.requireConversationTab(input.conversationId, snapshot.activeTabId), 30_000);
+      if (snapshot.activeTabId) {
+        const openedTab = this.requireConversationTab(input.conversationId, snapshot.activeTabId);
+        return this.runWithTabAutomation(openedTab, input, async () => {
+          if (url !== 'about:blank') await this.waitForTabReady(openedTab, 30_000);
+          return toolJson({ tabId: snapshot.activeTabId, url });
+        });
       }
       return toolJson({ tabId: snapshot.activeTabId, url });
     }
@@ -920,37 +944,51 @@ export class BrowserHost implements BrowserAutomationPort {
     if (input.tool === 'navigate') {
       const url = normalizeBrowserUrl(requireNonEmptyString(args.url, 'url'));
       this.assertAgentUrlAllowed(url, input.localFileScope);
-      await this.ensureView(tab).webContents.loadURL(url);
-      await this.waitForTabReady(tab, 30_000);
-      this.emitOpenRequested(input.conversationId);
-      return toolJson({ tabId: tab.snapshot.id, url });
+      return this.runWithTabAutomation(tab, input, async () => {
+        await this.ensureView(tab).webContents.loadURL(url);
+        await this.waitForTabReady(tab, 30_000);
+        this.emitOpenRequested(input.conversationId);
+        return toolJson({ tabId: tab.snapshot.id, url });
+      });
     }
 
     this.assertAgentUrlAllowed(tab.snapshot.url, input.localFileScope);
     this.emitOpenRequested(input.conversationId);
-    if (['snapshot', 'element', 'click', 'type', 'press', 'scroll', 'screenshot', 'invoke'].includes(input.tool)) {
-      return this.cua.invoke({ ...input, arguments: { ...input.arguments, tabId: tab.snapshot.id } }, this.cuaSurface(tab, input.localFileScope));
-    }
-    switch (input.tool) {
-      case 'history': {
-        const action = requireNonEmptyString(args.action, 'action');
-        const result = await this.invokeHistoryTool(tab, action, input.localFileScope);
-        if (action !== 'stop') await this.waitForTabReady(tab, 30_000);
-        return result;
+    return this.runWithTabAutomation(tab, input, async () => {
+      if (input.tool === 'screenshot') {
+        return this.captureAdvancedTabScreenshot(tab, {
+          ...(args.clip !== undefined ? { clip: args.clip } : {}),
+          ...(args.fullPage !== undefined ? { fullPage: args.fullPage } : {}),
+        });
       }
-      case 'wait':
-        if (args.query !== undefined) return this.cua.wait({ ...input, arguments: { ...args, tabId: tab.snapshot.id } }, this.cuaSurface(tab, input.localFileScope));
-        return this.invokeWaitTool(tab, args);
-      case 'developer':
-        return this.invokeDeveloperTool(input, tab);
-      default:
-        return toolText(`Unsupported Zeus browser tool: ${input.tool}`, false);
-    }
+      if (['snapshot', 'element', 'click', 'hover', 'drag', 'type', 'press', 'scroll', 'invoke'].includes(input.tool)) {
+        return this.cua.invoke({ ...input, arguments: { ...input.arguments, tabId: tab.snapshot.id } }, this.cuaSurface(tab, input.localFileScope));
+      }
+      switch (input.tool) {
+        case 'history': {
+          const action = requireNonEmptyString(args.action, 'action');
+          const result = await this.invokeHistoryTool(tab, action, input.localFileScope);
+          if (action !== 'stop') await this.waitForTabReady(tab, 30_000);
+          return result;
+        }
+        case 'wait':
+          if (args.query !== undefined) return this.cua.wait({ ...input, arguments: { ...args, tabId: tab.snapshot.id } }, this.cuaSurface(tab, input.localFileScope));
+          return this.invokeWaitTool(tab, args);
+        case 'developer':
+          return this.invokeDeveloperTool(input, tab);
+        default:
+          return toolText(`Unsupported Zeus browser tool: ${input.tool}`, false);
+      }
+    });
   }
 
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    for (const entry of this.automationByTab.values()) {
+      if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    }
+    this.automationByTab.clear();
     await this.options.passwords.dispose();
     await this.cua.close();
     if (this.persistenceTimer) clearTimeout(this.persistenceTimer);
@@ -977,9 +1015,14 @@ export class BrowserHost implements BrowserAutomationPort {
     return this.cua.endpoint;
   }
 
-  /** 轮次结束撤销控制，不关闭用户网页。 */
+  /** 轮次结束撤销控制并收起该轮次点亮的浏览器操作态，不关闭用户网页。 */
   async endComputerUse(input: { conversationId: string; turnId: string }): Promise<void> {
     await this.cua.endTurn(input.conversationId, input.turnId);
+    for (const [tabId, entry] of [...this.automationByTab.entries()]) {
+      if (entry.conversationId === input.conversationId && entry.turnId === input.turnId) {
+        this.clearTabAutomation(tabId);
+      }
+    }
   }
 
   /** 实时读取宿主拥有的页面、窗口及布局，页面脚本不能提供这些身份。 */
@@ -1232,6 +1275,7 @@ export class BrowserHost implements BrowserAutomationPort {
   /** 同步释放标签，批量关闭期间不让新标签穿插进入清理范围。 */
   private closeTab(window: BrowserWindow, conversationId: string, tabId: string): void {
     const tab = this.requireConversationTab(conversationId, tabId);
+    this.clearTabAutomation(tabId, false);
     void this.cua.releaseTab(tabId).catch((error) => console.warn('CUA browser cleanup failed', error));
     /** 只有被关闭网页持有焦点时才把焦点交给下一网页。 */
     const focusedBounds = this.visibleTabByWindow.get(window.id) === tabId && this.isVisibleTabFocused(window) ? tab.view!.getBounds() : null;
@@ -1405,13 +1449,16 @@ export class BrowserHost implements BrowserAutomationPort {
     });
     view.webContents.on('dom-ready', () => {
       this.syncPageComments(tab);
+      if (this.automationByTab.has(tab.snapshot.id)) this.syncPageAutomation(tab);
       update();
     });
     view.webContents.on('did-finish-load', () => {
       this.syncPageComments(tab);
+      if (this.automationByTab.has(tab.snapshot.id)) this.syncPageAutomation(tab);
       update();
     });
     view.webContents.on('render-process-gone', () => {
+      this.clearTabAutomation(tab.snapshot.id, false);
       this.cancelTabPermissions(tab.snapshot.id);
       void this.cua.releaseTab(tab.snapshot.id).catch((error) => console.warn('CUA browser cleanup failed', error));
       this.stopTranslation(tab);
@@ -1662,6 +1709,16 @@ export class BrowserHost implements BrowserAutomationPort {
       case 'focus_comment':
         this.syncPageComments(tab, command.commentId);
         break;
+      case 'stop_automation': {
+        const entry = this.automationByTab.get(tab.snapshot.id);
+        if (entry) {
+          await this.endComputerUse({ conversationId: entry.conversationId, turnId: entry.turnId });
+        } else {
+          await this.cua.releaseTab(tab.snapshot.id);
+          this.clearTabAutomation(tab.snapshot.id);
+        }
+        break;
+      }
       default:
         throw new TypeError('不支持的浏览器操作。');
     }
@@ -2016,7 +2073,12 @@ export class BrowserHost implements BrowserAutomationPort {
   private snapshotFor(conversationId: string): ZeusBrowserConversationSnapshot {
     const tabs = [...this.tabs.values()]
       .filter((tab) => tab.snapshot.conversationId === conversationId)
-      .map((tab) => structuredClone(tab.snapshot))
+      .map((tab) => {
+        const copy = structuredClone(tab.snapshot);
+        const automation = this.automationSnapshotFor(tab.snapshot.id);
+        if (automation) copy.automation = automation;
+        return copy;
+      })
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
     const activeCandidate = this.activeTabByConversation.get(conversationId);
     const activeTabId = tabs.some((tab) => tab.id === activeCandidate) ? activeCandidate! : (tabs.at(-1)?.id ?? null);
@@ -2039,6 +2101,151 @@ export class BrowserHost implements BrowserAutomationPort {
       pendingApprovals: [...this.pendingApprovals.values()].map(({ request }) => request).filter((request) => request.conversationId === conversationId),
       openRequested: this.pendingOpenRequests.has(conversationId),
     };
+  }
+
+  /** 供快照投影读取的运行期自动化摘要。 */
+  private automationSnapshotFor(tabId: string): ZeusBrowserTabAutomation | undefined {
+    const entry = this.automationByTab.get(tabId);
+    if (!entry) return undefined;
+    return { turnId: entry.turnId, phase: entry.phase, tool: entry.tool, updatedAt: entry.updatedAt };
+  }
+
+  /** 生成发给页内 Shadow DOM 的轻量化操作态载荷。 */
+  private pageAutomationPayload(
+    tabId: string,
+    action?: { active: boolean; tool?: string; point?: { x: number; y: number } },
+  ): { active: boolean; tone: 'brand' | 'warn'; actionActive: boolean; tool?: string; point?: { x: number; y: number } } {
+    const entry = this.automationByTab.get(tabId);
+    if (!entry) return { active: false, tone: 'brand', actionActive: false };
+    return {
+      active: true,
+      tone: entry.phase === 'attention' ? 'warn' : 'brand',
+      actionActive: action?.active ?? false,
+      tool: action?.tool ?? entry.tool,
+      ...(action?.point ? { point: action.point } : {}),
+    };
+  }
+
+  /** 仅向顶层 frame 推送自动化光晕与落点反馈，避免子 iframe 叠加重复边框。 */
+  private syncPageAutomation(tab: LiveBrowserTab, action?: { active: boolean; tool?: string; point?: { x: number; y: number } }): void {
+    if (!tab.view || tab.view.webContents.isDestroyed()) return;
+    const frame = tab.view.webContents.mainFrame;
+    if (!frame || frame.isDestroyed() || frame.detached) return;
+    try {
+      frame.send('zeus-browser-page:command', { type: 'set_automation_state', ...this.pageAutomationPayload(tab.snapshot.id, action) });
+    } catch {
+      // 导航切换瞬间 frame 可能已销毁，待下一次 dom-ready 自动同步。
+    }
+  }
+
+  /** 在单次自动化工具调用前后维护 acting → thinking / attention 状态流转。 */
+  private async runWithTabAutomation<T extends { success: boolean }>(tab: LiveBrowserTab, input: BrowserAutomationToolCall, run: () => Promise<T>): Promise<T> {
+    const entry = this.beginTabAutomation(tab, input);
+    let ok = false;
+    try {
+      const result = await run();
+      ok = result.success;
+      return result;
+    } finally {
+      this.finishTabAutomation(tab, entry, ok);
+    }
+  }
+
+  private beginTabAutomation(tab: LiveBrowserTab, input: BrowserAutomationToolCall): LiveTabAutomationState {
+    const tabId = tab.snapshot.id;
+    const existing = this.automationByTab.get(tabId);
+    if (existing?.idleTimer) {
+      clearTimeout(existing.idleTimer);
+      existing.idleTimer = undefined;
+    }
+    const sameTurn = existing?.turnId === input.turnId && existing.conversationId === tab.snapshot.conversationId;
+    const tool = resolveAutomationToolLabelKey(input);
+    let entry: LiveTabAutomationState;
+    if (sameTurn && existing) {
+      /** 同一轮次并发调用复用原对象，确保各路 finish 均能准确归零 activeCalls。 */
+      existing.phase = 'acting';
+      existing.tool = tool;
+      existing.updatedAt = this.now();
+      existing.activeCalls += 1;
+      entry = existing;
+    } else {
+      entry = {
+        conversationId: tab.snapshot.conversationId,
+        turnId: input.turnId,
+        phase: 'acting',
+        tool,
+        updatedAt: this.now(),
+        activeCalls: 1,
+      };
+      this.automationByTab.set(tabId, entry);
+    }
+    this.syncPageAutomation(tab, { active: isInteractiveAutomationTool(tool), tool, point: explicitAutomationPoint(input) });
+    this.emitSnapshot(tab.snapshot.conversationId);
+    return entry;
+  }
+
+  private finishTabAutomation(tab: LiveBrowserTab, entry: LiveTabAutomationState, ok: boolean): void {
+    const tabId = tab.snapshot.id;
+    if (this.automationByTab.get(tabId) !== entry) return;
+    entry.activeCalls = Math.max(0, entry.activeCalls - 1);
+    if (entry.activeCalls > 0) return;
+    entry.phase = ok ? 'thinking' : 'attention';
+    entry.updatedAt = this.now();
+    entry.idleTimer = setTimeout(() => {
+      if (this.automationByTab.get(tabId) === entry) this.clearTabAutomation(tabId);
+    }, automationIdleTimeoutMs);
+    entry.idleTimer.unref?.();
+    this.syncPageAutomation(tab, { active: false });
+    this.emitSnapshot(entry.conversationId);
+  }
+
+  private clearTabAutomation(tabId: string, emit = true): void {
+    const entry = this.automationByTab.get(tabId);
+    if (!entry) return;
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    this.automationByTab.delete(tabId);
+    const tab = this.tabs.get(tabId);
+    if (tab) this.syncPageAutomation(tab, { active: false });
+    if (emit) this.emitSnapshot(entry.conversationId);
+  }
+
+  /** 截图前临时隐藏页内紫雾层并等待合成提交，截完立刻恢复，不污染模型视觉输入。 */
+  private async withAutomationOverlayHidden<T>(tab: LiveBrowserTab, capture: () => Promise<T>): Promise<T> {
+    if (!this.automationByTab.has(tab.snapshot.id) || !tab.view || tab.view.webContents.isDestroyed()) return capture();
+    const contents = tab.view.webContents;
+    const rootId = JSON.stringify(browserAnnotationOverlayRootId);
+    let hidden = false;
+    try {
+      await contents.executeJavaScript(
+        `(() => {
+          const host = document.getElementById(${rootId});
+          if (!host) return false;
+          host.setAttribute('data-capture-hidden', 'true');
+          void host.offsetHeight;
+          return new Promise((resolve) => {
+            let done = false;
+            const finish = () => { if (!done) { done = true; resolve(true); } };
+            setTimeout(finish, 80);
+            if (document.visibilityState === 'visible') {
+              requestAnimationFrame(() => requestAnimationFrame(finish));
+            } else {
+              setTimeout(finish, 16);
+            }
+          });
+        })()`,
+        true,
+      );
+      hidden = true;
+    } catch {
+      // 尚未挂载预加载宿主时直接截图。
+    }
+    try {
+      return await capture();
+    } finally {
+      if (hidden && !contents.isDestroyed()) {
+        await contents.executeJavaScript(`document.getElementById(${rootId})?.removeAttribute('data-capture-hidden')`, true).catch(() => undefined);
+      }
+    }
   }
 
   private emitSnapshot(conversationId: string): void {
@@ -2553,7 +2760,7 @@ export class BrowserHost implements BrowserAutomationPort {
     if (path === 'Tab.title') return toolJson(tab.snapshot.title);
     if (path === 'Tab.url') return toolJson(tab.snapshot.url);
     if (path === 'Tab.screenshot') {
-      return this.captureAdvancedTabScreenshot(tab, asRecord(args.options));
+      return this.captureAdvancedTabScreenshot(tab, isPlainRecord(args.options) ? args.options : {});
     }
     if (path === 'Tab.goto') {
       const url = normalizeBrowserUrl(requireNonEmptyString(args.url, 'url'));
@@ -2628,41 +2835,55 @@ export class BrowserHost implements BrowserAutomationPort {
   }
 
   private async captureAdvancedTabScreenshot(tab: LiveBrowserTab, options: Record<string, unknown>): Promise<{ contentItems: BrowserAutomationContentItem[]; success: boolean }> {
-    const clip = asRecord(options.clip);
+    if (options.clip !== undefined && !isPlainRecord(options.clip)) throw new TypeError('clip must be an object.');
+    if (options.fullPage !== undefined && typeof options.fullPage !== 'boolean') throw new TypeError('fullPage must be a boolean.');
+    if (options.clip !== undefined && options.fullPage === true) throw new TypeError('clip cannot be combined with fullPage.');
+    const clip = isPlainRecord(options.clip) ? options.clip : {};
     if (options.fullPage === true) {
-      const debuggerApi = this.ensureView(tab).webContents.debugger;
-      const attachedHere = !debuggerApi.isAttached();
-      if (attachedHere) debuggerApi.attach('1.3');
-      try {
-        const metrics = (await debuggerApi.sendCommand('Page.getLayoutMetrics')) as { cssContentSize?: { x?: number; y?: number; width?: number; height?: number } };
-        const size = metrics.cssContentSize ?? {};
-        const result = (await debuggerApi.sendCommand('Page.captureScreenshot', {
-          format: 'png',
-          captureBeyondViewport: true,
-          clip: { x: finiteNumber(size.x, 0), y: finiteNumber(size.y, 0), width: Math.max(1, finiteNumber(size.width, 1)), height: Math.max(1, finiteNumber(size.height, 1)), scale: 1 },
-        })) as { data?: string };
-        if (!result.data) return toolText('ZEUS_BROWSER_SCREENSHOT_FAILED: CDP returned no screenshot bytes.', false);
-        const artifactPath = await this.writeBrowserExport('screenshot.png', Buffer.from(result.data, 'base64'));
-        return {
-          contentItems: [
-            { type: 'inputText', text: JSON.stringify({ artifactPath, mimeType: 'image/png' }) },
-            { type: 'inputImage', imageUrl: `data:image/png;base64,${result.data}` },
-          ],
-          success: true,
-        };
-      } finally {
-        if (attachedHere && debuggerApi.isAttached()) debuggerApi.detach();
-      }
+      return this.withAutomationOverlayHidden(tab, async () => {
+        const debuggerApi = this.ensureView(tab).webContents.debugger;
+        const attachedHere = !debuggerApi.isAttached();
+        if (attachedHere) debuggerApi.attach('1.3');
+        try {
+          const metrics = (await debuggerApi.sendCommand('Page.getLayoutMetrics')) as { cssContentSize?: { x?: number; y?: number; width?: number; height?: number } };
+          const size = metrics.cssContentSize ?? {};
+          const result = (await debuggerApi.sendCommand('Page.captureScreenshot', {
+            format: 'png',
+            captureBeyondViewport: true,
+            clip: { x: finiteNumber(size.x, 0), y: finiteNumber(size.y, 0), width: Math.max(1, finiteNumber(size.width, 1)), height: Math.max(1, finiteNumber(size.height, 1)), scale: 1 },
+          })) as { data?: string };
+          if (!result.data) return toolText('ZEUS_BROWSER_SCREENSHOT_FAILED: CDP returned no screenshot bytes.', false);
+          const artifactPath = await this.writeBrowserExport('screenshot.png', Buffer.from(result.data, 'base64'));
+          return {
+            contentItems: [
+              { type: 'inputText', text: JSON.stringify({ tabId: tab.snapshot.id, artifactPath, mimeType: 'image/png' }) },
+              { type: 'inputImage', imageUrl: `data:image/png;base64,${result.data}` },
+            ],
+            success: true,
+          };
+        } finally {
+          if (attachedHere && debuggerApi.isAttached()) debuggerApi.detach();
+        }
+      });
     }
-    const rectangle =
-      Object.keys(clip).length > 0
-        ? { x: Math.max(0, Math.floor(finiteNumber(clip.x, 0))), y: Math.max(0, Math.floor(finiteNumber(clip.y, 0))), width: Math.max(1, Math.ceil(finiteNumber(clip.width, 1))), height: Math.max(1, Math.ceil(finiteNumber(clip.height, 1))) }
-        : undefined;
-    const image = await this.ensureView(tab).webContents.capturePage(rectangle);
+    let rectangle: Rectangle | undefined;
+    if (Object.keys(clip).length > 0) {
+      const x = finiteNumber(clip.x, Number.NaN);
+      const y = finiteNumber(clip.y, Number.NaN);
+      const width = finiteNumber(clip.width, Number.NaN);
+      const height = finiteNumber(clip.height, Number.NaN);
+      if (![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || width <= 0 || height <= 0) {
+        throw new TypeError('clip requires finite x >= 0, y >= 0, width > 0, and height > 0.');
+      }
+      rectangle = { x: Math.floor(x), y: Math.floor(y), width: Math.max(1, Math.ceil(width)), height: Math.max(1, Math.ceil(height)) };
+    }
+    /** 隐藏标签页截图保持后台姿态，避免 Electron 视图不可见时报错。 */
+    const visible = tab.ownerWindowId !== undefined && this.visibleTabByWindow.get(tab.ownerWindowId) === tab.snapshot.id;
+    const image = await this.withAutomationOverlayHidden(tab, () => this.ensureView(tab).webContents.capturePage(rectangle, visible ? undefined : { stayHidden: true }));
     const artifactPath = await this.writeBrowserExport('screenshot.png', image.toPNG());
     return {
       contentItems: [
-        { type: 'inputText', text: JSON.stringify({ artifactPath, mimeType: 'image/png' }) },
+        { type: 'inputText', text: JSON.stringify({ tabId: tab.snapshot.id, artifactPath, mimeType: 'image/png' }) },
         { type: 'inputImage', imageUrl: image.toDataURL() },
       ],
       success: true,
@@ -3906,6 +4127,37 @@ function safeOrigin(value: string): string | undefined {
 function asRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Expected an object.');
   return value as Record<string, unknown>;
+}
+
+/** 统一把 invoke 中的 CUA 指针方法归并到标准工具名，供状态文案和落点反馈复用。 */
+function resolveAutomationToolLabelKey(input: BrowserAutomationToolCall): string {
+  if (input.tool !== 'invoke') return input.tool;
+  const path = typeof input.arguments.path === 'string' ? input.arguments.path : '';
+  if (path === 'browser_click') return 'click';
+  if (path === 'browser_pointer') {
+    const inner = isPlainRecord(input.arguments.arguments) ? input.arguments.arguments : {};
+    if (inner.action === 'drag') return 'drag';
+    if (inner.action === 'hover') return 'hover';
+    if (inner.action === 'scroll') return 'scroll';
+    return 'click';
+  }
+  return input.tool;
+}
+
+/** 仅会在页面产生明确点击/输入/拖拽落点的交互工具才开启页内事件捕获。 */
+function isInteractiveAutomationTool(tool: string): boolean {
+  return ['click', 'hover', 'drag', 'type'].includes(tool);
+}
+
+/** 提取直接传入的视口坐标（排除 scroll 增量），供页内立即渲染落点涟漪。 */
+function explicitAutomationPoint(input: BrowserAutomationToolCall): { x: number; y: number } | undefined {
+  const source = input.tool === 'invoke' && isPlainRecord(input.arguments.arguments) ? input.arguments.arguments : input.arguments;
+  const tool = resolveAutomationToolLabelKey(input);
+  if (!['click', 'hover', 'drag'].includes(tool)) return undefined;
+  if (typeof source.x === 'number' && Number.isFinite(source.x) && typeof source.y === 'number' && Number.isFinite(source.y)) {
+    return { x: source.x, y: source.y };
+  }
+  return undefined;
 }
 
 /** 只保留宿主产品能力；页面定位、输入和观察统一由 CUA 提供。 */

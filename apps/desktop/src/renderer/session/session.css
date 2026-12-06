@@ -9356,6 +9356,43 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   overflow: hidden;
 }
 
+/* A1 操作态外框：3px 品牌紫渐变呼吸边包住原生视口，ResizeObserver 自动内缩 WebContentsView 零遮挡。 */
+.session-codex-parity-v1 .browser-viewport-frame {
+  display: flex;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  min-inline-size: 0;
+  padding: 0;
+  position: relative;
+  background: var(--session-canvas);
+  transition: padding 200ms ease;
+}
+
+.session-codex-parity-v1 .browser-viewport-frame[data-agent-control='true'] {
+  padding: 3px;
+  background: linear-gradient(135deg, var(--zeus-brand-primary, #6155d8) 0%, #8f84ff 36%, #c5bdff 52%, var(--zeus-brand-highlight, #7a6ff0) 72%, var(--zeus-brand-primary, #6155d8) 100%);
+  background-size: 260% 260%;
+  animation: zeus-browser-border-flow 4.2s ease-in-out infinite;
+}
+
+.session-codex-parity-v1 .browser-viewport-frame[data-agent-control='true']::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(75% 75% at 50% 100%, rgb(208 200 255 / 90%), color-mix(in srgb, var(--zeus-brand-highlight, #7a6ff0) 55%, transparent) 55%, color-mix(in srgb, var(--zeus-brand-primary, #6155d8) 30%, transparent) 100%);
+  animation: zeus-browser-frame-breathe 2.4s ease-in-out infinite;
+}
+
+.session-codex-parity-v1 .browser-viewport-frame[data-agent-control='true'][data-agent-tone='warn'] {
+  background: linear-gradient(135deg, #d97706, #fbbf24, #d97706);
+  animation: none;
+}
+
+.session-codex-parity-v1 .browser-viewport-frame[data-agent-control='true'][data-agent-tone='warn']::after {
+  display: none;
+}
+
 .session-codex-parity-v1 .browser-native-viewport {
   /* 原生网页按剩余高度收缩；最小高度会越过终端边界，父层裁切无法约束原生视图。 */
   background: var(--session-canvas);
@@ -9363,6 +9400,246 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 .sess
   min-block-size: 0;
   min-inline-size: 0;
   position: relative;
+  z-index: 1;
+}
+
+.session-codex-parity-v1 .browser-viewport-frame[data-agent-control='true'] > .browser-native-viewport {
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+/* 操作态下导航栏底缘透出同源 G4-A 极轻紫雾，与下方呼吸外框无缝衔接。 */
+.session-codex-parity-v1 .browser-navigation-toolbar[data-agent-control='true'] {
+  background: radial-gradient(64% 155% at 50% 122%, color-mix(in srgb, var(--zeus-brand-highlight, #7a6ff0) 24%, transparent) 0%, color-mix(in srgb, var(--zeus-brand-primary, #6155d8) 9%, transparent) 56%, transparent 82%);
+}
+
+.session-codex-parity-v1 .browser-navigation-toolbar[data-agent-control='true'][data-agent-tone='warn'] {
+  background: radial-gradient(60% 145% at 50% 118%, rgb(217 119 6 / 20%), transparent 80%);
+}
+
+.session-codex-parity-v1 .browser-navigation-toolbar[data-agent-control='true'] .browser-address-form:not(:focus-within) {
+  border-color: color-mix(in srgb, var(--zeus-brand-highlight, #7a6ff0) 50%, var(--session-line));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--zeus-brand-highlight, #7a6ff0) 12%, transparent);
+}
+
+.session-codex-parity-v1 .browser-navigation-toolbar[data-agent-control='true'][data-agent-tone='warn'] .browser-address-form:not(:focus-within) {
+  border-color: color-mix(in srgb, #d97706 58%, var(--session-line));
+  box-shadow: 0 0 0 2px rgb(217 119 6 / 12%);
+}
+
+/* 标签页脉动指示点：无论是否当前激活标签，均能一眼辨认正在被 Zeus 操控的页面。 */
+.session-codex-parity-v1 .browser-tab-agent-dot {
+  background: var(--zeus-brand-highlight, #7a6ff0);
+  block-size: 8px;
+  border-radius: 999px;
+  box-shadow: 0 0 8px color-mix(in srgb, var(--zeus-brand-highlight, #7a6ff0) 75%, transparent);
+  display: inline-block;
+  flex: 0 0 auto;
+  inline-size: 8px;
+  margin-inline: 3px;
+  position: relative;
+}
+
+.session-codex-parity-v1 .browser-tab-agent-dot::after {
+  animation: zeus-browser-pulse-ring 1.8s ease-out infinite;
+  border: 1.5px solid var(--zeus-brand-highlight, #7a6ff0);
+  border-radius: inherit;
+  content: '';
+  inset: -3px;
+  opacity: 0.75;
+  position: absolute;
+}
+
+.session-codex-parity-v1 .browser-tab-agent-dot[data-tone='warn'] {
+  background: #d97706;
+  box-shadow: 0 0 8px rgb(217 119 6 / 60%);
+}
+
+.session-codex-parity-v1 .browser-tab-agent-dot[data-tone='warn']::after {
+  animation: none;
+  border-color: #d97706;
+}
+
+/* 地址栏右侧状态胶囊与停止按钮：复用权限触发器同款坑位，零占垂直高度。 */
+.session-codex-parity-v1 .browser-address-form .browser-automation-pill {
+  align-items: center;
+  background: color-mix(in srgb, var(--zeus-brand-primary, #6155d8) 12%, var(--session-control));
+  border-radius: 6px;
+  color: var(--zeus-brand-text, #6155d8);
+  display: inline-flex;
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  gap: 5px;
+  min-block-size: 23px;
+  padding: 0 3px 0 7px;
+  white-space: nowrap;
+}
+
+.session-codex-parity-v1 .browser-address-form .browser-automation-pill[data-tone='warn'] {
+  background: rgb(217 119 6 / 14%);
+  color: light-dark(#b45309, #fbbf24);
+}
+
+.session-codex-parity-v1 .browser-automation-dot {
+  animation: zeus-browser-dot-breathe 2.4s ease-in-out infinite;
+  background: currentColor;
+  block-size: 6px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  inline-size: 6px;
+}
+
+.session-codex-parity-v1 .browser-automation-pill[data-tone='warn'] .browser-automation-dot,
+.session-codex-parity-v1 .browser-automation-dot[data-tone='warn'] {
+  animation: none;
+  color: light-dark(#b45309, #fbbf24);
+}
+
+.session-codex-parity-v1 .browser-automation-stop {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  inline-size: 19px;
+  block-size: 19px;
+  justify-content: center;
+  padding: 0;
+}
+
+.session-codex-parity-v1 .browser-automation-stop:hover:not(:disabled):not([aria-disabled='true']) {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.session-codex-parity-v1 .browser-automation-stop:focus-visible {
+  outline: 2px solid var(--session-focus-outline);
+  outline-offset: 1px;
+}
+
+.session-codex-parity-v1 .browser-automation-stop svg {
+  block-size: 10px;
+  inline-size: 10px;
+}
+
+/* 后台标签操控提示条：用户切看其他页面时给出单行跳转入口。 */
+.session-codex-parity-v1 .browser-bg-automation-banner {
+  align-items: center;
+  background:
+    radial-gradient(42% 150% at 15% 120%, color-mix(in srgb, var(--zeus-brand-highlight, #7a6ff0) 16%, transparent), transparent 80%),
+    var(--session-sidebar);
+  border-block-end: 1px solid var(--session-line);
+  color: var(--session-text-muted);
+  display: flex;
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  gap: 8px;
+  min-block-size: 28px;
+  padding: 4px 10px;
+}
+
+.session-codex-parity-v1 .browser-bg-automation-banner[data-tone='warn'] {
+  background:
+    radial-gradient(42% 150% at 15% 120%, rgb(217 119 6 / 16%), transparent 80%),
+    var(--session-sidebar);
+}
+
+.session-codex-parity-v1 .browser-bg-automation-banner > .browser-automation-dot:not([data-tone='warn']) {
+  color: var(--zeus-brand-highlight, #7a6ff0);
+}
+
+.session-codex-parity-v1 .browser-bg-automation-text {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-codex-parity-v1 .browser-bg-automation-jump {
+  background: color-mix(in srgb, var(--zeus-brand-primary, #6155d8) 12%, transparent);
+  border: 0;
+  border-radius: 5px;
+  color: var(--zeus-brand-text, #6155d8);
+  cursor: pointer;
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.session-codex-parity-v1 .browser-bg-automation-jump:hover {
+  background: color-mix(in srgb, var(--zeus-brand-primary, #6155d8) 20%, transparent);
+}
+
+.session-codex-parity-v1 .browser-bg-automation-jump:focus-visible {
+  outline: 2px solid var(--session-focus-outline);
+  outline-offset: 1px;
+}
+
+@container browser-workspace (max-width: 520px) {
+  .session-codex-parity-v1 .browser-automation-label {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .session-codex-parity-v1 .browser-automation-label {
+    display: none;
+  }
+}
+
+@keyframes zeus-browser-border-flow {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+@keyframes zeus-browser-frame-breathe {
+  0%,
+  100% {
+    opacity: 0.15;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes zeus-browser-pulse-ring {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.8;
+  }
+  100% {
+    transform: scale(2);
+    opacity: 0;
+  }
+}
+
+@keyframes zeus-browser-dot-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-codex-parity-v1 .browser-viewport-frame[data-agent-control='true'],
+  .session-codex-parity-v1 .browser-viewport-frame[data-agent-control='true']::after,
+  .session-codex-parity-v1 .browser-tab-agent-dot::after,
+  .session-codex-parity-v1 .browser-automation-dot {
+    animation: none;
+  }
 }
 
 /* 网页快照只作浮层背景，不参与焦点、鼠标操作或布局测量。 */

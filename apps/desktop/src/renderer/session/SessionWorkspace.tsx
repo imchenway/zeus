@@ -3464,6 +3464,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
     await current.actions.onStageBrowserComments(prepared);
     composerRef.current?.focus({ preventScroll: true });
   }, []);
+  const stableStopBrowserAutomation = useCallback(async (turnId?: string) => {
+    const current = sessionHandlersRef.current;
+    await current.actions.onStopOperationAgent?.();
+    const activeTurnId = current.state?.activeTurnId;
+    if (activeTurnId && (!turnId || activeTurnId === turnId)) {
+      await current.actions.onInterrupt?.(activeTurnId);
+    }
+  }, []);
 
   function renderConversationComposer(): ReactNode {
     if (!props.state) return null;
@@ -4110,6 +4118,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
                             onToggleExpanded={stableToggleBrowserExpanded}
                             onResetSize={stableResetBrowserSize}
                             onStageComments={stableStageBrowserComments}
+                            onStopAutomation={stableStopBrowserAutomation}
                           />
                         ) : null}
                         {browserPresent ? <div ref={setBrowserEnvironmentHost} className="session-browser-environment-host" /> : null}

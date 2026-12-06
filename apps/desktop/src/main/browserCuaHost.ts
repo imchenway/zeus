@@ -63,40 +63,18 @@ export class BrowserCuaHost {
     return { success: true, contentItems: [{ type: 'inputText', text: JSON.stringify({ engine: 'CUA', methods }) }] };
   }
 
-  /** 输入只接收 CUA 快照引用，不把 CSS 字符串重新解释成另一套定位器。 */
+  /** 输入只接收 CUA 快照引用或显式视口坐标，不把 CSS 字符串重新解释成另一套定位器。 */
   async invoke(input: BrowserAutomationToolCall, surface: BrowserCuaSurface): Promise<BrowserAutomationToolResult> {
-    const key = JSON.stringify([input.conversationId, input.threadId, input.turnId, input.arguments.tabId]);
-    let session = this.sessions.get(key);
-    if (!session) {
-      session = { id: `zeus-browser-${randomUUID()}`, input, cursorHidden: false, refs: new Map(), names: new Map() };
-      this.sessions.set(key, session);
-    }
-    this.bridge.register(session.id, surface);
+    const observation = ['snapshot', 'element'].includes(input.tool);
+    const bound = await this.bindSession(input, surface, observation);
+    if ('failure' in bound) return bound.failure;
+    const { key, session } = bound;
     const computer = this.computer();
-    const windowId = this.bridge.windowId(surface.window());
-    const observation = ['snapshot', 'element', 'screenshot'].includes(input.tool);
-    if (session.binding && (session.binding.windowId !== windowId || session.binding.generation !== computer.getBrowserGeneration())) {
-      session.binding = undefined;
-      if (!observation) throw new Error('浏览器窗口或原生实例已变化，请重新读取快照后操作。');
-    }
-    if (!session.binding) {
-      session.refs.clear();
-      session.names.clear();
-      session.snapshotId = undefined;
-      const result = await computer.browserTool(input, session.id, 'get_browser_state', { pid: process.pid, window_id: windowId }, () => this.sessions.get(key) === session);
-      if (this.sessions.get(key) !== session) throw new Error('浏览器控制会话已撤销，请重新观察，不要自动重放动作。');
-      const state = this.data(result);
-      if (result.isError || state.status !== 'ok' || state.binding_quality !== 'exact') return { ...this.project(input, result, session), success: false };
-      const tabs = state.tabs as Array<{ tab_id: string }>;
-      if (tabs.length !== 1 || typeof state.target_id !== 'string') throw new Error('CUA 未返回当前网页的唯一精确绑定。');
-      session.binding = { targetId: state.target_id, tabId: tabs[0].tab_id, windowId, generation: computer.getBrowserGeneration() };
-    }
     let tool: string;
     let args: Record<string, unknown>;
     switch (input.tool) {
       case 'snapshot':
       case 'element':
-      case 'screenshot':
         tool = 'get_browser_state';
         args = {
           snapshot_format: 'semantic_v2',
@@ -104,12 +82,40 @@ export class BrowserCuaHost {
           query: input.arguments.query,
           scope_ref: input.tool === 'element' ? this.reference(session, input.arguments.target) : input.arguments.scopeRef === undefined ? undefined : this.reference(session, input.arguments.scopeRef),
           continuation: input.arguments.continuation,
-          include_screenshot: input.tool === 'screenshot',
+          include_screenshot: false,
         };
         break;
-      case 'click':
-        tool = 'browser_click';
-        args = { ref: this.reference(session, input.arguments.target), input_route: 'trusted' };
+      case 'click': {
+        const location = this.pointerLocation(session, input.arguments, 'target', 'x', 'y', 'ref', 'x', 'y', 'click');
+        const button = input.arguments.button ?? 'left';
+        if (button !== 'left' && button !== 'right') throw new Error('button 必须为 left 或 right。');
+        const count = input.arguments.count ?? 1;
+        if (count !== 1 && count !== 2) throw new Error('count 必须为 1 或 2。');
+        if (button === 'right' && count === 2) throw new Error('右键点击不支持 count=2。');
+        if (button === 'right') {
+          tool = 'browser_pointer';
+          args = { action: 'right_click', ...location, input_route: 'trusted' };
+        } else if (count === 2) {
+          tool = 'browser_pointer';
+          args = { action: 'double_click', ...location, input_route: 'trusted' };
+        } else {
+          tool = 'browser_click';
+          args = { ...location, input_route: 'trusted' };
+        }
+        break;
+      }
+      case 'hover':
+        tool = 'browser_pointer';
+        args = { action: 'hover', ...this.pointerLocation(session, input.arguments, 'target', 'x', 'y', 'ref', 'x', 'y', 'hover'), input_route: 'trusted' };
+        break;
+      case 'drag':
+        tool = 'browser_pointer';
+        args = {
+          action: 'drag',
+          ...this.pointerLocation(session, input.arguments, 'target', 'x', 'y', 'ref', 'x', 'y', 'drag 起点'),
+          ...this.pointerLocation(session, input.arguments, 'toTarget', 'toX', 'toY', 'destination_ref', 'to_x', 'to_y', 'drag 终点'),
+          input_route: 'trusted',
+        };
         break;
       case 'type':
         tool = 'browser_type';
@@ -179,7 +185,7 @@ export class BrowserCuaHost {
     if (input.tool === 'invoke') {
       for (const field of ['ref', 'destination_ref']) if (args[field] !== undefined) args[field] = this.reference(session, args[field]);
     }
-    const result = await computer.browserTool(input, session.id, tool, { ...args, pid: undefined, window_id: undefined, target_id: session.binding.targetId, tab_id: session.binding.tabId }, () => this.sessions.get(key) === session);
+    const result = await computer.browserTool(input, session.id, tool, { ...args, pid: undefined, window_id: undefined, target_id: session.binding!.targetId, tab_id: session.binding!.tabId }, () => this.sessions.get(key) === session);
     if (this.sessions.get(key) !== session) throw new Error('浏览器控制会话已撤销，动作结果需要重新观察确认。');
     if (result.isError && observation) session.binding = undefined;
     const cursorAction = ['browser_click', 'browser_pointer'].includes(tool) || (tool === 'browser_type' && args.key === undefined);
@@ -206,7 +212,7 @@ export class BrowserCuaHost {
     );
   }
 
-  /** 使用 CUA 的语义查询等待页面结果，不在宿主复制元素定位逻辑。 */
+  /** 使用 CUA 的语义查询等待页面结果；直读原始状态，避免轮询清空当前会话的元素引用。 */
   async wait(input: BrowserAutomationToolCall, surface: BrowserCuaSurface): Promise<BrowserAutomationToolResult> {
     if (typeof input.arguments.query !== 'string' || input.arguments.selector !== undefined) throw new Error('CUA 等待需要 query 字符串，不能同时提供 selector。');
     const query = input.arguments.query.trim();
@@ -216,12 +222,26 @@ export class BrowserCuaHost {
     const deadline = Math.min(Date.now() + timeout, input.deadlineUnixMs ?? Number.POSITIVE_INFINITY);
     const expected = typeof input.arguments.text === 'string' ? input.arguments.text.replace(/\s+/gu, ' ').trim() : undefined;
     do {
-      const result = await this.invoke({ ...input, deadlineUnixMs: deadline, tool: 'snapshot', arguments: { tabId: input.arguments.tabId, query, maxElements: 80 } }, surface);
-      if (!result.success) return result;
-      const item = result.contentItems.find((content) => content.type === 'inputText');
-      const data = JSON.parse(item?.type === 'inputText' ? item.text : '{}') as Record<string, unknown>;
+      const pollInput = { ...input, deadlineUnixMs: deadline, tool: 'snapshot', arguments: { tabId: input.arguments.tabId, query, maxElements: 80 } };
+      const bound = await this.bindSession(pollInput, surface, true);
+      if ('failure' in bound) return bound.failure;
+      const { key, session } = bound;
+      const result = await this.computer().browserTool(
+        pollInput,
+        session.id,
+        'get_browser_state',
+        { snapshot_format: 'semantic_v2', node_budget: 80, query, target_id: session.binding!.targetId, tab_id: session.binding!.tabId },
+        () => this.sessions.get(key) === session,
+      );
+      if (this.sessions.get(key) !== session) throw new Error('浏览器控制会话已撤销，请重新观察页面。');
+      const data = this.data(result);
+      if (result.isError || (data.status !== undefined && data.status !== 'ok')) {
+        session.binding = undefined;
+        return { ...this.project(pollInput, result, session), success: false };
+      }
       const nodes = [...((data.refs ?? []) as Record<string, unknown>[]), ...((data.content_refs ?? []) as Record<string, unknown>[])];
-      const visible = nodes.filter((node) => node.visibility === 'visible');
+      /** CUA semantic_v2 用 in_viewport/near_viewport 表达可见，与页面 CSS 可见等待保持一致。 */
+      const visible = nodes.filter((node) => node.visibility === 'in_viewport' || node.visibility === 'near_viewport' || node.visibility === 'visible');
       const matched =
         state === 'hidden'
           ? (data.snapshot as { complete?: boolean } | undefined)?.complete === true && visible.length === 0
@@ -261,6 +281,63 @@ export class BrowserCuaHost {
     await this.computer().endBrowserSession(session.id);
   }
 
+  /** 复用当前轮次与标签的 CUA 精确绑定，避免观察和等待各自维护会话。 */
+  private async bindSession(
+    input: BrowserAutomationToolCall,
+    surface: BrowserCuaSurface,
+    observation: boolean,
+  ): Promise<{ key: string; session: BrowserCuaSession } | { failure: BrowserAutomationToolResult }> {
+    const key = JSON.stringify([input.conversationId, input.threadId, input.turnId, input.arguments.tabId]);
+    let session = this.sessions.get(key);
+    if (!session) {
+      session = { id: `zeus-browser-${randomUUID()}`, input, cursorHidden: false, refs: new Map(), names: new Map() };
+      this.sessions.set(key, session);
+    }
+    this.bridge.register(session.id, surface);
+    const computer = this.computer();
+    const windowId = this.bridge.windowId(surface.window());
+    if (session.binding && (session.binding.windowId !== windowId || session.binding.generation !== computer.getBrowserGeneration())) {
+      session.binding = undefined;
+      if (!observation) throw new Error('浏览器窗口或原生实例已变化，请重新读取快照后操作。');
+    }
+    if (!session.binding) {
+      session.refs.clear();
+      session.names.clear();
+      session.snapshotId = undefined;
+      const result = await computer.browserTool(input, session.id, 'get_browser_state', { pid: process.pid, window_id: windowId }, () => this.sessions.get(key) === session);
+      if (this.sessions.get(key) !== session) throw new Error('浏览器控制会话已撤销，请重新观察，不要自动重放动作。');
+      const state = this.data(result);
+      if (result.isError || state.status !== 'ok' || state.binding_quality !== 'exact') return { failure: { ...this.project(input, result, session), success: false } };
+      const tabs = state.tabs as Array<{ tab_id: string }>;
+      if (tabs.length !== 1 || typeof state.target_id !== 'string') throw new Error('CUA 未返回当前网页的唯一精确绑定。');
+      session.binding = { targetId: state.target_id, tabId: tabs[0].tab_id, windowId, generation: computer.getBrowserGeneration() };
+    }
+    return { key, session };
+  }
+
+  /** 将元素引用或成对视口坐标规范为 CUA 指针参数，避免半组坐标或同时传入产生歧义。 */
+  private pointerLocation(
+    session: BrowserCuaSession,
+    args: Record<string, unknown>,
+    targetKey: string,
+    xKey: string,
+    yKey: string,
+    refOutKey: string,
+    xOutKey: string,
+    yOutKey: string,
+    label: string,
+  ): Record<string, unknown> {
+    const hasTarget = args[targetKey] !== undefined;
+    const hasX = args[xKey] !== undefined;
+    const hasY = args[yKey] !== undefined;
+    if (hasTarget && (hasX || hasY)) throw new Error(`${label} 不能同时提供 ${targetKey} 与 ${xKey}/${yKey}。`);
+    if (hasTarget) return { [refOutKey]: this.reference(session, args[targetKey]) };
+    if (!hasX || !hasY || typeof args[xKey] !== 'number' || !Number.isFinite(args[xKey]) || typeof args[yKey] !== 'number' || !Number.isFinite(args[yKey])) {
+      throw new Error(`${label} 必须提供 ${targetKey}，或成对提供有限数值 ${xKey} 与 ${yKey}。`);
+    }
+    return { [xOutKey]: args[xKey], [yOutKey]: args[yKey] };
+  }
+
   /** CUA 引用包含快照身份，由原生引擎再次校验页面、frame 和文档。 */
   private reference(session: BrowserCuaSession, value: unknown): string {
     const native = typeof value === 'string' ? session.refs.get(value) : undefined;
@@ -274,7 +351,7 @@ export class BrowserCuaHost {
     return (data.structuredContent as Record<string, unknown> | undefined) ?? data;
   }
 
-  /** 页面快照和动作状态沿用 CUA，内部能力身份与私有端点不进入模型上下文。 */
+  /** 页面快照精简空壳并置顶可交互引用，动作结果按驱动错误与拒绝状态判定成功。 */
   private project(input: BrowserAutomationToolCall, result: ToolResult, session: BrowserCuaSession): BrowserAutomationToolResult {
     const data = this.data(result);
     const snapshotId = (data.snapshot as { id?: string } | undefined)?.id;
@@ -283,26 +360,91 @@ export class BrowserCuaHost {
       session.names.clear();
       session.snapshotId = snapshotId;
     }
+    const isSemanticObservation = Array.isArray(data.refs) || Array.isArray(data.content_refs);
+    if (Array.isArray(data.content_refs)) {
+      data.content_refs = (data.content_refs as Record<string, unknown>[]).filter(isMeaningfulContentNode);
+    }
     for (const field of ['refs', 'content_refs']) {
       if (!Array.isArray(data[field])) continue;
+      const compacted: Record<string, unknown>[] = [];
       for (const node of data[field] as Record<string, unknown>[]) {
-        if (typeof node.ref !== 'string') continue;
-        const native = node.ref;
-        const name = session.names.get(native) ?? `e${++this.refSequence}`;
-        session.names.set(native, name);
-        session.refs.set(name, native);
-        node.ref = name;
+        if (typeof node.ref === 'string') {
+          const native = node.ref;
+          const name = session.names.get(native) ?? `e${++this.refSequence}`;
+          session.names.set(native, name);
+          session.refs.set(name, native);
+          node.ref = name;
+        }
+        compacted.push(compactSemanticNode(node));
       }
+      data[field] = compacted;
     }
     delete data.target_id;
     delete data.tab_id;
     delete data.session;
-    const text = JSON.stringify({ ...data, tabId: input.arguments.tabId })
+    const payload = isSemanticObservation ? orderSemanticPayload(data, input.arguments.tabId) : { ...data, tabId: input.arguments.tabId };
+    const text = JSON.stringify(payload)
       .split(this.endpoint ?? '\u0000')
       .join('[private CUA transport]/');
+    /** CUA 动作类工具回传 delivery/effect 而无 status 字段；仅把驱动错误、refused 或非 ok 状态判为失败。 */
+    const success = !result.isError && data.effect !== 'refused' && data.error === undefined && (data.status === undefined || data.status === 'ok');
     return {
-      success: !result.isError && data.status === 'ok',
+      success,
       contentItems: [{ type: 'inputText', text }, ...result.images.filter((image) => image.mimeType.startsWith('image/')).map((image) => ({ type: 'inputImage' as const, imageUrl: `data:${image.mimeType};base64,${image.dataBase64}` }))],
     };
   }
+}
+
+/** 过滤无名、无值、无可交互动作的空 generic 容器，避免非交互壳层占满截断窗口。 */
+function isMeaningfulContentNode(node: Record<string, unknown>): boolean {
+  if (Array.isArray(node.actions) && node.actions.length > 0) return true;
+  if (typeof node.name === 'string' && node.name.trim()) return true;
+  if (typeof node.value === 'string' && node.value.trim()) return true;
+  const states = node.states && typeof node.states === 'object' && !Array.isArray(node.states) ? (node.states as Record<string, unknown>) : undefined;
+  if (states && (states.focused === true || typeof states.editable === 'string')) return true;
+  const role = typeof node.role === 'string' ? node.role.toLowerCase() : '';
+  return role !== '' && role !== 'generic' && role !== 'none' && role !== 'presentation';
+}
+
+/** 去掉语义节点的默认空值字段，保留非默认状态、坐标及其他附加字段。 */
+function compactSemanticNode(node: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (value === null || value === undefined) continue;
+    if (key === 'frame' && value === 'main') continue;
+    if (key === 'visibility' && value === 'in_viewport') continue;
+    if (key === 'actions' && Array.isArray(value) && value.length === 0) continue;
+    if (key === 'states' && typeof value === 'object' && !Array.isArray(value)) {
+      const compactStates: Record<string, unknown> = {};
+      for (const [stateKey, stateValue] of Object.entries(value as Record<string, unknown>)) {
+        if (stateValue !== false && stateValue !== null && stateValue !== undefined) compactStates[stateKey] = stateValue;
+      }
+      if (Object.keys(compactStates).length > 0) out.states = compactStates;
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+/** 将关键元数据与可交互 refs 排在最前，outline 放末尾，避免结果截断丢失可操作引用。 */
+function orderSemanticPayload(data: Record<string, unknown>, tabId: unknown): Record<string, unknown> {
+  const ordered: Record<string, unknown> = { tabId };
+  const frontKeys = ['status', 'page', 'snapshot', 'refs'];
+  for (const key of frontKeys) {
+    if (data[key] !== undefined) ordered[key] = data[key];
+  }
+  if (Array.isArray(data.content_refs) && data.content_refs.length > 0) ordered.content_refs = data.content_refs;
+  for (const [key, value] of Object.entries(data)) {
+    if (key === 'tabId' || key === 'content_refs' || key === 'outline' || frontKeys.includes(key)) continue;
+    ordered[key] = value;
+  }
+  if (typeof data.outline === 'string') {
+    const compactOutline = data.outline
+      .split('\n')
+      .filter((line) => !/^\s*-\s*generic\s*$/u.test(line))
+      .join('\n');
+    if (compactOutline) ordered.outline = compactOutline;
+  }
+  return ordered;
 }

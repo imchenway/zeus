@@ -105,6 +105,25 @@ const state = {
   renderScheduled: false,
 };
 
+/** 主进程同步到页内 Shadow DOM 的自动化视觉状态。 */
+interface PageAutomationPayload {
+  active?: boolean;
+  tone?: 'brand' | 'warn';
+  actionActive?: boolean;
+  tool?: string;
+  point?: { x: number; y: number };
+}
+
+const pagePreferredZh = !(typeof navigator !== 'undefined' && navigator.language && !navigator.language.toLowerCase().startsWith('zh'));
+
+const automationState = {
+  active: false,
+  tone: 'brand' as 'brand' | 'warn',
+  actionActive: false,
+  tool: '',
+  fadeTimer: null as ReturnType<typeof setTimeout> | null,
+};
+
 let rootHost: HTMLDivElement | null = null;
 let shadow: ShadowRoot | null = null;
 let hoverOutline: HTMLDivElement | null = null;
@@ -113,6 +132,11 @@ let markerLayer: HTMLDivElement | null = null;
 let editorPin: HTMLDivElement | null = null;
 let editor: HTMLDivElement | null = null;
 let captureNotice: HTMLDivElement | null = null;
+let agentAura: HTMLDivElement | null = null;
+let agentTargetBox: HTMLDivElement | null = null;
+let agentTargetTag: HTMLSpanElement | null = null;
+let agentRipple: HTMLDivElement | null = null;
+let agentCursor: SVGSVGElement | null = null;
 let speechRecognition: SpeechRecognitionLike | null = null;
 
 const {
@@ -190,6 +214,7 @@ function install(): void {
   style.textContent = `
     ${selectionCommentStyles}
     :host { all: initial; color-scheme: light dark; }
+    :host([data-capture-hidden="true"]) { display: none !important; }
     * { box-sizing: border-box; }
     .outline { position: fixed; pointer-events: none; border: 2px solid #6155d8; border-radius: 4px; background: rgb(97 85 216 / 14%); display: none; }
     .region { border-style: dashed; border-radius: 8px; background: rgb(97 85 216 / 12%); }
@@ -202,8 +227,168 @@ function install(): void {
     .editor { pointer-events: auto; }
     :host([data-comment-screenshot]) :is(.editor, .editor-pin, .zeus-icon-tooltip) { opacity: 0; }
     .editor button[data-listening="true"] { background: rgb(97 85 216 / 12%); color: #6155d8; }
+    /* A1 柔雾紫呼吸光晕与操作落点：全穿透不拦截网页交互，截图前通过 data-capture-hidden 整层隐藏。 */
+    .agent-aura {
+      --aura-rim: rgb(97 85 216 / 56%);
+      --aura-mid: rgb(122 111 240 / 28%);
+      --aura-far: rgb(180 169 255 / 14%);
+      --aura-wash-peak: rgb(122 111 240 / 40%);
+      --aura-wash-mid: rgb(97 85 216 / 18%);
+      --aura-wash-edge: rgb(97 85 216 / 22%);
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+      opacity: 0;
+      transition: opacity 260ms ease;
+    }
+    .agent-aura[data-active="true"] { opacity: 1; }
+    .agent-aura-edges {
+      position: absolute;
+      inset: 0;
+      background:
+        linear-gradient(180deg, var(--aura-mid) 0%, var(--aura-far) 28px, transparent 56px),
+        linear-gradient(90deg, var(--aura-mid) 0%, var(--aura-far) 28px, transparent 56px),
+        linear-gradient(270deg, var(--aura-mid) 0%, var(--aura-far) 28px, transparent 56px),
+        linear-gradient(0deg, var(--aura-mid) 0%, var(--aura-far) 34px, transparent 72px);
+      box-shadow:
+        inset 0 0 0 2px var(--aura-rim),
+        inset 0 0 28px 4px var(--aura-mid),
+        inset 0 0 56px 10px var(--aura-far);
+      animation: zeus-aura-inhale 2.4s ease-in-out infinite;
+    }
+    .agent-aura-bottom {
+      position: absolute;
+      left: -6%;
+      right: -6%;
+      bottom: 0;
+      height: 112px;
+      background:
+        radial-gradient(64% 126% at 50% 108%, var(--aura-wash-peak) 0%, var(--aura-wash-mid) 48%, transparent 78%),
+        linear-gradient(180deg, transparent 0%, var(--aura-far) 54%, var(--aura-wash-edge) 100%);
+      animation: zeus-wash-inhale 2.4s ease-in-out infinite;
+    }
+    .agent-aura[data-tone="warn"] .agent-aura-edges {
+      background:
+        linear-gradient(180deg, rgb(217 119 6 / 24%) 0%, transparent 48px),
+        linear-gradient(90deg, rgb(217 119 6 / 22%) 0%, transparent 44px),
+        linear-gradient(270deg, rgb(217 119 6 / 22%) 0%, transparent 44px),
+        linear-gradient(0deg, rgb(217 119 6 / 26%) 0%, transparent 56px);
+      box-shadow:
+        inset 0 0 0 2px rgb(217 119 6 / 60%),
+        inset 0 0 28px 3px rgb(217 119 6 / 24%);
+      animation: none;
+      opacity: 0.92;
+    }
+    .agent-aura[data-tone="warn"] .agent-aura-bottom {
+      background: radial-gradient(64% 124% at 50% 108%, rgb(217 119 6 / 32%) 0%, rgb(217 119 6 / 12%) 52%, transparent 78%);
+      animation: none;
+      opacity: 0.9;
+    }
+    .agent-target-box {
+      position: fixed;
+      pointer-events: none;
+      border: 2px solid #7a6ff0;
+      background: rgb(97 85 216 / 12%);
+      border-radius: 6px;
+      box-shadow: 0 0 0 3px rgb(122 111 240 / 20%), 0 0 18px rgb(122 111 240 / 30%);
+      opacity: 0;
+      transition: left 220ms cubic-bezier(.2,.8,.2,1), top 220ms cubic-bezier(.2,.8,.2,1), width 220ms, height 220ms, opacity 200ms ease;
+    }
+    .agent-target-box[data-show="true"] { opacity: 1; }
+    .agent-target-tag {
+      position: absolute;
+      right: -2px;
+      top: -21px;
+      background: #6155d8;
+      color: #ffffff;
+      font: 600 10.5px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+      padding: 1px 6px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+    .agent-cursor {
+      position: fixed;
+      pointer-events: none;
+      width: 18px;
+      height: 18px;
+      transform: translate(-2px, -2px);
+      opacity: 0;
+      filter: drop-shadow(0 2px 5px rgb(97 85 216 / 48%));
+      transition: left 280ms cubic-bezier(.22,1,.36,1), top 280ms cubic-bezier(.22,1,.36,1), opacity 200ms ease;
+    }
+    .agent-cursor[data-show="true"] { opacity: 1; }
+    .agent-ripple {
+      position: fixed;
+      pointer-events: none;
+      width: 30px;
+      height: 30px;
+      margin-left: -15px;
+      margin-top: -15px;
+      border-radius: 999px;
+      border: 2px solid #7a6ff0;
+      opacity: 0;
+    }
+    .agent-ripple.fire { animation: zeus-agent-ripple 580ms ease-out forwards; }
+    @media (prefers-color-scheme: dark) {
+      .agent-aura {
+        --aura-rim: rgb(145 134 255 / 72%);
+        --aura-mid: rgb(122 111 240 / 42%);
+        --aura-far: rgb(97 85 216 / 22%);
+        --aura-wash-peak: rgb(138 126 255 / 50%);
+        --aura-wash-mid: rgb(97 85 216 / 26%);
+        --aura-wash-edge: rgb(122 111 240 / 30%);
+      }
+    }
+    @keyframes zeus-aura-inhale {
+      0%, 100% { opacity: 0.28; transform: scale(1.012); }
+      50% { opacity: 1; transform: scale(1); }
+    }
+    @keyframes zeus-wash-inhale {
+      0%, 100% { opacity: 0.26; transform: translateY(18px) scaleY(0.86); }
+      50% { opacity: 1; transform: translateY(0) scaleY(1.06); }
+    }
+    @keyframes zeus-agent-ripple {
+      0% { transform: scale(0.35); opacity: 0.92; }
+      100% { transform: scale(1.75); opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .agent-aura-edges, .agent-aura-bottom, .agent-ripple.fire { animation: none !important; opacity: 0.9; }
+      .agent-aura, .agent-target-box, .agent-cursor { transition: none !important; }
+    }
   `;
   shadow.append(style);
+  if (process.isMainFrame) {
+    agentAura = document.createElement('div');
+    agentAura.className = 'agent-aura';
+    agentAura.setAttribute('aria-hidden', 'true');
+    const edges = document.createElement('div');
+    edges.className = 'agent-aura-edges';
+    const bottom = document.createElement('div');
+    bottom.className = 'agent-aura-bottom';
+    agentAura.append(edges, bottom);
+    agentTargetBox = document.createElement('div');
+    agentTargetBox.className = 'agent-target-box';
+    agentTargetBox.setAttribute('aria-hidden', 'true');
+    agentTargetTag = document.createElement('span');
+    agentTargetTag.className = 'agent-target-tag';
+    agentTargetBox.append(agentTargetTag);
+    agentRipple = document.createElement('div');
+    agentRipple.className = 'agent-ripple';
+    agentRipple.setAttribute('aria-hidden', 'true');
+    agentCursor = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    agentCursor.setAttribute('class', 'agent-cursor');
+    agentCursor.setAttribute('viewBox', '0 0 24 24');
+    agentCursor.setAttribute('aria-hidden', 'true');
+    const cursorPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    cursorPath.setAttribute('d', 'M4 3L19 11.5L12.2 13.4L9.3 20L4 3Z');
+    cursorPath.setAttribute('fill', '#6155d8');
+    cursorPath.setAttribute('stroke', '#ffffff');
+    cursorPath.setAttribute('stroke-width', '1.8');
+    cursorPath.setAttribute('stroke-linejoin', 'round');
+    agentCursor.append(cursorPath);
+    shadow.append(agentAura, agentTargetBox, agentRipple, agentCursor);
+  }
   hoverOutline = document.createElement('div');
   hoverOutline.className = 'outline';
   regionOutline = document.createElement('div');
@@ -266,9 +451,117 @@ async function hydrateFromHost(): Promise<void> {
   try {
     const message = await ipcRenderer.invoke('zeus:browser-page:get-state');
     handleBrowserPageCommand(null, { ...message, type: 'hydrate_comments' });
+    if (process.isMainFrame && message?.automation) applyAutomationState(message.automation as PageAutomationPayload);
   } catch {
     // 页面关闭或导航竞态时由下一次 dom-ready 同步恢复。
   }
+}
+
+/** 将工具名映射为页内落点右上角的极简动词。 */
+function automationActionTag(tool: string): string {
+  if (tool === 'type') return pagePreferredZh ? '输入' : 'Type';
+  if (tool === 'hover') return pagePreferredZh ? '悬停' : 'Hover';
+  if (tool === 'drag') return pagePreferredZh ? '拖拽' : 'Drag';
+  return pagePreferredZh ? '点击' : 'Click';
+}
+
+function clearAgentCue(): void {
+  if (automationState.fadeTimer) {
+    clearTimeout(automationState.fadeTimer);
+    automationState.fadeTimer = null;
+  }
+  agentTargetBox?.removeAttribute('data-show');
+  agentCursor?.removeAttribute('data-show');
+}
+
+function scheduleAgentCueFade(delayMs: number): void {
+  if (automationState.fadeTimer) clearTimeout(automationState.fadeTimer);
+  automationState.fadeTimer = setTimeout(() => {
+    automationState.fadeTimer = null;
+    agentTargetBox?.removeAttribute('data-show');
+    agentCursor?.removeAttribute('data-show');
+  }, delayMs);
+}
+
+/** 在目标元素或视口坐标处渲染短时高亮框、点击涟漪和微光标；画布与超大容器只显落点不框整屏。 */
+function showAgentCue(point: Point | null, target: Element | null, tool: string, withRipple: boolean): void {
+  if (!process.isMainFrame || !automationState.active) return;
+  if (!rootHost && document.documentElement) install();
+  let boxRect: Rect | null = null;
+  if (target && target !== document.documentElement && target !== document.body && target.tagName !== 'CANVAS') {
+    const rect = target.getBoundingClientRect();
+    const area = rect.width * rect.height;
+    const viewportArea = Math.max(1, window.innerWidth * window.innerHeight);
+    if (rect.width >= 6 && rect.height >= 6 && area <= viewportArea * 0.65) {
+      boxRect = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+    }
+  }
+  if (agentTargetBox && agentTargetTag) {
+    if (boxRect) {
+      agentTargetBox.style.left = `${Math.max(2, boxRect.x - 3)}px`;
+      agentTargetBox.style.top = `${Math.max(2, boxRect.y - 3)}px`;
+      agentTargetBox.style.width = `${boxRect.width + 6}px`;
+      agentTargetBox.style.height = `${boxRect.height + 6}px`;
+      agentTargetTag.style.top = boxRect.y < 24 ? '4px' : '-21px';
+      agentTargetTag.textContent = automationActionTag(tool);
+      agentTargetBox.setAttribute('data-show', 'true');
+    } else {
+      agentTargetBox.removeAttribute('data-show');
+    }
+  }
+  const cursorPoint = point ?? (boxRect ? { x: boxRect.x + boxRect.width * 0.65, y: boxRect.y + boxRect.height * 0.55 } : null);
+  if (cursorPoint && agentCursor) {
+    agentCursor.style.left = `${cursorPoint.x}px`;
+    agentCursor.style.top = `${cursorPoint.y}px`;
+    agentCursor.setAttribute('data-show', 'true');
+  }
+  if (withRipple && cursorPoint && agentRipple) {
+    agentRipple.style.left = `${cursorPoint.x}px`;
+    agentRipple.style.top = `${cursorPoint.y}px`;
+    agentRipple.classList.remove('fire');
+    void agentRipple.offsetWidth;
+    agentRipple.classList.add('fire');
+  }
+  scheduleAgentCueFade(1_200);
+}
+
+/** 同步宿主推送的自动化光晕与当前动作落点。 */
+function applyAutomationState(payload: PageAutomationPayload): void {
+  if (!process.isMainFrame) return;
+  const active = payload.active === true;
+  if (active && !rootHost && document.documentElement) install();
+  automationState.active = active;
+  automationState.tone = payload.tone === 'warn' ? 'warn' : 'brand';
+  automationState.actionActive = active && payload.actionActive === true;
+  automationState.tool = typeof payload.tool === 'string' ? payload.tool : '';
+  if (agentAura) {
+    agentAura.setAttribute('data-active', String(active));
+    agentAura.setAttribute('data-tone', automationState.tone);
+  }
+  if (!active) {
+    clearAgentCue();
+    return;
+  }
+  if (automationState.actionActive && payload.point && Number.isFinite(payload.point.x) && Number.isFinite(payload.point.y)) {
+    const target = document.elementFromPoint(payload.point.x, payload.point.y);
+    showAgentCue(payload.point, target, automationState.tool, automationState.tool === 'click' || automationState.tool === 'drag');
+  } else if (!automationState.actionActive) {
+    scheduleAgentCueFade(650);
+  }
+}
+
+/** 被动捕获动作期间的可信鼠标落点，兼容 eN 引用点击与坐标点击。 */
+function handleAutomationPointerDown(event: PointerEvent): void {
+  if (!automationState.active || !automationState.actionActive || !event.isTrusted || isOverlayEvent(event)) return;
+  const target = event.target instanceof Element ? event.target : null;
+  showAgentCue({ x: event.clientX, y: event.clientY }, target, automationState.tool || 'click', true);
+}
+
+/** 被动捕获输入期间的聚焦元素，兼容 CUA 按 eN 引用填表。 */
+function handleAutomationFocusIn(event: FocusEvent): void {
+  if (!automationState.active || !automationState.actionActive || automationState.tool !== 'type' || isOverlayEvent(event)) return;
+  const target = event.target instanceof Element ? event.target : null;
+  if (target) showAgentCue(null, target, 'type', false);
 }
 
 function handlePointerMove(event: PointerEvent): void {
@@ -1185,6 +1478,8 @@ function handleBrowserPageCommand(_event: unknown, message: unknown): void {
     const comments = Array.isArray(command.comments) ? (command.comments as BrowserComment[]) : [];
     if ((state.enabled || comments.length) && !rootHost && document.documentElement) install();
     hydrateComments(comments);
+  } else if (process.isMainFrame && command.type === 'set_automation_state') {
+    applyAutomationState(command as PageAutomationPayload);
   } else if (command.type === 'focus_comment' && typeof command.commentId === 'string') {
     void focusComment(command.commentId);
   }
@@ -1196,7 +1491,18 @@ if (!isBrowserPrompt) {
   window.addEventListener('pointerdown', handlePointerDown, true);
   window.addEventListener('pointerup', handlePointerUp, true);
   window.addEventListener('click', handleClick, true);
-  if (process.isMainFrame) window.addEventListener('pagehide', () => pageTranslation.stop(), { once: true });
+  if (process.isMainFrame) {
+    window.addEventListener('pointerdown', handleAutomationPointerDown, { capture: true, passive: true });
+    window.addEventListener('focusin', handleAutomationFocusIn, { capture: true, passive: true });
+    window.addEventListener(
+      'pagehide',
+      () => {
+        clearAgentCue();
+        pageTranslation.stop();
+      },
+      { once: true },
+    );
+  }
   ipcRenderer.on('zeus-browser-page:command', handleBrowserPageCommand);
   ipcRenderer.on('zeus:browser-page:prepare-comment-screenshot', prepareCommentScreenshot);
   const ready = () => {

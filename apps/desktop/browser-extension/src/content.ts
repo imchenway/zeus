@@ -182,9 +182,12 @@ async function locatorOperation(params) {
   const element = elements[0];
   if (!element) throw failure('ZEUS_BROWSER_ELEMENT_NOT_FOUND', 'The locator did not resolve to an element.');
   if (operation === 'info') return elementInfo(element);
-  if (operation === 'click' || operation === 'dblclick') {
+  if (operation === 'click' || operation === 'dblclick' || operation === 'right_click') {
     element.scrollIntoView({ block: 'center', inline: 'center' });
-    if (operation === 'click' && typeof element.click === 'function') element.click();
+    if (operation === 'right_click') {
+      const box = rect(element);
+      element.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, button: 2, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 }));
+    } else if (operation === 'click' && typeof element.click === 'function') element.click();
     else element.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window, detail: 2 }));
     return true;
   }
@@ -407,14 +410,39 @@ function textRanges(current, requested, prefix, suffix) {
   return matches;
 }
 
+/** 对齐内置浏览器的等待语义：支持 attached/visible/hidden/detached/enabled 与归一化文本校验。 */
 async function waitForSelector(params) {
-  const timeout = Math.max(0, Math.min(Number(params.timeoutMs) || 5000, 30_000));
+  const selector = typeof params.selector === 'string' && params.selector.trim() ? params.selector.trim() : '';
+  const state = params.state === undefined ? 'visible' : typeof params.state === 'string' ? params.state.trim() : '';
+  const expectedText = typeof params.text === 'string' ? params.text.replace(/\s+/gu, ' ').trim() : undefined;
+  if (!selector && (params.state !== undefined || params.text !== undefined)) throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'state and text require selector.');
+  if (!['attached', 'visible', 'hidden', 'detached', 'enabled'].includes(state)) throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'state must be attached, visible, hidden, detached, or enabled.');
+  if (expectedText !== undefined && ['hidden', 'detached'].includes(state)) throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'text cannot be combined with hidden or detached state.');
+  const rawTimeout = params.timeoutMs === undefined ? 5000 : Number(params.timeoutMs);
+  const timeout = Math.max(0, Math.min(Number.isFinite(rawTimeout) ? rawTimeout : 5000, 30_000));
   const started = Date.now();
-  while (Date.now() - started <= timeout) {
-    if (!params.selector || document.querySelector(String(params.selector))) return { found: Boolean(params.selector), readyState: document.readyState };
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  if (!selector) {
+    await new Promise((resolve) => setTimeout(resolve, timeout));
+    return { found: false, waitedMs: Date.now() - started, readyState: document.readyState };
   }
-  throw failure('ZEUS_BROWSER_WAIT_TIMEOUT', `Timed out waiting for selector: ${params.selector}`);
+  let lastObserved = {};
+  while (Date.now() - started <= timeout) {
+    const element = document.querySelector(selector);
+    const connected = Boolean(element?.isConnected);
+    const isVisible = Boolean(connected && visible(element));
+    const enabled = Boolean(isVisible && !element.matches(':disabled') && element.getAttribute('aria-disabled') !== 'true' && !element.closest('[inert]'));
+    const text = connected ? (('innerText' in element ? element.innerText : element.textContent) ?? '').replace(/\s+/gu, ' ').trim() : null;
+    const states = { attached: connected, visible: isVisible, hidden: !isVisible, detached: !connected, enabled };
+    const textMatched = expectedText === undefined || text === expectedText;
+    lastObserved = { matched: Boolean(states[state] && textMatched), connected, visible: isVisible, enabled, text_matched: textMatched };
+    if (lastObserved.matched) {
+      return { found: connected, selector, state, ...(expectedText === undefined ? {} : { text: expectedText }), waitedMs: Date.now() - started, readyState: document.readyState };
+    }
+    const remaining = timeout - (Date.now() - started);
+    if (remaining <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(50, remaining)));
+  }
+  throw failure('ZEUS_BROWSER_WAIT_TIMEOUT', `Timed out waiting for ${state} selector ${selector}; last observed state: ${JSON.stringify(lastObserved)}`);
 }
 
 function developerEvaluate(params) {
@@ -544,7 +572,7 @@ function tagForRole(role) {
 function visible(element) {
   const style = getComputedStyle(element);
   const box = element.getBoundingClientRect();
-  return style.visibility !== 'hidden' && style.display !== 'none' && Number(style.opacity) !== 0 && box.width > 0 && box.height > 0;
+  return style.visibility !== 'hidden' && style.visibility !== 'collapse' && style.display !== 'none' && Number(style.opacity) !== 0 && box.width > 0 && box.height > 0;
 }
 
 function editable(element) {

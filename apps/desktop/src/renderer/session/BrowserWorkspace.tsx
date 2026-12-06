@@ -19,11 +19,12 @@ import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { PuzzlePieceIcon as PuzzlePiece } from '@phosphor-icons/react/dist/csr/PuzzlePiece';
 import { ShieldIcon as Shield } from '@phosphor-icons/react/dist/csr/Shield';
 import { SidebarSimpleIcon as SidebarSimple } from '@phosphor-icons/react/dist/csr/SidebarSimple';
+import { StopIcon as Stop } from '@phosphor-icons/react/dist/csr/Stop';
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { TranslateIcon as Translate } from '@phosphor-icons/react/dist/csr/Translate';
 import { XIcon as X } from '@phosphor-icons/react/dist/csr/X';
 import { KeyIcon as Key } from '@phosphor-icons/react/dist/csr/Key';
-import type { ZeusBrowserCommand, ZeusBrowserConversationSnapshot, ZeusBrowserEvent, ZeusBrowserNativePage, ZeusBrowserPreparedSubmission } from '@zeus/shared';
+import type { ZeusBrowserCommand, ZeusBrowserConversationSnapshot, ZeusBrowserEvent, ZeusBrowserNativePage, ZeusBrowserPreparedSubmission, ZeusBrowserTabAutomation } from '@zeus/shared';
 import { modelSetupRequestedEvent, VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { Form } from '../ui/Form.js';
 import { Button } from '../ui/Button.js';
@@ -123,6 +124,8 @@ interface BrowserWorkspaceProps {
   onToggleExpanded: () => void;
   onResetSize: () => void;
   onStageComments: (prepared: ZeusBrowserPreparedSubmission) => void | Promise<void>;
+  /** 点击地址栏停止按钮时联动中断对应自动化轮次或操作代理。 */
+  onStopAutomation?: (turnId?: string) => void | Promise<void>;
 }
 
 /** 浏览器工具栏的中英文文案。 */
@@ -170,6 +173,9 @@ const copy = {
     loading: '正在打开内置浏览器…',
     loadFailed: '浏览器状态加载失败。',
     stageFailed: '无法将评论添加到输入框，你仍可在浏览器中查看和编辑这些评论。',
+    stopAutomation: '停止操作',
+    backgroundAutomation: (title: string) => `Zeus 正在后台操作「${title}」`,
+    jumpToAutomationTab: '查看该标签',
   },
   'en-US': {
     title: 'Built-in browser',
@@ -214,6 +220,9 @@ const copy = {
     loading: 'Opening the built-in browser…',
     loadFailed: 'The browser state could not be loaded.',
     stageFailed: 'The comments could not be added to the composer. You can still view and edit them in the browser.',
+    stopAutomation: 'Stop automation',
+    backgroundAutomation: (title: string) => `Zeus is operating “${title}” in the background`,
+    jumpToAutomationTab: 'Switch to tab',
   },
 } as const;
 
@@ -244,6 +253,9 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
   /** 事件始终使用最新关闭回调，不因父界面刷新而重新订阅或打开标签。 */
   const closeRef = useRef(props.onClose);
   closeRef.current = props.onClose;
+  const stopAutomationRef = useRef(props.onStopAutomation);
+  stopAutomationRef.current = props.onStopAutomation;
+  const [stoppingAutomation, setStoppingAutomation] = useState(false);
   const [snapshot, setSnapshot] = useState<ZeusBrowserConversationSnapshot | null>(() => {
     const initial = props.initialSnapshot?.conversationId === props.conversationId ? props.initialSnapshot : readCachedBrowserSnapshot(props.conversationId);
     return initial;
@@ -276,6 +288,8 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
   const viewportPreviewRef = useRef<{ tabId: string; imageUrl: string } | null>(null);
   viewportPreviewRef.current = viewportPreview;
   const activeTab = snapshot?.tabs.find((tab) => tab.id === snapshot.activeTabId) ?? null;
+  const activeAutomation = activeTab?.automation ?? null;
+  const backgroundAutomationTab = !activeAutomation ? (snapshot?.tabs.find((tab) => tab.id !== activeTab?.id && Boolean(tab.automation)) ?? null) : null;
   const downloads = snapshot?.downloads ?? [];
   const hasActiveDownloads = downloads.some((download) => download.state === 'downloading');
   const draftComments = activeTab?.comments.filter((comment) => comment.status === 'draft') ?? [];
@@ -730,6 +744,21 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
     if (comment) await command({ action: 'focus_comment', commentId: comment.id });
   }
 
+  /** 先立即撤销当前标签控制会话，再联动中断操作代理或主会话活跃轮次。 */
+  async function stopAutomation(): Promise<void> {
+    if (!activeTab?.automation || stoppingAutomation) return;
+    const turnId = activeTab.automation.turnId;
+    setStoppingAutomation(true);
+    try {
+      await command({ action: 'stop_automation' });
+      await stopAutomationRef.current?.(turnId);
+    } catch (stopError) {
+      setError(stopError);
+    } finally {
+      setStoppingAutomation(false);
+    }
+  }
+
   if (!snapshot || !activeTab) {
     return (
       <section className="browser-workspace browser-workspace-loading" data-loading={!error || undefined} aria-label={labels.title}>
@@ -767,7 +796,11 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
                 event.currentTarget.closest('[role="tablist"]')?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex]?.focus();
               }}
             >
-              <GlobeSimple aria-hidden="true" weight="regular" />
+              {tab.automation ? (
+                <span className="browser-tab-agent-dot" data-tone={tab.automation.phase === 'attention' ? 'warn' : undefined} aria-hidden="true" />
+              ) : (
+                <GlobeSimple aria-hidden="true" weight="regular" />
+              )}
               <span>{tab.url === 'about:blank' ? labels.newTab : tab.title || tab.url}</span>
               {tab.loading ? <span className="browser-tab-loading" aria-hidden="true" /> : null}
             </Button>
@@ -850,7 +883,11 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
           </span>
         </div>
       ) : (
-        <div className="browser-toolbar browser-navigation-toolbar">
+        <div
+          className="browser-toolbar browser-navigation-toolbar"
+          data-agent-control={activeAutomation ? 'true' : undefined}
+          data-agent-tone={activeAutomation?.phase === 'attention' ? 'warn' : undefined}
+        >
           <span className="browser-navigation-actions">
             <Button unstyled type="button" aria-label={labels.back} data-icon-tooltip={labels.back} disabled={!activeTab.canGoBack} onClick={() => command({ action: 'back' })}>
               <ArrowLeft aria-hidden="true" weight="regular" />
@@ -883,6 +920,24 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
               onBlur={() => setAddressFocused(false)}
               onChange={(event) => setAddress(event.currentTarget.value)}
             />
+            {activeAutomation ? (
+              <span className="browser-automation-pill" data-tone={activeAutomation.phase === 'attention' ? 'warn' : undefined} role="status">
+                <span className="browser-automation-dot" aria-hidden="true" />
+                <span className="browser-automation-label">{automationPhaseLabel(activeAutomation, props.language)}</span>
+                <Button
+                  unstyled
+                  type="button"
+                  className="browser-automation-stop"
+                  disabled={stoppingAutomation}
+                  aria-busy={stoppingAutomation || undefined}
+                  aria-label={labels.stopAutomation}
+                  data-icon-tooltip={labels.stopAutomation}
+                  onClick={() => void stopAutomation()}
+                >
+                  <Stop aria-hidden="true" weight="fill" />
+                </Button>
+              </span>
+            ) : null}
             {permission ? (
               <Button
                 unstyled
@@ -1047,9 +1102,29 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
         </Form>
       ) : null}
 
+      {backgroundAutomationTab ? (
+        <div
+          className="browser-bg-automation-banner"
+          data-tone={backgroundAutomationTab.automation?.phase === 'attention' ? 'warn' : undefined}
+          role="status"
+        >
+          <span className="browser-automation-dot" data-tone={backgroundAutomationTab.automation?.phase === 'attention' ? 'warn' : undefined} aria-hidden="true" />
+          <span className="browser-bg-automation-text">{labels.backgroundAutomation(backgroundAutomationTab.title || backgroundAutomationTab.url)}</span>
+          <Button unstyled type="button" className="browser-bg-automation-jump" onClick={() => void activateTab(backgroundAutomationTab.id)}>
+            {labels.jumpToAutomationTab}
+          </Button>
+        </div>
+      ) : null}
+
       <div className="browser-content-row">
-        <div ref={viewportRef} className="browser-native-viewport" aria-label={activeTab.title || activeTab.url}>
-          {viewportPreview?.tabId === activeTab.id ? <img className="browser-native-viewport-preview" src={viewportPreview.imageUrl} alt="" aria-hidden="true" draggable={false} /> : null}
+        <div
+          className="browser-viewport-frame"
+          data-agent-control={activeAutomation ? 'true' : undefined}
+          data-agent-tone={activeAutomation?.phase === 'attention' ? 'warn' : undefined}
+        >
+          <div ref={viewportRef} className="browser-native-viewport" aria-label={activeTab.title || activeTab.url}>
+            {viewportPreview?.tabId === activeTab.id ? <img className="browser-native-viewport-preview" src={viewportPreview.imageUrl} alt="" aria-hidden="true" draggable={false} /> : null}
+          </div>
         </div>
         {commentsOpen ? (
           <aside className="browser-comments-rail" aria-label={labels.comments}>
@@ -1080,6 +1155,38 @@ export const BrowserWorkspace = memo(function BrowserWorkspace(props: BrowserWor
     </section>
   );
 });
+
+/** 将运行期自动化阶段与工具名映射为紧凑状态动词，避免在工具栏堆砌说明文字。 */
+function automationPhaseLabel(automation: ZeusBrowserTabAutomation, language: 'zh-CN' | 'en-US'): string {
+  const zh = language === 'zh-CN';
+  if (automation.phase === 'attention') return zh ? '需确认' : 'Needs attention';
+  if (automation.phase === 'thinking') return zh ? '正在操作' : 'Operating';
+  switch (automation.tool) {
+    case 'click':
+      return zh ? '正在点击' : 'Clicking';
+    case 'type':
+    case 'press':
+      return zh ? '正在输入' : 'Typing';
+    case 'hover':
+      return zh ? '正在悬停' : 'Hovering';
+    case 'drag':
+      return zh ? '正在拖拽' : 'Dragging';
+    case 'scroll':
+      return zh ? '正在滚动' : 'Scrolling';
+    case 'wait':
+      return zh ? '等待结果' : 'Waiting';
+    case 'open':
+    case 'navigate':
+    case 'history':
+      return zh ? '正在跳转' : 'Navigating';
+    case 'snapshot':
+    case 'element':
+    case 'screenshot':
+      return zh ? '读取页面' : 'Reading';
+    default:
+      return zh ? '正在操作' : 'Operating';
+  }
+}
 
 function displayBrowserAddress(value: string): string {
   if (!value.startsWith('file://')) return value;

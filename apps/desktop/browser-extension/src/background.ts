@@ -129,13 +129,31 @@ async function invokeConvenience(command) {
     if (args.action !== 'stop') await waitForTabReady(tab.id, args.timeoutMs);
     return { value: tabProjection(await chrome.tabs.get(tab.id)) };
   }
-  if (command.tool === 'screenshot') return captureTab(tab, args.options || {});
+  if (command.tool === 'screenshot') {
+    const options = {
+      ...(args.options && typeof args.options === 'object' ? args.options : {}),
+      ...(args.clip !== undefined ? { clip: args.clip } : {}),
+      ...(args.fullPage !== undefined ? { fullPage: args.fullPage } : {}),
+    };
+    if (options.fullPage !== undefined && typeof options.fullPage !== 'boolean') throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'fullPage must be a boolean.');
+    if (options.clip !== undefined) {
+      if (!options.clip || typeof options.clip !== 'object' || Array.isArray(options.clip)) throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'clip must be an object.');
+      const { x, y, width, height } = options.clip;
+      if (![x, y, width, height].every((value) => typeof value === 'number' && Number.isFinite(value)) || x < 0 || y < 0 || width <= 0 || height <= 0) {
+        throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'clip requires finite x >= 0, y >= 0, width > 0, and height > 0.');
+      }
+    }
+    if (options.clip !== undefined && options.fullPage === true) throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'clip cannot be combined with fullPage.');
+    return captureTab(tab, options);
+  }
   if (command.tool === 'downloads') return { value: await requireOptionalPermission('downloads', () => chrome.downloads.search({ limit: 200 })) };
   if (command.tool === 'clipboard') return invokeClipboard(args);
   if (command.tool === 'developer') return invokeCdp(tab, args.method, args.params || {});
   if (command.tool === 'snapshot') return { value: await sendPage(tab.id, 'snapshot', args) };
   if (command.tool === 'element') return { value: await sendPage(tab.id, 'element', args) };
-  if (command.tool === 'click') return { value: await sendPage(tab.id, 'locator', { query: targetQuery(args.target), operation: 'click' }) };
+  if (command.tool === 'click') return { value: await invokeConvenienceClick(tab, args) };
+  if (command.tool === 'hover') return { value: await invokeConvenienceHover(tab, args) };
+  if (command.tool === 'drag') return { value: await invokeConvenienceDrag(tab, args) };
   if (command.tool === 'type') return { value: await sendPage(tab.id, 'locator', { query: targetQuery(args.target), operation: args.replace === false ? 'type' : 'fill', text: args.text }) };
   if (command.tool === 'press') return { value: await sendPage(tab.id, 'locator', { query: { selector: ':focus', visible: false }, operation: 'press', key: args.key }) };
   if (command.tool === 'scroll') return { value: await sendPage(tab.id, 'coordinate_scroll', { deltaX: args.x || 0, deltaY: args.y || 0 }) };
@@ -148,6 +166,52 @@ function assertCommandDeadline(command) {
   if (!Number.isSafeInteger(command.deadlineUnixMs) || command.deadlineUnixMs <= Date.now()) {
     throw failure('ZEUS_BROWSER_CALL_EXPIRED', 'Browser command expired before dispatch. Inspect the page before issuing another action.');
   }
+}
+
+/** 外部扩展复用的点击入口：支持元素定位或视口坐标，以及右键与双击。 */
+async function invokeConvenienceClick(tab, args) {
+  const button = args.button ?? 'left';
+  const count = args.count ?? 1;
+  if (button !== 'left' && button !== 'right') throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'button must be left or right.');
+  if (count !== 1 && count !== 2) throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'count must be 1 or 2.');
+  if (button === 'right' && count === 2) throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'Right click does not support count=2.');
+  const hasTarget = args.target !== undefined;
+  const hasCoord = args.x !== undefined || args.y !== undefined;
+  if (hasTarget && hasCoord) throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'click cannot combine target with x/y.');
+  if (hasTarget) {
+    const operation = button === 'right' ? 'right_click' : count === 2 ? 'dblclick' : 'click';
+    return sendPage(tab.id, 'locator', { query: targetQuery(args.target), operation });
+  }
+  if (!Number.isFinite(args.x) || !Number.isFinite(args.y)) throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'click requires target or finite x and y.');
+  return sendPage(tab.id, 'coordinate_click', { x: args.x, y: args.y, button, clickCount: count });
+}
+
+/** 外部扩展复用的悬停入口：元素走 locator hover，坐标走 pointermove。 */
+async function invokeConvenienceHover(tab, args) {
+  const hasTarget = args.target !== undefined;
+  const hasCoord = args.x !== undefined || args.y !== undefined;
+  if (hasTarget && hasCoord) throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'hover cannot combine target with x/y.');
+  if (hasTarget) return sendPage(tab.id, 'locator', { query: targetQuery(args.target), operation: 'hover' });
+  if (!Number.isFinite(args.x) || !Number.isFinite(args.y)) throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', 'hover requires target or finite x and y.');
+  return sendPage(tab.id, 'coordinate_move', { x: args.x, y: args.y });
+}
+
+/** 外部扩展复用的拖拽入口：元素起终点按包围盒中心换算后复用 coordinate_drag。 */
+async function invokeConvenienceDrag(tab, args) {
+  const resolvePoint = async (targetKey, xKey, yKey, label) => {
+    const hasTarget = args[targetKey] !== undefined;
+    const hasCoord = args[xKey] !== undefined || args[yKey] !== undefined;
+    if (hasTarget && hasCoord) throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', `${label} cannot combine ${targetKey} with ${xKey}/${yKey}.`);
+    if (hasTarget) {
+      const box = await sendPage(tab.id, 'locator', { query: targetQuery(args[targetKey]), operation: 'boundingBox' });
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    }
+    if (!Number.isFinite(args[xKey]) || !Number.isFinite(args[yKey])) throw failure('ZEUS_BROWSER_ARGUMENT_INVALID', `${label} requires ${targetKey} or finite ${xKey} and ${yKey}.`);
+    return { x: args[xKey], y: args[yKey] };
+  };
+  const start = await resolvePoint('target', 'x', 'y', 'drag origin');
+  const end = await resolvePoint('toTarget', 'toX', 'toY', 'drag destination');
+  return sendPage(tab.id, 'coordinate_drag', { x: start.x, y: start.y, endX: end.x, endY: end.y });
 }
 
 async function invokeAdvanced(command) {

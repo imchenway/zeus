@@ -5,7 +5,7 @@ const maximumCallDurationMs = 120_000;
 /** 同一会话、同一浏览器最多保留的待执行调用数。 */
 const maximumQueuedCalls = 32;
 /** 可合并操作只包含一个已有基础动作，不允许任意脚本或批量提交。 */
-const actionTools = ['click', 'type', 'press', 'scroll'] as const;
+const actionTools = ['click', 'type', 'press', 'scroll', 'hover', 'drag'] as const;
 
 /** 以可信调度端的截止时间为上限，缺省调用也有有限的生命周期。 */
 export function browserAutomationDeadline(deadlineUnixMs?: number): number {
@@ -83,10 +83,27 @@ async function invokeBrowserAction(invoke: BrowserAutomationPort['invoke'], inpu
   const action = requireActionString(args.action, 'action');
   /** 所有子步骤共享原始调用身份、浏览器目标和截止时间。 */
   const common = { tabId, surface: args.surface ?? 'built_in' };
-  if (!(actionTools as readonly string[]).includes(action)) throw new TypeError('action 必须为 click、type、press 或 scroll。');
+  if (!(actionTools as readonly string[]).includes(action)) throw new TypeError('action 必须为 click、type、press、scroll、hover 或 drag。');
   /** 只向基础动作传递其已定义的参数，不保存输入到额外缓存。 */
   const actionArguments: Record<string, unknown> = { ...common };
-  if (action === 'click' || action === 'type') actionArguments.target = requireActionString(args.target, 'target');
+  if (action === 'type') actionArguments.target = requireActionString(args.target, 'target');
+  if (action === 'click') {
+    assignPointerPoint(args, actionArguments, 'target', 'x', 'y', 'click');
+    if (args.button !== undefined) {
+      if (args.button !== 'left' && args.button !== 'right') throw new TypeError('button 必须为 left 或 right。');
+      actionArguments.button = args.button;
+    }
+    if (args.count !== undefined) {
+      if (args.count !== 1 && args.count !== 2) throw new TypeError('count 必须为 1 或 2。');
+      actionArguments.count = args.count;
+    }
+    if (actionArguments.button === 'right' && actionArguments.count === 2) throw new TypeError('右键点击不支持 count=2。');
+  }
+  if (action === 'hover') assignPointerPoint(args, actionArguments, 'target', 'x', 'y', 'hover');
+  if (action === 'drag') {
+    assignPointerPoint(args, actionArguments, 'target', 'x', 'y', 'drag 起点');
+    assignPointerPoint(args, actionArguments, 'toTarget', 'toX', 'toY', 'drag 终点');
+  }
   if (action === 'press') actionArguments.key = requireActionString(args.key, 'key');
   if (action === 'type') {
     if (typeof args.text !== 'string' || args.text.length > 100_000) throw new TypeError('text 必须为不超过 100000 个字符的字符串。');
@@ -189,6 +206,30 @@ function actionFailure(tabId: string, actionStatus: string, details: BrowserAuto
       ...details,
     ],
   };
+}
+
+/** 校验指针位置参数：必须二选一提供元素引用或成对有限坐标，避免半组坐标落到底层。 */
+function assignPointerPoint(
+  args: Record<string, unknown>,
+  output: Record<string, unknown>,
+  targetKey: string,
+  xKey: string,
+  yKey: string,
+  label: string,
+): void {
+  const hasTarget = args[targetKey] !== undefined;
+  const hasX = args[xKey] !== undefined;
+  const hasY = args[yKey] !== undefined;
+  if (hasTarget && (hasX || hasY)) throw new TypeError(`${label} 不能同时提供 ${targetKey} 与 ${xKey}/${yKey}。`);
+  if (hasTarget) {
+    output[targetKey] = requireActionString(args[targetKey], targetKey);
+    return;
+  }
+  if (!hasX || !hasY || typeof args[xKey] !== 'number' || !Number.isFinite(args[xKey]) || typeof args[yKey] !== 'number' || !Number.isFinite(args[yKey])) {
+    throw new TypeError(`${label} 必须提供 ${targetKey}，或成对提供有限数值 ${xKey} 与 ${yKey}。`);
+  }
+  output[xKey] = args[xKey];
+  output[yKey] = args[yKey];
 }
 
 /** 动作目标和标签身份不接受空白字符串。 */
