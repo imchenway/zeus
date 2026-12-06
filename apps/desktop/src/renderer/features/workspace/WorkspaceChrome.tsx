@@ -34,7 +34,6 @@ import {
   taskRunStatusFromConversationTreeState,
 } from '../../session/ProjectConversationTree.js';
 import { indexActiveSideConversations } from '../../session/sideQuestionContext.js';
-import { useOpenSideQuestionWorkspaceKeys } from '../../session/useSessionContextWorkspace.js';
 import type { NativeConversationChoice } from '../../session/sessionTypes.js';
 import { type AppLanguage } from './workspaceCopy.js';
 import { Button } from '../../ui/Button.js';
@@ -862,8 +861,6 @@ export const SidebarNav = memo(function SidebarNav(props: {
     }
     return indexActiveSideConversations(all);
   }, [scopedConversationGroups]);
-  /** 仅订阅展开中的侧栏主会话集合，收起态在左侧主行显示存在标记。 */
-  const openSideQuestionWorkspaceKeys = useOpenSideQuestionWorkspaceKeys();
   /** 上游已按用户发起时间倒序；先剔除附带侧栏会话再取每任务首条，最后筛选运行状态并按项目缓存单元素数组供子树 memo 复用。 */
   const filteredGroupEntriesByProjectId = useMemo(() => {
     const isVisiblePrimary = (conversation: NativeConversationChoice): boolean => !sideConversationIndex.attachedIds.has(conversation.id);
@@ -1286,7 +1283,6 @@ export const SidebarNav = memo(function SidebarNav(props: {
                             selectedConversationId={selectedConversationProjectId === project.id ? props.selectedConversationId : null}
                             conversationStates={props.conversationStates}
                             sideConversationsByParentId={sideConversationIndex.byParentId}
-                            selectedSideQuestionOpen={selectedConversationProjectId === project.id && Boolean(props.selectedConversationId && openSideQuestionWorkspaceKeys.has(JSON.stringify([project.id, props.selectedConversationId])))}
                             onSelectConversation={props.onSelectConversation}
                             onPrepareConversation={props.onPrepareConversation}
                             onArchiveConversation={props.onArchiveConversation}

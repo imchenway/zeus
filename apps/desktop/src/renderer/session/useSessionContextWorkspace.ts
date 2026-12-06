@@ -55,8 +55,6 @@ const listeners = new Set<() => void>();
 const sideQuestionOpenStorageKey = 'zeus.session-side-question.open';
 /** 仅保留最近访问的 200 条主会话开闭记录，避免本地存储无限增长。 */
 const sideQuestionOpenLimit = 200;
-/** 仅在展开中的侧栏会话集合变化时替换快照，供左侧列表订阅且不引起无关重渲染。 */
-let openSideQuestionWorkspaceKeysSnapshot: ReadonlySet<string> = new Set();
 
 function sideQuestionPreferenceKey(projectId: string, conversationId: string): string {
   return JSON.stringify([projectId, conversationId]);
@@ -99,31 +97,7 @@ export function writeSideQuestionOpenPreference(projectId: string, conversationI
 }
 
 function notifyWorkspaceListeners(): void {
-  let changed = false;
-  const next = new Set<string>();
-  for (const [key, entry] of workspaces) {
-    if (entry.workspace.kind === 'question') next.add(key);
-  }
-  if (next.size !== openSideQuestionWorkspaceKeysSnapshot.size) changed = true;
-  else {
-    for (const key of next) {
-      if (!openSideQuestionWorkspaceKeysSnapshot.has(key)) {
-        changed = true;
-        break;
-      }
-    }
-  }
-  if (changed) openSideQuestionWorkspaceKeysSnapshot = next;
   for (const listener of listeners) listener();
-}
-
-/** 订阅当前窗口中已展开侧边栏会话的主会话集合（键为 JSON([projectId, navigationId])）。 */
-export function useOpenSideQuestionWorkspaceKeys(): ReadonlySet<string> {
-  return useSyncExternalStore(
-    subscribe,
-    () => openSideQuestionWorkspaceKeysSnapshot,
-    () => openSideQuestionWorkspaceKeysSnapshot,
-  );
 }
 
 /** 首发受理后，把草稿的浏览器分栏交给新会话。 */

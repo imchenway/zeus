@@ -25,7 +25,6 @@ import { beginConversationNavigationTrace } from '../performanceTraceContext.js'
 import { ConversationContextMenu, type ConversationContextMenuLanguage } from './ConversationContextMenu.js';
 import { VisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { Button } from '../ui/Button.js';
-import { HugeiconsIcon } from '../ui/HugeiconsIcon.js';
 import { builtinModelProviderName, ModelProviderBadge, useModelProviderAppearances } from '../modelProviderAppearance.js';
 
 export interface ProjectConversationTaskGroup {
@@ -57,10 +56,8 @@ export interface ProjectConversationTreeProps {
   groups: ProjectConversationGroup[];
   selectedConversationId?: string | null;
   conversationStates?: Record<string, ConversationTreeRuntimeState>;
-  /** 父会话附带的活跃侧边栏会话，用于收起态标记与状态合并。 */
+  /** 父会话附带的活跃侧边栏会话，用于状态合并。 */
   sideConversationsByParentId?: ReadonlyMap<string, readonly NativeConversationChoice[]>;
-  /** 当前选中主会话的右侧边栏会话是否正在展开显示。 */
-  selectedSideQuestionOpen?: boolean;
   onSelectConversation: (conversation: NativeConversationChoice) => void;
   /** 悬停和键盘焦点可提高目标会话的预取优先级。 */
   onPrepareConversation?: (conversationId: string) => void;
@@ -104,7 +101,6 @@ const labels = {
     completeTask: '将任务标记为已完成',
     completingTask: '正在完成任务',
     showMore: '展开更多',
-    hasSideConversation: '包含侧边栏会话',
     sideConversationPrefix: '侧边栏会话',
   },
   'en-US': {
@@ -130,7 +126,6 @@ const labels = {
     completeTask: 'Mark task as completed',
     completingTask: 'Completing task',
     showMore: 'Show more',
-    hasSideConversation: 'Has sidebar conversation',
     sideConversationPrefix: 'Sidebar conversation',
   },
 } as const;
@@ -260,9 +255,6 @@ export const ProjectConversationTree = memo(function ProjectConversationTree(pro
       const sideConversations = props.sideConversationsByParentId?.get(conversation.id);
       const runtimeState = resolveEffectiveConversationTreeRuntimeState(conversation, props.conversationStates, sideConversations);
       const statusPresentation = resolveConversationStatusPresentation(conversation, props.conversationStates, props.language, sideConversations);
-      /** 侧边栏会话未在当前主画面展开时，在左侧主会话行保留紧凑存在标记。 */
-      const showSideIndicator = Boolean(sideConversations?.length) && !(current && props.selectedSideQuestionOpen);
-      const sideIndicatorLabel = statusPresentation?.fromSide ? statusPresentation.label : copy.hasSideConversation;
       /** 快捷操作跟随持久会话的任务归属。 */
       const taskId = conversation.taskId;
       const completeTask = props.onCompleteTask;
@@ -339,11 +331,6 @@ export const ProjectConversationTree = memo(function ProjectConversationTree(pro
             <span className="session-conversation-title" data-icon-tooltip={displayTitle}>
               {displayTitle}
             </span>
-            {showSideIndicator ? (
-              <span className="session-conversation-side-indicator" role="img" aria-label={sideIndicatorLabel} data-icon-tooltip={sideIndicatorLabel}>
-                <HugeiconsIcon name="chat" />
-              </span>
-            ) : null}
             {!pendingLabel ? statusPresentation ? <ConversationStatusIcon status={statusPresentation.status} label={statusPresentation.label} /> : null : !showAction ? <ConversationStatusIcon status="running" label={pendingLabel} /> : null}
           </Button>
           {showAction ? (
@@ -543,9 +530,8 @@ export function resolveConversationStatusPresentation(
   conversationStates: Record<string, ConversationTreeRuntimeState> | undefined,
   language: SessionUiLanguage,
   sideConversations?: readonly NativeConversationChoice[],
-): { status: ConversationStatusIconKind; label: string; fromSide: boolean } | null {
-  const main = conversationStatusPresentation(conversation, resolveConversationTreeRuntimeState(conversation, conversationStates), language);
-  let best: { status: ConversationStatusIconKind; label: string; fromSide: boolean } | null = main ? { ...main, fromSide: false } : null;
+): { status: ConversationStatusIconKind; label: string } | null {
+  let best = conversationStatusPresentation(conversation, resolveConversationTreeRuntimeState(conversation, conversationStates), language);
   if (!sideConversations?.length) return best;
   let bestRank = best ? projectConversationStatusPriority.indexOf(best.status) : Number.POSITIVE_INFINITY;
   const sidePrefix = labels[language].sideConversationPrefix;
@@ -554,7 +540,7 @@ export function resolveConversationStatusPresentation(
     if (!candidate) continue;
     const rank = projectConversationStatusPriority.indexOf(candidate.status);
     if (rank >= 0 && rank < bestRank) {
-      best = { status: candidate.status, label: `${sidePrefix} · ${candidate.label}`, fromSide: true };
+      best = { status: candidate.status, label: `${sidePrefix} · ${candidate.label}` };
       bestRank = rank;
     }
   }

@@ -10317,39 +10317,6 @@ html[data-zeus-theme='dark'] .startup-failure-shell {
   mask-image: none;
 }
 
-/* 附带侧边栏会话且收起时展示紧凑图标，避让行末状态图标与悬停快捷按钮。 */
-.macos-ai-app .session-conversation-tree-row > .session-conversation-side-indicator {
-  align-items: center;
-  background: color-mix(in srgb, currentColor 8%, transparent);
-  block-size: 16px;
-  border-radius: 4px;
-  color: var(--zeus-product-muted);
-  display: inline-flex;
-  flex: 0 0 16px;
-  inline-size: 16px;
-  justify-content: center;
-  margin-inline-end: 6px;
-}
-
-.macos-ai-app .session-conversation-tree-row > .session-conversation-side-indicator > svg {
-  block-size: 11px;
-  inline-size: 11px;
-}
-
-.macos-ai-app .session-conversation-tree-row.is-current > .session-conversation-side-indicator {
-  background: var(--zeus-product-accent-soft);
-  color: var(--zeus-product-accent);
-}
-
-.macos-ai-app .session-conversation-tree-row:has(> .session-conversation-side-indicator) > .session-conversation-title {
-  margin-inline-end: 0;
-  mask-image: none;
-}
-
-.macos-ai-app .session-conversation-tree-row:is(:has(> .session-conversation-status-icon), :has(+ .session-conversation-row-action)) > .session-conversation-side-indicator {
-  margin-inline-end: 26px;
-}
-
 /* 空闲会话的未读提示与快捷按钮共用位置，焦点仍可读到状态。 */
 .macos-ai-app .session-conversation-tree-item:where(:hover, :focus-within) > .session-conversation-tree-row:has(+ .session-conversation-row-action) > .session-conversation-status-icon {
   opacity: 0;
