@@ -97,43 +97,93 @@ export function activityOutcome(item: ActivityItem): ActivityOutcome {
   return item.status === 'completed' ? 'completed' : 'running';
 }
 
-/** 只将已结束、完整输出为空的单次 rg 退出 1 解释为无匹配，保留原始退出码和失败记录。 */
-function noMatchSearch(payload: Record<string, unknown>): boolean {
-  if (payload.exitCode !== 1 || payload.error != null || payload.v2ContentTruncated === true || !singleRgCommand(payload.command)) return false;
-  /** Pi 受管 bash 返回完整结构化进程结果，不能把 JSON 元信息当成命令输出。 */
-  const managed = payload.toolName === 'bash' ? record(payload.output) : {};
-  if (typeof managed.processId === 'string' && typeof managed.output === 'string') return managed.exitCode === 1 && managed.hasMore === false && managed.output.trim() === '';
-  /** Codex 的终态空输出允许显式为 null；字段缺失仍不能当作已确认的空输出。 */
-  const output = [payload.aggregatedOutput, payload.output, payload.stdout, payload.stderr];
-  return (payload.aggregatedOutput === null || output.some((value) => typeof value === 'string')) && output.every((value) => value == null || (typeof value === 'string' && value.trim() === ''));
+/** ACP 运行时在命令退出码为 1 且无输出时会附带固定说明文案。 */
+const acpEmptyExit1OutputPattern = /^Command exited with code 1\.\r?\n+No output from the command\.?$/u;
+
+/** 仅允许字面切目录前置，排除无参、cd - 与额外选项。 */
+function isLiteralCdCommand(argv: readonly string[]): boolean {
+  if (argv[0] !== 'cd') return false;
+  if (argv.length === 2) return Boolean(argv[1]) && !argv[1]!.startsWith('-');
+  return argv.length === 3 && argv[1] === '--' && Boolean(argv[2]);
 }
 
-/** 确认命令只有一个 rg；组合命令、重定向和变量展开都不能套用搜索退出语义。 */
-function singleRgCommand(value: unknown): boolean {
-  if (Array.isArray(value)) {
-    if (!value.every((argument) => typeof argument === 'string')) return false;
-    if (/(?:^|\/)rg$/u.test(value[0] ?? '')) return value.length > 1;
-    return value.length === 3 && /(?:^|\/)(?:sh|bash|zsh)$/u.test(value[0] ?? '') && /^-l?c$/u.test(value[1] ?? '') && singleRgCommand(value[2]);
+/** 只认遵循“退出码 1 = 无匹配、错误返回非 1 或写 stderr”语义的搜索命令。 */
+function isSearchInvocation(argv: readonly string[]): boolean {
+  const executable = argv[0] ?? '';
+  if (/(?:^|\/)(?:rg|(?:e|f)?grep)$/u.test(executable)) return argv.length > 1;
+  if (/(?:^|\/)git$/u.test(executable)) {
+    if (argv[1] === 'grep') return argv.length > 2;
+    return argv[1] === '-C' && Boolean(argv[2]) && !argv[2]!.startsWith('-') && argv[3] === 'grep' && argv.length > 4;
   }
-  if (typeof value !== 'string' || /[\r\n]/u.test(value)) return false;
-  /** ponytail: 只解码字面参数与引号拼接；展开、管道和重定向继续保留原状态。 */
+  return false;
+}
+
+/** 仅按字面词与顶层 && 拆分命令；任何重定向、管道或变量展开都直接拒绝。 */
+function parseLiteralAndChain(value: string): string[][] | null {
   const command = value.trim();
+  if (!command) return null;
   /** 同一参数可以由多段引号组成；粘连的 shell 操作符不能被跳过。 */
   const wordPattern = /(?:[^\s'"\\;&|<>`$(){}*?[\]#!~]+|'[^']*'|"(?:[^"\\$`]|\\["\\])*")+/uy;
-  /** 解码后复用结构化参数的命令身份与 shell 层数判断。 */
-  const words: string[] = [];
-  /** 逐段完整消费原命令，不能从组合命令中只挑出 rg。 */
+  const commands: string[][] = [];
+  let words: string[] = [];
   let offset = 0;
   while (offset < command.length) {
+    if (command.startsWith('&&', offset) && command[offset + 2] !== '&') {
+      if (words.length === 0) return null;
+      commands.push(words);
+      words = [];
+      offset += 2;
+      while (offset < command.length && /[ \t]/u.test(command[offset]!)) offset += 1;
+      if (offset >= command.length) return null;
+      continue;
+    }
     wordPattern.lastIndex = offset;
-    /** 匹配失败或后接操作符时，保留真实失败状态。 */
+    /** 匹配失败或后接非 && 操作符时，保留真实失败状态。 */
     const word = wordPattern.exec(command);
-    if (!word || (wordPattern.lastIndex < command.length && !/[ \t]/u.test(command[wordPattern.lastIndex]!))) return false;
+    if (!word) return null;
+    const next = command[wordPattern.lastIndex];
+    if (next !== undefined && !/[ \t]/u.test(next) && !(command.startsWith('&&', wordPattern.lastIndex) && command[wordPattern.lastIndex + 2] !== '&')) return null;
     words.push(word[0].replace(/'([^']*)'|"((?:[^"\\$`]|\\["\\])*)"/gu, (_match, single: string | undefined, double: string) => single ?? double.replace(/\\(["\\])/gu, '$1')));
     offset = wordPattern.lastIndex;
     while (offset < command.length && /[ \t]/u.test(command[offset]!)) offset += 1;
   }
-  return singleRgCommand(words);
+  if (words.length === 0) return null;
+  commands.push(words);
+  return commands;
+}
+
+/** 判断单条输出是否确认无实际命令内容；ACP 兼容退出码 1 的空输出说明文案。 */
+function isEmptySearchOutput(value: unknown, acp: boolean): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return trimmed === '' || (acp && acpEmptyExit1OutputPattern.test(trimmed));
+}
+
+/** 只将已结束、完整输出为空的搜索命令退出 1 解释为无匹配，保留原始退出码和失败记录。 */
+function noMatchSearch(payload: Record<string, unknown>): boolean {
+  if (payload.exitCode !== 1 || payload.error != null || payload.v2ContentTruncated === true || !noMatchSearchCommand(payload.command)) return false;
+  /** Pi 受管 bash 返回完整结构化进程结果，不能把 JSON 元信息当成命令输出。 */
+  const managed = payload.toolName === 'bash' ? record(payload.output) : {};
+  if (typeof managed.processId === 'string' && typeof managed.output === 'string') return managed.exitCode === 1 && managed.hasMore === false && managed.output.trim() === '';
+  /** Codex 终态空输出允许显式为 null；ACP 兼容空输出包装文案；字段缺失仍不能当作无匹配。 */
+  const acp = isAcpAgentKind(payload.provider) || payload.protocolFamily === 'antigravity_acp' || payload.protocolFamily === 'grok_acp';
+  const output = [payload.aggregatedOutput, payload.output, payload.stdout, payload.stderr];
+  return (payload.aggregatedOutput === null || output.some((value) => typeof value === 'string')) && output.every((value) => value == null || isEmptySearchOutput(value, acp));
+}
+
+/** 确认命令只含可选字面 cd 前缀与单次搜索（rg / grep / git grep）；其他组合、重定向和展开保留原状态。 */
+function noMatchSearchCommand(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    if (!value.every((argument) => typeof argument === 'string')) return false;
+    if (isSearchInvocation(value)) return true;
+    return value.length === 3 && /(?:^|\/)(?:sh|bash|zsh)$/u.test(value[0] ?? '') && /^-l?c$/u.test(value[1] ?? '') && noMatchSearchCommand(value[2]);
+  }
+  if (typeof value !== 'string' || /[\r\n]/u.test(value)) return false;
+  /** ponytail: 只解码字面参数、引号拼接与顶层 cd && 搜索；更复杂 shell 语法保留原状态。 */
+  const commands = parseLiteralAndChain(value);
+  if (!commands) return false;
+  if (commands.length === 1) return noMatchSearchCommand(commands[0]);
+  return commands.length === 2 && isLiteralCdCommand(commands[0]!) && isSearchInvocation(commands[1]!);
 }
 
 /** 动作名只描述工具实际能力，输入内容和内部选择器不进入摘要。 */

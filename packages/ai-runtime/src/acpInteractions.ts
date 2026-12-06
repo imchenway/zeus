@@ -118,7 +118,16 @@ export function acpToolProgress(call: Record<string, unknown>, defaultName?: str
       return part.type === 'text' && typeof part.text === 'string' ? [part.text] : [];
     })
     .join('\n');
-  const aggregatedOutput = textField(output.combinedOutput, output.combined_output, output.stdout, typeof call.rawOutput === 'string' ? call.rawOutput : undefined, text);
+  /** 显式空串表示已确认无输出，不能因为 trim 为空而丢失字段。 */
+  const explicitEmptyOutput =
+    !textField(output.stderr) &&
+    (output.combinedOutput === '' ||
+      output.combined_output === '' ||
+      call.rawOutput === '' ||
+      (output.stdout === '' && (output.stderr === '' || output.stderr === undefined)));
+  const aggregatedOutput =
+    textField(output.combinedOutput, output.combined_output, output.stdout, output.stderr, typeof call.rawOutput === 'string' ? call.rawOutput : undefined, text) ??
+    (explicitEmptyOutput ? '' : undefined);
   const exitCode = output.exitCode ?? output.exit_code;
   const command = tool.command ?? textField(output.commandLine, output.command_line);
   const cwd = tool.cwd ?? textField(output.workingDir, output.working_dir);
@@ -141,7 +150,7 @@ export function acpToolProgress(call: Record<string, unknown>, defaultName?: str
           : {}),
     ...(command ? { command } : {}),
     ...(cwd ? { cwd } : {}),
-    ...(aggregatedOutput ? { aggregatedOutput, output: aggregatedOutput } : {}),
+    ...(aggregatedOutput !== undefined ? { aggregatedOutput, output: aggregatedOutput } : {}),
     ...(typeof exitCode === 'number' && Number.isSafeInteger(exitCode) ? { exitCode } : {}),
     ...(tool.paths[0] ? { filePath: tool.paths[0] } : {}),
     ...(blocks.some((block) => block.type === 'diff') ? { changes: blocks.filter((block) => block.type === 'diff' && typeof block.path === 'string') } : {}),

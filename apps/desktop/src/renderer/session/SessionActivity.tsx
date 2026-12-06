@@ -1362,7 +1362,10 @@ function activityItemBadge(
 ): { label: string; tone: 'neutral' | 'info' | 'fail' } | null {
   if (outcome === 'running') return null;
   const zh = language === 'zh-CN';
-  if (detail && detail.exitCode !== null) return { label: zh ? `退出码 ${detail.exitCode}` : `Exit ${detail.exitCode}`, tone: 'fail' };
+  /** 仅真正失败标红退出码；无匹配隐藏行尾退出码，已终止与已取消改为中性徽章。 */
+  if (detail && detail.exitCode !== null && outcome !== 'no_matches') {
+    return { label: zh ? `退出码 ${detail.exitCode}` : `Exit ${detail.exitCode}`, tone: outcome === 'failed' ? 'fail' : 'neutral' };
+  }
   if (outcome !== 'completed') return hasStructuredVerb ? null : { label: activityOutcomeLabel(outcome, zh), tone: outcome === 'failed' ? 'fail' : 'neutral' };
   if (imageCount > 0) return { label: zh ? `${imageCount} 张图像` : `${imageCount} ${imageCount === 1 ? 'image' : 'images'}`, tone: 'info' };
   const durationMs = typeof item.payload.durationMs === 'number' && Number.isFinite(item.payload.durationMs) && item.payload.durationMs > 0 ? item.payload.durationMs : null;
