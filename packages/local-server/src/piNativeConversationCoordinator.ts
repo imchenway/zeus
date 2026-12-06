@@ -95,7 +95,7 @@ import { isQueueMemberStatus, projectAntigravityReasoningText, projectConversati
 import type { ModelConnectionService } from './modelConnectionService.js';
 import type { BrowserAutomationPort } from './browserAutomation.js';
 import type { CreateCodexNativeConversationCoordinatorOptions, NativeConversationAttachmentInput, NativeConversationSkillInput } from './codexNativeConversationContracts.js';
-import { appendConversationResourceContext, conversationTurnHasCompletedOutput, readNativeSubmissionSkills, releaseHeldConversationSubmissions } from './nativeConversationSubmissionInputs.js';
+import { appendConversationResourceContext, conversationTurnHasCompletedOutput, projectSubmissionComposerDraft, readNativeSubmissionSkills, releaseHeldConversationSubmissions } from './nativeConversationSubmissionInputs.js';
 import { hasUnwrittenSubmissionEvidence } from './unboundConversationArchiveApplication.js';
 import type { ConversationSegmentLifecycle } from './conversationExecutionCoordinator.js';
 import type { ManagedConversationToolResultStore } from './conversationPortableContext.js';
@@ -270,6 +270,7 @@ export interface StartPiConversationInput {
   cwd: string;
   prompt: string;
   displayText?: string;
+  composerDraft?: string;
   model: AgentModelIdentity;
   thinkingLevel?: string;
   /** 本轮冻结的产品模式。 */
@@ -928,6 +929,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
             text: input.prompt,
             ...(input.pluginReferences?.length ? { pluginReferences: input.pluginReferences } : {}),
             ...(input.displayText ? { displayText: input.displayText } : {}),
+            ...(typeof input.composerDraft === 'string' ? { composerDraft: input.composerDraft } : {}),
             ...(orderedAttachments.length > 0 ? { attachments: orderedAttachments } : {}),
             ...(input.taskPushLayout ? { taskPushLayout: input.taskPushLayout } : {}),
             ...(input.browserComments?.length ? { browserComments: input.browserComments } : {}),
@@ -1000,6 +1002,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
           text: input.prompt,
           ...(input.pluginReferences?.length ? { pluginReferences: input.pluginReferences } : {}),
           ...(input.displayText ? { displayText: input.displayText } : {}),
+          ...(typeof input.composerDraft === 'string' ? { composerDraft: input.composerDraft } : {}),
           ...(attachmentInput.attachments.length > 0 ? { attachments: attachmentInput.attachments } : {}),
           ...(input.taskPushLayout ? { taskPushLayout: input.taskPushLayout } : {}),
           ...(input.browserComments?.length ? { browserComments: input.browserComments } : {}),
@@ -1476,6 +1479,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     submissionId: string;
     content: string;
     displayText?: string;
+    composerDraft?: string;
     model: AgentModelIdentity;
     thinkingLevel?: string;
     /** 本轮冻结的产品模式。 */
@@ -1535,6 +1539,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       input: {
         text: input.content,
         ...(input.displayText ? { displayText: input.displayText } : {}),
+        ...(typeof input.composerDraft === 'string' ? { composerDraft: input.composerDraft } : {}),
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
         ...(input.browserComments?.length ? { browserComments: input.browserComments } : {}),
         ...(input.browserCommentContent ? { browserCommentContent: input.browserCommentContent } : {}),
@@ -1885,6 +1890,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     submissionId: string;
     content: string;
     displayText?: string;
+    composerDraft?: string;
     model: AgentModelIdentity;
     thinkingLevel?: string;
     /** 本轮冻结的产品模式。 */
@@ -1927,6 +1933,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         ...(input.internalOperation ? { internalOperation: true } : {}),
         ...(input.questionAnswer ? { questionAnswer: input.questionAnswer } : {}),
         ...(input.displayText ? { displayText: input.displayText } : {}),
+        ...(typeof input.composerDraft === 'string' ? { composerDraft: input.composerDraft } : {}),
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
         ...(input.browserComments?.length ? { browserComments: input.browserComments } : {}),
         ...(input.browserCommentContent ? { browserCommentContent: input.browserCommentContent } : {}),
@@ -1997,6 +2004,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       conversation,
       submissionId: next.id,
       content,
+      ...(typeof persisted.displayText === 'string' && persisted.displayText.trim() ? { displayText: persisted.displayText } : {}),
+      ...(typeof persisted.composerDraft === 'string' ? { composerDraft: persisted.composerDraft } : {}),
       model: selectedModel,
       ...(settings?.effort ? { thinkingLevel: settings.effort } : {}),
       idempotencyKey: next.idempotencyKey,
@@ -2025,6 +2034,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     conversation: ZeusConversationWithMessagesRecord;
     submissionId: string;
     content: string;
+    displayText?: string;
+    composerDraft?: string;
     expectedTurnId: string;
     idempotencyKey: string;
     clientUserMessageId: string;
@@ -2078,6 +2089,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         executionSnapshotId: segment.executionSnapshotId,
         input: {
           text: input.content,
+          ...(input.displayText ? { displayText: input.displayText } : {}),
+          ...(typeof input.composerDraft === 'string' ? { composerDraft: input.composerDraft } : {}),
           attachments: attachmentInput.attachments,
           skills: selectedSkills,
           browserComments: input.browserComments,
@@ -2181,9 +2194,12 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
                 role: 'user',
                 content: {
                   text: input.content,
+                  ...(input.displayText ? { displayText: input.displayText } : {}),
+                  ...(typeof input.composerDraft === 'string' ? { composerDraft: input.composerDraft } : {}),
                   providerItemId: projection.userItem.providerItemId,
                   attachments: attachmentInput.attachments,
                   ...(input.browserComments?.length ? { browserComments: input.browserComments } : {}),
+                  ...(input.browserCommentContent ? { browserCommentContent: input.browserCommentContent } : {}),
                   ...(input.conversationContext ? { conversationContext: input.conversationContext } : {}),
                   ...(input.questionAnswer ? { questionAnswer: input.questionAnswer } : {}),
                 },
@@ -3256,14 +3272,28 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   ): ZeusConversationItemRecord | undefined {
     /** Provider 回显也核对持久来源，所有 Pi 发送入口共用同一展示边界。 */
     const submission = options.submissions.listByConversation(conversationId).find((entry) => entry.clientMessageId === clientMessageId);
-    if (submission && parseJsonRecord(submission.inputJson).internalOperation === true) return undefined;
+    const submissionInput = submission ? parseJsonRecord(submission.inputJson) : {};
+    if (submissionInput.internalOperation === true) return undefined;
+    // 展示层优先使用用户可见短文案并保留批注、引用与草稿元数据，不把内部提示词写入气泡投影。
+    const displayText = typeof submissionInput.displayText === 'string' && submissionInput.displayText.trim() ? submissionInput.displayText.trim() : undefined;
+    const visibleContent = displayText ?? content;
+    const browserComments = Array.isArray(submissionInput.browserComments) ? submissionInput.browserComments.filter(isRecord) : [];
+    const conversationContext = isRecord(submissionInput.conversationContext) ? submissionInput.conversationContext : undefined;
+    const questionAnswer = isRecord(submissionInput.questionAnswer) ? submissionInput.questionAnswer : undefined;
+    const presentationMetadata = {
+      ...(displayText ? { displayText } : {}),
+      ...projectSubmissionComposerDraft(submissionInput),
+      ...(browserComments.length ? { browserComments } : {}),
+      ...(conversationContext ? { conversationContext } : {}),
+      ...(questionAnswer ? { questionAnswer } : {}),
+    };
     const itemId = `${runtimeKind}_user_${clientMessageId}`;
     const attachmentMetadata = persistedPiAttachmentMetadata(attachments);
     // 先保存客户端身份，Provider 来源才能与已接纳的用户历史共用同一过程归属。
     const message = options.conversations.appendMessage({
       conversationId,
       role: 'user',
-      content,
+      content: visibleContent,
       source: messageSource,
       metadata: {
         clientUserMessageId: clientMessageId,
@@ -3271,6 +3301,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         cwd: contexts.get(threadId)?.cwd,
         ...(attachmentMetadata.length > 0 ? { attachments: attachmentMetadata } : {}),
         ...(taskPushLayout ? { taskPushLayout } : {}),
+        ...presentationMetadata,
       },
       createdAt: messageCreatedAt,
       providerThreadId: threadId,
@@ -3292,8 +3323,9 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         agentKind: runtimeKind,
         ...(attachmentMetadata.length > 0 ? { attachments: attachmentMetadata } : {}),
         ...(taskPushLayout ? { taskPushLayout } : {}),
+        ...presentationMetadata,
       },
-      textContent: content,
+      textContent: visibleContent,
       completedAt: createdAt,
       updatedAt: createdAt,
       agentKind: runtimeKind,
@@ -4141,6 +4173,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       conversation,
       submissionId: submission.id,
       content: stringArg(persisted.text, '消息内容'),
+      ...(typeof persisted.displayText === 'string' && persisted.displayText.trim() ? { displayText: persisted.displayText } : {}),
+      ...(typeof persisted.composerDraft === 'string' ? { composerDraft: persisted.composerDraft } : {}),
       expectedTurnId: run.providerTurnId,
       idempotencyKey: submission.idempotencyKey,
       clientUserMessageId: submission.clientMessageId,

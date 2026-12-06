@@ -89,7 +89,7 @@ export class ConversationQueueCoreMutationApplication {
         ? `Browser comments (${browserComments.length})`
         : conversationContext && Array.isArray(conversationContext.codeComments) && conversationContext.codeComments.length > 0
           ? `Code comments (${conversationContext.codeComments.length})`
-          : conversationContext && Array.isArray(conversationContext.responseAnnotations)
+          : conversationContext && Array.isArray(conversationContext.responseAnnotations) && conversationContext.responseAnnotations.length > 0
             ? `Response annotations (${conversationContext.responseAnnotations.length})`
             : null;
     const previousDraft = previousComposerDraft ?? previousDisplayText;
@@ -107,7 +107,7 @@ export class ConversationQueueCoreMutationApplication {
     const nextProviderText = [nextComposerDraft, preservedSuffix].filter(Boolean).join('\n\n');
     /** 空数组清空附件；旧调用省略字段时不丢失原附件。 */
     const attachments = input.attachments ?? (Array.isArray(persisted.attachments) ? persisted.attachments : []);
-    if (!nextProviderText && attachments.length === 0) throw mutationError('ZEUS_INVALID_CONVERSATION_MESSAGE', '消息需要包含正文或附件。', 400);
+    if (!nextProviderText && attachments.length === 0 && !hasStructuredSuffix) throw mutationError('ZEUS_INVALID_CONVERSATION_MESSAGE', '消息需要包含正文或附件。', 400);
     /** 结构化答案保留原题归属，移除或换位后只重映射仍存在的附件。 */
     const questionAnswer = isRecord(persisted.questionAnswer) ? { ...persisted.questionAnswer } : null;
     if (questionAnswer && isRecord(questionAnswer.answerAttachmentIndices) && input.attachments !== undefined) {
@@ -128,8 +128,9 @@ export class ConversationQueueCoreMutationApplication {
         ]),
       );
     }
-    /** 摘要、实际发送内容和附件在同一 replacement 中持久化。 */
-    const next = { ...persisted, text: nextProviderText, composerDraft: nextComposerDraft, displayText: nextComposerDraft, attachments, ...(questionAnswer ? { questionAnswer } : {}) };
+    /** 摘要、实际发送内容和附件在同一 replacement 中持久化；清空附言时保留结构化摘要避免回退成内部提示词。 */
+    const nextDisplayText = nextComposerDraft || (automaticStructuredSummary ?? '');
+    const next = { ...persisted, text: nextProviderText, composerDraft: nextComposerDraft, displayText: nextDisplayText, attachments, ...(questionAnswer ? { questionAnswer } : {}) };
     this.options.submissions.createReplacement(submission.id, { requestHash: requestHash(next), input: next, reason: 'edit', updatedAt: this.options.now() });
     return this.options.snapshot(input.conversationId);
   }

@@ -332,6 +332,7 @@ export interface StartTaskConversationInput {
   taskTitle: string;
   prompt: string;
   displayText?: string;
+  composerDraft?: string;
   model: string;
   skill?: NativeConversationSkillInput;
   /** 本轮完整的显式 Skill 选择。 */
@@ -394,6 +395,7 @@ export interface StartProjectConversationInput {
   projectLocalPath: string;
   prompt: string;
   displayText?: string;
+  composerDraft?: string;
   model: string;
   skill?: NativeConversationSkillInput;
   /** 本轮完整的显式 Skill 选择。 */

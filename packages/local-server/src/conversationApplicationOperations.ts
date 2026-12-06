@@ -2183,7 +2183,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
     if (skillReferences.length > 0 && !zeusSkillService) throw nativeApiError('ZEUS_SKILLS_UNAVAILABLE', '当前执行宿主不支持 Zeus Skill。');
     const resolvedSkills = zeusSkillService ? await Promise.all(skillReferences.map((reference) => zeusSkillService.resolve({ cwd: project.localPath, skillId: reference.id }))) : [];
 
-    const providerContent = resolvedSkills.length > 1 ? `${resolvedSkills.map((skill) => `$${skill.name}`).join(' ')}\n\n${content}` : content;
+    const providerContent = resolvedSkills.length > 1 ? [resolvedSkills.map((skill) => `$${skill.name}`).join(' '), content].filter(Boolean).join('\n\n') : content;
     if (body.computerUseRequested !== undefined && typeof body.computerUseRequested !== 'boolean') {
       throw nativeApiError('ZEUS_COMPUTER_USE_REQUEST_INVALID', 'computerUseRequested 必须是布尔值。');
     }
@@ -2295,13 +2295,15 @@ export function createConversationApplicationOperations(dependencies: Conversati
               // 跨会话延续时保留媒体，由模型接口返回实际支持结果。
               media: true,
               contextWindow: resolvedExecutionRoute.historyWindow,
-              currentInputUtf8Bytes: Buffer.byteLength(providerContent, 'utf8') + Buffer.byteLength(JSON.stringify({ attachments, browserComments }), 'utf8'),
+              currentInputUtf8Bytes: Buffer.byteLength(appendConversationResourceContext(providerContent, browserCommentContent, browserComments, conversationContext), 'utf8') + Buffer.byteLength(JSON.stringify({ attachments, browserComments }), 'utf8'),
             },
             userHistoryContent: {
               text: providerContent,
               ...(displayText ? { displayText } : {}),
+              ...(typeof composerDraft === 'string' ? { composerDraft } : {}),
               attachments,
               browserComments,
+              ...(browserCommentContent ? { browserCommentContent } : {}),
               ...(conversationContext ? { conversationContext } : {}),
             },
           })
@@ -2343,6 +2345,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
             submissionId: reservedSubmissionId ?? `conversation_submission_${createHash('sha256').update(`${stableOperationId}\0pi-queued`).digest('hex').slice(0, 24)}`,
             content: providerContent,
             ...(displayText ? { displayText } : {}),
+            ...(typeof composerDraft === 'string' ? { composerDraft } : {}),
             model: { sourceId: effectiveModelSourceId, modelId: effectiveModel, displayName: null },
             ...(selectedEffort ? { thinkingLevel: selectedEffort } : {}),
             workMode: collaborationMode ?? conversation.collaborationMode,
@@ -2370,6 +2373,8 @@ export function createConversationApplicationOperations(dependencies: Conversati
           conversation,
           submissionId: `conversation_submission_${createHash('sha256').update(`${stableOperationId}\0pi-steer`).digest('hex').slice(0, 24)}`,
           content,
+          ...(displayText ? { displayText } : {}),
+          ...(typeof composerDraft === 'string' ? { composerDraft } : {}),
           expectedTurnId: expectedTurnId!,
           idempotencyKey,
           clientUserMessageId,
@@ -2412,6 +2417,10 @@ export function createConversationApplicationOperations(dependencies: Conversati
             taskTitle: task.title,
             prompt: providerContent,
             ...(displayText ? { displayText } : {}),
+            ...(typeof composerDraft === 'string' ? { composerDraft } : {}),
+            browserComments,
+            ...(browserCommentContent ? { browserCommentContent } : {}),
+            ...(conversationContext ? { conversationContext } : {}),
             model: effectiveModel,
             modelSourceId: effectiveModelSourceId,
             ...(selectedEffort ? { effort: selectedEffort } : {}),
@@ -2442,6 +2451,10 @@ export function createConversationApplicationOperations(dependencies: Conversati
           projectLocalPath: executionRoot,
           prompt: providerContent,
           ...(displayText ? { displayText } : {}),
+          ...(typeof composerDraft === 'string' ? { composerDraft } : {}),
+          browserComments,
+          ...(browserCommentContent ? { browserCommentContent } : {}),
+          ...(conversationContext ? { conversationContext } : {}),
           model: effectiveModel,
           modelSourceId: effectiveModelSourceId,
           ...(selectedEffort ? { effort: selectedEffort } : {}),
@@ -2502,6 +2515,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
           ...(conversationContext ? { conversationContext } : {}),
           expectedTurnId,
           ...(displayText ? { displayText } : {}),
+          ...(typeof composerDraft === 'string' ? { composerDraft } : {}),
           ...(selectedModel ? { model: selectedModel } : {}),
           ...(selectedEffort ? { effort: selectedEffort } : {}),
           ...(requestedServiceTier.present ? { serviceTier: selectedServiceTier ?? null } : {}),
@@ -3053,7 +3067,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
       throw nativeApiError('ZEUS_INVALID_DELIVERY_CONFLICT', '冲突 Skill 必须与本次交付授权一致。');
     if (skillReferences.length > 0 && !zeusSkillService) throw nativeApiError('ZEUS_SKILLS_UNAVAILABLE', '当前执行宿主不支持 Zeus Skill。');
     const skills = zeusSkillService ? await Promise.all(skillReferences.map((reference) => zeusSkillService.resolve({ cwd: project.localPath, skillId: reference.id }))) : [];
-    const providerContent = skills.length > 1 ? `${skills.map((skill) => `$${skill.name}`).join(' ')}\n\n${content}` : content;
+    const providerContent = skills.length > 1 ? [skills.map((skill) => `$${skill.name}`).join(' '), content].filter(Boolean).join('\n\n') : content;
     /** 初始分支继续按首条输入生成，独立于界面上临时标题的长度。 */
     const initialTitle = (displayText || providerContent).slice(0, 120);
     if (body.computerUseRequested !== undefined && typeof body.computerUseRequested !== 'boolean') throw nativeApiError('ZEUS_COMPUTER_USE_REQUEST_INVALID', 'computerUseRequested 必须是布尔值。');
@@ -4398,7 +4412,7 @@ export function createConversationApplicationOperations(dependencies: Conversati
         /** 首发与恢复使用相同的服务端解析目录。 */
         const executionCwd = inheritedCwd ?? project.localPath;
         const skills = inheritedCwd && zeusSkillService ? await Promise.all(skillReferences.map((reference) => zeusSkillService.resolve({ cwd: executionCwd, skillId: reference.id }))) : projectSkills;
-        const providerContent = skills.length > 1 ? `${skills.map((skill) => `$${skill.name}`).join(' ')}\n\n${content}` : content;
+        const providerContent = skills.length > 1 ? [skills.map((skill) => `$${skill.name}`).join(' '), content].filter(Boolean).join('\n\n') : content;
         nativeOperation = await startNativeTaskConversationFromPlan({
           agentKind: selectedAgentKind,
           conversationId: reservation.conversationId,

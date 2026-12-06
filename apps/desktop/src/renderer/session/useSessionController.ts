@@ -7,7 +7,7 @@ import { conversationSnapshotV2StructureGeneration, reasoningTextSource, userFac
 import type { ConversationTranscriptEnvelope, ConversationTranscriptPlacementBatch, ConversationNavigationSnapshot } from '@zeus/shared';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ConversationControllerRetentionContext, ConversationVisibilityContext } from './ConversationWorkspaceCache.js';
-import { mergeBrowserSubmissions, serializeBrowserComments, type ConversationContextDraft, emptyConversationContextDraft, hasConversationContext, serializeConversationContext, type ZeusBrowserPreparedSubmission } from '@zeus/shared';
+import { mergeBrowserSubmissions, serializeBrowserComments, type ConversationContextDraft, emptyConversationContextDraft, hasConversationContext, type ZeusBrowserPreparedSubmission } from '@zeus/shared';
 import { createInitialSessionState, durableUserMessageIdentity, sessionReducer, sessionTranscriptEntryId } from './sessionReducer.js';
 import {
   type CodexConversationCapabilities,
@@ -3988,7 +3988,8 @@ export function createSessionController(options: CreateSessionControllerOptions)
       const contextDisplayText = contextDraft.codeComments.length ? '代码评论' : contextDraft.responseAnnotations.length ? '回答评论' : '';
       /** 展示正文只从真实输入来源派生，不能给纯附件消息伪造评论文案。 */
       const displayText = appliedSettings?.displayText?.trim() || draft.trim() || (browserSubmission ? `Browser comments (${browserSubmission.commentIds.length})` : '') || contextDisplayText;
-      const content = [appliedSettings?.promptText?.trim() ?? draft.trim(), browserSubmission?.content.trim(), serializeConversationContext(contextDraft)].filter(Boolean).join('\n\n');
+      // 只传递用户原始正文或命令提示词；批注与引用由服务端在发给模型前统一拼装，避免污染气泡。
+      const content = appliedSettings?.promptText?.trim() ?? draft.trim();
       const fingerprint = sendFingerprint({
         content,
         displayText,

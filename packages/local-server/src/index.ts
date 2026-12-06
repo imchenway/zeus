@@ -2507,6 +2507,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       if (persisted.internalOperation === true && head.idempotencyKey.startsWith('connection-retry:')) await resumeFailedAgentWork?.(head);
       const content = typeof persisted.text === 'string' ? persisted.text : '';
       const displayText = typeof persisted.displayText === 'string' ? persisted.displayText : undefined;
+      const composerDraft = typeof persisted.composerDraft === 'string' ? persisted.composerDraft : undefined;
       const attachments = Array.isArray(persisted.attachments) ? persisted.attachments : [];
       const taskPushLayout = readNativeSubmissionTaskPushLayout(head);
       const browserComments = Array.isArray(persisted.browserComments) ? persisted.browserComments.filter(isNativeApiRecord) : [];
@@ -2650,9 +2651,11 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         userHistoryContent: {
           text: content,
           ...(displayText ? { displayText } : {}),
+          ...(composerDraft !== undefined ? { composerDraft } : {}),
           attachments,
           ...(taskPushLayout ? { taskPushLayout } : {}),
           browserComments,
+          ...(browserCommentContent ? { browserCommentContent } : {}),
           ...(conversationContext ? { conversationContext } : {}),
         },
       });
@@ -2670,6 +2673,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
             cwd: executionRoot,
             prompt: content,
             ...(displayText ? { displayText } : {}),
+            ...(composerDraft !== undefined ? { composerDraft } : {}),
             ...(typeof persisted.goalObjective === 'string' ? { goalObjective: persisted.goalObjective } : {}),
             model: { sourceId: isAcpAgentKind(frozen.runtimeKind) ? frozen.runtimeKind : frozen.connectionId, modelId: frozen.modelId, displayName: null },
             ...(frozen.effort ? { thinkingLevel: frozen.effort } : {}),
@@ -2692,6 +2696,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
             submissionId: head.id,
             content,
             ...(displayText ? { displayText } : {}),
+            ...(composerDraft !== undefined ? { composerDraft } : {}),
             model: { sourceId: isAcpAgentKind(frozen.runtimeKind) ? frozen.runtimeKind : frozen.connectionId, modelId: frozen.modelId, displayName: null },
             ...(frozen.effort ? { thinkingLevel: frozen.effort } : {}),
             permissionMode: frozen.permissionMode as 'read-only' | 'auto' | 'auto-review' | 'full-access',
@@ -2884,9 +2889,11 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
             userHistoryContent: {
               text: typeof persisted.text === 'string' ? persisted.text : '',
               ...(typeof persisted.displayText === 'string' ? { displayText: persisted.displayText } : {}),
+              ...(typeof persisted.composerDraft === 'string' ? { composerDraft: persisted.composerDraft } : {}),
               ...(Array.isArray(persisted.attachments) ? { attachments: persisted.attachments } : {}),
               ...(isNativeApiRecord(persisted.taskPushLayout) ? { taskPushLayout: persisted.taskPushLayout } : {}),
               ...(Array.isArray(persisted.browserComments) ? { browserComments: persisted.browserComments } : {}),
+              ...(typeof persisted.browserCommentContent === 'string' ? { browserCommentContent: persisted.browserCommentContent } : {}),
               ...(isNativeApiRecord(persisted.conversationContext) ? { conversationContext: persisted.conversationContext } : {}),
               ...(isNativeApiRecord(persisted.questionAnswer) ? { questionAnswer: persisted.questionAnswer } : {}),
             },

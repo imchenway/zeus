@@ -856,9 +856,11 @@ function matchingCompleteContent(previous: NativeSessionItemBuffer | undefined, 
   const projectedHandle = stringValue(projected.payload.v2ContentHandle);
   if (!projectedHandle) return null;
   if (previous.payload.v2ContentKind === contentKind && previous.payload.v2ContentCompleteHandle === projectedHandle && previous.payload.v2ContentTruncated === false) return previous;
-  // 同一内容修订下，实时通道已经落地的完整正文可直接接管截断快照句柄，避免重复拉取与闪烁。
+  // 同一内容修订下，实时通道已经落地的完整正文可直接接管截断快照句柄，避免重复拉取与闪烁；用户消息仍需按句柄还原批注等结构化字段。
   const previousComplete = previous.payload.v2ContentTruncated !== true && previous.payload.v2PayloadTruncated !== true && previous.payload.v2TextTruncated !== true;
-  return contentKind === 'model_history' && previousComplete && Boolean(previous.text) && Boolean(previous.transcript) && Boolean(projectedTranscript) && transcriptContentRevision(previous.transcript) > 0 ? previous : null;
+  return contentKind === 'model_history' && !isUserMessageItem(previous) && previousComplete && Boolean(previous.text) && Boolean(previous.transcript) && Boolean(projectedTranscript) && transcriptContentRevision(previous.transcript) > 0
+    ? previous
+    : null;
 }
 
 /** 合并权威投影时保留已按句柄读取的完整正文或过程详情。 */
@@ -867,7 +869,10 @@ function preserveCompleteContentPayload(payload: Record<string, unknown>, comple
     ...payload,
     ...(completeContent.payload.content !== undefined ? { content: completeContent.payload.content } : typeof payload.content === 'string' ? { content: completeContent.text } : {}),
     ...(completeContent.payload.detail !== undefined ? { detail: completeContent.payload.detail } : {}),
+    ...(completeContent.payload.displayText !== undefined ? { displayText: completeContent.payload.displayText } : {}),
+    ...(completeContent.payload.composerDraft !== undefined ? { composerDraft: completeContent.payload.composerDraft } : {}),
     ...(completeContent.payload.attachments !== undefined ? { attachments: completeContent.payload.attachments } : {}),
+    ...(completeContent.payload.browserComments !== undefined ? { browserComments: completeContent.payload.browserComments } : {}),
     ...(completeContent.payload.taskPushLayout !== undefined ? { taskPushLayout: completeContent.payload.taskPushLayout } : {}),
     ...(completeContent.payload.conversationContext !== undefined ? { conversationContext: completeContent.payload.conversationContext } : {}),
     v2ContentTruncated: false,
@@ -1819,9 +1824,13 @@ function mergeStableUserMessagePresentation(previous: Record<string, unknown> | 
   return {
     ...next,
     ...(next.submissionId === undefined && previous.submissionId !== undefined ? { submissionId: previous.submissionId } : {}),
+    ...(next.displayText === undefined && previous.displayText !== undefined ? { displayText: previous.displayText } : {}),
+    ...(next.composerDraft === undefined && previous.composerDraft !== undefined ? { composerDraft: previous.composerDraft } : {}),
     ...(next.questionAnswer === undefined && previous.questionAnswer !== undefined ? { questionAnswer: previous.questionAnswer } : {}),
     ...(next.taskPushLayout === undefined && previous.taskPushLayout !== undefined ? { taskPushLayout: previous.taskPushLayout } : {}),
     ...(next.attachments === undefined && previous.attachments !== undefined ? { attachments: previous.attachments } : {}),
+    ...(next.browserComments === undefined && previous.browserComments !== undefined ? { browserComments: previous.browserComments } : {}),
+    ...(next.conversationContext === undefined && previous.conversationContext !== undefined ? { conversationContext: previous.conversationContext } : {}),
     ...(next.routeSwitch === undefined && previous.routeSwitch !== undefined ? { routeSwitch: previous.routeSwitch } : {}),
   };
 }

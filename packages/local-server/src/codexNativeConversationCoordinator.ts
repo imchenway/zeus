@@ -1876,11 +1876,13 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     return {
       inputOrigin: 'zeus_local',
       ...(typeof input.displayText === 'string' && input.displayText.trim() ? { displayText: input.displayText } : {}),
+      ...projectSubmissionComposerDraft(input),
       ...(isRecord(input.taskPushLayout) && input.taskPushLayout.kind === 'task_push' ? { taskPushLayout: input.taskPushLayout } : {}),
       ...(input.origin === 'implement_plan' ? { origin: input.origin } : {}),
       ...(typeof input.planItemId === 'string' ? { planItemId: input.planItemId } : {}),
       ...(typeof input.requestAnswerId === 'string' ? { requestAnswerId: input.requestAnswerId } : {}),
       ...(isRecord(input.questionAnswer) ? { questionAnswer: input.questionAnswer } : {}),
+      ...(Array.isArray(input.browserComments) && input.browserComments.length ? { browserComments: input.browserComments } : {}),
       ...(isRecord(input.conversationContext) ? { conversationContext: input.conversationContext } : {}),
     };
   }

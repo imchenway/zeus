@@ -138,11 +138,11 @@ const modelHistoryVisibleContentSql = `COALESCE(
   CASE
   WHEN conversation_model_history.role = 'user' AND json_valid(content_json)
    AND json_array_length(content_json, '$.browserComments') > 0 AND ${modelHistoryEmptyBrowserDraftSql}
-    THEN json_set(content_json, '$.text', COALESCE(${modelHistoryUserDisplayTextSql}, json_extract(content_json, '$.text')), '$.composerDraft', '')
+    THEN json_remove(json_set(content_json, '$.text', COALESCE(${modelHistoryUserDisplayTextSql}, json_extract(content_json, '$.text')), '$.composerDraft', ''), '$.browserCommentContent')
   WHEN conversation_model_history.role = 'user'
    AND json_valid(content_json)
    AND ${modelHistoryUserDisplayTextSql} IS NOT NULL
-    THEN json_set(content_json, '$.text', ${modelHistoryUserDisplayTextSql})
+    THEN json_remove(json_set(content_json, '$.text', ${modelHistoryUserDisplayTextSql}), '$.browserCommentContent')
   WHEN conversation_model_history.role = 'user'
    AND json_valid(content_json)
    AND (
@@ -151,7 +151,7 @@ const modelHistoryVisibleContentSql = `COALESCE(
      OR json_type(content_json, '$.conversationContext') = 'object'
      OR json_type(content_json, '$.browserComments') = 'array'
    )
-    THEN content_json
+    THEN json_remove(content_json, '$.browserCommentContent')
   WHEN json_valid(content_json) AND json_type(content_json, '$.text') = 'text'
     THEN json_extract(content_json, '$.text')
   ELSE ${modelHistoryContentWithToolProjectionSql('conversation_model_history')}
