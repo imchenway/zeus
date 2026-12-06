@@ -21,7 +21,7 @@ import { ToolboxIcon as Toolbox } from '@phosphor-icons/react/dist/csr/Toolbox';
 import { GlobeSimpleIcon as GlobeSimple } from '@phosphor-icons/react/dist/csr/GlobeSimple';
 import { DesktopIcon as Desktop } from '@phosphor-icons/react/dist/csr/Desktop';
 import { CubeIcon as Cube } from '@phosphor-icons/react/dist/csr/Cube';
-import { activityOutcome, activityOutcomeLabel, nativeActivityTitle, nativeActivityTool } from './activityPresentation.js';
+import { activityOutcome, activityOutcomeLabel, isAcpActivityPayload, nativeActivityTitle, nativeActivityTool, stripAcpCommandOutput } from './activityPresentation.js';
 import type { ConversationFileLocation, ConversationOpenTarget, ConversationResource, ConversationResourcePreview, ConversationTurnUsage } from '@zeus/shared';
 import { ConversationResourceCards, defaultOpenTarget, isImageResource } from './ConversationResources.js';
 import { isAssistantDeliverableItem, type NativeConversationToolResultPage, type NativePendingRequest, type NativeSessionItemBuffer, type NativeTurnPlanSnapshot, type NativeTurnSnapshot } from './sessionTypes.js';
@@ -405,6 +405,7 @@ const ActivityItemRow = memo(function ActivityItemRow(props: {
                 detail={detail}
                 toolResult={toolResult}
                 outcome={outcome}
+                acpCommand={isAcpCommandItem(props.item)}
                 images={images}
                 loadingTruncated={props.item.payload.v2ContentTruncated === true}
                 language={props.language}
@@ -435,6 +436,7 @@ function ActivityItemDetailBody(props: {
   detail: ReturnType<typeof activityItemDetail>;
   toolResult: ActivityToolResult | null;
   outcome: ReturnType<typeof activityOutcome>;
+  acpCommand: boolean;
   images: ConversationResource[];
   loadingTruncated: boolean;
   language: SessionUiLanguage;
@@ -446,7 +448,8 @@ function ActivityItemDetailBody(props: {
   const failed = props.outcome === 'failed';
   const command = props.detail?.command ?? null;
   const cwd = props.detail?.cwd ?? null;
-  const hasOutput = Boolean(props.detail?.output || props.toolResult);
+  /** 仅存在真实输出正文或未读完的截断分页时展示输出视图，空输出直接回退展示命令。 */
+  const hasOutput = Boolean(props.detail?.output || props.toolResult?.projectionTruncated);
   const commandLines = command ? command.split(/\r?\n/u).length : 0;
   /** 长命令且有输出时使用顶栏切签，默认先展示输出或报错，避免脚本占满整屏。 */
   const useTabs = Boolean(command && hasOutput && (commandLines > DETAIL_TAB_COMMAND_LINE_LIMIT || command.length > DETAIL_TAB_COMMAND_CHAR_LIMIT));
@@ -454,7 +457,7 @@ function ActivityItemDetailBody(props: {
   const [copiedTarget, setCopiedTarget] = useState<'command' | 'output' | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   /** 同步记录分页后的最新输出正文，供顶栏复制按钮直接读取。 */
-  const resolvedOutputRef = useRef<string | null>(props.detail?.output ?? props.toolResult?.projection ?? null);
+  const resolvedOutputRef = useRef<string | null>(props.detail?.output ?? null);
   useEffect(
     () => () => {
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
@@ -468,7 +471,7 @@ function ActivityItemDetailBody(props: {
   const outputVisible = activeView !== 'command';
 
   function copyContent(target: 'command' | 'output') {
-    const text = target === 'command' ? (command ?? '') : resolvedOutputRef.current || props.detail?.output || props.toolResult?.projection || '';
+    const text = target === 'command' ? (command ?? '') : resolvedOutputRef.current || props.detail?.output || '';
     if (!text) return;
     void navigator.clipboard?.writeText(text).catch(() => undefined);
     setCopiedTarget(target);
@@ -566,6 +569,7 @@ function ActivityItemDetailBody(props: {
           failed={failed}
           stacked={activeView === 'both'}
           visible={outputVisible}
+          stripAcpHeader={props.acpCommand}
           resolvedOutputRef={resolvedOutputRef}
           onLoadToolResult={props.onLoadToolResult}
         />
@@ -584,6 +588,7 @@ function ActivityItemOutput(props: {
   failed?: boolean;
   stacked?: boolean;
   visible?: boolean;
+  stripAcpHeader?: boolean;
   resolvedOutputRef?: { current: string | null };
   onLoadToolResult?: (handle: string, offset?: number) => Promise<NativeConversationToolResultPage>;
 }) {
@@ -614,12 +619,13 @@ function ActivityItemOutput(props: {
   );
   /** 输出正文只在投影或已读页变化时合并，滚动不重复解析协议。 */
   const outputText = useMemo(() => {
-    /** 已读正文不足投影长度时继续保留投影，避免首个完整页使内容缩短。 */
-    const projected = normalizeActivityToolText(props.output ?? props.toolResult?.projection ?? '').text ?? '';
-    /** 远端页按偏移连接后再提取工具正文。 */
-    const loaded = normalizeActivityToolText(pages.map((page) => page.text).join('')).text ?? '';
+    const cleanOutput = (value: string | null) => (value && props.stripAcpHeader ? stripAcpCommandOutput(value) : (value ?? ''));
+    /** props.output 已在详情投影阶段剥离过 ACP 包装头，此处不再重复剥离。 */
+    const projected = props.output !== null ? (normalizeActivityToolText(props.output).text ?? '') : cleanOutput(normalizeActivityToolText(props.toolResult?.projection ?? '').text);
+    /** 远端页按偏移连接后再提取并剥离工具正文。 */
+    const loaded = cleanOutput(normalizeActivityToolText(pages.map((page) => page.text).join('')).text);
     return { text: pages.at(-1)?.nextOffset === null || loaded.length >= projected.length ? loaded : projected, loadedCharacters: loaded.length, projectedCharacters: projected.length };
-  }, [pages, props.output, props.toolResult?.projection]);
+  }, [pages, props.output, props.stripAcpHeader, props.toolResult?.projection]);
   /** 已读完整页优先，首段正文尚未追上投影时保留原有可见内容。 */
   const sourceOutput = outputText.text;
   if (props.resolvedOutputRef) props.resolvedOutputRef.current = sourceOutput;
@@ -1604,6 +1610,12 @@ function activityItemIcon(item: NativeSessionItemBuffer) {
   return Toolbox;
 }
 
+/** 仅对 ACP 命令条目剥离固定输出包装头，不影响普通工具与非 ACP 运行时。 */
+function isAcpCommandItem(item: Pick<NativeSessionItemBuffer, 'type' | 'payload' | 'protocolFamily'>): boolean {
+  const type = normalizeType(item.type);
+  return (type === 'commandexecution' || type === 'command') && isAcpActivityPayload(item.payload, item.protocolFamily);
+}
+
 /** 预览字段为空时仍保留不可变详情句柄的展开入口，点击后才读取全文。 */
 function activityItemDetail(item: NativeSessionItemBuffer): {
   command: string | null;
@@ -1624,12 +1636,15 @@ function activityItemDetail(item: NativeSessionItemBuffer): {
         .map((part) => primitive(part.text) ?? '')
         .join('\n')
     : null;
-  const output = primitive(item.payload.aggregatedOutput ?? item.payload.output ?? item.payload.stdout ?? item.payload.stderr) ?? activityToolResult(item)?.projection ?? nativeOutput ?? presentationLiveText(item);
+  const toolResult = activityToolResult(item);
+  const rawOutput = primitive(item.payload.aggregatedOutput ?? item.payload.output ?? item.payload.stdout ?? item.payload.stderr) ?? toolResult?.projection ?? nativeOutput ?? presentationLiveText(item);
+  const cleanedOutput = rawOutput && isAcpCommandItem(item) ? stripAcpCommandOutput(rawOutput) : rawOutput;
+  const output = cleanedOutput && cleanedOutput.trim() ? cleanedOutput : null;
   /** 正常完成不增加冗余字段，异常退出保留准确整数。 */
   const exitCode = Number.isInteger(item.payload.exitCode) && item.payload.exitCode !== 0 ? (item.payload.exitCode as number) : null;
   /** 历史长记录可能在命令字段前截断，缺少预览不代表没有可读取的详情。 */
   const deferredDetail = item.payload.v2ContentTruncated === true && typeof item.payload.v2ContentHandle === 'string' && Boolean(item.payload.v2ContentHandle);
-  return command || cwd || output || exitCode !== null || deferredDetail || activityToolResult(item) ? { command, cwd, output, exitCode } : null;
+  return command || cwd || output || exitCode !== null || deferredDetail || toolResult?.projectionTruncated ? { command, cwd, output, exitCode } : null;
 }
 
 function commandActionTitle(item: NativeSessionItemBuffer, language: SessionUiLanguage): string | null {

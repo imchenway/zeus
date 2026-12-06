@@ -2,7 +2,7 @@ import { isAcpAgentKind } from '@zeus/shared';
 import type { NativeSessionItemBuffer } from './sessionTypes.js';
 
 /** 展示只读取真实调用与结果，不改变执行状态或历史身份。 */
-type ActivityItem = Pick<NativeSessionItemBuffer, 'payload' | 'status'> & Partial<Pick<NativeSessionItemBuffer, 'type'>>;
+type ActivityItem = Pick<NativeSessionItemBuffer, 'payload' | 'status'> & Partial<Pick<NativeSessionItemBuffer, 'type' | 'protocolFamily'>>;
 
 /** 已结束的工具也可能等待用户操作，不能统一写成成功。 */
 export type ActivityOutcome = 'running' | 'completed' | 'failed' | 'cancelled' | 'terminated' | 'no_matches' | 'waiting' | 'observe' | 'unknown';
@@ -57,7 +57,7 @@ export function activityOutcome(item: ActivityItem): ActivityOutcome {
   /** 明确的取消状态优先于取消时产生的非零退出码。 */
   if (['cancelled', 'canceled', 'interrupted'].includes(item.status) || ['cancelled', 'canceled', 'interrupted'].includes(status)) return 'cancelled';
   /** ACP 的轮次可能先于工具结果结束，界面继续区分结果未知和命令失败。 */
-  if (isAcpAgentKind(item.payload.provider) && item.payload.outcome === 'outcome_unknown') return 'unknown';
+  if (isAcpActivityPayload(item.payload, item.protocolFamily) && item.payload.outcome === 'outcome_unknown') return 'unknown';
   /** 只解释命令的标准 SIGINT/SIGTERM 退出码，不推断正常清理或运行成功。 */
   const commandType = item.type?.toLowerCase();
   /** 只有命令可以使用进程退出语义，其他工具仍按真实调用结果展示。 */
@@ -73,7 +73,7 @@ export function activityOutcome(item: ActivityItem): ActivityOutcome {
     item.payload.error == null
   )
     return 'terminated';
-  if (command && noMatchSearch(item.payload)) return 'no_matches';
+  if (command && noMatchSearch(item.payload, item.protocolFamily)) return 'no_matches';
   if (item.status === 'failed' || status === 'failed' || item.payload.success === false || item.payload.isError === true || (typeof item.payload.exitCode === 'number' && item.payload.exitCode !== 0)) return 'failed';
   if (item.status === 'unknown' || result.outcome === 'unknown' || record(result.action).outcome === 'unknown' || ['timed_out', 'observation_failed'].includes(String(record(result.confirmation).status)) || status === 'unknown')
     return 'unknown';
@@ -97,8 +97,21 @@ export function activityOutcome(item: ActivityItem): ActivityOutcome {
   return item.status === 'completed' ? 'completed' : 'running';
 }
 
-/** ACP 运行时在命令退出码为 1 且无输出时会附带固定说明文案。 */
-const acpEmptyExit1OutputPattern = /^Command exited with code 1\.\r?\n+No output from the command\.?$/u;
+/** ACP 命令结果会在正文前附带耗时、退出码与固定分段头，展示和空输出判定共用同一剥离规则。 */
+const acpCommandEmptyOutputPattern = /^(?:Duration:[^\r\n]+\r?\n+)?Command exited with code -?\d+\.(?:\r?\n+No output from the command\.?)?[ \t]*(?:\r?\n)*$/u;
+const acpCommandOutputPrefixPattern = /^(?:Duration:[^\r\n]+\r?\n+)?Command exited with code -?\d+\.\r?\n+Command output:[ \t]*(?:\r?\n|$)/u;
+
+/** 识别 ACP 协议产生的活动载荷，避免误剥离普通工具正文。 */
+export function isAcpActivityPayload(payload: Record<string, unknown>, protocolFamily?: string | null): boolean {
+  const family = payload.protocolFamily ?? protocolFamily;
+  return isAcpAgentKind(payload.provider) || family === 'antigravity_acp' || family === 'grok_acp';
+}
+
+/** 剥离 ACP 重复包装头，仅保留真实命令输出正文。 */
+export function stripAcpCommandOutput(value: string): string {
+  if (acpCommandEmptyOutputPattern.test(value)) return '';
+  return value.replace(acpCommandOutputPrefixPattern, '');
+}
 
 /** 仅允许字面切目录前置，排除无参、cd - 与额外选项。 */
 function isLiteralCdCommand(argv: readonly string[]): boolean {
@@ -152,21 +165,21 @@ function parseLiteralAndChain(value: string): string[][] | null {
   return commands;
 }
 
-/** 判断单条输出是否确认无实际命令内容；ACP 兼容退出码 1 的空输出说明文案。 */
+/** 判断单条输出是否确认无实际命令内容；ACP 先剥离固定包装头再判空。 */
 function isEmptySearchOutput(value: unknown, acp: boolean): boolean {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
-  return trimmed === '' || (acp && acpEmptyExit1OutputPattern.test(trimmed));
+  return trimmed === '' || (acp && stripAcpCommandOutput(trimmed).trim() === '');
 }
 
 /** 只将已结束、完整输出为空的搜索命令退出 1 解释为无匹配，保留原始退出码和失败记录。 */
-function noMatchSearch(payload: Record<string, unknown>): boolean {
+function noMatchSearch(payload: Record<string, unknown>, protocolFamily?: string | null): boolean {
   if (payload.exitCode !== 1 || payload.error != null || payload.v2ContentTruncated === true || !noMatchSearchCommand(payload.command)) return false;
   /** Pi 受管 bash 返回完整结构化进程结果，不能把 JSON 元信息当成命令输出。 */
   const managed = payload.toolName === 'bash' ? record(payload.output) : {};
   if (typeof managed.processId === 'string' && typeof managed.output === 'string') return managed.exitCode === 1 && managed.hasMore === false && managed.output.trim() === '';
   /** Codex 终态空输出允许显式为 null；ACP 兼容空输出包装文案；字段缺失仍不能当作无匹配。 */
-  const acp = isAcpAgentKind(payload.provider) || payload.protocolFamily === 'antigravity_acp' || payload.protocolFamily === 'grok_acp';
+  const acp = isAcpActivityPayload(payload, protocolFamily);
   const output = [payload.aggregatedOutput, payload.output, payload.stdout, payload.stderr];
   return (payload.aggregatedOutput === null || output.some((value) => typeof value === 'string')) && output.every((value) => value == null || isEmptySearchOutput(value, acp));
 }
