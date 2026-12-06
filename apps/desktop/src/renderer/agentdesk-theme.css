@@ -2547,6 +2547,7 @@ body:has(.macos-ai-app.zeus-shell) {
     .workspace-view-project-sessions .session-thread-header:not(.session-context-sidecar .session-thread-header),
     .workspace-view-project-tasks,
     .workspace-view-project-code,
+    .workspace-view-settings,
     .digital-team-header,
     .project-tools-layout[data-tool-full-width='true']
   )

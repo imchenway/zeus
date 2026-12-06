@@ -316,6 +316,8 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     setRuntimeSearchQuery,
     setRuntimeShowArchived,
     setSettingsCategory,
+    goBackSettings,
+    settingsHistory,
     setSourceWorkspaceDirty,
     setSessionDrawerTarget,
     setTaskCreateForm,
@@ -737,6 +739,15 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     .filter((group) => group.items.length > 0);
   const visibleSettingsItems = visibleSettingsGroups.flatMap((group) => group.items);
   const settingsNavigationTabStop = visibleSettingsItems.some(([id]) => id === settingsCategory) ? settingsCategory : visibleSettingsItems[0]?.[0];
+  /** 顶栏单按钮返回文案：有设置内历史时提示上一分类，否则返回应用。 */
+  const previousSettingsCategory = (() => {
+    for (let index = settingsHistory.length - 1; index >= 0; index -= 1) {
+      if (settingsHistory[index] !== settingsCategory) return settingsHistory[index];
+    }
+    return undefined;
+  })();
+  const previousSettingsLabel = previousSettingsCategory ? settingsGroups.flatMap((group) => group.items).find(([id]) => id === previousSettingsCategory)?.[1] : undefined;
+  const settingsReturnTarget = props.shellNavigation?.settingsReturnTarget ?? 'projects';
   const upstreamMainLayout = appShellSettings.mainLayout === 'upstream';
   const projectWorkspaceNavigationVisible = !upstreamMainLayout && Boolean(selectedProject);
   /** 会话使用项目/会话来源列表；其他模式由各自工作区提供紧邻活动栏的上下文导航。 */
@@ -2290,10 +2301,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
               <section className="workspace-view workspace-view-settings settings-reference-shell" aria-label={settingsWorkspaceCopy.viewAria}>
                 <aside className="settings-sidebar-shell" aria-label={settingsWorkspaceCopy.categoryListAria} style={{ '--zeus-sidebar-brand-inset': isMacOSPlatform() ? '76px' : '14px' } as CSSProperties}>
                   <div className="settings-sidebar-topbar">
-                    <Button unstyled type="button" className="settings-return-button" onClick={() => handleMainNavigate(props.shellNavigation?.settingsReturnTarget ?? 'projects')}>
-                      <span aria-hidden="true">←</span>
-                      <span>{settingsWorkspaceCopy.returnToApp}</span>
-                    </Button>
+                    <strong className="settings-sidebar-title">{settingsWorkspaceCopy.viewAria}</strong>
                   </div>
                   <span className="settings-query-field">
                     <MagnifyingGlass aria-hidden="true" weight="regular" />
@@ -2348,8 +2356,22 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                   </nav>
                   {visibleSettingsItems.length === 0 ? <p role="status">{appShellSettings.appLanguage === 'zh-CN' ? '没有匹配的设置分段' : 'No matching settings sections'}</p> : null}
                 </aside>
-                <section key={settingsCategory} id={settingsPanelId} role="tabpanel" tabIndex={0} className="settings-detail-pane" aria-labelledby={`${settingsPanelId}-${settingsCategory}`}>
-                  <div className="settings-content-column">
+                <section className="settings-detail-pane" aria-label={settingsWorkspaceCopy.detailPaneAria}>
+                  <header className="settings-detail-topbar">
+                    <Button
+                      unstyled
+                      type="button"
+                      className="settings-return-button"
+                      onClick={() => {
+                        if (!goBackSettings()) handleMainNavigate(settingsReturnTarget);
+                      }}
+                    >
+                      <span aria-hidden="true">←</span>
+                      <span>{previousSettingsLabel ? settingsWorkspaceCopy.returnToSection(previousSettingsLabel) : settingsWorkspaceCopy.returnToApp}</span>
+                    </Button>
+                  </header>
+                  <div key={settingsCategory} id={settingsPanelId} role="tabpanel" tabIndex={0} className="settings-detail-scroll" aria-labelledby={`${settingsPanelId}-${settingsCategory}`}>
+                    <div className="settings-content-column">
                     {settingsCategory === 'general' ? <GeneralSettingsPane value={appShellSettings} client={props.nativeConversationClient?.settings ?? null} onChange={setAppShellSettings} /> : null}
                     {settingsCategory === 'agents' ? (
                       <GlobalAgentSettingsPane
@@ -2758,6 +2780,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
                         </section>
                       </section>
                     ) : null}
+                    </div>
                   </div>
                 </section>
               </section>
@@ -2773,9 +2796,9 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
             type="button"
             className={activeNavTarget === 'settings' ? 'is-active' : ''}
             aria-current={activeNavTarget === 'settings' ? 'page' : undefined}
-            aria-label={uiCopy.sidebar.settings}
-            data-icon-tooltip={uiCopy.sidebar.settings}
-            onClick={() => handleMainNavigate('settings')}
+            aria-label={activeNavTarget === 'settings' ? settingsWorkspaceCopy.returnToApp : uiCopy.sidebar.settings}
+            data-icon-tooltip={activeNavTarget === 'settings' ? settingsWorkspaceCopy.returnToApp : uiCopy.sidebar.settings}
+            onClick={() => handleMainNavigate(activeNavTarget === 'settings' ? settingsReturnTarget : 'settings')}
           >
             <GearSixIcon aria-hidden="true" weight="regular" />
           </Button>

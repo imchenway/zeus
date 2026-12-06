@@ -420,7 +420,7 @@ html[data-zeus-theme='dark'] .application-network-notice.macos-ai-app {
 }
 
 /* 设置内容在目标模块就绪后播放切换动画，旧页面等待期间保持可见。 */
-.macos-ai-app .settings-detail-pane > .settings-content-column {
+.macos-ai-app .settings-detail-scroll > .settings-content-column {
   animation: zeus-settings-content-enter var(--zeus-motion-duration-workspace) var(--zeus-motion-ease-out) both;
 }
 
@@ -1954,7 +1954,7 @@ html[data-zeus-theme='dark'] .application-network-notice.macos-ai-app {
   .macos-ai-app :where(.workspace-view-project-tasks, .workspace-view-project-git, .workspace-view-project-settings),
   .session-codex-parity-v1 .session-workspace-root,
   .macos-ai-app .project-code-mode-pane:not([hidden]),
-  .macos-ai-app .settings-detail-pane > .settings-content-column,
+  .macos-ai-app .settings-detail-scroll > .settings-content-column,
   .macos-ai-app .workspace-view-settings > .settings-sidebar-shell,
   .macos-ai-app [data-motion-surface='list-item'][data-motion-state='entering'],
   .macos-ai-app :where(.inline-status, .project-inline-recovery-row, .task-list-state-row),

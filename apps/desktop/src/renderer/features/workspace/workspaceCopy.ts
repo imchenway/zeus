@@ -841,6 +841,7 @@ export const languageCopy = {
       categoryListAria: '设置分段',
       detailPaneAria: '设置详情',
       returnToApp: '返回应用',
+      returnToSection: (label: string) => `返回${label}`,
       searchAria: '搜索设置',
       searchPlaceholder: '搜索设置...',
       sectionGroups: {
@@ -2063,6 +2064,7 @@ export const languageCopy = {
       categoryListAria: 'Settings sections',
       detailPaneAria: 'Settings detail',
       returnToApp: 'Back to app',
+      returnToSection: (label: string) => `Back to ${label}`,
       searchAria: 'Search settings',
       searchPlaceholder: 'Search settings...',
       sectionGroups: {

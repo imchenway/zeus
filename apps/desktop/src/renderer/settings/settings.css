@@ -78,10 +78,10 @@
   .settings-sidebar-shell {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 12px;
     min-block-size: 0;
     max-block-size: none;
-    padding: 64px 12px 20px;
+    padding: 56px 12px 20px;
     border-inline-end: 0;
     background: var(--zeus-source-list-bg);
     overflow: hidden;
@@ -90,20 +90,44 @@
     display: flex;
     align-items: center;
     flex: 0 0 auto;
+    block-size: 44px;
     min-inline-size: 0;
+    margin-inline: -12px;
+    padding-inline: 12px;
+    border-block-end: 1px solid var(--zeus-product-line-soft);
+  }
+  .settings-sidebar-title {
+    display: block;
+    min-inline-size: 0;
+    padding-inline-start: 4px;
+    color: var(--zeus-product-text);
+    font-size: 16px;
+    font-weight: 650;
+    line-height: 1.2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .settings-return-button {
-    align-self: start;
+    align-self: center;
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    max-inline-size: 100%;
+    min-inline-size: 0;
     min-block-size: 32px;
     padding: 0 10px;
     border: 0;
     background: transparent;
     color: var(--zeus-product-muted);
     font: inherit;
+    white-space: nowrap;
     cursor: pointer;
+  }
+  .settings-return-button > span:last-child {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .settings-return-button:hover:not(:disabled):not([aria-disabled='true']) {
     background: var(--zeus-source-list-hover);
@@ -186,7 +210,7 @@
     font-weight: 600;
   }
 
-  /* 安全间距放在滚动容器外，滚动后顶部按钮也不会进入窗口拖拽区。 */
+  /* 顶栏固定于滚动容器之外，滚屏时返回入口保持可见且不进入窗口拖拽区。 */
   .settings-detail-pane {
     display: flex;
     flex-direction: column;
@@ -199,6 +223,25 @@
     border: 0;
     border-radius: 0;
     box-shadow: none;
+    overflow: hidden;
+  }
+  .settings-detail-topbar {
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+    block-size: 44px;
+    min-inline-size: 0;
+    padding-inline: 16px;
+    border-block-end: 1px solid var(--zeus-product-line-soft);
+    background: var(--zeus-card-background);
+  }
+  .settings-detail-scroll {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: stretch;
+    min-inline-size: 0;
+    min-block-size: 0;
     overflow: auto;
     scrollbar-gutter: stable;
   }
@@ -2162,7 +2205,7 @@
       gap: 8px;
     }
     .settings-sidebar-shell {
-      padding: 64px 12px 12px;
+      padding: 56px 12px 12px;
       max-block-size: 220px;
       gap: 8px;
     }
@@ -2183,6 +2226,9 @@
     }
     .settings-detail-pane {
       margin-block-start: 0;
+    }
+    .settings-detail-topbar {
+      padding-inline: 12px;
     }
     .settings-content-column {
       padding: 20px 16px 40px;
@@ -2694,45 +2740,31 @@
   min-inline-size: 0;
 }
 
-/* 经典布局下设置页共享 48px 顶栏：左栏返回按钮与交通灯同行，右栏清零死白顶距。 */
+/* 经典布局下设置页共享 48px 通栏：左栏静态标题对齐主侧栏起点，右栏固定顶栏承载返回，三段底线贯通。 */
 .macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-sidebar-shell {
-  gap: 12px;
-  padding: 0 12px 20px;
+  padding-block-start: 0;
 }
 
 .macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-sidebar-topbar {
   block-size: var(--zeus-session-topbar-height);
-  border-block-end: 1px solid var(--zeus-product-line-soft);
-  box-sizing: border-box;
-  margin-inline: -12px;
   padding-inline: var(--zeus-sidebar-brand-inset, 76px) 10px;
 }
 
-.macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-return-button {
-  align-self: center;
-  max-inline-size: 100%;
-  min-inline-size: 0;
-  white-space: nowrap;
-}
-
-.macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-return-button > span:last-child {
-  min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-sidebar-title {
+  padding-inline-start: 6px;
 }
 
 .macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-detail-pane {
   margin-block-start: 0;
 }
 
-.macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-content-column {
-  padding-block-start: 28px;
+.macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-detail-topbar {
+  block-size: var(--zeus-session-topbar-height);
+  padding-inline: 16px calc(16px + var(--zeus-topbar-update-space));
 }
 
-@media (max-width: 1100px) {
-  .macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-content-column {
-    padding-inline-end: max(24px, calc(var(--zeus-topbar-update-space) + 8px));
-  }
+.macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-content-column {
+  padding-block-start: 28px;
 }
 
 @media (max-width: 640px) {
@@ -2745,13 +2777,18 @@
     padding-inline-end: calc(10px + var(--zeus-topbar-update-space));
   }
 
+  .macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-detail-topbar {
+    block-size: 44px;
+    padding-inline: 12px;
+  }
+
   .macos-ai-app.zeus-shell.settings-dedicated-shell[data-session-topbar='true'] .settings-content-column {
     padding-block-start: 20px;
     padding-inline-end: 16px;
   }
 }
 
-/* 项目标题栏已提供拖拽区；设置分类和正文共用一个外层工作面。 */
+/* 项目标题栏已提供拖拽区；设置分类和正文共用一个外层工作面并对齐 44px 顶栏底线。 */
 .macos-ai-app.zeus-shell.settings-dedicated-shell.project-navigation-rail-shell > .ai-workspace {
   padding: 8px !important;
 }
@@ -2764,7 +2801,7 @@
 }
 
 .macos-ai-app.zeus-shell.settings-dedicated-shell.project-navigation-rail-shell .settings-sidebar-shell {
-  padding-block-start: 18px !important;
+  padding-block-start: 0 !important;
 }
 
 .macos-ai-app.zeus-shell.settings-dedicated-shell > .ai-workspace > .project-tools-layout > .project-main-content > .settings-reference-shell > .settings-detail-pane {

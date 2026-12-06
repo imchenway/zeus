@@ -784,7 +784,7 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     const syncActiveTarget = () => {
       setActiveNavTarget(readCurrentMainNavTarget());
       const categoryFromHash = readSettingsCategoryFromHash();
-      if (categoryFromHash) setSettingsCategory(categoryFromHash);
+      if (categoryFromHash) setSettingsCategory(categoryFromHash, false);
     };
     syncActiveTarget();
     window.addEventListener('hashchange', syncActiveTarget);
@@ -870,14 +870,42 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
       cancelled = true;
     };
   }, [activeNavTarget, settingsCategory, props.onLoadReleaseStatus, props.onLoadReleaseUpdateStatus, props.initialReleaseStatus, props.initialReleaseUpdateStatus, releaseLoadRevision]);
+  /** 设置内切页返回栈；离开设置时清空，不保留跨次进入的旧路径。 */
+  const [settingsHistory, setSettingsHistory] = useState<SettingsCategory[]>([]);
+  useEffect(() => {
+    if (activeNavTarget !== 'settings') setSettingsHistory((current) => (current.length ? [] : current));
+  }, [activeNavTarget]);
   /** 设置页先处理未保存草稿，再等待目标模块就绪后替换当前页面。 */
-  const setSettingsCategory = (category: SettingsCategory): void => {
+  const setSettingsCategory = (category: SettingsCategory, recordHistory = true): void => {
     /** 重选当前分类也更新目标，覆盖尚未完成的切换，但不触发离开确认。 */
     const applyCategory = (): void => {
-      startTransition(() => (props.shellNavigation?.onSettingsCategoryChange ?? setLocalSettingsCategory)(category));
+      startTransition(() => {
+        if (recordHistory && activeNavTarget === 'settings' && category !== settingsCategory) {
+          setSettingsHistory((current) => (current.at(-1) === settingsCategory ? current : [...current, settingsCategory]));
+        }
+        (props.shellNavigation?.onSettingsCategoryChange ?? setLocalSettingsCategory)(category);
+      });
     };
     if (category === settingsCategory) applyCategory();
     else requestWorkspaceLeaveRef.current(applyCategory);
+  };
+  /** 退回设置内上一分类；栈空时返回 false，由调用方退出设置回到应用。 */
+  const goBackSettings = (): boolean => {
+    let targetIndex = settingsHistory.length - 1;
+    while (targetIndex >= 0 && settingsHistory[targetIndex] === settingsCategory) targetIndex -= 1;
+    if (targetIndex < 0) {
+      if (settingsHistory.length) setSettingsHistory([]);
+      return false;
+    }
+    const target = settingsHistory[targetIndex]!;
+    const remaining = settingsHistory.slice(0, targetIndex);
+    requestWorkspaceLeaveRef.current(() => {
+      startTransition(() => {
+        setSettingsHistory(remaining);
+        (props.shellNavigation?.onSettingsCategoryChange ?? setLocalSettingsCategory)(target);
+      });
+    });
+    return true;
   };
   const [codexUsageRevision, setCodexUsageRevision] = useState(0);
   const selectedProject = projectDetail ?? firstProject;
@@ -2044,6 +2072,8 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     setSelectedNativeConversationPresentation,
     setSelectedTaskIds,
     setSettingsCategory,
+    goBackSettings,
+    settingsHistory,
     setSnapshot,
     setSourceWorkspaceDirty,
     setSourceWorkspaceLeaveDialogOpen,
