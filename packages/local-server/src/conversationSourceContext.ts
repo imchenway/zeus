@@ -71,6 +71,15 @@ export class ConversationSourceContextReader {
     return enriched;
   }
 
+  /** 仅在会话已持久化有效且同归属的来源会话时，才向模型暴露来源读取工具。 */
+  hasReadableSource(conversationId: string): boolean {
+    const owner = this.conversations.getRecordById(conversationId);
+    const metadata = this.sourceMetadata(conversationId);
+    if (!owner || !metadata) return false;
+    const source = this.conversations.getRecordById(metadata.id);
+    return Boolean(source && source.id !== owner.id && source.projectId === owner.projectId && source.taskId === owner.taskId);
+  }
+
   /** 模型只能读取当前侧栏已持久关联的来源，不能指定任意会话或文件路径。 */
   async invoke(input: BrowserAutomationToolCall): Promise<BrowserAutomationToolResult> {
     if (input.tool !== 'read_source') throw coordinatorError('ZEUS_NATIVE_TOOL_UNSUPPORTED', '来源会话工具不存在。');

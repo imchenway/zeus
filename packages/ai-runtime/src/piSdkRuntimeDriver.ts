@@ -165,6 +165,14 @@ export interface PiZeusToolDefinitionSpec {
   deferLoading?: boolean;
 }
 
+/** 按会话元数据剔除当前会话不适用的 Zeus 原生工具。 */
+export function filterSessionNativeTools(nativeTools: readonly PiZeusToolDefinitionSpec[], metadata: Record<string, unknown> | undefined): PiZeusToolDefinitionSpec[] {
+  const raw = metadata?.zeusDisabledNativeTools;
+  if (!Array.isArray(raw) || raw.length === 0) return [...nativeTools];
+  const disabled = new Set(raw.filter((item): item is string => typeof item === 'string' && item.length > 0));
+  return disabled.size > 0 ? nativeTools.filter((tool) => !disabled.has(tool.name)) : [...nativeTools];
+}
+
 export interface PiZeusToolBroker {
   execute(input: PiZeusToolRequest): Promise<PiZeusToolResult>;
   /** 读取归档而不再次执行工具；缺失能力时拒绝发送引用图片。 */
@@ -494,7 +502,7 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
       modelRuntime: runtime,
       ...(model ? { model } : {}),
       noTools: 'builtin',
-      customTools: createZeusTools(() => entryRef, options.toolBroker, readDynamicTools('metadata' in input ? input.metadata : undefined), options.nativeTools ?? []),
+      customTools: createZeusTools(() => entryRef, options.toolBroker, readDynamicTools('metadata' in input ? input.metadata : undefined), filterSessionNativeTools(options.nativeTools ?? [], 'metadata' in input ? input.metadata : undefined)),
       resourceLoader,
       sessionManager,
       settingsManager,
@@ -523,6 +531,12 @@ export function createPiSdkRuntimeDriver(options: CreatePiSdkRuntimeDriverOption
       unsubscribe: () => undefined,
     };
     entryRef = entry;
+    const previous = sessions.get(identity.nativeSessionId);
+    if (previous) {
+      requireIdlePiSession(previous);
+      previous.unsubscribe();
+      previous.session.dispose();
+    }
     entry.unsubscribe = session.subscribe((event) => publishPiEvent(entry, event));
     sessions.set(identity.nativeSessionId, entry);
     return entry;

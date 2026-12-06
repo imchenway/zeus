@@ -136,6 +136,8 @@ interface PiConversationContext {
   pluginSkillRoots: string[];
   /** 当前执行快照的模式，不能由正在编辑的下一轮设置覆盖。 */
   workMode: 'default' | 'plan';
+  /** 当前原生会话建立时是否已暴露来源会话读取工具，补齐来源后需重建绑定。 */
+  hasConversationSource?: boolean;
   session: AgentSessionIdentity;
 }
 
@@ -1032,6 +1034,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     let pluginPreparation: ZeusPluginConversationPreparation | null = null;
     let skillCatalog: NativeConversationSkillInput[] = [];
     let providerMetadata: Record<string, unknown> = {};
+    let hasConversationSource = false;
     const pluginReferences = acp ? readAcpPluginReferences(submission) : undefined;
     try {
       attachmentInput = await resolvePiAttachmentInput(orderedAttachments, allowedResourceRoots, input.cwd);
@@ -1096,9 +1099,11 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         cwd: input.cwd,
         environmentId: input.environmentId ?? existingConversation?.environmentId ?? null,
       });
+      hasConversationSource = Boolean(options.sourceContexts?.hasReadableSource(input.conversationId));
       providerMetadata = {
         ...piPluginMetadata(pluginPreparation, acp || input.segmentLifecycle?.contextCompactionPlan ? null : input.segmentLifecycle?.portableContext),
         ...(workspaceInstructions ? { zeusWorkspaceInstructions: workspaceInstructions } : {}),
+        ...(hasConversationSource ? {} : { zeusDisabledNativeTools: ['zeus_conversation_read_source'] }),
         zeusSkills: skillCatalog,
       };
       compiledDispatchContext =
@@ -1237,6 +1242,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       worktreeReadScope,
       pluginSkillRoots: uniquePaths([...skillCatalog, ...(pluginPreparation?.skills ?? [])].map((skill) => dirname(skill.path))),
       workMode: input.workMode ?? 'default',
+      hasConversationSource,
       session,
     });
     await options.goals.bind(input.conversationId, session.nativeSessionId);
@@ -1596,13 +1602,15 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       cwd,
       environmentId: input.conversation.environmentId ?? null,
     });
+    const hasConversationSource = Boolean(options.sourceContexts?.hasReadableSource(input.conversation.id));
     const providerMetadata = {
       ...piPluginMetadata(pluginPreparation),
       ...(workspaceInstructions ? { zeusWorkspaceInstructions: workspaceInstructions } : {}),
+      ...(hasConversationSource ? {} : { zeusDisabledNativeTools: ['zeus_conversation_read_source'] }),
       zeusSkills: skillCatalog,
     };
-    if (!context || acp) {
-      if (!input.conversation.nativeSessionId || (!acp && !input.conversation.nativeSessionPath)) throw piError('ZEUS_PI_SESSION_UNAVAILABLE', `${providerName} 会话缺少可恢复的原生身份。`);
+    if (!context || acp || context.hasConversationSource !== hasConversationSource) {
+      if (!input.conversation.nativeSessionId || (runtimeKind === 'pi' && !input.conversation.nativeSessionPath)) throw piError('ZEUS_PI_SESSION_UNAVAILABLE', `${providerName} 会话缺少可恢复的原生身份。`);
       const session = await driver.resumeSession({
         nativeSessionId: input.conversation.nativeSessionId,
         nativeSessionPath: input.conversation.nativeSessionPath,
@@ -1624,6 +1632,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
         worktreeReadScope,
         pluginSkillRoots: uniquePaths([...skillCatalog, ...(pluginPreparation?.skills ?? [])].map((skill) => dirname(skill.path))),
         workMode: input.workMode,
+        hasConversationSource,
         session,
       };
       contexts.set(session.nativeSessionId, context);

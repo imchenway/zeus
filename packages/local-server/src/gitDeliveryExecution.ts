@@ -1346,6 +1346,7 @@ export class GitDeliveryExecution {
       const task = originTask?.projectId === run.projectId ? originTask : undefined;
       /** 沿用原会话当前选择的模型、推理等级和加速档位，不回退到全局默认 Codex。 */
       const originSelection = origin ? readConversationConflictRuntimeSelection(this.options.conversations, origin) : null;
+      const squashMode = run.input.mode === 'squash';
       const body = {
         mode: 'create',
         source: 'delivery_conflict',
@@ -1356,7 +1357,11 @@ export class GitDeliveryExecution {
         ...(originSelection?.effort ? { effort: originSelection.effort } : {}),
         ...(originSelection?.serviceTierPresent ? { serviceTier: originSelection.serviceTier ?? null } : {}),
         content: [
-          `处理代码交付的合入冲突：${merge.sourceBranch}（${merge.sourceHeadSha}）→ ${merge.targetBranch}（${merge.targetHeadSha}）。仅在当前隔离工作目录内解决全仓冲突。解决后保存并暂存全部已解决文件，保留当前合并状态；不要自行提交、切换分支、reset、rebase、合入目标分支或推送，后续操作由交付执行器按用户选择完成。`,
+          `处理代码交付的合入冲突：${merge.sourceBranch}（${merge.sourceHeadSha}）→ ${merge.targetBranch}（${merge.targetHeadSha}），合入方式：${squashMode ? 'squash' : 'merge'}。${
+            squashMode
+              ? `当前是 git merge --squash 冲突现场，Git 不存在 MERGE_HEAD；核对共同祖先与双方提交请直接使用 HEAD 与 ${merge.sourceHeadSha}（或分支 ${merge.sourceBranch}）。`
+              : ''
+          }仅在当前隔离工作目录内解决全仓冲突。解决后保存并暂存全部已解决文件，保留当前${squashMode ? '暂存结果与 SQUASH_MSG' : '合并状态与 MERGE_HEAD'}；不要自行提交、切换分支、reset、rebase、合入目标分支或推送，后续操作由交付执行器按用户选择完成。`,
           buildGitConflictIntentContext({ conversations: this.options.conversations, projectId: run.projectId, scope: task ? { taskId: task.id } : { conversationId: run.scope.conversationId }, task }),
           gitConflictPreservationInstructions,
         ].join('\n\n'),
@@ -1450,9 +1455,10 @@ export class GitDeliveryExecution {
       } else {
         /** 新轮次只要求接着处理当前现场，权限以原交付授权及会话限制为准。 */
         const authorized = (step.result?.aiAuthorization ?? run.input.settings) as { permissionMode: 'auto' | 'full-access' };
+        const squashMode = run.input.mode === 'squash';
         await this.command(run, step, phase, `${base}/messages`, conversationDispatchWireCommandTypes.messageSubmit, 'product_conversation', conversationId, {
           idempotencyKey: `${step.id}:${phase}`,
-          content: `请继续处理当前隔离工作目录的合入冲突，保留已完成的修改。解决并暂存全部冲突后保留合并状态，不要自行提交、切换分支、回退、合入或推送。\n\n${gitConflictPreservationInstructions}`,
+          content: `请继续处理当前隔离工作目录的合入冲突（合入方式：${squashMode ? `squash，Git 不存在 MERGE_HEAD，核对双方提交请直接使用 HEAD 与 ${baseline.sourceHeadSha}（或分支 ${selection.expectedBranch}）` : 'merge'}），保留已完成的修改。解决并暂存全部冲突后保留当前${squashMode ? '暂存结果与 SQUASH_MSG' : '合并状态与 MERGE_HEAD'}，不要自行提交、切换分支、回退、合入或推送。\n\n${gitConflictPreservationInstructions}`,
           permissionMode: conversation.permissionMode === 'full-access' ? authorized.permissionMode : conversation.permissionMode,
           delivery: 'queue',
         });

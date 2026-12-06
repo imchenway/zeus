@@ -39,9 +39,18 @@ import { isServiceTierUnavailableError } from './codexServiceTierDowngrade.js';
 import { persistThreadProviderSettings } from './codexThreadMetadataProjection.js';
 import type { ZeusToolBroker } from './zeusToolRegistry.js';
 
-/** 新建和恢复共用完整宿主目录，补充来源工具时保留已有工具与 Plugin 入口。 */
-export function codexConversationDynamicTools(broker: ZeusToolBroker | undefined, pluginTools: CodexDynamicToolSpec[] = []): CodexDynamicToolSpec[] {
-  return [...conversationToolResultDynamicTools(), ...(broker ? broker.registry.codexTools : []), ...pluginTools];
+/** 新建和恢复共用宿主目录；仅当当前会话存在可读来源时暴露来源读取命名空间。 */
+export function codexConversationDynamicTools(
+  broker: ZeusToolBroker | undefined,
+  pluginTools: CodexDynamicToolSpec[] = [],
+  options: { includeSourceTool?: boolean } = {},
+): CodexDynamicToolSpec[] {
+  const hostTools = broker
+    ? options.includeSourceTool === false
+      ? broker.registry.codexTools.filter((spec) => !(spec.type === 'namespace' && spec.name === 'zeus_conversation'))
+      : broker.registry.codexTools
+    : [];
+  return [...conversationToolResultDynamicTools(), ...hostTools, ...pluginTools];
 }
 
 interface NativeConversationDispatchLease {
@@ -65,6 +74,8 @@ interface CodexNativeDispatchPipelineDependencies {
   contexts: Map<string, ConversationDispatchContext>;
   volatileSubmissionText: Map<string, string>;
   zeusToolBroker?: ZeusToolBroker;
+  /** 记录已绑定线程是否已暴露来源读取工具，旧侧栏补齐来源时用于触发恢复刷新。 */
+  threadSourceToolBound?: Map<string, boolean>;
 
   accepted(submission: ZeusConversationSubmissionRecord, status: NativeOperationStatus, providerThreadId: string | null, providerTurnId: string | null): NativeAcceptedOperation;
 
@@ -352,12 +363,20 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
       const developerInstructions = [developerInstructionsFor(context, options.browserAutomation !== undefined), workspaceInstructions, pluginPreparation?.developerInstructions ?? ''].filter(Boolean).join('\n');
       /** 默认轮补充执行清单规则；计划轮必须把协作模板完全交还 app-server。 */
       const turnDeveloperInstructions = context.workMode === 'default' ? [developerInstructions, defaultModeDeveloperInstructions()].filter(Boolean).join('\n') : null;
-      const dynamicTools = codexConversationDynamicTools(zeusToolBroker, pluginPreparation?.codexDynamicTools);
+      const includeSourceTool = Boolean(options.sourceContexts?.hasReadableSource(conversation.id));
+      const dynamicTools = codexConversationDynamicTools(zeusToolBroker, pluginPreparation?.codexDynamicTools, { includeSourceTool });
       if (retryProviderThreadId) {
         // 首轮被拒绝后恢复已创建的候选线程，避免重新提交 thread/start 或改写其请求身份。
         const resumed = await options.manager.resumeThread({ threadId: retryProviderThreadId, cwd: context.projectLocalPath, dynamicTools, contextCapacityTokens: context.contextCapacityTokens });
         if (resumed.id !== retryProviderThreadId) throw coordinatorError('ZEUS_CODEX_THREAD_IDENTITY_MISMATCH', 'Codex returned a different thread during dispatch retry.');
         providerThreadAuthority.markSubscribed(resumed.id);
+        dependencies.threadSourceToolBound?.set(resumed.id, includeSourceTool);
+      } else if (providerThreadId && includeSourceTool && dependencies.threadSourceToolBound?.get(providerThreadId) === false) {
+        // 既有线程原先未暴露来源读取工具，当前轮次补齐来源后通过 resumeThread 刷新工具目录。
+        const resumed = await options.manager.resumeThread({ threadId: providerThreadId, cwd: context.projectLocalPath, dynamicTools, contextCapacityTokens: context.contextCapacityTokens });
+        if (resumed.id !== providerThreadId) throw coordinatorError('ZEUS_CODEX_THREAD_IDENTITY_MISMATCH', 'Codex returned a different thread while updating conversation source tools.');
+        providerThreadAuthority.markSubscribed(resumed.id);
+        dependencies.threadSourceToolBound.set(resumed.id, true);
       }
       const providerBootstrapUtf8Bytes = Buffer.byteLength(
         JSON.stringify({
@@ -417,6 +436,7 @@ export function createCodexNativeDispatchPipeline(dependencies: CodexNativeDispa
         providerThreadId = thread.id;
         threadStartedForSubmission = true;
         providerThreadAuthority.markSubscribed(thread.id);
+        dependencies.threadSourceToolBound?.set(thread.id, includeSourceTool);
         candidateProviderThreadId = thread.id;
         segmentLifecycle?.nativeSessionReady({
           nativeSessionId: thread.id,

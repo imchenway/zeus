@@ -219,8 +219,11 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     options.browserAutomation || options.sourceContexts || options.automationAgents
       ? createZeusToolBroker(options.browserAutomation, { audit: options.auditNativeTool, sources: options.sourceContexts, automationAgents: options.automationAgents })
       : undefined;
-  /** 来源读取启用时，旧线程恢复也使用新建线程的完整工具目录。 */
-  const resumeDynamicTools = options.sourceContexts ? codexConversationDynamicTools(zeusToolBroker, options.plugins ? codexPluginDynamicTools : []) : undefined;
+  /** 仅当会话已持久化可读来源时暴露 zeus_conversation，避免普通和冲突会话误调。 */
+  const hasConversationSource = (conversationId: string): boolean => Boolean(options.sourceContexts?.hasReadableSource(conversationId));
+  const threadSourceToolBound = new Map<string, boolean>();
+  const resumeDynamicToolsFor = (conversationId: string) =>
+    options.sourceContexts ? codexConversationDynamicTools(zeusToolBroker, options.plugins ? codexPluginDynamicTools : [], { includeSourceTool: hasConversationSource(conversationId) }) : undefined;
   const handleDynamicToolRequest = createCodexDynamicToolApplication({
     manager: options.manager,
     providerCommands,
@@ -2288,7 +2291,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
       }
       assertOpen();
       const resumed = await options.manager.resumeThread({
-        dynamicTools: resumeDynamicTools,
+        dynamicTools: resumeDynamicToolsFor(conversation.id),
         contextCapacityTokens: conversation.contextCapacityTokens,
         threadId: providerThreadId,
         cwd: context.projectLocalPath,
@@ -2299,6 +2302,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
         throw coordinatorError('ZEUS_CODEX_THREAD_IDENTITY_MISMATCH', 'Codex returned a different thread while restoring the archived conversation.');
       }
       providerThreadAuthority.markSubscribed(providerThreadId);
+      threadSourceToolBound.set(providerThreadId, hasConversationSource(conversation.id));
       persistProviderThreadMetadata(options.conversations, conversation.id, resumed);
       await enqueueProviderTurnReconciliation(requireConversation(conversation.id));
       const metadata = await options.manager.readThread({ threadId: providerThreadId });
@@ -3166,7 +3170,10 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
   });
 
   const providerThreadAuthority = createCodexProviderThreadAuthorityApplication({
-    dynamicTools: resumeDynamicTools,
+    dynamicTools: resumeDynamicToolsFor,
+    onThreadResumed: (conversationId, threadId) => {
+      threadSourceToolBound.set(threadId, hasConversationSource(conversationId));
+    },
     manager: options.manager,
     submissions: options.submissions,
     runStates,
@@ -3280,6 +3287,7 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     contexts,
     volatileSubmissionText,
     zeusToolBroker,
+    threadSourceToolBound,
     accepted,
     dispatchContextForSubmission,
     ensureConversationExecutionContext,

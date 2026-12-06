@@ -877,7 +877,7 @@ function TaskGitMergeModalContent(props: TaskGitMergeModalContentProps) {
         try {
           await props.client.sendNativeMessage(props.task.projectId, recovery.conversationId, {
             content: [
-              '代码交付同步最新分支后产生了新的冲突。请在本会话当前命名分支和原工作目录中，读取真实 Git 状态，处理当前仓库全部冲突并用 git add 暂存所有已解决文件。结束前确认 git diff --name-only --diff-filter=U 和 git ls-files -u 均无输出。保留当前合并状态和 MERGE_HEAD，不要自行提交、切换分支、reset、rebase、更新目标分支或推送。处理完成后仍由用户通过代码交付提交并合入。',
+              '代码交付同步最新分支后产生了新的冲突。请在本会话当前命名分支和原工作目录中，读取真实 Git 状态，处理当前仓库全部冲突并用 git add 暂存所有已解决文件。结束前确认 git diff --name-only --diff-filter=U 和 git ls-files -u 均无输出。保留当前合并现场（若存在 MERGE_HEAD 则保留；若为 squash 合并则不存在 MERGE_HEAD，保留已暂存结果与 SQUASH_MSG 并按实际分支引用或提交 SHA 核对双方历史），不要自行提交、切换分支、reset、rebase、更新目标分支或推送。处理完成后仍由用户通过代码交付提交并合入。',
               gitConflictPreservationInstructions,
             ].join('\n\n'),
             attachments: [],

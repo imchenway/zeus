@@ -28,6 +28,7 @@ import type { AgentRuntimeRegistration } from './agentRuntimeRegistry.js';
 import { CopilotRuntimeManager } from './copilotRuntimeManager.js';
 import { CopilotSdkEventAdapter } from './copilotSdkEventAdapter.js';
 import {
+  filterSessionNativeTools,
   readPiBuiltinToolCatalog,
   type PiPermissionReviewInput,
   type PiPermissionReviewResult,
@@ -155,7 +156,14 @@ export class CopilotRuntimeDriver implements SupervisedAgentRuntimeDriver, PiSdk
   async resumeSession(input: ResumeAgentSessionInput): Promise<AgentSessionIdentity> {
     await this.requireAuthenticated();
     const existing = this.bindings.get(input.nativeSessionId);
-    if (existing) return existing.identity;
+    if (existing) {
+      const prevTools = filterSessionNativeTools(this.options.nativeTools ?? [], existing.metadata).map((tool) => tool.name).join('\0');
+      const nextTools = filterSessionNativeTools(this.options.nativeTools ?? [], input.metadata).map((tool) => tool.name).join('\0');
+      if (prevTools === nextTools || existing.activeRunId) return existing.identity;
+      existing.unsubscribe();
+      await existing.session.disconnect();
+      this.bindings.delete(input.nativeSessionId);
+    }
     this.generationId ??= randomUUID();
     const cwd = input.cwd;
     if (!cwd) throw new Error('Copilot 会话恢复缺少已冻结的工作目录。');
@@ -405,7 +413,7 @@ export class CopilotRuntimeDriver implements SupervisedAgentRuntimeDriver, PiSdk
   /** 每个自定义工具都回到 Zeus broker；未登记的 CLI 内置工具一律不可用。 */
   private sessionConfig(cwd: string, model?: string, metadata?: Record<string, unknown>, run?: StartAgentRunInput): SessionConfig & ResumeSessionConfig {
     const dynamic = Array.isArray(metadata?.zeusPluginTools) ? metadata.zeusPluginTools.filter(isToolSpec) : [];
-    const definitions = [...readPiBuiltinToolCatalog(), ...(this.options.nativeTools ?? []), ...dynamic];
+    const definitions = [...readPiBuiltinToolCatalog(), ...filterSessionNativeTools(this.options.nativeTools ?? [], metadata), ...dynamic];
     const tools: Tool[] = definitions.map((definition) => {
       const name = definition.name.startsWith('zeus_') ? definition.name : `zeus_${definition.name}`;
       return {

@@ -75,18 +75,27 @@ export function buildTaskConflictAiPrompt(input: {
   /** 来自本任务会话和需求的有界证据。 */
   intentContext: string;
 }): string {
+  /** squash 合并本身不生成 MERGE_HEAD，而来源草稿叠加走 merge --no-commit 会生成 MERGE_HEAD。 */
+  const squashConflict = !input.sourceLocalChanges && input.mode === 'squash';
   /** 来源草稿冲突与普通分支冲突的 Git 两侧含义不同。 */
   const conflictContext = input.sourceLocalChanges
     ? `当前目录是持久命名分支 ${input.conflictBranch} 的独立 Worktree。任务分支 ${input.taskBranch} 的已提交成果已经合入候选，Git 正在把来源分支 ${input.sourceBranch} 所在工作区的未提交草稿叠加到候选上并停在冲突状态。此时 Git 第 2 阶段（ours）是任务已提交成果，第 3 阶段（theirs）是来源工作区草稿；请勿颠倒。`
-    : `当前目录是持久命名分支 ${input.conflictBranch} 的独立 Worktree。该分支从来源分支 ${input.sourceBranch} 创建，Git 已经执行合入 ${input.taskBranch} 并停在冲突状态。请处理仓库内全部冲突，不要只处理打开会话时选中的文件。`;
+    : squashConflict
+      ? `当前目录是持久命名分支 ${input.conflictBranch} 的独立 Worktree。该分支从来源分支 ${input.sourceBranch} 创建，Git 已经执行 git merge --squash ${input.taskBranch} 并停在冲突状态（squash 合并不会生成 MERGE_HEAD，只保留冲突索引与 SQUASH_MSG）。请处理仓库内全部冲突，不要只处理打开会话时选中的文件。`
+      : `当前目录是持久命名分支 ${input.conflictBranch} 的独立 Worktree。该分支从来源分支 ${input.sourceBranch} 创建，Git 已经执行合入 ${input.taskBranch} 并停在冲突状态。请处理仓库内全部冲突，不要只处理打开会话时选中的文件。`;
   /** 来源草稿只决定最终工作区内容，普通冲突则形成正式合入提交。 */
   const completionBoundary = input.sourceLocalChanges
     ? '全部冲突解决后只需暂存所有已解决文件，保留当前 MERGE_HEAD，不要自行创建提交。最终只会推进任务合入提交，来源工作区草稿仍保持未提交；用户会在本会话通过“代码交付”完成安全落地。'
-    : '全部冲突解决后只需暂存所有已解决文件，保留当前 MERGE_HEAD，不要自行创建提交。用户会在本会话通过“代码交付”统一提交并合入来源分支。';
+    : squashConflict
+      ? '全部冲突解决后只需暂存所有已解决文件，保留当前已暂存结果与 SQUASH_MSG，不要自行创建提交。用户会在本会话通过“代码交付”统一生成压缩提交并合入来源分支。'
+      : '全部冲突解决后只需暂存所有已解决文件，保留当前 MERGE_HEAD，不要自行创建提交。用户会在本会话通过“代码交付”统一提交并合入来源分支。';
+  const baselineGuidance = squashConflict
+    ? `当前准备基线：来源分支 ${input.sourceHeadSha}（当前 HEAD）；任务分支 ${input.taskHeadSha}。当前为 squash 合并，Git 不存在 MERGE_HEAD；核对共同祖先与双方提交请直接使用 HEAD 与 ${input.taskHeadSha}（或分支 ${input.taskBranch}），发生推进时不得把旧快照当作最新代码。`
+    : `当前准备基线：来源分支 ${input.sourceHeadSha}；任务分支 ${input.taskHeadSha}。请核对实际 HEAD、MERGE_HEAD 与分支引用；发生推进时不得把旧快照当作最新代码。`;
   return [
     `请完成本次代码交付的全仓冲突处理，目标是将任务分支 ${input.taskBranch} 的完整成果合入来源分支 ${input.sourceBranch}。提交及来源分支落地由代码交付执行器完成。`,
     `合入方式：${input.mode === 'squash' ? 'squash' : 'merge'}。`,
-    `当前准备基线：来源分支 ${input.sourceHeadSha}；任务分支 ${input.taskHeadSha}。请核对实际 HEAD、MERGE_HEAD 与分支引用；发生推进时不得把旧快照当作最新代码。`,
+    baselineGuidance,
     conflictContext,
     input.intentContext,
     gitConflictPreservationInstructions,

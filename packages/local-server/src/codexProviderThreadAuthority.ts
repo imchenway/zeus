@@ -17,8 +17,10 @@ interface ProviderActiveObserver {
 }
 
 interface CodexProviderThreadAuthorityOptions {
-  /** 当前宿主的完整工具目录，恢复时替换旧线程中已过期的目录。 */
-  dynamicTools?: CodexDynamicToolSpec[];
+  /** 当前宿主的动态工具目录或按会话解析器，恢复时替换旧线程中已过期的目录。 */
+  dynamicTools?: CodexDynamicToolSpec[] | ((conversationId: string) => CodexDynamicToolSpec[] | undefined);
+  /** 线程按最新工具目录恢复完成后同步本地绑定记录。 */
+  onThreadResumed?(conversationId: string, threadId: string): void;
   manager: Pick<CodexAppServerManager, 'generationForThread' | 'readThread' | 'resumeThread'>;
   submissions: Pick<ConversationSubmissionRepository, 'listByConversation'>;
   runStates: Map<string, NativeConversationRunState>;
@@ -284,8 +286,9 @@ export function createCodexProviderThreadAuthorityApplication(options: CodexProv
     const generationId = options.manager.generationForThread(providerThreadId) ?? options.readyGenerationId();
     let resumed: CodexThreadSnapshot;
     try {
+      const dynamicTools = typeof options.dynamicTools === 'function' ? options.dynamicTools(conversation.id) : options.dynamicTools;
       resumed = await options.manager.resumeThread({
-        dynamicTools: options.dynamicTools,
+        dynamicTools,
         contextCapacityTokens: context.contextCapacityTokens ?? null,
         threadId: providerThreadId,
         ...(context.projectLocalPath ? { cwd: context.projectLocalPath } : {}),
@@ -305,6 +308,7 @@ export function createCodexProviderThreadAuthorityApplication(options: CodexProv
       throw coordinatorError('ZEUS_CODEX_THREAD_IDENTITY_MISMATCH', 'Codex returned a different thread while resuming authoritative state.');
     }
     markSubscribed(providerThreadId);
+    options.onThreadResumed?.(conversation.id, providerThreadId);
     options.persistThreadProviderSettings(conversation.id, resumed);
     const afterResume = await readAndProject(options.requireConversation(conversation.id));
     if (afterResume.type === 'active') return afterResume;

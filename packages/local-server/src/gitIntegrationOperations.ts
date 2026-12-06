@@ -785,20 +785,23 @@ export function createGitIntegrationOperations(dependencies: GitIntegrationOpera
     });
     /** 多条原尝试同指一个现场时不任意挑选会话。 */
     const conversation = candidates.length === 1 ? candidates[0] : undefined;
+    const attempt = conversation ? taskIntegrationAttempts.getByConversationId(conversation.id) : undefined;
     /** 下一轮设置优先于会话旧设置，避免继续时重置用户选择。 */
     const settings = conversation ? conversations.getNextTurnSettings(conversation.id) : undefined;
+    /** squash 冲突现场不存在 MERGE_HEAD，回退使用原尝试冻结的任务端提交作为另一侧身份。 */
+    const incomingHeadSha = review.mergeHeadSha ?? attempt?.taskHeadSha ?? null;
     /** 当前合并两端组成稳定身份，逐个暂存文件或重复打开不会多发继续指令。 */
     const recoveryKey = createHash('sha256')
-      .update(JSON.stringify([workspace.id, review.headSha, review.mergeHeadSha]))
+      .update(JSON.stringify([workspace.id, review.headSha, incomingHeadSha]))
       .digest('hex');
-    if (updatedBranch === undefined && review.mergeHeadSha) {
+    if (updatedBranch === undefined && incomingHeadSha) {
       /** 重开窗口时仅在当前分支提交能证明来源时显示分支名。 */
       const base = workspace.baseWorkspaceId ? taskWorkspaces.getById(workspace.baseWorkspaceId) : undefined;
       /** 仅检查该冲突工作区对应的两条开发分支。 */
       const branches = [workspace.sourceBranch, ...(base ? [base.branchName] : [])];
       /** 分支已移动时不猜测先前冲突的来源名称。 */
       const heads = await Promise.all(branches.map((branch) => getGitBranchHead(workspace.worktreePath!, branch).catch(() => null)));
-      updatedBranch = branches.find((_branch, index) => heads[index] === review.mergeHeadSha) ?? null;
+      updatedBranch = branches.find((_branch, index) => heads[index] === incomingHeadSha) ?? null;
     }
     return {
       recoveryKey,

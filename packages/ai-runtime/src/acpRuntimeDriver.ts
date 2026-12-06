@@ -25,7 +25,7 @@ import { AcpNativeMcpBridge, toAcpMcpTools, type AcpMcpHttpServerSpec, type AcpM
 import { acpHistoryWindow, acpHistoryBatches, acpMaxPromptUtf8Bytes, estimateAcpTextTokens } from './acpPortableHistory.js';
 import type { CodexWireId as RpcId, CodexWireMessage as RpcMessage } from './codexAppServerProtocol.js';
 import { modelResponseRetryDelay } from './modelResponseRetry.js';
-import type { PiDynamicToolSpec, PiPortableHistoryImportInput, PiPortableHistoryImportResult, PiZeusToolBroker, PiZeusToolDefinitionSpec, PiZeusToolRequest } from './piSdkRuntimeDriver.js';
+import { filterSessionNativeTools, type PiDynamicToolSpec, type PiPortableHistoryImportInput, type PiPortableHistoryImportResult, type PiZeusToolBroker, type PiZeusToolDefinitionSpec, type PiZeusToolRequest } from './piSdkRuntimeDriver.js';
 
 /** 同轮自动续跑时发送的简短继续指令，复用原生会话上下文而不重发原消息或附件。 */
 const ACP_AUTO_RETRY_CONTINUATION_PROMPT = '请从上次失败的中断处继续完成我的请求。先检查已经完成的操作，避免重复执行。';
@@ -107,6 +107,8 @@ interface SessionBinding {
   connection: AcpConnection;
   /** 绑定到本连接的回环 MCP 租约，断连时立即失效。 */
   mcpLease?: AcpMcpSessionLease;
+  /** 本连接已向 ACP 暴露的工具名签名，变化时需重建连接以刷新 tools/list。 */
+  toolNamesKey: string;
   skillManifest: string;
   cwd: string;
   /** 当前业务连接进程是否启用进程级沙箱；跨沙箱边界切换时需重建进程。 */
@@ -364,11 +366,20 @@ export abstract class AcpRuntimeDriver {
     const sandbox = requiresAcpSandbox(mode?.permissionMode, mode?.workMode);
     const pluginInstructions = typeof metadata?.zeusPluginDeveloperInstructions === 'string' ? metadata.zeusPluginDeveloperInstructions : '';
     const workspaceInstructions = typeof metadata?.zeusWorkspaceInstructions === 'string' ? metadata.zeusWorkspaceInstructions.trim() : '';
-    const sessionTools = this.mcpBridge ? toAcpMcpTools(this.nativeTools, readPluginDynamicTools(metadata)) : [];
+    const sessionTools = this.mcpBridge ? toAcpMcpTools(filterSessionNativeTools(this.nativeTools, metadata), readPluginDynamicTools(metadata)) : [];
+    const toolNamesKey = sessionTools.map((tool) => tool.name).join('\0');
     const present = nativeSessionId ? this.sessions.get(nativeSessionId) : undefined;
     if (present?.run) throw this.error('BUSY', `${this.name} 会话已有运行中的轮次。`);
     const catalog = new Map(skills.map((skill) => [skill.id, skill]));
-    if (present && present.skillManifest === skillManifest && present.workspaceInstructions === workspaceInstructions && present.cwd === cwd && present.sandbox === sandbox && (Boolean(present.mcpLease) || sessionTools.length === 0)) {
+    if (
+      present &&
+      present.skillManifest === skillManifest &&
+      present.workspaceInstructions === workspaceInstructions &&
+      present.cwd === cwd &&
+      present.sandbox === sandbox &&
+      present.toolNamesKey === toolNamesKey &&
+      (Boolean(present.mcpLease) || sessionTools.length === 0)
+    ) {
       present.skills = catalog;
       present.pluginInstructions = pluginInstructions;
       present.mcpLease?.setTools(sessionTools);
@@ -400,6 +411,7 @@ export abstract class AcpRuntimeDriver {
         identity,
         connection,
         ...(mcpLease ? { mcpLease } : {}),
+        toolNamesKey,
         config,
         skillManifest,
         cwd,
