@@ -974,15 +974,18 @@
   flex-direction: column;
   gap: 14px;
   min-block-size: 0;
+  /* 跟随最新消息时，由滚动控制器随内容增高定位末尾。 */
+  overflow-anchor: none;
   overflow-x: hidden;
   overflow-y: auto;
   outline: none;
   overscroll-behavior: contain;
-  /* 右侧留白由共用列宽预留，不依赖原生滚动条占位；底缘留白同步避让悬浮底栏。 */
-  padding: 28px 0 calc(24px + var(--session-dock-clearance, 0px)) var(--session-gutter);
+  /* 右侧留白由共用列宽预留；底缘保留 72px 三行安全区并叠加悬浮底栏高度。 */
+  padding: 28px 0 calc(72px + var(--session-dock-clearance, 0px)) var(--session-gutter);
   position: relative;
-  scroll-behavior: smooth;
-  scroll-padding-block-end: calc(24px + var(--session-dock-clearance, 0px));
+  /* 自动跟随由滚动控制器逐帧收敛；不能被全局 smooth 变成延迟滚动。 */
+  scroll-behavior: auto;
+  scroll-padding-block-end: calc(72px + var(--session-dock-clearance, 0px));
 }
 
 .session-codex-parity-v1
@@ -14418,16 +14421,6 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   inline-size: 16px;
 }
 
-/* 活动态统一使用纯旋转；位置和透明度保持稳定，避免把工作图标误做成卡顿的呼吸灯。 */
-.session-codex-parity-v1 .session-transcript {
-  /* 自动跟随由滚动控制器逐帧收敛；不能再被全局 smooth 变成延迟滚动。 */
-  scroll-behavior: auto;
-  /* 跟随最新消息时，由滚动控制器随内容增高定位末尾。 */
-  overflow-anchor: none;
-  /* 总计约三行正文高度，让最新消息与 composer 之间保留稳定的可滚动安全区。 */
-  padding-block-end: 72px;
-}
-
 /* 历史阅读与用户手势滚动期间保留屏内正文锚定，消除回底惯性期的无锚定真空。 */
 .session-codex-parity-v1 .session-transcript:where([data-reading-history='true'], [data-user-scrolling='true']) {
   overflow-anchor: auto;
@@ -14447,6 +14440,7 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .session-codex-parity-v1 {
   overflow-anchor: none;
 }
 
+/* 活动态统一使用纯旋转；位置和透明度保持稳定，避免把工作图标误做成卡顿的呼吸灯。 */
 .session-codex-parity-v1 .session-activity-group[data-active='true'] > .session-activity-live .session-activity-item-icon,
 .session-codex-parity-v1 .session-activity-group[data-active='true'] .session-activity-body li[data-motion-active='true'] > .session-activity-item-icon,
 .session-codex-parity-v1 .session-plan-summary[data-streaming='true'] .session-plan-summary-symbol {
