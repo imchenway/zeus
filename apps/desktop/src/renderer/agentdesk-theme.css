@@ -235,7 +235,6 @@
     .settings-section-button,
     .project-settings-section-tabs button,
     .project-git-tabs > button,
-    .digital-employee-section-tabs button,
     .task-table-status-segment,
     .task-table-view-pill,
     .task-table-page-view-segments button
@@ -247,7 +246,7 @@
   color: var(--agentdesk-accent-strong);
 }
 
-.macos-ai-app.zeus-shell :is(.project-settings-section-tabs, .digital-employee-section-tabs, .task-table-status-segments, .task-table-page-view-segments) {
+.macos-ai-app.zeus-shell :is(.project-settings-section-tabs, .task-table-status-segments, .task-table-page-view-segments) {
   border-radius: var(--agentdesk-radius-tab-rail);
   background: light-dark(color-mix(in srgb, var(--agentdesk-accent) 6%, var(--agentdesk-surface-inset)), var(--zeus-dark-surface));
   border-color: var(--agentdesk-border);
@@ -256,7 +255,6 @@
 .macos-ai-app.zeus-shell
   :is(
     .project-settings-section-tabs button[aria-selected='true'],
-    .digital-employee-section-tabs button.is-selected,
     .task-table-status-segment[aria-pressed='true'],
     .task-table-view-pill[aria-pressed='true'],
     .task-table-page-view-segments button[aria-pressed='true']
@@ -451,7 +449,7 @@ body:has(.macos-ai-app.zeus-shell) {
   background: light-dark(rgb(213 230 246 / 62%), var(--zeus-dark-surface));
 }
 
-.macos-ai-app.zeus-shell :where(.project-git-tabs, .settings-section-nav, .project-settings-section-tabs, .digital-employee-section-tabs) {
+.macos-ai-app.zeus-shell :where(.project-git-tabs, .settings-section-nav, .project-settings-section-tabs) {
   border-color: var(--agentdesk-border);
   border-radius: 12px;
   background: light-dark(rgb(218 233 247 / 44%), var(--zeus-dark-surface));
@@ -890,7 +888,7 @@ body:has(.macos-ai-app.zeus-shell) {
 }
 
 /* 分段导航使用扁平轨道，选中项依靠底色区分，不增加投影或高光。 */
-.macos-ai-app.zeus-shell :where(.project-git-tabs, .project-settings-section-tabs, .digital-employee-section-tabs, .menu-bar-usage-tabs, .task-table-status-segments, .task-table-page-view-segments) {
+.macos-ai-app.zeus-shell :where(.project-git-tabs, .project-settings-section-tabs, .menu-bar-usage-tabs, .task-table-status-segments, .task-table-page-view-segments) {
   background: var(--zeus-card-background) !important;
   background-image: none !important;
   border: 0 !important;
@@ -1184,7 +1182,7 @@ body:has(.macos-ai-app.zeus-shell) {
   flex-shrink: 0;
 }
 /* 同类导航轨道统一为紧凑圆角容器，按钮与外边缘保持 4px 留白。 */
-.macos-ai-app.zeus-shell :is(.project-settings-section-tabs, .digital-employee-section-tabs) {
+.macos-ai-app.zeus-shell .project-settings-section-tabs {
   border-radius: 12px;
   padding: 4px;
   gap: 4px;
@@ -2548,7 +2546,6 @@ body:has(.macos-ai-app.zeus-shell) {
     .workspace-view-project-tasks,
     .workspace-view-project-code,
     .workspace-view-settings,
-    .digital-team-header,
     .project-tools-layout[data-tool-full-width='true']
   )
   .project-workspace-corner {
@@ -3385,7 +3382,6 @@ body:has(.macos-ai-app.zeus-shell) {
     .workspace-view-project-sessions .session-thread-header:not([data-context-toolbar='true'], .session-context-sidecar .session-thread-header),
     .workspace-view-project-sessions .session-context-toolbar-host:not(.session-context-sidecar .session-context-toolbar-host),
     .session-terminal-panel[data-position='right'] > .zeus-terminal-toolbar,
-    .task-digital-team-progress,
     .project-tools-layout[data-tool-full-width='true'] .project-tools-header
   ) {
   margin-inline-end: var(--zeus-topbar-update-space);
@@ -3518,17 +3514,8 @@ body:has(.macos-ai-app.zeus-shell) {
   );
 }
 
-/* 经典布局数字团队页：页头收敛为 48px 顶栏并避让右角更新入口。 */
-.macos-ai-app.zeus-shell[data-session-topbar='true'] .digital-team-header {
-  background: var(--zeus-page-background);
-  border-block-end-color: var(--zeus-product-line-soft);
-  box-sizing: border-box;
-  min-block-size: var(--zeus-session-topbar-height);
-  padding: 6px calc(18px + var(--zeus-topbar-update-space)) 6px 18px;
-}
-
 /* 经典布局无顶栏内容页：仅页头行右端避让更新入口，不压低整页。 */
-.macos-ai-app.zeus-shell[data-session-topbar='true'] :is(.automations-header, .skills-workspace-title-row, .digital-employee-page-heading) {
+.macos-ai-app.zeus-shell[data-session-topbar='true'] :is(.automations-header, .skills-workspace-title-row) {
   padding-inline-end: var(--zeus-topbar-update-space);
 }
 /* 会话页和任务浮层共用摘要通栏，不依赖主窗口外壳才能正确布局。 */

@@ -1,4 +1,3 @@
-import { zeusWorkDynamicTools, type TaskWorkToolPort } from './taskWorkDynamicTools.js';
 import type { CodexDynamicToolNamespaceSpec, CodexDynamicToolSpec, PiZeusToolDefinitionSpec } from '@zeus/ai-runtime';
 import { isBrowserCuaPointerMethod, type BrowserAutomationPort, type BrowserAutomationToolCall, type BrowserAutomationToolResult } from './browserAutomation.js';
 import { browserFrozenContractEntry, browserFrozenContractVersion, browserFrozenMethodSupportsSurface, validateBrowserFrozenArguments } from './browserFrozenContract.js';
@@ -9,7 +8,7 @@ import { browserAutomationDeadline, remainingBrowserAutomationTime } from './bro
 import { automationAgentDynamicTools } from './automationAgentDynamicTools.js';
 
 /** 注册、调用分派和 Pi 名称映射共用的原生工具归属集合。 */
-export const zeusNativeToolNamespaces = ['zeus_browser', 'zeus_computer', 'zeus_work', 'zeus_conversation', 'zeus_automation'] as const;
+export const zeusNativeToolNamespaces = ['zeus_browser', 'zeus_computer', 'zeus_conversation', 'zeus_automation'] as const;
 export type ZeusNativeToolNamespace = (typeof zeusNativeToolNamespaces)[number];
 
 export interface ZeusToolRegistry {
@@ -45,17 +44,14 @@ export interface CreateZeusToolBrokerOptions {
   automationAgents?: Pick<BrowserAutomationPort, 'invoke'>;
   /** 来源历史由产品查询执行，不转交桌面自动化宿主。 */
   sources?: Pick<ConversationSourceContextReader, 'invoke'>;
-  /** 工作工具由本地业务服务执行，不转交浏览器宿主。 */
-  work?: TaskWorkToolPort;
   timeoutMs?: number;
   audit?: (event: ZeusToolAuditEvent) => void | Promise<void>;
 }
 
-export function createZeusToolRegistry(options: { automation?: boolean; automationAgents?: boolean; work?: boolean; sources?: boolean } = {}): ZeusToolRegistry {
+export function createZeusToolRegistry(options: { automation?: boolean; automationAgents?: boolean; sources?: boolean } = {}): ZeusToolRegistry {
   const codexTools = [
     ...(options.automation !== false ? [...zeusBrowserDynamicTools(), ...zeusComputerDynamicTools()] : []),
     ...(options.automationAgents ? automationAgentDynamicTools() : []),
-    ...(options.work ? zeusWorkDynamicTools() : []),
     ...(options.sources ? conversationSourceDynamicTools() : []),
   ];
   const mapping = new Map<string, { namespace: ZeusNativeToolNamespace; tool: string }>();
@@ -84,7 +80,7 @@ export function createZeusToolRegistry(options: { automation?: boolean; automati
 }
 
 export function createZeusToolBroker(automation: BrowserAutomationPort | undefined, options: CreateZeusToolBrokerOptions = {}): ZeusToolBroker {
-  const registry = createZeusToolRegistry({ automation: Boolean(automation), automationAgents: Boolean(options.automationAgents), work: Boolean(options.work), sources: Boolean(options.sources) });
+  const registry = createZeusToolRegistry({ automation: Boolean(automation), automationAgents: Boolean(options.automationAgents), sources: Boolean(options.sources) });
   const timeoutMs = options.timeoutMs ?? 120_000;
   const invoke = async (input: BrowserAutomationToolCall & { namespace: ZeusNativeToolNamespace }): Promise<BrowserAutomationToolResult> => {
     validateToolIdentity(input);
@@ -126,9 +122,7 @@ export function createZeusToolBroker(automation: BrowserAutomationPort | undefin
           ? options.automationAgents!.invoke(boundedInput)
           : input.namespace === 'zeus_conversation'
             ? options.sources!.invoke(boundedInput)
-            : input.namespace === 'zeus_work'
-              ? options.work!.invoke(boundedInput)
-              : automation!.invoke(boundedInput);
+            : automation!.invoke(boundedInput);
       const result = await Promise.race([operation, timeout]);
       await options.audit?.({
         phase: 'completed',
@@ -179,7 +173,6 @@ export function isZeusNativeToolMutation(namespace: ZeusNativeToolNamespace, too
   // 委派不授予额外操作权限，实际动作仍在子轮次逐项校验。
   if (namespace === 'zeus_automation') return false;
   if (namespace === 'zeus_conversation') return false;
-  if (namespace === 'zeus_work') return tool !== 'inspect';
   if (namespace === 'zeus_computer') return !['list_apps', 'list_windows', 'get_window_state', 'verify_state'].includes(tool);
   if (tool === 'invoke') {
     const path = typeof args.path === 'string' ? args.path : '';
@@ -231,12 +224,11 @@ function asSchemaRecord(value: unknown): Record<string, unknown> {
 function isSequentialTool(namespace: ZeusNativeToolNamespace, tool: string): boolean {
   if (namespace === 'zeus_automation') return !['settings', 'list'].includes(tool);
   if (namespace === 'zeus_conversation') return false;
-  if (namespace === 'zeus_work') return tool !== 'inspect';
   if (namespace === 'zeus_computer') return !['list_apps', 'list_windows'].includes(tool);
   return !['list_tabs', 'snapshot', 'element', 'wait', 'screenshot', 'downloads', 'catalog'].includes(tool);
 }
 
 function piToolLabel(namespace: ZeusNativeToolNamespace, tool: string): string {
-  const prefix = namespace === 'zeus_automation' ? '操作智能体' : namespace === 'zeus_conversation' ? '会话来源' : namespace === 'zeus_work' ? '任务工作' : namespace === 'zeus_browser' ? '浏览器' : '电脑';
+  const prefix = namespace === 'zeus_automation' ? '操作智能体' : namespace === 'zeus_conversation' ? '会话来源' : namespace === 'zeus_browser' ? '浏览器' : '电脑';
   return `${prefix} · ${tool}`;
 }

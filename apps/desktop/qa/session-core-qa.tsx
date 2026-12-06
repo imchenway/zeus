@@ -14,9 +14,7 @@ import { ConversationMarkdown } from '../src/renderer/session/ConversationMarkdo
 import { FilePreview } from '../src/renderer/code/FilePreview.js';
 import { ProjectSourceRenderedPreview } from '../src/renderer/code/ProjectSourceRenderedPreview.js';
 import { SourceWorkspace, type SourceWorkspaceState } from '../src/renderer/session/SourceWorkspace.js';
-import { TaskDeliverableContent } from '../src/renderer/features/digital-employees/TaskDeliverableReader.js';
 import '../src/renderer/code/projectSourceWorkspace.css';
-import '../src/renderer/features/digital-employees/digitalEmployees.css';
 import { ConversationInlineResource, ConversationResourceCards, defaultOpenTarget } from '../src/renderer/session/ConversationResources.js';
 import { ConversationComposer, type ComposerRuntimeSettings } from '../src/renderer/session/ConversationComposer.js';
 import type { ZeusBrowserPreparedSubmission } from '@zeus/shared';
@@ -3412,7 +3410,6 @@ function LongMarkdownFileQa() {
           <option value="file">文件预览</option>
           <option value="session">会话审阅</option>
           <option value="project">项目源码预览</option>
-          <option value="deliverable">成果阅读</option>
         </select>
         {!parameters.has('empty') && !parameters.has('outline') ? (
           <Button onClick={checkEnd} disabled={!ready}>
@@ -3426,10 +3423,6 @@ function LongMarkdownFileQa() {
         <SourceWorkspace preview={preview} viewMode="preview" onViewModeChange={() => {}} language={language} fullWidth onFullWidthChange={() => {}} onClose={() => {}} state={sourceState} onStateChange={setSourceState} />
       ) : surface === 'project' ? (
         <ProjectSourceRenderedPreview projectId="qa-project" path="长文档.md" kind="markdown" draft={content} language={language} openFile={async () => {}} />
-      ) : surface === 'deliverable' ? (
-        <div className="task-deliverable-reader-body">
-          <TaskDeliverableContent id="qa-deliverable" title="成果文档" content={content} language={language} />
-        </div>
       ) : (
         <FilePreview request={{ kind: 'source', projectId: 'qa-project', path: '长文档.md' }} zh={language === 'zh-CN'} />
       )}

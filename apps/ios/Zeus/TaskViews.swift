@@ -273,27 +273,19 @@ struct ModelOptions: View {
     }
 }
 
-/// 任务指派必须展示服务端生成的完整预览，再确认同一份选择。
+/// 直接选择模型和执行环境，将任务推送为原生会话。
 struct TaskPushView: View {
     /// 当前任务及原生导航状态。
     let task: JSONValue
     @Environment(MobileStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var employees: [JSONValue] = []
     @State private var capabilities: JSONValue = .null
-    @State private var employeeId = ""
-    @State private var settings: [String: String] = [:]
+    @State private var settings: [String: String] = ["permissionMode": "read-only", "collaborationMode": "default"]
     @State private var environment = "create"
     @State private var localBranch = ""
     @State private var supplemental = ""
-    /// nil 沿用任务设置，空集合表示本次明确不选可选技能。
-    @State private var skillIds: Set<String>?
-    @State private var preview: JSONValue = .null
-    @State private var frozenSelection: JSONValue = .null
     @State private var busy = false
     @State private var loadError = ""
-    /// 选定的 Agent 决定默认技能清单。
-    private var employee: JSONValue { employees.first { $0.id == employeeId } ?? .null }
     /// 同名本地任务分支必须在所有参与仓库均可使用。
     private var localBranches: [String] {
         let branches = capabilities["repositories"].values.map { repository in
@@ -302,130 +294,116 @@ struct TaskPushView: View {
         guard let first = branches.first else { return [] }
         return branches.dropFirst().reduce(first) { $0.intersection($1) }.sorted()
     }
-    /// 预览后冻结选择，修改必须返回表单重新生成预览。
+    /// 有可用 Git 仓库时默认创建独立环境，否则直接使用项目目录。
+    private var hasRepositories: Bool { !capabilities["repositories"].values.isEmpty }
+    private var selectedModel: String { settings["model"] ?? "" }
     var body: some View {
         Form {
             Section { MacStatusView() }
             if !loadError.isEmpty { Section { Text(loadError).foregroundStyle(.orange); Button("重新读取") { Task { await loadChoices() } }.disabled(!store.online || busy) } }
-            if preview == .null {
-                Section("指派") {
-                    Picker("Agent", selection: $employeeId) { Text("请选择").tag(""); ForEach(employees, id: \.id) { Text($0["name"].text).tag($0.id) } }
-                        .onChange(of: employeeId) { _, _ in
-                            skillIds = nil
-                            settings = [:]
-                        }
-                    ModelOptions(capabilities: capabilities, allowFollow: true, selection: $settings)
+            Section("模型与权限") {
+                ModelOptions(capabilities: capabilities, allowFollow: false, selection: $settings)
+            }
+            Section("执行环境") {
+                Picker("环境", selection: $environment) {
+                    if hasRepositories { Text("创建独立任务环境").tag("create") }
+                    Text("直接使用项目目录").tag("direct")
+                    if !localBranches.isEmpty { Text("已有本地任务分支").tag("local") }
+                    ForEach(capabilities["existingEnvironments"].values.filter { $0["available"].flag }, id: \.id) { row in Text(row["repositories"].values.map { $0["branchName"].text }.joined(separator: ", ")).tag(row.id) }
                 }
-                Section("执行环境") {
-                    Picker("环境", selection: $environment) {
-                        Text("创建独立任务环境").tag("create")
-                        Text("直接使用项目目录").tag("direct")
-                        if !localBranches.isEmpty { Text("已有本地任务分支").tag("local") }
-                        ForEach(capabilities["existingEnvironments"].values.filter { $0["available"].flag }, id: \.id) { row in Text(row["repositories"].values.map { $0["branchName"].text }.joined(separator: ", ")).tag(row.id) }
-                    }
-                    if environment == "local" {
-                        Picker("分支", selection: $localBranch) {
-                            Text("请选择").tag("")
-                            ForEach(localBranches, id: \.self) { Text($0).tag($0) }
-                        }
+                if environment == "local" {
+                    Picker("分支", selection: $localBranch) {
+                        Text("请选择").tag("")
+                        ForEach(localBranches, id: \.self) { Text($0).tag($0) }
                     }
                 }
-                if !employee["entrypoint"]["skillPolicy"]["allowedSkillIds"].values.isEmpty {
-                    Section("技能") {
-                        Toggle("自选技能", isOn: Binding(get: { skillIds != nil }, set: { enabled in
-                            skillIds = enabled ? Set(employee["skillIds"].values.map(\.text)) : nil
-                        }))
-                        if skillIds != nil {
-                            ForEach(employee["entrypoint"]["skillPolicy"]["allowedSkillIds"].values.map(\.text), id: \.self) { id in
-                                Toggle(id, isOn: Binding(get: { skillIds?.contains(id) == true }, set: { enabled in
-                                    if enabled { skillIds?.insert(id) } else { skillIds?.remove(id) }
-                                }))
-                            }
-                        }
-                    }
-                }
-                Section("补充要求") { TextField("仅作用于此次指派", text: $supplemental, axis: .vertical).lineLimit(3...8) }
-                Button(busy ? "生成预览中…" : "生成执行预览") { Task { await loadPreview() } }.disabled(!store.online || busy || employeeId.isEmpty || (environment == "local" && localBranch.isEmpty))
-            } else {
-                Section("执行预览") {
-                    LabeledContent("Agent", value: preview["employee"]["name"].text)
-                    LabeledContent("模型", value: preview["model"]["model"].text)
-                    LabeledContent("权限", value: preview["authority"]["permissionMode"].text)
-                    LabeledContent("环境", value: workspaceLabel(preview["workspace"]["mode"].text))
-                    ForEach(Array(preview["workspace"]["repositories"].values.enumerated()), id: \.offset) { _, repository in
-                        if !repository["branchName"].text.isEmpty { Text(repository["branchName"].text).font(.subheadline) }
-                    }
-                    ForEach(preview["skills"].values, id: \.id) { Text($0["name"].text) }
-                    NavigationLink("查看完整指派内容") { TaskPromptView(layout: preview["promptPreview"]) }
-                    NavigationLink("查看权限与环境详情") { ScrollView { Text(preview["authority"].formatted + "\n\n" + preview["workspace"].formatted).font(.system(.footnote, design: .monospaced)).textSelection(.enabled).padding() }.navigationTitle("执行范围") }
-                }
-                if !preview["blockers"].values.isEmpty { Section("暂时不能推送") { ForEach(Array(preview["blockers"].values.enumerated()), id: \.offset) { _, blocker in Text(blocker["message"].text).foregroundStyle(.orange) } } }
-                Section {
-                    Button(busy ? "提交中…" : "确认推送") { Task { await push() } }.disabled(!store.online || busy || !preview["blockers"].values.isEmpty)
-                    Button("返回修改") { preview = .null }.disabled(busy)
-                }
+            }
+            Section("补充信息（可选）") { TextField("补充要求或注意事项", text: $supplemental, axis: .vertical).lineLimit(3...8) }
+            Section {
+                Button(busy ? "推送中…" : "推送任务") { Task { await push() } }
+                    .disabled(!store.online || busy || selectedModel.isEmpty || (environment == "local" && localBranch.isEmpty))
             }
         }.navigationTitle("推送任务").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.disabled(busy) } }
             .interactiveDismissDisabled(busy)
             .task(id: store.connectionRevision) { await loadChoices() }
     }
-    /// 使用与桌面指派相同的全局可指派目录，读取时无需建立项目绑定。
+    /// 读取 Mac 上可用的模型和任务工作区能力。
     private func loadChoices() async {
         guard store.online else { return }
         let project = "/api/projects/\(pathSegment(task["projectId"].text))"
         do {
-            async let directory = store.read(project + "/digital-employees?available=true", cached: false)
-            async let execution = store.read(project + "/codex-task-push-capabilities?taskId=\(pathSegment(task.id))", cached: false)
-            let (agents, options) = try await (directory, execution)
-            employees = agents.values.filter { $0["enabled"].flag && $0["entrypoint"]["kind"].text == "agent" }
+            let options = try await store.read(project + "/codex-task-push-capabilities?taskId=\(pathSegment(task.id))", cached: false)
             capabilities = options
-            loadError = employees.isEmpty ? "请先在 Mac 配置可指派的数字员工。" : ""
+            let availableModels = options["models"].values.filter { $0["available"].flag }
+            if selectedModel.isEmpty {
+                let preferred = options["preferredModel"].text
+                if !preferred.isEmpty, availableModels.contains(where: { $0.id == preferred }) {
+                    settings["model"] = preferred
+                } else if let first = availableModels.first {
+                    settings["model"] = first.id
+                }
+            }
+            if !hasRepositories && environment == "create" { environment = "direct" }
+            loadError = availableModels.isEmpty ? "请先在 Mac 配置可用模型。" : ""
         } catch is CancellationError { } catch { loadError = error.localizedDescription }
     }
-    /// 白名单输入只包含用户此次选择，不回传本机文件路径或整个能力快照。
-    private func loadPreview() async {
-        busy = true
-        defer { busy = false }
-        var selection: [String: JSONValue] = ["employeeId": .string(employeeId), "supplementalInfo": .string(supplemental)]
-        if let skillIds { selection["skillIds"] = .array(skillIds.sorted().map(JSONValue.string)) }
-        for (from, to) in [("model", "modelOverride"), ("effort", "reasoningEffort"), ("serviceTier", "serviceTier"), ("permissionMode", "permissionMode"), ("collaborationMode", "workMode")] { if let value = settings[from], !value.isEmpty { selection[to] = .string(value) } }
-        switch environment {
-        case "create", "direct": selection["workspace"] = .object(["mode": .string(environment)])
-        case "local": selection["workspace"] = .object(["mode": .string("local"), "branchName": .string(localBranch)])
-        default: selection["workspace"] = .object(["mode": .string("existing"), "environmentId": .string(environment)])
-        }
-        do { frozenSelection = .object(selection); preview = try await store.query("/api/tasks/\(pathSegment(task.id))/work-item-previews", input: frozenSelection) }
-        catch { store.notice = error.localizedDescription }
+    /// 从仓库能力中解析默认来源分支引用，用于新建独立任务环境。
+    private func defaultSourceRef(for repository: JSONValue) -> String {
+        let refs = repository["sourceRefs"].values
+        if let current = refs.first(where: { $0["current"].flag }) { return current["ref"].text }
+        if let first = refs.first { return first["ref"].text }
+        let branch = repository["branch"].text
+        return branch.isEmpty ? "" : "refs/heads/\(branch)"
     }
-    private func workspaceLabel(_ mode: String) -> String {
-        ["create": "创建独立任务环境", "direct": "直接使用项目目录", "existing": "继续使用已有任务环境", "local": "已有本地任务分支"][mode] ?? mode
-    }
-    /// 用户确认后带上预览摘要和两项修订号，过期由 Mac 拒绝。
+    /// 直接向任务会话入口提交模型、工作区与补充说明。
     private func push() async {
         busy = true
         defer { busy = false }
+        var body: [String: JSONValue] = [
+            "model": .string(selectedModel),
+            "permissionMode": .string(settings["permissionMode"] ?? "read-only"),
+            "workMode": .string(settings["collaborationMode"] ?? "default"),
+        ]
+        if let effort = settings["effort"], !effort.isEmpty { body["effort"] = .string(effort) }
+        if let tier = settings["serviceTier"], !tier.isEmpty { body["serviceTier"] = .string(tier) }
+        let trimmedSupplemental = supplemental.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSupplemental.isEmpty { body["supplementalInfo"] = .string(trimmedSupplemental) }
+        switch environment {
+        case "direct":
+            body["workspace"] = .object(["mode": .string("direct")])
+        case "create":
+            let repositories = capabilities["repositories"].values.map { repo in
+                JSONValue.object([
+                    "repositoryId": .string(repo.id),
+                    "sourceRef": .string(defaultSourceRef(for: repo)),
+                    "branchName": .string(repo["suggestedBranchName"].text),
+                ])
+            }
+            body["workspace"] = .object([
+                "mode": .string("create"),
+                "repositoryRevision": capabilities["repositoryRevision"],
+                "repositories": .array(repositories),
+            ])
+        case "local":
+            let repositories = capabilities["repositories"].values.map { repo in
+                JSONValue.object([
+                    "repositoryId": .string(repo.id),
+                    "branchName": .string(localBranch),
+                ])
+            }
+            body["workspace"] = .object([
+                "mode": .string("local"),
+                "repositoryRevision": capabilities["repositoryRevision"],
+                "repositories": .array(repositories),
+            ])
+        default:
+            body["workspace"] = .object(["mode": .string("existing"), "environmentId": .string(environment)])
+        }
         do {
-            _ = try await store.mutate("/api/tasks/\(pathSegment(task.id))/work-items", input: .object(["selection": frozenSelection, "previewSha256": preview["previewSha256"], "expectedTaskRevision": preview["expectedTaskRevision"], "expectedEmployeeRevision": preview["expectedEmployeeRevision"]]))
+            _ = try await store.mutate("/api/tasks/\(pathSegment(task.id))/conversations", input: .object(body))
             await store.refresh(); dismiss()
         } catch { store.notice = error.localizedDescription }
-    }
-}
-
-/// 按服务端提供的业务字段展示完整指派正文。
-struct TaskPromptView: View {
-    /// 已冻结的任务推送布局。
-    let layout: JSONValue
-    /// 正文沿用字段标签，不把内部 JSON 结构展示成需求。
-    var body: some View {
-        List {
-            ForEach(Array(layout["blocks"].values.enumerated()), id: \.offset) { _, block in
-                Section(block["taskTitle"].text) {
-                    ForEach(Array(block["fields"].values.enumerated()), id: \.offset) { _, field in VStack(alignment: .leading) { Text(field["label"].text).font(.caption).foregroundStyle(.secondary); Text(field["text"].text).textSelection(.enabled) } }
-                }
-            }
-            if !layout["supplementalInfo"].text.isEmpty { Section("补充信息与执行要求") { Text(layout["supplementalInfo"].text).textSelection(.enabled) } }
-        }.navigationTitle("指派内容").navigationBarTitleDisplayMode(.inline)
     }
 }
 

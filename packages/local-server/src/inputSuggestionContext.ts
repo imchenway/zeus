@@ -1,7 +1,18 @@
 import { createHash } from 'node:crypto';
 import { classifyAssistantMessage } from '@zeus/shared';
 import type { ConversationModelHistoryPageItem, ConversationSnapshotV2, ConversationSnapshotV2Repository, LongTermMemoryRecord } from '@zeus/storage';
-import { relevantEmployeeKnowledge } from './employeeMemoryContext.js';
+
+/** 按中英文关键词与相邻双字判断文本相关性，用于筛选建议材料。 */
+function matchesTextKeywords(content: string, query: string): boolean {
+  const terms = query.toLocaleLowerCase().match(/[a-z0-9_]{3,}|[\p{Script=Han}]{2,}/gu) ?? [];
+  const excluded = new Set(['任务', '需要', '进行', '完成', '要求', '可以', 'the', 'and', 'for']);
+  const normalized = content.toLocaleLowerCase();
+  return terms
+    .slice(0, 100)
+    .some((term) =>
+      /[\p{Script=Han}]/u.test(term) ? Array.from({ length: term.length - 1 }, (_, index) => term.slice(index, index + 2)).some((pair) => !excluded.has(pair) && normalized.includes(pair)) : !excluded.has(term) && normalized.includes(term),
+    );
+}
 
 /** 建议只读当前规则、任务和已确认记忆，不创建画像，也不读取 Provider 私有记忆目录。 */
 export interface InputSuggestionSources {
@@ -107,8 +118,8 @@ function renderSources(sources: InputSuggestionSources, projectId: string | unde
   const preferenceQuery = `${query}\n表达风格 语言 语气 口吻 简洁 详细 授权 权限 确认 language tone style concise detailed permission authorization`;
   for (const memory of sources.memories) {
     if (memory.tombstone || memory.confirmationLevel === 'observed' || (memory.scope.kind !== 'global' && !(memory.scope.kind === 'project' && memory.scope.id === projectId))) continue;
-    // ponytail: 复用现有中英文词片段匹配；超长会话取材上限仍在，语义召回有实测缺口时再升级检索。
-    if (!relevantEmployeeKnowledge(memory.memoryKey + memory.content, ['preference', 'safety_boundary'].includes(memory.kind) ? preferenceQuery : query)) continue;
+    // ponytail: 复用中英文词片段匹配；超长会话取材上限仍在，语义召回有实测缺口时再升级检索。
+    if (!matchesTextKeywords(memory.memoryKey + memory.content, ['preference', 'safety_boundary'].includes(memory.kind) ? preferenceQuery : query)) continue;
     /** 整条记忆入选或舍弃，不截断否定词和限制条件。 */
     const block = `\n\n[已确认记忆；${memory.scope.kind}]\n${memory.content}`;
     if (text.length + block.length <= 4_000) text += block;
@@ -190,7 +201,7 @@ export function createInputSuggestionContextReader(repository: SuggestionReposit
         users.at(-1),
         users[0],
         ...users.slice(-4).reverse(),
-        ...users.slice(1, -4).sort((left, right) => Number(relevantEmployeeKnowledge(right.content.preview, query)) - Number(relevantEmployeeKnowledge(left.content.preview, query)) || right.sequence - left.sequence),
+        ...users.slice(1, -4).sort((left, right) => Number(matchesTextKeywords(right.content.preview, query)) - Number(matchesTextKeywords(left.content.preview, query)) || right.sequence - left.sequence),
       ].filter((item): item is ConversationModelHistoryPageItem => Boolean(item));
       /** 用主会话状态标识材料，不将回复结束视为业务验收。 */
       const turn = snapshot?.activeTurn ?? snapshot?.recentClosedTurns[0];

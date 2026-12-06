@@ -66,7 +66,7 @@ const sources = {
     { id: 'style', scope: { kind: 'global', id: '*' }, confirmationLevel: 'explicit', kind: 'preference', memoryKey: '表达', content: '用简洁自然的中文，先说结论。' },
     { id: 'unconfirmed', scope: { kind: 'global', id: '*' }, confirmationLevel: 'observed', kind: 'preference', content: '不应使用的推测偏好' },
     { id: 'foreign', scope: { kind: 'project', id: 'another-project' }, confirmationLevel: 'explicit', kind: 'preference', content: '其他项目的材料' },
-    { id: 'unrelated', scope: { kind: 'global', id: '*' }, confirmationLevel: 'explicit', kind: 'domain_knowledge', memoryKey: 'garden', content: 'gardening flowers water' },
+    { id: 'unrelated', scope: { kind: 'global', id: '*' }, confirmationLevel: 'explicit', kind: 'stable_workflow', memoryKey: 'garden', content: 'gardening flowers water' },
     { id: 'unrelated-preference', scope: { kind: 'global', id: '*' }, confirmationLevel: 'explicit', kind: 'preference', memoryKey: 'garden', content: 'gardening flowers water' },
   ] as LongTermMemoryRecord[],
 };

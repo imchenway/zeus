@@ -600,7 +600,7 @@ export class ImRepository {
 const selectConnectionFields = `SELECT id, channel_id, project_id, agent_preset_kind, agent_preset_id, remote_approval_enabled, state, bot_id, bot_username, bot_display_name, token_validated_at, last_checked_at, last_successful_poll_at, last_error, polling_offset, revision, created_at, updated_at FROM im_connections`;
 
 function mapConnection(row: ImConnectionRow): ImConnectionRecord {
-  const agentPreset: ImAgentPresetRef = row.agent_preset_kind === 'digital_employee' && row.agent_preset_id ? { kind: 'digital_employee', digitalEmployeeId: row.agent_preset_id } : { kind: 'zeus_default', digitalEmployeeId: null };
+  const agentPreset: ImAgentPresetRef = { kind: 'zeus_default', digitalEmployeeId: null };
   return {
     id: row.id,
     channelId: 'telegram',

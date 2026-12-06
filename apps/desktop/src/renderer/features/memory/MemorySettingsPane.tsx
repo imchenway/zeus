@@ -28,20 +28,18 @@ interface MemoryDraft {
   externalStateConfirmed: boolean;
 }
 
-/** 全局、项目和员工共用记忆治理，员工页使用简洁的列表标题。 */
+/** 全局与项目共用长期记忆治理。 */
 export function MemorySettingsPane(props: {
   client: MemoryApiClient;
   language: MemoryLanguage;
   projects: readonly MemorySettingsProject[];
   initialProjectId?: string | null;
-  fixedScope?: MemoryScope;
-  scopeLabel?: string;
   refreshRevision?: number;
 }) {
   const zh = props.language === 'zh-CN';
   const [scopeKind, setScopeKind] = useState<MemoryScope['kind']>('global');
   const [projectId, setProjectId] = useState(() => props.initialProjectId ?? props.projects[0]?.id ?? '');
-  const scope = useMemo<MemoryScope>(() => props.fixedScope ?? (scopeKind === 'global' ? { kind: 'global', id: '*' } : { kind: 'project', id: projectId }), [projectId, scopeKind, props.fixedScope]);
+  const scope = useMemo<MemoryScope>(() => (scopeKind === 'global' ? { kind: 'global', id: '*' } : { kind: 'project', id: projectId }), [projectId, scopeKind]);
   const controller = useMemoryFeatureController({ client: props.client, scope, refreshRevision: props.refreshRevision });
   const [editor, setEditor] = useState<{ mode: 'create' } | { mode: 'supersede'; record: MemoryRecord } | null>(null);
   const [draft, setDraft] = useState<MemoryDraft>(() => emptyDraft());
@@ -106,39 +104,37 @@ export function MemorySettingsPane(props: {
     <section className="memory-settings-pane" aria-label={zh ? '长期记忆管理' : 'Long-term memory management'}>
       <header className="memory-settings-header">
         <span>
-          <h2>{props.scopeLabel ?? (zh ? '长期记忆' : 'Long-term memory')}</h2>
+          <h2>{zh ? '长期记忆' : 'Long-term memory'}</h2>
         </span>
         <div className="settings-heading-actions">
           <SettingsSaveStatus status={busy ? 'saving' : formError ? 'failed' : saved ? 'saved' : 'idle'} language={props.language} />
-          <Button onClick={openCreate} disabled={busy || (!props.fixedScope && scopeKind === 'project' && !projectId)}>
+          <Button onClick={openCreate} disabled={busy || (scopeKind === 'project' && !projectId)}>
             {zh ? '新增记忆' : 'Add memory'}
           </Button>
         </div>
       </header>
 
-      {!props.fixedScope ? (
-        <div className="memory-scope-controls" role="group" aria-label={zh ? '记忆范围' : 'Memory scope'}>
-          <Button unstyled type="button" aria-pressed={scopeKind === 'global'} onClick={() => setScopeKind('global')}>
-            {zh ? '全局' : 'Global'}
-          </Button>
-          <Button unstyled type="button" aria-pressed={scopeKind === 'project'} disabled={props.projects.length === 0} onClick={() => setScopeKind('project')}>
-            {zh ? '项目' : 'Project'}
-          </Button>
-          {scopeKind === 'project' ? (
-            <ZeusSelect
-              size="regular"
-              className="memory-project-select"
-              ariaLabel={zh ? '选择记忆项目' : 'Choose memory project'}
-              value={projectId}
-              onChange={setProjectId}
-              options={props.projects.map((project) => ({ value: project.id, label: project.name }))}
-            />
-          ) : null}
-          <Button unstyled type="button" onClick={() => controller.reload()} disabled={controller.snapshot.phase === 'loading'}>
-            {zh ? '刷新' : 'Refresh'}
-          </Button>
-        </div>
-      ) : null}
+      <div className="memory-scope-controls" role="group" aria-label={zh ? '记忆范围' : 'Memory scope'}>
+        <Button unstyled type="button" aria-pressed={scopeKind === 'global'} onClick={() => setScopeKind('global')}>
+          {zh ? '全局' : 'Global'}
+        </Button>
+        <Button unstyled type="button" aria-pressed={scopeKind === 'project'} disabled={props.projects.length === 0} onClick={() => setScopeKind('project')}>
+          {zh ? '项目' : 'Project'}
+        </Button>
+        {scopeKind === 'project' ? (
+          <ZeusSelect
+            size="regular"
+            className="memory-project-select"
+            ariaLabel={zh ? '选择记忆项目' : 'Choose memory project'}
+            value={projectId}
+            onChange={setProjectId}
+            options={props.projects.map((project) => ({ value: project.id, label: project.name }))}
+          />
+        ) : null}
+        <Button unstyled type="button" onClick={() => controller.reload()} disabled={controller.snapshot.phase === 'loading'}>
+          {zh ? '刷新' : 'Refresh'}
+        </Button>
+      </div>
 
       <MotionPresence>
         {editor ? (
@@ -148,11 +144,10 @@ export function MemorySettingsPane(props: {
                 <header className="settings-page-heading">
                   <span>
                     <h2 id="memory-editor-title">{editor.mode === 'create' ? (zh ? '新增记忆' : 'Add memory') : zh ? '修正记忆' : 'Correct memory'}</h2>
-                    <p>{props.scopeLabel ?? (scope.kind === 'global' ? (zh ? '全局记忆' : 'Global memory') : props.projects.find((project) => project.id === scope.id)?.name)}</p>
+                    <p>{scope.kind === 'global' ? (zh ? '全局记忆' : 'Global memory') : props.projects.find((project) => project.id === scope.id)?.name}</p>
                   </span>
                 </header>
                 <MemoryEditor
-                  employeeScope={scope.kind === 'employee'}
                   draft={draft}
                   mode={editor.mode}
                   lockedKey={editor.mode === 'supersede' ? editor.record.memoryKey : null}
@@ -200,7 +195,7 @@ export function MemorySettingsPane(props: {
 
       {controller.snapshot.phase === 'loading' ? <p role="status">{zh ? '正在读取记忆…' : 'Loading memories…'}</p> : null}
       {controller.snapshot.phase === 'ready' && controller.snapshot.items.length === 0 ? (
-        <p>{scope.kind === 'employee' ? (zh ? '暂无记忆。' : 'No memories yet.') : zh ? '当前范围还没有长期记忆。' : 'There are no long-term memories in this scope.'}</p>
+        <p>{zh ? '当前范围还没有长期记忆。' : 'There are no long-term memories in this scope.'}</p>
       ) : null}
       <div className="memory-record-list">
         {controller.snapshot.items.map((record) => {
@@ -223,21 +218,13 @@ export function MemorySettingsPane(props: {
               </header>
               <p>{record.content}</p>
               <dl>
-                {record.scope.kind === 'employee' ? (
-                  <div>
-                    <dt>{zh ? '适用条件' : 'Applies to'}</dt>
-                    <dd>
-                      {record.projectLimitId ? `仅项目 ${record.projectLimitId}` : '该员工的通用记忆'} · {record.kind === 'domain_knowledge' ? '与任务目标相关时加入' : '已确认且在复核日期内'}
-                    </dd>
-                  </div>
-                ) : null}
                 <div>
                   <dt>{zh ? '范围' : 'Scope'}</dt>
                   <dd>{record.scope.kind === 'global' ? (zh ? '全局' : 'Global') : record.scope.id}</dd>
                 </div>
                 <div>
                   <dt>{zh ? '类型' : 'Kind'}</dt>
-                  <dd>{memoryValueLabel(record.kind, zh, record.scope.kind === 'employee')}</dd>
+                  <dd>{memoryValueLabel(record.kind, zh)}</dd>
                 </div>
                 <div>
                   <dt>{zh ? '来源' : 'Source'}</dt>
@@ -287,7 +274,6 @@ const memoryValueLabels: Record<string, [string, string]> = {
   preference: ['偏好', 'Preference'],
   safety_boundary: ['安全边界', 'Safety boundary'],
   stable_workflow: ['固定工作流程', 'Stable workflow'],
-  domain_knowledge: ['领域知识与经验', 'Domain knowledge'],
   advisory: ['仅提供建议', 'Advice only'],
   external_state: ['指导文件或应用操作', 'Guide file or app actions'],
   user_explicit: ['用户明确输入', 'Explicit user input'],
@@ -299,17 +285,11 @@ const memoryValueLabels: Record<string, [string, string]> = {
   explicit: ['明确确认', 'Explicitly confirmed'],
 };
 
-/** 员工分类使用岗位文案，不改变项目与全局记忆术语。 */
-function memoryValueLabel(value: string, zh: boolean, employeeScope = false): string {
-  if (zh && employeeScope) {
-    const employeeLabels: Record<string, string> = { stable_workflow: '工作方法', domain_knowledge: '岗位知识与纠错经验', preference: '岗位相关偏好' };
-    if (employeeLabels[value]) return employeeLabels[value];
-  }
+function memoryValueLabel(value: string, zh: boolean): string {
   return memoryValueLabels[value]?.[zh ? 0 : 1] ?? value;
 }
 
 function MemoryEditor(props: {
-  employeeScope?: boolean;
   draft: MemoryDraft;
   mode: 'create' | 'supersede';
   lockedKey: string | null;
@@ -334,9 +314,9 @@ function MemoryEditor(props: {
           ariaLabel={zh ? '记忆类型' : 'Memory kind'}
           value={props.draft.candidateKind}
           onChange={(candidateKind) => patch({ candidateKind: candidateKind as MemoryKind })}
-          options={(props.employeeScope ? ['stable_workflow', 'domain_knowledge', 'preference'] : ['preference', 'safety_boundary', 'stable_workflow', 'domain_knowledge']).map((value) => ({
+          options={['preference', 'safety_boundary', 'stable_workflow'].map((value) => ({
             value,
-            label: memoryValueLabel(value, zh, props.employeeScope),
+            label: memoryValueLabel(value, zh),
           }))}
         />
       </label>
@@ -351,7 +331,7 @@ function MemoryEditor(props: {
           ariaLabel={zh ? '记忆影响' : 'Memory effect'}
           value={props.draft.effect}
           onChange={(effect) => patch({ effect: effect as MemoryEffect, externalStateConfirmed: false })}
-          options={['advisory', 'external_state'].map((value) => ({ value, label: memoryValueLabel(value, zh, props.employeeScope) }))}
+          options={['advisory', 'external_state'].map((value) => ({ value, label: memoryValueLabel(value, zh) }))}
         />
       </label>
       <label>

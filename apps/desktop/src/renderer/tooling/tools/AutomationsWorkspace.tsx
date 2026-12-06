@@ -1,23 +1,44 @@
-import { MotionPresence } from '../toolPageHost.js';
-import { formatVisibleApplicationError } from '../toolPageHost.js';
-import { temporaryWorkspaceId } from '../toolPageHost.js';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ClockTimeInput, automationEventTaskMissing, formatAutomationOnceInput, formatZeusDateTime, hasValidAutomationWeekdays, isAcpAgentKind, parseAutomationOnceInput } from '../toolPageHost.js';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ArrowClockwiseIcon as Refresh } from '@phosphor-icons/react/dist/csr/ArrowClockwise';
 import { ClockCountdownIcon as Clock } from '@phosphor-icons/react/dist/csr/ClockCountdown';
 import { PauseIcon as Pause } from '@phosphor-icons/react/dist/csr/Pause';
 import { PlayIcon as Play } from '@phosphor-icons/react/dist/csr/Play';
 import { PlusIcon as Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { TrashIcon as Trash } from '@phosphor-icons/react/dist/csr/Trash';
-import type { DashboardClient, ProjectRecord } from '../toolPageHost.js';
-import { Button } from '../toolPageHost.js';
-import { FormDialog } from '../toolPageHost.js';
-import { ZeusSelect } from '../toolPageHost.js';
-import type { AutomationBlockStrategy, AutomationPermissionMode, AutomationTaskInput, AutomationTaskRecord, AutomationTriggerKind } from '../toolPageHost.js';
-import type { DigitalEmployeeTemplateRecord, AutomationActionKind } from '../toolPageHost.js';
+import {
+  Button,
+  ClockTimeInput,
+  FormDialog,
+  MotionPresence,
+  SkillSelector,
+  ZeusSelect,
+  codexCapabilitiesChangedEvent,
+  formatAutomationOnceInput,
+  formatVisibleApplicationError,
+  formatZeusDateTime,
+  hasValidAutomationWeekdays,
+  isAcpAgentKind,
+  parseAutomationOnceInput,
+  temporaryWorkspaceId,
+  type AutomationBlockStrategy,
+  type AutomationConversationMode,
+  type AutomationPermissionMode,
+  type AutomationTaskInput,
+  type AutomationTaskRecord,
+  type AutomationTriggerKind,
+  type CodexTaskPushModelCapability,
+  type DashboardClient,
+  type ProjectRecord,
+} from '../toolPageHost.js';
 
 /** 表单保留当地时间文本，避免输入过程中反复转换 UTC 并改变回显。 */
-type Draft = Omit<AutomationTaskInput, 'pluginIds'> & { onceAtText: string; pluginIds: string[]; maxRunsPerDayText: string; maxTokensPerDayText: string; taskStatusesText: string; taskTypesText: string; requiredTagsText: string };
+type Draft = Omit<AutomationTaskInput, 'pluginIds'> & {
+  onceAtText: string;
+  pluginIds: string[];
+  maxRunsPerDayText: string;
+  maxTokensPerDayText: string;
+};
+
 const allProjectsValue = '__all_projects__';
 /** 无项目选项只改变用户目标范围，运行时目录由服务端托管。 */
 const noProjectValue = '__no_project__';
@@ -39,10 +60,34 @@ function weeklyScheduleNeedsDays(rule: Pick<Draft, 'triggerKind' | 'triggerConfi
   return rule.triggerKind === 'weekly' && !hasValidAutomationWeekdays(rule.triggerConfig?.weekdays);
 }
 
+/** 使用来源与模型双键定位能力目录中的准确模型，避免跨供应商同名冲突。 */
+function encodeModelKey(sourceId: string, modelId: string): string {
+  return `${sourceId}\0${modelId}`;
+}
+
+function modelSourceKey(model: CodexTaskPushModelCapability): string {
+  return model.sourceId || model.agentKind || 'codex';
+}
+
+function findAutomationModel(models: readonly CodexTaskPushModelCapability[], sourceId?: string, modelId?: string): CodexTaskPushModelCapability | undefined {
+  if (!modelId || modelId === 'inherit') return undefined;
+  const targetSource = sourceId && sourceId !== 'inherit' ? sourceId : 'codex';
+  return models.find((candidate) => modelSourceKey(candidate) === targetSource && candidate.model === modelId) ?? models.find((candidate) => candidate.id === modelId);
+}
+
+/** 选取默认可用模型：优先服务端首选模型，其次首个可用模型。 */
+function pickDefaultModel(models: readonly CodexTaskPushModelCapability[], preferredModel?: string | null): CodexTaskPushModelCapability | undefined {
+  if (preferredModel) {
+    const matched = models.find((candidate) => (candidate.id === preferredModel || candidate.model === preferredModel) && candidate.available !== false);
+    if (matched) return matched;
+  }
+  return models.find((candidate) => candidate.available !== false) ?? models[0];
+}
+
 /** ACP 运行时在非完全访问下执行命令会暂停等待审批，列表与编辑表单共用同一判定。 */
-function acpApprovalRuntime(permissionMode: AutomationPermissionMode | undefined, employeeId: string | null | undefined, employees: readonly DigitalEmployeeTemplateRecord[], modelSourceId?: string | null): string | null {
+function acpApprovalRuntime(permissionMode: AutomationPermissionMode | undefined, modelSourceId?: string | null, selectedModel?: CodexTaskPushModelCapability): string | null {
   if ((permissionMode ?? 'read-only') === 'full-access') return null;
-  const agentKind = employeeId ? employees.find((employee) => employee.id === employeeId)?.agentKind : modelSourceId;
+  const agentKind = selectedModel?.agentKind ?? modelSourceId;
   return isAcpAgentKind(agentKind) ? acpRuntimeLabels[agentKind] : null;
 }
 
@@ -52,16 +97,13 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
   /** 临时会话是技术工作区，不得作为用户项目出现在目标列表。 */
   const userProjects = props.projects.filter((project) => project.id !== temporaryWorkspaceId);
   const [tasks, setTasks] = useState<AutomationTaskRecord[]>([]);
-  /** 员工选择只展示已创建的全局身份，内置模板不会成为执行成员。 */
-  const [employees, setEmployees] = useState<DigitalEmployeeTemplateRecord[]>([]);
-  /** 指定已有任务只读取用户明确选择的一个项目。 */
-  const [projectTasks, setProjectTasks] = useState<Array<{ id: string; taskCode?: string; title: string }>>([]);
-  /** 任务目录加载期间不能保存旧项目任务引用。 */
-  const [projectTasksLoading, setProjectTasksLoading] = useState(false);
-  /** 指定任务读取失败时在表单说明原因。 */
-  const [projectTasksError, setProjectTasksError] = useState<string | null>(null);
-  /** 待核对的迁移规则必须实际重选策略，普通名称编辑不能代替确认。 */
-  const [taskSelectionConfirmed, setTaskSelectionConfirmed] = useState(true);
+  /** 模型目录来自全局只读接口，与设置页和会话共享同一来源。 */
+  const [models, setModels] = useState<CodexTaskPushModelCapability[]>([]);
+  const [preferredModel, setPreferredModel] = useState<string | null>(null);
+  /** 追问原会话时，仅读取当前单个目标项目的未归档原生会话。 */
+  const [projectConversations, setProjectConversations] = useState<Array<{ id: string; title: string }>>([]);
+  const [projectConversationsLoading, setProjectConversationsLoading] = useState(false);
+  const [projectConversationsError, setProjectConversationsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -81,17 +123,21 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
   const [fullAccessAcknowledged, setFullAccessAcknowledged] = useState(false);
   /** 删除前保留任务，只有确认成功才关闭弹窗。 */
   const [pendingDelete, setPendingDelete] = useState<AutomationTaskRecord | null>(null);
+
   async function refresh(): Promise<void> {
     if (!props.client) return;
     const revision = ++refreshRevision.current;
     setLoading(true);
     setRefreshError(null);
     try {
-      const [nextTasks, nextEmployees] = await Promise.allSettled([props.client.loadAutomations(), props.client.loadGlobalDigitalEmployees()]);
+      const [nextTasks, nextModels] = await Promise.allSettled([props.client.loadAutomations(), props.client.loadGlobalModelCapabilities()]);
       if (revision !== refreshRevision.current) return;
       if (nextTasks.status === 'fulfilled') setTasks(nextTasks.value);
-      if (nextEmployees.status === 'fulfilled') setEmployees(nextEmployees.value);
-      const failure = nextTasks.status === 'rejected' ? nextTasks : nextEmployees.status === 'rejected' ? nextEmployees : null;
+      if (nextModels.status === 'fulfilled') {
+        setModels(nextModels.value.models);
+        setPreferredModel(nextModels.value.preferredModel ?? null);
+      }
+      const failure = nextTasks.status === 'rejected' ? nextTasks : nextModels.status === 'rejected' ? nextModels : null;
       if (failure) setRefreshError(`${zh ? '目录暂未更新：' : 'Directory could not be refreshed: '}${formatVisibleApplicationError(failure.reason, zh ? 'zh-CN' : 'en')}`);
     } finally {
       if (revision === refreshRevision.current) setLoading(false);
@@ -102,43 +148,85 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
     viewOwner.current = props.client;
     setBusyId(null);
     void refresh();
+    const reloadModels = (): void => {
+      if (!props.client) return;
+      void props.client
+        .loadGlobalModelCapabilities()
+        .then((snapshot) => {
+          if (viewOwner.current !== props.client) return;
+          setModels(snapshot.models);
+          setPreferredModel(snapshot.preferredModel ?? null);
+        })
+        .catch(() => undefined);
+    };
+    window.addEventListener(codexCapabilitiesChangedEvent, reloadModels);
     return () => {
       refreshRevision.current += 1;
+      window.removeEventListener(codexCapabilitiesChangedEvent, reloadModels);
       if (viewOwner.current === props.client) viewOwner.current = null;
     };
-    // 首次进入并行读取规则和员工；后续由用户显式刷新，避免打断编辑。
   }, [props.client]);
 
-  /** 编辑旧规则时沿用保存的领取方式，未选择策略的新规则才使用原有默认。 */
-  const taskSelection = draft.action?.taskSelection ?? (draft.action?.taskId ? 'specified' : draft.action?.useEventTask ? 'event' : 'create');
-  /** 指定同一任务不能跨项目复用其身份。 */
-  const taskProjectId = draft.projectIds.length === 1 ? draft.projectIds[0] : null;
+  const singleProjectId = draft.projectIds.length === 1 ? draft.projectIds[0] : null;
+
   useEffect(() => {
-    setProjectTasks([]);
-    setProjectTasksError(null);
-    if (!props.client || !editingId || draft.action?.kind !== 'project_task' || taskSelection !== 'specified' || !taskProjectId) {
-      setProjectTasksLoading(false);
+    setProjectConversations([]);
+    setProjectConversationsError(null);
+    if (!props.client || !editingId || draft.conversationMode !== 'original' || !singleProjectId) {
+      setProjectConversationsLoading(false);
       return;
     }
-    /** 切换目标后丢弃旧请求，防止任务目录交叉回写。 */
     let active = true;
-    setProjectTasksLoading(true);
+    setProjectConversationsLoading(true);
     void props.client
-      .loadTasks({ projectId: taskProjectId })
-      .then((items) => {
-        if (active) setProjectTasks(items);
+      .loadProjectConversationChoices(singleProjectId)
+      .then((snapshot) => {
+        if (!active) return;
+        const choices = (snapshot.choices ?? snapshot.items ?? []).filter((item) => !item.archived && item.transportKind === 'codex_native');
+        setProjectConversations(choices.map((item) => ({ id: item.id, title: item.title || item.id })));
       })
       .catch((cause: unknown) => {
-        if (active) setProjectTasksError(formatVisibleApplicationError(cause, zh ? 'zh-CN' : 'en'));
+        if (active) setProjectConversationsError(formatVisibleApplicationError(cause, zh ? 'zh-CN' : 'en'));
       })
       .finally(() => {
-        if (active) setProjectTasksLoading(false);
+        if (active) setProjectConversationsLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [draft.action?.kind, editingId, props.client, taskProjectId, taskSelection, zh]);
-  const acpApprovalRuntimeName = acpApprovalRuntime(draft.permissionMode, draft.action?.employeeId, employees, draft.modelSourceId);
+  }, [draft.conversationMode, editingId, props.client, singleProjectId, zh]);
+
+  /** 模型目录就绪后，为尚未指定模型的新建草稿补填默认模型。 */
+  useEffect(() => {
+    if (editingId !== 'new' || draft.modelId || !models.length) return;
+    const defaultModel = pickDefaultModel(models, preferredModel);
+    if (!defaultModel) return;
+    setDraft((current) => (current.modelId ? current : applyModelToDraft(current, defaultModel)));
+  }, [draft.modelId, editingId, models, preferredModel]);
+
+  const selectedModel = useMemo(() => findAutomationModel(models, draft.modelSourceId, draft.modelId), [draft.modelId, draft.modelSourceId, models]);
+  const selectedModelValue = draft.modelSourceId && draft.modelId && draft.modelId !== 'inherit' ? encodeModelKey(draft.modelSourceId, draft.modelId) : '';
+  const modelOptions = useMemo(() => {
+    const items = models.map((model) => ({
+      value: encodeModelKey(modelSourceKey(model), model.model),
+      label: model.displayName || model.model,
+      group: model.sourceName || model.agentKind || 'Codex',
+      disabled: model.available === false,
+      searchText: `${model.model} ${model.displayName ?? ''} ${model.sourceName ?? ''}`,
+    }));
+    if (selectedModelValue && !items.some((item) => item.value === selectedModelValue)) {
+      items.unshift({
+        value: selectedModelValue,
+        label: zh ? `${draft.modelId}（当前不可用，请重选）` : `${draft.modelId} (unavailable, reselect)`,
+        group: zh ? '需要重选' : 'Reselect',
+        disabled: true,
+        searchText: draft.modelId ?? '',
+      });
+    }
+    return items;
+  }, [draft.modelId, models, selectedModelValue, zh]);
+
+  const acpApprovalRuntimeName = acpApprovalRuntime(draft.permissionMode, draft.modelSourceId, selectedModel);
   const allProjectsSelected = userProjects.length > 0 && userProjects.every((project) => draft.projectIds.includes(project.id));
   const projectOptions = [
     { value: noProjectValue, label: zh ? '不使用任何项目' : 'Work without a project', group: zh ? '工作范围' : 'Work scope' },
@@ -160,47 +248,42 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
         : zh
           ? `已选择 ${selectedProjectNames.length} 个项目`
           : `${selectedProjectNames.length} projects selected`;
-  /** 员工动作必须有员工，项目任务必须有业务项目。 */
-  const actionValid =
-    draft.action?.kind !== 'conversation' &&
-    Boolean(draft.action?.employeeId) &&
-    (draft.action?.kind !== 'project_task' ||
-      (draft.projectIds.length > 0 &&
-        taskSelectionConfirmed &&
-        (taskSelection !== 'specified' || (Boolean(taskProjectId) && !projectTasksLoading && projectTasks.some((task) => task.id === draft.action?.taskId))) &&
-        (taskSelection !== 'event' || draft.triggerKind === 'event')));
 
-  /** 创建时重置草稿，弹窗负责初始焦点。 */
+  /** 必须选择可用模型；追加原会话时必须选中当前单项目的未归档会话。 */
+  const modelValid = Boolean(selectedModel && selectedModel.available !== false);
+  const conversationValid = draft.conversationMode !== 'original' || (Boolean(singleProjectId) && !projectConversationsLoading && Boolean(draft.originalConversationId) && projectConversations.some((item) => item.id === draft.originalConversationId));
+  const configValid = modelValid && conversationValid;
+
+  /** 创建时重置草稿并预填默认模型，弹窗负责初始焦点。 */
   function startCreate(): void {
+    const defaultModel = pickDefaultModel(models, preferredModel);
+    const initial = emptyDraft(props.projects);
     setEditingId('new');
-    setDraft(emptyDraft(props.projects));
+    setDraft(defaultModel ? applyModelToDraft(initial, defaultModel) : initial);
     setFullAccessAcknowledged(false);
     setError(null);
-    setTaskSelectionConfirmed(true);
   }
 
   /** 编辑沿用已保存配置，不改变运行状态。 */
   function startEdit(task: AutomationTaskRecord): void {
-    setTaskSelectionConfirmed(!task.migrationIssue);
-    setEditingId(task.id);
-    setDraft({
-      taskStatusesText: (task.action.taskFilter?.managementStatuses ?? []).join(', '),
-      taskTypesText: (task.action.taskFilter?.taskTypes ?? []).join(', '),
-      requiredTagsText: (task.action.taskFilter?.requiredTags ?? []).join(', '),
+    const hasExplicitModel = Boolean(task.modelId && task.modelId !== 'inherit' && task.modelSourceId && task.modelSourceId !== 'inherit');
+    const matched = hasExplicitModel ? findAutomationModel(models, task.modelSourceId, task.modelId) : undefined;
+    const fallbackModel = !hasExplicitModel ? pickDefaultModel(models, preferredModel) : undefined;
+    const baseDraft: Draft = {
       name: task.name,
       description: task.description,
       prompt: task.prompt,
       projectIds: task.projectIds,
-      action: task.action.kind === 'conversation' ? { kind: 'employee_work', employeeId: null } : task.action,
+      action: { kind: 'conversation' },
       triggerKind: task.triggerKind,
       triggerConfig: task.triggerConfig,
       onceAtText: formatAutomationOnceInput(task.triggerConfig.at, task.timezone),
       timezone: task.timezone,
-      conversationMode: task.conversationMode,
-      originalConversationId: task.originalConversationId,
+      conversationMode: task.projectIds.length === 1 ? task.conversationMode : 'independent',
+      originalConversationId: task.projectIds.length === 1 && task.conversationMode === 'original' ? task.originalConversationId : null,
       permissionMode: task.permissionMode,
-      modelSourceId: task.modelSourceId,
-      modelId: task.modelId,
+      modelSourceId: matched ? modelSourceKey(matched) : hasExplicitModel ? task.modelSourceId : '',
+      modelId: matched ? matched.model : hasExplicitModel ? task.modelId : '',
       reasoningEffort: task.reasoningEffort,
       serviceTier: task.serviceTier,
       fastMode: task.fastMode,
@@ -214,7 +297,9 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
       maxTokensPerDayText: task.maxTokensPerDay?.toString() ?? '',
       retentionDays: task.retentionDays,
       notifications: task.notifications,
-    });
+    };
+    setEditingId(task.id);
+    setDraft(fallbackModel ? applyModelToDraft(baseDraft, fallbackModel) : baseDraft);
     setFullAccessAcknowledged(false);
     setError(null);
   }
@@ -222,7 +307,7 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
   /** 保存期间锁定表单，权限确认仍按既有服务流程执行。 */
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (!props.client || !editingId || busyId || !actionValid || !triggerValid) return;
+    if (!props.client || !editingId || busyId || !configValid || !triggerValid) return;
     setBusyId(editingId);
     setError(null);
     const owner = props.client;
@@ -273,12 +358,14 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
     );
   }
 
+  const editingTask = editingId && editingId !== 'new' ? tasks.find((task) => task.id === editingId) : undefined;
+
   return (
     <section className="automations-workspace" aria-labelledby="automations-title">
       <header className="automations-header">
         <div>
           <h1 id="automations-title">{zh ? '自动化' : 'Automations'}</h1>
-          <p>{zh ? '管理自动化规则，在通知中心查看运行结果。' : 'Manage automation rules and view results in notifications.'}</p>
+          <p>{zh ? '按计划或事件自动发起模型会话，在通知中心查看运行结果。' : 'Schedule or trigger model conversations automatically and view results in notifications.'}</p>
         </div>
         <div className="automations-header-actions">
           <Button aria-label={zh ? '刷新自动化' : 'Refresh automations'} onClick={() => refresh()} busy={loading} disabled={loading || Boolean(busyId)}>
@@ -305,7 +392,10 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
             </div>
           ) : tasks.length ? (
             tasks.map((task) => {
-              const rowAcpRuntime = acpApprovalRuntime(task.permissionMode, task.action.employeeId, employees, task.modelSourceId);
+              const rowModel = findAutomationModel(models, task.modelSourceId, task.modelId);
+              const rowAcpRuntime = acpApprovalRuntime(task.permissionMode, task.modelSourceId, rowModel);
+              const hasModel = Boolean(task.modelId && task.modelId !== 'inherit' && task.modelSourceId && task.modelSourceId !== 'inherit');
+              const modelLabel = rowModel?.displayName || (hasModel ? task.modelId : zh ? '待确认模型' : 'Model required');
               return (
                 <article className="automation-row" key={task.id} data-status={task.status}>
                   <Button unstyled type="button" className="automation-row-main" disabled={Boolean(busyId)} onClick={() => startEdit(task)}>
@@ -313,7 +403,7 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
                     <span>
                       <strong>{task.name}</strong>
                       <small>
-                        {projectNames(task.projectIds, props.projects, zh)} · {zh ? '统一执行默认' : 'Shared execution defaults'}
+                        {projectNames(task.projectIds, props.projects, zh)} · {modelLabel}
                       </small>
                       {task.migrationIssue ? <small className="automation-warning">{task.migrationIssue}</small> : null}
                       {weeklyScheduleNeedsDays(task) ? <small className="automation-warning">{zh ? '请补选执行日后继续。' : 'Select run days before resuming.'}</small> : null}
@@ -322,7 +412,7 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
                     <span className="automation-row-schedule">{scheduleLabel(task, zh)}</span>
                   </Button>
                   <div className="automation-row-actions">
-                    {task.status === 'active' && !automationEventTaskMissing(task.action) ? (
+                    {task.status === 'active' && hasModel ? (
                       <Button
                         className="automation-icon-action"
                         data-icon-tooltip={zh ? '立即运行' : 'Run now'}
@@ -339,7 +429,7 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
                       data-icon-tooltip={task.status === 'active' ? (zh ? '暂停' : 'Pause') : zh ? '继续' : 'Resume'}
                       aria-label={`${task.status === 'active' ? (zh ? '暂停' : 'Pause') : zh ? '继续' : 'Resume'} ${task.name}`}
                       busy={busyId === `status:${task.id}`}
-                      disabled={Boolean(busyId) || (task.status === 'paused' && weeklyScheduleNeedsDays(task))}
+                      disabled={Boolean(busyId) || (task.status === 'paused' && (weeklyScheduleNeedsDays(task) || Boolean(task.migrationIssue) || !hasModel))}
                       onClick={() => mutate(`status:${task.id}`, () => props.client!.setAutomationStatus(task.id, task.status === 'active' ? 'paused' : 'active'))}
                     >
                       {task.status === 'active' ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
@@ -372,7 +462,7 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
             busy={Boolean(busyId)}
             submitLabel={editingId === 'new' ? (zh ? '创建并启用' : 'Create and enable') : zh ? '保存更改' : 'Save changes'}
             submitBusyLabel={editingId === 'new' ? undefined : zh ? '保存中…' : 'Saving…'}
-            submitDisabled={!draft.name.trim() || !draft.prompt.trim() || !actionValid || !triggerValid || (draft.permissionMode === 'full-access' && !fullAccessAcknowledged)}
+            submitDisabled={!draft.name.trim() || !draft.prompt.trim() || !configValid || !triggerValid || (draft.permissionMode === 'full-access' && !fullAccessAcknowledged)}
             onClose={() => setEditingId(null)}
             onSubmit={(event) => submit(event)}
           >
@@ -402,15 +492,23 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
                     selectedValues={projectSelectionValues}
                     options={projectOptions}
                     onChange={(value) => {
-                      if (value === noProjectValue) {
-                        setDraft({ ...draft, projectIds: [] });
-                        return;
-                      }
-                      if (value === allProjectsValue) {
-                        setDraft({ ...draft, projectIds: allProjectsSelected ? [] : userProjects.map((project) => project.id) });
-                        return;
-                      }
-                      setDraft({ ...draft, projectIds: draft.projectIds.includes(value) ? draft.projectIds.filter((id) => id !== value) : [...draft.projectIds, value] });
+                      const nextProjectIds =
+                        value === noProjectValue
+                          ? []
+                          : value === allProjectsValue
+                            ? allProjectsSelected
+                              ? []
+                              : userProjects.map((project) => project.id)
+                            : draft.projectIds.includes(value)
+                              ? draft.projectIds.filter((id) => id !== value)
+                              : [...draft.projectIds, value];
+                      const keepOriginal = nextProjectIds.length === 1 && nextProjectIds[0] === singleProjectId && draft.conversationMode === 'original';
+                      setDraft({
+                        ...draft,
+                        projectIds: nextProjectIds,
+                        conversationMode: keepOriginal ? 'original' : 'independent',
+                        originalConversationId: keepOriginal ? draft.originalConversationId : null,
+                      });
                     }}
                     triggerLabel={projectTriggerLabel}
                     searchable={userProjects.length > 8}
@@ -422,116 +520,91 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
               </fieldset>
               <div className="automation-editor-settings">
                 <fieldset className="automation-form-section">
-                  <legend>{zh ? '执行动作' : 'Action'}</legend>
-                  {tasks.find((task) => task.id === editingId)?.migrationIssue ? <p role="status">{tasks.find((task) => task.id === editingId)!.migrationIssue}</p> : null}
+                  <legend>{zh ? '模型与会话' : 'Model and conversation'}</legend>
+                  {editingTask?.migrationIssue ? <p role="status">{editingTask.migrationIssue}</p> : null}
+                  <div className="automation-form-field">
+                    <span>{zh ? '执行模型' : 'Model'}</span>
+                    <ZeusSelect
+                      size="regular"
+                      ariaLabel={zh ? '选择执行模型' : 'Choose model'}
+                      value={selectedModelValue}
+                      options={modelOptions}
+                      searchable={modelOptions.length > 8}
+                      searchPlaceholder={zh ? '搜索模型' : 'Search models'}
+                      emptyLabel={zh ? '暂无可用模型，请先在设置中接入模型' : 'No available models; configure one in Settings first'}
+                      triggerLabel={selectedModel?.displayName || selectedModel?.model || (draft.modelId && draft.modelId !== 'inherit' ? draft.modelId : zh ? '选择模型' : 'Select model')}
+                      onChange={(value) => {
+                        const chosen = models.find((candidate) => encodeModelKey(modelSourceKey(candidate), candidate.model) === value);
+                        if (!chosen) return;
+                        setDraft((current) => applyModelToDraft(current, chosen));
+                      }}
+                    />
+                  </div>
+                  {selectedModel && (selectedModel.supportedReasoningEfforts.length > 0 || selectedModel.serviceTiers.length > 0) ? (
+                    <div className="automation-form-grid">
+                      {selectedModel.supportedReasoningEfforts.length > 0 ? (
+                        <SelectField
+                          label={zh ? '思考深度' : 'Reasoning effort'}
+                          value={draft.reasoningEffort ?? selectedModel.defaultReasoningEffort ?? selectedModel.supportedReasoningEfforts[0] ?? ''}
+                          options={selectedModel.supportedReasoningEfforts.map((effort): [string, string] => [effort, reasoningEffortLabel(effort, zh)])}
+                          onChange={(value) => setDraft({ ...draft, reasoningEffort: value || null })}
+                        />
+                      ) : null}
+                      {selectedModel.serviceTiers.length > 0 ? (
+                        <SelectField
+                          label={zh ? '速度档位' : 'Service tier'}
+                          value={draft.serviceTier ?? ''}
+                          options={[['', zh ? '标准' : 'Standard'], ...selectedModel.serviceTiers.map((tier): [string, string] => [tier.id, tier.name || tier.id])]}
+                          onChange={(value) => setDraft({ ...draft, serviceTier: value || null, fastMode: value === 'fast' })}
+                        />
+                      ) : null}
+                    </div>
+                  ) : null}
                   <SelectField
-                    label={zh ? '动作' : 'Action'}
-                    value={draft.action?.kind ?? 'employee_work'}
+                    label={zh ? '会话方式' : 'Conversation mode'}
+                    value={draft.conversationMode ?? 'independent'}
                     options={[
-                      ['employee_work', zh ? '员工工作' : 'Employee work'],
-                      ['project_task', zh ? '处理项目任务' : 'Process project tasks'],
+                      ['independent', zh ? '每次新建独立会话' : 'New independent conversation'],
+                      ...(singleProjectId ? [['original', zh ? '追加到已有会话' : 'Append to existing conversation'] as [string, string]] : []),
                     ]}
-                    onChange={(value) => {
+                    onChange={(value) =>
                       setDraft({
                         ...draft,
-                        action: { ...draft.action, kind: value as AutomationActionKind, employeeId: draft.action?.employeeId ?? null },
-                        conversationMode: 'independent',
-                        originalConversationId: null,
-                      });
-                      setFullAccessAcknowledged(false);
-                    }}
+                        conversationMode: value as AutomationConversationMode,
+                        originalConversationId: value === 'original' ? draft.originalConversationId : null,
+                      })
+                    }
                   />
-                  {draft.action?.kind !== 'conversation' && draft.action?.kind ? (
-                    <SelectField
-                      label={zh ? '员工' : 'Employee'}
-                      value={draft.action.employeeId ?? ''}
-                      options={[['', zh ? '选择员工' : 'Select employee'], ...employees.map((employee): [string, string] => [employee.id, employee.name])]}
-                      onChange={(value) => setDraft({ ...draft, action: { ...draft.action!, employeeId: value || null } })}
-                    />
-                  ) : null}
-                  {draft.action?.kind === 'project_task' ? (
-                    <>
-                      <SelectField
-                        label={zh ? '任务选择' : 'Task selection'}
-                        value={taskSelectionConfirmed ? taskSelection : ''}
+                  {draft.conversationMode === 'original' && singleProjectId ? (
+                    <div className="automation-form-field">
+                      <span>{zh ? '目标会话' : 'Target conversation'}</span>
+                      <ZeusSelect
+                        size="regular"
+                        ariaLabel={zh ? '选择目标会话' : 'Select target conversation'}
+                        value={draft.originalConversationId ?? ''}
+                        disabled={projectConversationsLoading}
                         options={[
-                          ...(!taskSelectionConfirmed ? [['', zh ? '请核对并重选任务方式' : 'Confirm the task selection'] as [string, string]] : []),
-                          ['specified', zh ? '指定已有任务' : 'Specified existing task'],
-                          ['event', zh ? '使用事件任务' : 'Event task'],
-                          ['pool', zh ? '领取任务池任务' : 'Claim from task pool'],
-                          ['create', zh ? '创建新任务' : 'Create new task'],
+                          { value: '', label: zh ? '选择已有会话' : 'Select conversation' },
+                          ...projectConversations.map((conversation) => ({ value: conversation.id, label: conversation.title })),
+                          ...(draft.originalConversationId && !projectConversations.some((item) => item.id === draft.originalConversationId)
+                            ? [{ value: draft.originalConversationId, label: zh ? '原会话不可用，请重选' : 'Saved conversation unavailable; reselect', disabled: true }]
+                            : []),
                         ]}
-                        onChange={(value) => {
-                          if (!value) return;
-                          setTaskSelectionConfirmed(true);
-                          setDraft({
-                            ...draft,
-                            ...(value === 'event' ? { triggerKind: 'event' } : {}),
-                            action: {
-                              ...draft.action!,
-                              taskSelection: value as NonNullable<AutomationTaskInput['action']>['taskSelection'],
-                              taskId: value === 'specified' ? (draft.action?.taskId ?? null) : null,
-                              useEventTask: value === 'event',
-                            },
-                          });
-                        }}
+                        onChange={(value) => setDraft({ ...draft, originalConversationId: value || null })}
+                        searchable={projectConversations.length > 8}
                       />
-                      {taskSelection === 'specified' ? (
-                        <label>
-                          <span>{zh ? '已有任务' : 'Existing task'}</span>
-                          <ZeusSelect
-                            size="regular"
-                            ariaLabel={zh ? '指定已有任务' : 'Select an existing task'}
-                            value={draft.action.taskId ?? ''}
-                            disabled={!taskProjectId || projectTasksLoading}
-                            options={[
-                              { value: '', label: zh ? '选择任务' : 'Select task' },
-                              ...projectTasks.map((task) => ({ value: task.id, label: `${task.taskCode ?? task.id} · ${task.title}` })),
-                              ...(draft.action.taskId && !projectTasks.some((task) => task.id === draft.action?.taskId)
-                                ? [{ value: draft.action.taskId, label: zh ? '原任务当前不可用，请重新选择' : 'The saved task is unavailable; select again', disabled: true }]
-                                : []),
-                            ]}
-                            onChange={(taskId) => setDraft({ ...draft, action: { ...draft.action!, taskId: taskId || null } })}
-                            searchable
-                          />
-                          {!taskProjectId ? <small>{zh ? '指定已有任务需要只选择一个目标项目。' : 'Choose one target project for a specified task.'}</small> : null}
-                          {projectTasksLoading ? <small role="status">{zh ? '正在读取任务…' : 'Loading tasks…'}</small> : null}
-                          {projectTasksError ? <small role="alert">{projectTasksError}</small> : null}
-                        </label>
-                      ) : null}
-                      {taskSelection !== 'create' ? (
-                        <div className="automation-form-grid">
-                          {(
-                            [
-                              ['taskStatusesText', zh ? '任务状态（逗号分隔，空为不限）' : 'Task statuses (comma separated)'],
-                              ['taskTypesText', zh ? '任务类型（逗号分隔，空为不限）' : 'Task types (comma separated)'],
-                              ['requiredTagsText', zh ? '必须包含的标签（逗号分隔）' : 'Required tags (comma separated)'],
-                            ] as const
-                          ).map(([key, label]) => (
-                            <label key={key}>
-                              <span>{label}</span>
-                              <input value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.currentTarget.value })} />
-                            </label>
-                          ))}
-                        </div>
-                      ) : null}
-                      {taskSelection === 'pool' ? <small>{zh ? '没有符合规则筛选的任务时跳过该项目，不创建替代任务。' : 'Skip a project with no eligible tasks; no substitute task is created.'}</small> : null}
-                      {taskSelection === 'event' ? <small>{zh ? '只处理本次事件所属的任务，需要使用事件触发。' : 'Process the task belonging to the source event; requires an event trigger.'}</small> : null}
-                    </>
-                  ) : null}
-                  {!actionValid ? (
+                      {projectConversationsLoading ? <small role="status">{zh ? '正在读取会话…' : 'Loading conversations…'}</small> : null}
+                      {projectConversationsError ? <small role="alert">{projectConversationsError}</small> : null}
+                    </div>
+                  ) : (
+                    <div className="automation-form-field">
+                      <span>{zh ? 'Skill（可选）' : 'Skill (optional)'}</span>
+                      <SkillSelector client={props.client} projectId={singleProjectId ?? undefined} value={draft.skillId ?? ''} onChange={(skillId) => setDraft({ ...draft, skillId: skillId || null })} language={props.language} ariaLabel={zh ? '选择自动化 Skill' : 'Choose automation skill'} />
+                    </div>
+                  )}
+                  {!configValid ? (
                     <small role="status">
-                      {zh
-                        ? !draft.action?.employeeId
-                          ? '请选择员工。'
-                          : !draft.projectIds.length && draft.action?.kind === 'project_task'
-                            ? '请选择目标项目。'
-                            : !taskSelectionConfirmed
-                              ? '请核对并重选任务方式。'
-                              : taskSelection === 'specified'
-                                ? '请选择当前项目的已有任务。'
-                                : '事件任务需要使用事件触发。'
-                        : 'Complete the employee, target project, or task selection above.'}
+                      {zh ? (!modelValid ? '请选择可用的执行模型。' : '请选择一个未归档的目标会话。') : !modelValid ? 'Select an available model.' : 'Select an active target conversation.'}
                     </small>
                   ) : null}
                 </fieldset>
@@ -555,7 +628,6 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
                 </fieldset>
                 <fieldset className="automation-form-section">
                   <legend>{zh ? '执行权限' : 'Permissions'}</legend>
-                  <p>{zh ? '使用统一执行默认；以下权限限制本次自动化。' : 'Uses shared execution defaults; these permissions limit this automation.'}</p>
                   <div className="automation-form-grid">
                     <SelectField
                       label={zh ? '权限' : 'Permission'}
@@ -581,15 +653,7 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
                   {draft.permissionMode === 'full-access' ? (
                     <label className="automation-risk-ack">
                       <input type="checkbox" checked={fullAccessAcknowledged} onChange={(event) => setFullAccessAcknowledged(event.currentTarget.checked)} />
-                      <span>
-                        {draft.action?.kind === 'project_task'
-                          ? zh
-                            ? '我允许此自动化持续修改代码、执行验证和创建本地 Git 提交，直到我修改或撤销授权；推送、合并和部署需另行授权。'
-                            : 'I allow this automation to change code, run verification, and create local Git commits until I change or revoke this grant. Pushing, merging, and deployment require separate authorization.'
-                          : zh
-                            ? '允许此自动化使用完全访问权限'
-                            : 'Allow full access for this automation.'}
-                      </span>
+                      <span>{zh ? '允许此自动化使用完全访问权限' : 'Allow full access for this automation.'}</span>
                     </label>
                   ) : null}
                 </fieldset>
@@ -642,6 +706,32 @@ export function AutomationsWorkspace(props: { client: DashboardClient | null; pr
       </MotionPresence>
     </section>
   );
+}
+
+/** 切换模型时对齐思考深度与服务档位，避免向新模型提交不支持的参数。 */
+function applyModelToDraft(current: Draft, model: CodexTaskPushModelCapability): Draft {
+  const effort = current.reasoningEffort && model.supportedReasoningEfforts.includes(current.reasoningEffort) ? current.reasoningEffort : (model.defaultReasoningEffort ?? model.supportedReasoningEfforts[0] ?? null);
+  const serviceTier = current.serviceTier && model.serviceTiers.some((tier) => tier.id === current.serviceTier) ? current.serviceTier : (model.defaultServiceTier ?? null);
+  return {
+    ...current,
+    modelSourceId: modelSourceKey(model),
+    modelId: model.model,
+    reasoningEffort: effort,
+    serviceTier,
+    fastMode: serviceTier === 'fast',
+  };
+}
+
+function reasoningEffortLabel(effort: string, zh: boolean): string {
+  const labels: Record<string, [string, string]> = {
+    minimal: ['极简', 'Minimal'],
+    low: ['低', 'Low'],
+    medium: ['中', 'Medium'],
+    high: ['高', 'High'],
+    xhigh: ['超高', 'Extra high'],
+  };
+  const pair = labels[effort];
+  return pair ? (zh ? pair[0] : pair[1]) : effort;
 }
 
 function EmptyState(props: { title: string; body: string }) {
@@ -767,7 +857,6 @@ function TriggerFields(props: { draft: Draft; setDraft(value: Draft): void; trig
           options={[{ value: '', label: props.zh ? '全部任务事件' : 'All task events' }, ...eventOptions, ...selected.filter((value) => !eventOptions.some((option) => option.value === value)).map((value) => ({ value, label: value }))]}
           triggerLabel={selected.length ? selected.map((value) => eventOptions.find((option) => option.value === value)?.label ?? value).join('、') : props.zh ? '全部任务事件' : 'All task events'}
           onChange={(value) => {
-            /** 只改用户明确选择的筛选，不改变任务选择策略。 */
             const taskEvents = selected.filter((kind) => kind !== 'code_changed');
             const eventKinds = !value ? [] : value === 'code_changed' ? ['code_changed'] : taskEvents.includes(value) ? taskEvents.filter((kind) => kind !== value) : [...taskEvents, value];
             props.setDraft({ ...draft, triggerConfig: { ...draft.triggerConfig, eventKinds } });
@@ -779,15 +868,12 @@ function TriggerFields(props: { draft: Draft; setDraft(value: Draft): void; trig
   return null;
 }
 
-/** 新建规则只选择员工动作，执行配置由统一默认提供。 */
+/** 新建自动化默认以独立会话模式执行。 */
 function emptyDraft(projects: ProjectRecord[]): Draft {
   /** 新建时仍沿用首个真实项目；用户可显式切换为无项目。 */
   const firstProject = projects.find((project) => project.id !== temporaryWorkspaceId);
   return {
-    action: { kind: 'employee_work', employeeId: null },
-    taskStatusesText: '',
-    taskTypesText: '',
-    requiredTagsText: '',
+    action: { kind: 'conversation' },
     name: '',
     description: '',
     prompt: '',
@@ -799,8 +885,8 @@ function emptyDraft(projects: ProjectRecord[]): Draft {
     conversationMode: 'independent',
     originalConversationId: null,
     permissionMode: 'read-only',
-    modelSourceId: 'inherit',
-    modelId: 'inherit',
+    modelSourceId: '',
+    modelId: '',
     reasoningEffort: null,
     serviceTier: null,
     fastMode: false,
@@ -817,25 +903,27 @@ function emptyDraft(projects: ProjectRecord[]): Draft {
   };
 }
 
-/** 只提交业务触发配置，执行参数由统一默认决定。 */
+/** 提交直选模型与会话配置。 */
 function normalizeDraft(draft: Draft, onceAt: string | null): AutomationTaskInput {
   return {
     name: draft.name,
     description: draft.description,
     prompt: draft.prompt,
     projectIds: draft.projectIds,
-    action:
-      draft.action?.kind === 'project_task'
-        ? {
-            ...draft.action,
-            taskSelection: draft.action.taskSelection ?? (draft.action.taskId ? 'specified' : draft.action.useEventTask ? 'event' : 'create'),
-            taskFilter: { managementStatuses: splitFilterValues(draft.taskStatusesText), taskTypes: splitFilterValues(draft.taskTypesText), requiredTags: splitFilterValues(draft.requiredTagsText) },
-          }
-        : draft.action,
+    action: { kind: 'conversation' },
     triggerKind: draft.triggerKind,
     triggerConfig: draft.triggerKind === 'once' ? { ...draft.triggerConfig, at: onceAt ?? undefined } : draft.triggerConfig,
     timezone: draft.timezone,
+    conversationMode: draft.projectIds.length === 1 ? draft.conversationMode : 'independent',
+    originalConversationId: draft.projectIds.length === 1 && draft.conversationMode === 'original' ? draft.originalConversationId : null,
     permissionMode: draft.permissionMode,
+    modelSourceId: draft.modelSourceId,
+    modelId: draft.modelId,
+    reasoningEffort: draft.reasoningEffort ?? null,
+    serviceTier: draft.serviceTier ?? null,
+    fastMode: draft.fastMode,
+    skillId: draft.conversationMode === 'original' ? null : (draft.skillId ?? null),
+    pluginIds: draft.pluginIds,
     blockStrategy: draft.blockStrategy,
     notifications: draft.notifications,
     maxRunsPerDay: draft.maxRunsPerDayText ? Number(draft.maxRunsPerDayText) : null,
@@ -848,18 +936,6 @@ function resolveDraftOnceAt(draft: Draft): string | null {
   if (!draft.onceAtText) return null;
   if (draft.triggerConfig?.at && formatAutomationOnceInput(draft.triggerConfig.at, draft.timezone || 'UTC') === draft.onceAtText) return draft.triggerConfig.at;
   return parseAutomationOnceInput(draft.onceAtText, draft.timezone || 'UTC');
-}
-
-/** 保存时解析筛选，输入过程中保留分隔符。 */
-function splitFilterValues(value: string): string[] {
-  return [
-    ...new Set(
-      value
-        .split(/[\n,，]/u)
-        .map((entry) => entry.trim())
-        .filter(Boolean),
-    ),
-  ];
 }
 
 function triggerOptions(zh: boolean): Array<[string, string]> {
@@ -882,12 +958,11 @@ function projectNames(ids: string[], projects: ProjectRecord[], zh: boolean): st
 function formatDate(value: string): string {
   return formatZeusDateTime(value, undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
+
 /** 复用列表排程文案，区分已暂停与自定义规则已无后继时间。 */
 function scheduleLabel(task: AutomationTaskRecord, zh: boolean): string {
   if (task.status === 'paused') return zh ? '已暂停' : 'Paused';
-  if (automationEventTaskMissing(task.action)) return zh ? '仅事件触发' : 'Event only';
   if (task.triggerKind === 'manual') return zh ? '手动触发' : 'Manual';
   if (task.triggerKind === 'rrule' && !task.nextRunAt) return zh ? '无后续计划' : 'No upcoming schedule';
   return task.nextRunAt ? formatDate(task.nextRunAt) : zh ? '等待计算' : 'Awaiting schedule';
 }
-/** 运行状态区分执行与成果验收，不能把待验收显示为运行中。 */

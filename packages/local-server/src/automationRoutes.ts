@@ -1,5 +1,5 @@
 import type { AutomationRunRepository, AutomationTaskRepository, CreateAutomationTaskInput, UpdateAutomationTaskInput, ZeusDatabasePort } from '@zeus/storage';
-import { automationEventTaskMissing, parseAutomationWeekdays } from '@zeus/shared';
+import { parseAutomationWeekdays } from '@zeus/shared';
 import type { AutomationNotificationService } from './automationNotificationService.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { AutomationMutationApplication, type AutomationMutationResult } from './automationMutationApplication.js';
@@ -74,7 +74,6 @@ export function registerAutomationRoutes(options: RegisterAutomationRoutesOption
     return mutate(request, reply, () => {
       const task = tasks.getById(request.params.automationId);
       if (!task) throw new Error('ZEUS_AUTOMATION_CONFIG_NOT_FOUND: 自动化任务不存在。');
-      if (automationEventTaskMissing(task.action)) throw new Error('ZEUS_AUTOMATION_EVENT_TASK_REQUIRED: 该规则只能由携带任务的事件触发。');
       const scheduledAt = options.now();
       const nonce = request.headers['idempotency-key'];
       /** 手动触发冻结当前启用项目，并只创建一条运行。 */
@@ -124,22 +123,6 @@ export function registerAutomationRoutes(options: RegisterAutomationRoutesOption
     return mutate(request, reply, () => {
       tasks.delete(request.params.automationId);
       return { statusCode: 204, body: null };
-    });
-  });
-
-  /** 明确恢复沿原冻结目标继续，不创建新的触发身份或重跑已接纳项目。 */
-  server.post('/api/automation-runs/:runId/resume', async (request: FastifyRequest<{ Params: { runId: string } }>, reply) => {
-    return mutate(request, reply, () => {
-      /** 原运行决定要恢复的规则，不采用界面当前选中的自动化。 */
-      const run = runs.getById(request.params.runId);
-      /** 只有实际暂停的规则需要跳过暂停期间错过的排程。 */
-      const task = run ? tasks.getById(run.automationId) : undefined;
-      /** 先验证后继时间，非法计划不能先激活原运行。 */
-      const nextRunAt = task?.status === 'paused' ? computeNextRun(task, new Date(options.now())) : undefined;
-      /** 工作引用和目标仍由仓库沿原身份恢复。 */
-      const resumed = runs.resumeDispatch(request.params.runId);
-      if (nextRunAt !== undefined) tasks.setNextRun(resumed.automationId, nextRunAt);
-      return { statusCode: 202, body: resumed };
     });
   });
 

@@ -17,7 +17,6 @@ import {
   parseCanonicalRequestUserInputQuestions,
 } from '@zeus/shared';
 import {
-  type DigitalEmployeeRecord,
   type ImActionCapabilityRecord,
   type ImConnectionRecord,
   ImRepository,
@@ -199,7 +198,6 @@ export class ImTelegramService {
       secretStore: SecretStore;
       telegramCommands: TelegramCommandApplication;
       projects: { getById(id: string): ZeusProjectRecord | undefined; list(): ZeusProjectRecord[] };
-      digitalEmployees: { getById(id: string): DigitalEmployeeRecord | undefined; listByProject(projectId: string): DigitalEmployeeRecord[] };
       operations: ImTelegramBridgeOperations;
       conversationAttachmentRoot?: string;
       taskAttachmentRoot?: string;
@@ -283,13 +281,7 @@ export class ImTelegramService {
     return this.options.projects.list().map((project) => ({
       id: project.id,
       name: project.name,
-      presets: [
-        { ref: { kind: 'zeus_default', digitalEmployeeId: null }, name: this.text('使用 Zeus 默认配置', 'Use Zeus defaults') },
-        ...this.options.digitalEmployees
-          .listByProject(project.id)
-          .filter((employee) => employee.enabled)
-          .map((employee) => ({ ref: { kind: 'digital_employee' as const, digitalEmployeeId: employee.id }, name: employee.name })),
-      ],
+      presets: [{ ref: { kind: 'zeus_default', digitalEmployeeId: null }, name: this.text('使用 Zeus 默认配置', 'Use Zeus defaults') }],
     }));
   }
 
@@ -1878,10 +1870,9 @@ export class ImTelegramService {
     };
   }
 
-  /** 预设只选择员工的身份与工作要求，执行配置统一沿用 Zeus 默认。 */
-  private resolvePreset(projectId: string, ref: ImAgentPresetRef, connectionId?: string): ImTelegramPresetSnapshot {
-    /** 员工历史执行字段不再影响新接入、会话或任务推送。 */
-    const preset: ImTelegramPresetSnapshot = {
+  /** 执行配置统一沿用 Zeus 默认。 */
+  private resolvePreset(_projectId: string, ref: ImAgentPresetRef, _connectionId?: string): ImTelegramPresetSnapshot {
+    return {
       ref,
       name: this.text('使用 Zeus 默认配置', 'Use Zeus defaults'),
       agentKind: 'codex',
@@ -1893,21 +1884,12 @@ export class ImTelegramService {
       skillId: null,
       pluginReferences: [],
     };
-    if (ref.kind === 'zeus_default') return preset;
-    /** 项目身份和启用状态仍然决定该员工能否接收消息。 */
-    const employee = this.options.digitalEmployees.getById(ref.digitalEmployeeId);
-    if (!employee || employee.projectId !== projectId || !employee.enabled) {
-      if (connectionId) this.options.repository.markPresetUnavailable(connectionId, this.nowIso());
-      throw imError('ZEUS_IM_AGENT_PRESET_UNAVAILABLE', '绑定的数字员工已停用、删除或不属于该项目，请在 Zeus 桌面端重新选择。', 409);
-    }
-    return { ...preset, name: employee.name, prompt: employee.prompt };
   }
 
   private toConnectionSnapshot(record: ImConnectionRecord): ImConnectionSnapshot | null {
     const project = this.options.projects.getById(record.projectId);
     if (!project) return null;
-    let presetName = this.text('使用 Zeus 默认配置', 'Use Zeus defaults');
-    if (record.agentPreset.kind === 'digital_employee') presetName = this.options.digitalEmployees.getById(record.agentPreset.digitalEmployeeId)?.name ?? this.text('数字员工不可用', 'Digital employee unavailable');
+    const presetName = this.text('使用 Zeus 默认配置', 'Use Zeus defaults');
     const endpoint = this.options.repository.getTrustedEndpoint(record.id);
     return {
       id: record.id,
@@ -2142,7 +2124,7 @@ function helpText(language: UserFacingErrorLanguage): string {
     imText(
       language,
       '归档、删除、批量操作、任务关系与阶段、员工协作、Git 和外部服务设置，请在 Zeus 桌面端处理。',
-      'Use the Zeus desktop app for archiving, deletion, bulk actions, task relationships and stages, employee collaboration, Git, and external service settings.',
+      'Use the Zeus desktop app for archiving, deletion, bulk actions, task relationships, Git, and external service settings.',
     ),
   ].join('\n');
 }

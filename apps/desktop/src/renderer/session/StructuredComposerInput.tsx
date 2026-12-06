@@ -1,14 +1,11 @@
-import { DigitalEmployeeAvatar } from '../features/digital-employees/DigitalEmployeeAvatar.js';
 import { MotionPresence, PopoverSurface } from '../ui/MotionPresence.js';
 import { formatVisibleApplicationError } from '../ui/ApplicationErrorDialog.js';
 import { type ClipboardEventHandler, type KeyboardEvent, type RefObject, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { SkillCatalog } from '../features/codex/codexContracts.js';
-import type { DigitalEmployeeRecord } from '../features/digital-employees/digitalEmployeeContracts.js';
 import type { PluginSkillReference } from './sessionTypes.js';
 import { MarkdownComposerEditor, type ComposerInputHandle } from './MarkdownComposerEditor.js';
-import { Button } from '../ui/Button.js';
 
-type StructuredTokenKind = 'expert' | 'skill' | 'plugin' | 'plugin-skill' | 'computer';
+type StructuredTokenKind = 'skill' | 'plugin' | 'plugin-skill' | 'computer';
 
 /** 保留标签展示范围、结构化身份与模型可识别的调用文本。 */
 export interface StructuredToken {
@@ -18,12 +15,12 @@ export interface StructuredToken {
   end: number;
   label: string;
   stableId: string;
-  /** 扩展与电脑操作的显式调用文本；员工标签通过结构化字段提交。 */
+  /** 扩展与电脑操作的显式调用文本。 */
   invocation?: string;
 }
 
 interface TriggerRange {
-  kind: '@' | '/';
+  kind: '/';
   start: number;
   end: number;
   query: string;
@@ -43,7 +40,6 @@ interface MenuOption {
 export interface StructuredComposerSelection {
   displayText: string;
   promptText: string;
-  expertMentions: Array<{ employeeId: string }>;
   skillReferences: Array<{ id: string }>;
   pluginReferences: PluginSkillReference[];
   /** 可选的电脑操作意图，不是每轮授权开关。 */
@@ -72,7 +68,6 @@ export interface StructuredComposerInputProps {
   onCompletionActiveChange?: (active: boolean) => void;
   ariaKeyShortcuts?: string;
   loadCatalog?: (projectId?: string, forceReload?: boolean) => Promise<SkillCatalog>;
-  loadEmployees?: (projectId: string) => Promise<DigitalEmployeeRecord[]>;
   goalAvailable?: boolean;
   goalActive?: boolean;
   computerAvailable?: boolean;
@@ -97,10 +92,7 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
   const [trigger, setTrigger] = useState<TriggerRange | null>(null);
   const [activeOption, setActiveOption] = useState(0);
   const [catalog, setCatalog] = useState<SkillCatalog | null>(null);
-  const [employees, setEmployees] = useState<DigitalEmployeeRecord[]>([]);
-  const [loadingEmployees, setLoadingEmployees] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [employeeError, setEmployeeError] = useState<string | null>(null);
   const [computerEnabled, setComputerEnabled] = useState(false);
   /** 输入法组词期间不显示命令菜单。 */
   const composingRef = useRef(false);
@@ -126,28 +118,6 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
       active = false;
     };
   }, [props.loadCatalog, props.projectId, zh]);
-
-  useEffect(() => {
-    let active = true;
-    setEmployees([]);
-    setEmployeeError(null);
-    if (!props.projectId || !props.loadEmployees) return () => undefined;
-    setLoadingEmployees(true);
-    void props
-      .loadEmployees(props.projectId)
-      .then((value) => {
-        if (active) setEmployees(value.filter((employee) => employee.enabled && employee.entrypointMigrationState === 'ready' && employee.entrypoint?.kind === 'agent'));
-      })
-      .catch((error: unknown) => {
-        if (active) setEmployeeError(formatVisibleApplicationError(error, zh ? 'zh-CN' : 'en'));
-      })
-      .finally(() => {
-        if (active) setLoadingEmployees(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [props.loadEmployees, props.projectId, zh]);
 
   useEffect(() => {
     let active = true;
@@ -181,33 +151,8 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
     if (!trigger) return [];
     const query = trigger.query.toLocaleLowerCase();
     const selectedIds = new Set(tokens.map((token) => `${token.kind}:${token.stableId}`));
-    const selectedExpertCount = tokens.filter((token) => token.kind === 'expert').length;
     const selectedSkillCount = tokens.filter((token) => token.kind === 'skill').length;
     const values: MenuOption[] = [];
-    if (trigger.kind === '@') {
-      for (const employee of employees) {
-        const haystack = `${employee.name} ${employee.role} ${employee.domain}`.toLocaleLowerCase();
-        if (query && !haystack.includes(query)) continue;
-        values.push({
-          id: `expert:${employee.id}`,
-          group: zh ? '数字员工' : 'Digital employees',
-          label: `@${employee.name}`,
-          detail: [employee.role, employee.domain].filter(Boolean).join(' · '),
-          disabled: props.goalActive || selectedIds.has(`expert:${employee.id}`) || selectedExpertCount >= 8,
-          disabledReason: props.goalActive
-            ? zh
-              ? '目标模式暂不支持指定数字员工'
-              : 'Goal mode does not support choosing a digital employee'
-            : selectedExpertCount >= 8
-              ? zh
-                ? '每轮最多点名 8 名数字员工'
-                : 'Up to 8 digital employees per turn'
-              : undefined,
-          token: { kind: 'expert', label: `@${employee.name}`, stableId: employee.id },
-        });
-      }
-      return values;
-    }
 
     const fixed: MenuOption[] = [
       { id: 'mode:plan', group: zh ? '模式' : 'Modes', label: zh ? '计划模式' : 'Plan mode', detail: zh ? '切换对话模式' : 'Switch conversation mode', action: 'plan' },
@@ -217,8 +162,7 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
         label: zh ? '目标模式' : 'Goal mode',
         detail: zh ? '编辑目标' : 'Edit goal',
         action: 'goal',
-        disabled: !props.goalAvailable || tokens.some((token) => token.kind === 'expert'),
-        disabledReason: tokens.some((token) => token.kind === 'expert') ? (zh ? '目标模式暂不支持指定数字员工' : 'Goal mode does not support choosing a digital employee') : undefined,
+        disabled: !props.goalAvailable,
       },
       {
         id: 'computer:request',
@@ -296,7 +240,7 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
       const leftRank = commandMatchRank(left.label, query);
       return leftRank - commandMatchRank(right.label, query) || (leftRank < 3 ? left.label.length - right.label.length : 0);
     });
-  }, [catalog?.plugins, catalog?.skills, computerEnabled, employees, props.computerAvailable, props.computerUnavailableReason, props.goalActive, props.goalAvailable, props.onOpenComputerSettings, tokens, trigger, zh]);
+  }, [catalog?.plugins, catalog?.skills, computerEnabled, props.computerAvailable, props.computerUnavailableReason, props.goalAvailable, props.onOpenComputerSettings, tokens, trigger, zh]);
 
   useEffect(() => {
     const nextKey = options.map((option) => option.id).join('\u0000');
@@ -443,40 +387,9 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
           return props.onBlur?.(value);
         }}
       />
-      {tokens.some((token) => token.kind === 'expert') ? (
-        <details className="expert-round-settings">
-          <summary>{zh ? '本轮接收成员' : 'Recipients'}</summary>
-          <p>
-            {zh
-              ? '回复显示在当前任务或会话中；点名表示接收对象，不是私人消息。成员共用当前会话设置。'
-              : 'Replies appear in this conversation. Mentions select recipients, not private visibility. Members use the current conversation settings.'}
-          </p>
-          {tokens
-            .filter((token) => token.kind === 'expert')
-            .map((token) => {
-              /** 已选成员保持稳定身份，移除时同步清理正文标签。 */
-              const employee = employees.find((candidate) => candidate.id === token.stableId);
-              return (
-                <div key={token.id} className="expert-round-member">
-                  {employee ? <DigitalEmployeeAvatar {...employee} /> : null}
-                  <span>{employee?.name ?? token.label}</span>
-                  <Button
-                    unstyled
-                    type="button"
-                    disabled={props.disabled}
-                    aria-label={zh ? `移除${employee?.name ?? token.label}` : `Remove ${employee?.name ?? token.label}`}
-                    onClick={() => updateValue(`${props.value.slice(0, token.start)}${props.value.slice(token.end)}`, token.start)}
-                  >
-                    {zh ? '移除' : 'Remove'}
-                  </Button>
-                </div>
-              );
-            })}
-        </details>
-      ) : null}
       <MotionPresence>
         {trigger && !props.disabled ? (
-          <PopoverSurface ref={menuRef} className="structured-composer-menu" id={listboxId} role="listbox" aria-label={trigger.kind === '@' ? (zh ? '选择数字员工' : 'Select digital employees') : zh ? '选择命令' : 'Select command'}>
+          <PopoverSurface ref={menuRef} className="structured-composer-menu" id={listboxId} role="listbox" aria-label={zh ? '选择命令' : 'Select command'}>
             {options.map((option, index) => (
               <div
                 id={`${listboxId}-${safeDomId(option.id)}`}
@@ -505,9 +418,7 @@ export function StructuredComposerInput(props: StructuredComposerInputProps) {
             ))}
             {options.length === 0 ? (
               <p className="structured-composer-empty" role="status">
-                {trigger.kind === '@'
-                  ? employeeError || (loadingEmployees ? (zh ? '正在加载数字员工…' : 'Loading digital employees…') : zh ? '没有匹配的数字员工' : 'No matching digital employees')
-                  : catalogError || (zh ? '没有匹配的命令或扩展' : 'No matching commands or extensions')}
+                {catalogError || (zh ? '没有匹配的命令或扩展' : 'No matching commands or extensions')}
               </p>
             ) : null}
           </PopoverSurface>
@@ -531,7 +442,6 @@ export function selectionFromTokens(value: string, tokens: StructuredToken[]): S
     displayText: value,
     // 空格、制表符和行尾双空格具有 Markdown 语义，不能为清理标签间距而压缩正文。
     promptText,
-    expertMentions: ordered.filter((token) => token.kind === 'expert').map((token) => ({ employeeId: token.stableId })),
     skillReferences: ordered.filter((token) => token.kind === 'skill').map((token) => ({ id: token.stableId })),
     pluginReferences: ordered.filter((token) => token.kind === 'plugin' || token.kind === 'plugin-skill').map((token) => ({ kind: token.kind === 'plugin' ? ('plugin' as const) : ('skill' as const), id: token.stableId })),
     computerUseRequested: ordered.some((token) => token.kind === 'computer'),
@@ -541,11 +451,11 @@ export function selectionFromTokens(value: string, tokens: StructuredToken[]): S
 
 function findTrigger(value: string, caret: number): TriggerRange | null {
   const before = value.slice(0, caret);
-  const match = /(^|\s)([/@])([^\s/@]*)$/u.exec(before);
+  const match = /(^|\s)(\/)([^\s/]*)$/u.exec(before);
   if (!match) return null;
   const prefixLength = match[1]?.length ?? 0;
   const start = match.index + prefixLength;
-  return { kind: match[2] as '@' | '/', start, end: caret, query: match[3] ?? '' };
+  return { kind: '/', start, end: caret, query: match[3] ?? '' };
 }
 
 /** 完整名称、名称前缀、名称包含、描述命中依次降低优先级。 */

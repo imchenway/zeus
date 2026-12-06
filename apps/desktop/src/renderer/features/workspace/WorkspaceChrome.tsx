@@ -329,7 +329,7 @@ export const ProjectWorkspaceNavigation = memo(function ProjectWorkspaceNavigati
   };
   /** 全局工作区激活时不保留上一个项目工作区的伪选中态。 */
   const projectWorkspaceActive =
-    props.activeNavTarget !== 'settings' && props.activeNavTarget !== 'skills' && props.activeNavTarget !== 'digital-employees' && props.activeNavTarget !== 'digital-teams' && props.activeNavTarget !== 'automations';
+    props.activeNavTarget !== 'settings' && props.activeNavTarget !== 'skills' && props.activeNavTarget !== 'automations';
   /** 顶部允许并列打开多个项目槽位；每个槽位保留独立的项目下拉。 */
   const projectSlotSequenceRef = useRef(1);
   const projectStatuses = useMemo(() => summarizeProjectConversationStatuses(props.conversationGroups, props.conversationStates, props.language), [props.conversationGroups, props.conversationStates, props.language]);
@@ -561,35 +561,6 @@ export const ProjectWorkspaceNavigation = memo(function ProjectWorkspaceNavigati
           </span>
           <span className="project-workspace-mode-label">{zh ? '扩展管理' : 'Extensions'}</span>
         </Button>
-        {/* 数字员工使用人物头像线框，并在全局导航中紧邻数字团队上方。 */}
-        <Button
-          unstyled
-          data-icon-tooltip={zh ? '数字员工' : 'Digital employees'}
-          type="button"
-          className={props.activeNavTarget === 'digital-employees' ? 'is-active' : ''}
-          aria-label={zh ? '数字员工' : 'Digital employees'}
-          aria-current={props.activeNavTarget === 'digital-employees' ? 'page' : undefined}
-          onClick={() => props.onNavigate('digital-employees')}
-        >
-          <span className="project-workspace-mode-icon" aria-hidden="true">
-            <HugeiconsIcon name="employee" />
-          </span>
-          <span className="project-workspace-mode-label">{zh ? '数字员工' : 'Digital employees'}</span>
-        </Button>
-        <Button
-          unstyled
-          data-icon-tooltip={zh ? '数字团队' : 'Digital teams'}
-          type="button"
-          className={props.activeNavTarget === 'digital-teams' ? 'is-active' : ''}
-          aria-label={zh ? '数字团队' : 'Digital teams'}
-          aria-current={props.activeNavTarget === 'digital-teams' ? 'page' : undefined}
-          onClick={() => props.onNavigate('digital-teams')}
-        >
-          <span className="project-workspace-mode-icon" aria-hidden="true">
-            <HugeiconsIcon name="users" />
-          </span>
-          <span className="project-workspace-mode-label">{zh ? '数字团队' : 'Digital teams'}</span>
-        </Button>
       </nav>
     </>
   );
@@ -720,7 +691,7 @@ export const SidebarNav = memo(function SidebarNav(props: {
   const zh = props.appLanguage === 'zh-CN';
   const showConversationNavigation =
     props.mainLayout === 'upstream' ||
-    (props.activeNavTarget !== 'skills' && props.activeNavTarget !== 'digital-employees' && props.activeNavTarget !== 'digital-teams' && props.activeNavTarget !== 'automations' && props.activeProjectSection === 'sessions');
+    (props.activeNavTarget !== 'skills' && props.activeNavTarget !== 'automations' && props.activeProjectSection === 'sessions');
   const scopeToCurrentProject = showConversationNavigation && props.mainLayout !== 'upstream' && props.activeProjectId;
   /** 会话侧栏严格跟随顶部选中的当前项目，其他项目通过顶部入口切换。 */
   const scopedProjects = useMemo(() => (scopeToCurrentProject ? props.projects.filter((project) => project.id === props.activeProjectId) : props.projects), [props.activeProjectId, props.projects, scopeToCurrentProject]);
@@ -735,27 +706,19 @@ export const SidebarNav = memo(function SidebarNav(props: {
         : 'Automations'
       : props.activeNavTarget === 'skills'
         ? copy.skills
-        : props.activeNavTarget === 'digital-employees'
+        : props.activeProjectSection === 'tasks'
           ? zh
-            ? '数字员工'
-            : 'Digital employees'
-          : props.activeNavTarget === 'digital-teams'
-            ? zh
-              ? '数字团队'
-              : 'Digital teams'
-            : props.activeProjectSection === 'tasks'
-              ? zh
-                ? '任务'
-                : 'Tasks'
-              : props.activeProjectSection === 'code'
-                ? props.activeProjectCodeMode === 'git'
-                  ? 'Git'
-                  : zh
-                    ? '源码'
-                    : 'Source'
-                : zh
-                  ? '会话'
-                  : 'Conversations';
+            ? '任务'
+            : 'Tasks'
+          : props.activeProjectSection === 'code'
+            ? props.activeProjectCodeMode === 'git'
+              ? 'Git'
+              : zh
+                ? '源码'
+                : 'Source'
+            : zh
+              ? '会话'
+              : 'Conversations';
   const openProjectRenameDialog = (project: ProjectRecord) => {
     closeProjectContextMenu();
     setProjectRenameTarget(project);
@@ -969,31 +932,6 @@ export const SidebarNav = memo(function SidebarNav(props: {
             </span>
             <span className="project-quick-action-label">{copy.skills}</span>
           </Button>
-          {/* 上游首页也保持员工在团队上方的相同顺序。 */}
-          <Button
-            unstyled
-            type="button"
-            className={`project-quick-action${props.activeNavTarget === 'digital-employees' ? ' is-active' : ''}`}
-            aria-current={props.activeNavTarget === 'digital-employees' ? 'page' : undefined}
-            onClick={() => props.onNavigate('digital-employees')}
-          >
-            <span className="project-quick-action-icon" aria-hidden="true">
-              <HugeiconsIcon name="employee" />
-            </span>
-            <span className="project-quick-action-label">{zh ? '数字员工' : 'Digital employees'}</span>
-          </Button>
-          <Button
-            unstyled
-            type="button"
-            className={`project-quick-action${props.activeNavTarget === 'digital-teams' ? ' is-active' : ''}`}
-            aria-current={props.activeNavTarget === 'digital-teams' ? 'page' : undefined}
-            onClick={() => props.onNavigate('digital-teams')}
-          >
-            <span className="project-quick-action-icon" aria-hidden="true">
-              <HugeiconsIcon name="users" />
-            </span>
-            <span className="project-quick-action-label">{zh ? '数字团队' : 'Digital teams'}</span>
-          </Button>
         </nav>
       ) : (
         <nav className="project-quick-actions codex-source-list-quick-actions project-context-actions" aria-label={contextTitle}>
@@ -1133,8 +1071,6 @@ export const SidebarNav = memo(function SidebarNav(props: {
                 project.id === props.activeProjectId &&
                 props.activeNavTarget !== 'settings' &&
                 props.activeNavTarget !== 'skills' &&
-                props.activeNavTarget !== 'digital-employees' &&
-                props.activeNavTarget !== 'digital-teams' &&
                 props.activeNavTarget !== 'automations';
               const pinned = props.pinnedProjectIds.includes(project.id);
               const expanded = !props.collapsedProjectIds.includes(project.id);
@@ -1321,31 +1257,6 @@ export const SidebarNav = memo(function SidebarNav(props: {
                 <HugeiconsIcon name="extensions" />
               </span>
               {copy.skills}
-            </Button>
-            {/* 无项目首页仍可管理全局员工。 */}
-            <Button
-              unstyled
-              type="button"
-              className={props.activeNavTarget === 'digital-employees' ? 'active' : ''}
-              aria-current={props.activeNavTarget === 'digital-employees' ? 'page' : undefined}
-              onClick={() => props.onNavigate('digital-employees')}
-            >
-              <span aria-hidden="true">
-                <HugeiconsIcon name="employee" />
-              </span>
-              {zh ? '数字员工' : 'Digital employees'}
-            </Button>
-            <Button
-              unstyled
-              type="button"
-              className={props.activeNavTarget === 'digital-teams' ? 'active' : ''}
-              aria-current={props.activeNavTarget === 'digital-teams' ? 'page' : undefined}
-              onClick={() => props.onNavigate('digital-teams')}
-            >
-              <span aria-hidden="true">
-                <HugeiconsIcon name="users" />
-              </span>
-              {zh ? '数字团队' : 'Digital teams'}
             </Button>
           </nav>
         </footer>

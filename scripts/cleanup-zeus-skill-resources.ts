@@ -4,7 +4,6 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
-import { taskWorkCurrentSkillReferenceChecksum, taskWorkCurrentSkillReferenceMigrationId, taskWorkSkillReferenceGeneration } from '../packages/storage/src/taskWorkStore.js';
 import {
   assertOfflineMaintenance,
   assertHistoricalCleanupAvailable,
@@ -124,22 +123,13 @@ function inspectReferences(dataRoot: string, resourceRoot: string): { references
     database.exec('PRAGMA query_only=ON; BEGIN');
     /** 缺少任一所有权事实时不能将未知当作零引用。 */
     const hasTable = (name: string): boolean => Boolean(database.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
-    for (const table of ['schema_migrations', 'task_work_runs', 'artifact_owners', 'artifact_retention_holds', 'runtime_sessions']) if (!hasTable(table)) throw new Error(`缺少资源所有权表：${table}`);
-    const migration = database.prepare('SELECT checksum FROM schema_migrations WHERE migration_id=?').get(taskWorkCurrentSkillReferenceMigrationId) as { checksum: string } | undefined;
-    if (migration?.checksum !== taskWorkCurrentSkillReferenceChecksum) referenceBlockers.push('正式数据库尚未完成经过核对的 Skill 当前引用迁移。');
+    for (const table of ['schema_migrations', 'artifact_owners', 'artifact_retention_holds', 'runtime_sessions']) if (!hasTable(table)) throw new Error(`缺少资源所有权表：${table}`);
+    if (hasTable('task_work_runs') || hasTable('task_stage_attempts')) referenceBlockers.push('正式数据库尚未完成数字员工与任务工作退役迁移，请先启动新版 Zeus 完成迁移。');
     const owners = database.prepare("SELECT COUNT(*) AS count FROM artifact_owners WHERE owner_kind='task_work_run_skill'").get() as { count: number };
     const holds = database.prepare("SELECT COUNT(*) AS count FROM artifact_retention_holds WHERE owner_kind='task_work_run_skill' AND state='active'").get() as { count: number };
     if (owners.count || holds.count) referenceBlockers.push(`仍有旧 Skill Artifact owner ${owners.count} 条、有效保留 ${holds.count} 条。`);
-    for (const row of database.prepare('SELECT id,skill_snapshot_json FROM task_work_runs').all() as Array<{ id: string; skill_snapshot_json: string }>) {
-      const value = JSON.parse(row.skill_snapshot_json) as { generation?: string };
-      if (value.generation !== taskWorkSkillReferenceGeneration) referenceBlockers.push(`任务运行 ${row.id} 仍使用旧 Skill 执行格式。`);
-      collectResourcePaths(value, `task_work_run:${row.id}`, resourceRoot, references);
-    }
     for (const row of database.prepare("SELECT id,cwd,args_json FROM runtime_sessions WHERE status IN ('running','orphan_detected')").all() as Array<{ id: string; cwd: string; args_json: string }>)
       collectResourcePaths([row.cwd, JSON.parse(row.args_json)], `runtime:${row.id}`, resourceRoot, references);
-    if (hasTable('task_stage_attempts'))
-      for (const row of database.prepare("SELECT id,source_snapshot_json FROM task_stage_attempts WHERE status IN ('starting','active','outcome_unknown')").all() as Array<{ id: string; source_snapshot_json: string }>)
-        collectResourcePaths(JSON.parse(row.source_snapshot_json), `task_stage_attempt:${row.id}`, resourceRoot, references);
     database.exec('COMMIT');
     references.sort((left, right) => left.path.localeCompare(right.path) || left.owner.localeCompare(right.owner));
     return { references, referenceBlockers: [...new Set(referenceBlockers)].sort() };

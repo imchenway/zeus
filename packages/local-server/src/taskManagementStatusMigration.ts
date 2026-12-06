@@ -13,8 +13,6 @@ export interface ArchivedProjectTaskStatuses {
   canonicalReplacements?: Record<string, string>;
   /** 退役前的自动化作者修订。 */
   automationRevisionIds?: string[];
-  /** 退役前的团队运行。 */
-  digitalTeamRunIds?: string[];
   /** 每个项目退役前的事件序号。 */
   taskEventSequenceByProject?: Record<string, number>;
 }
@@ -44,14 +42,12 @@ export function generatedTaskManagementStatusReplacements(config: TaskManagement
 }
 
 /** 历史来源先按原项目解析，再将已证明的迁移副本解释为统一状态。 */
-export function resolveArchivedTaskManagementStatus(archive: ArchivedProjectTaskStatuses | null | undefined, projectId: string, statusId: string, source: { revisionId: string } | { eventSequence: number } | { runId: string }): string {
+export function resolveArchivedTaskManagementStatus(archive: ArchivedProjectTaskStatuses | null | undefined, projectId: string, statusId: string, source: { revisionId: string } | { eventSequence: number }): string {
   /** 来源身份与原事件边界不能按时间或同名文本推断。 */
   const legacySource =
     'revisionId' in source
       ? archive?.automationRevisionIds?.includes(source.revisionId)
-      : 'eventSequence' in source
-        ? archive?.taskEventSequenceByProject?.[projectId] !== undefined && source.eventSequence <= archive.taskEventSequenceByProject[projectId]!
-        : archive?.digitalTeamRunIds?.includes(source.runId);
+      : archive?.taskEventSequenceByProject?.[projectId] !== undefined && source.eventSequence <= archive.taskEventSequenceByProject[projectId]!;
   /** 首次退役后新保存的冻结规则也可能引用副本，准确全局别名对这些来源同样有效。 */
   const projected = legacySource ? (archive?.replacements?.[projectId]?.[statusId] ?? statusId) : statusId;
   return archive?.canonicalReplacements?.[projected] ?? projected;
@@ -156,26 +152,6 @@ export function repairGeneratedTaskManagementStatuses(input: {
     );
     for (const task of tasks) input.recordMigration(task, replacements[task.management_status]!);
     for (const project of input.db.select<{ project_id: string }>('SELECT DISTINCT project_id FROM task_board_positions')) migrateTaskBoardStatusPositions(input.db, project.project_id, replacements);
-    /** 可编辑团队只改三个准确状态字段，工作要求及员工身份不参与此修复。 */
-    for (const template of input.db.select<{ id: string; definition_json: string }>('SELECT id,definition_json FROM digital_team_workflow_templates WHERE deleted_at IS NULL')) {
-      /** 坏草稿由正常编辑器处理，不猜测或重建其结构。 */
-      const definition = JSON.parse(template.definition_json) as { nodes?: Array<{ type?: string; data?: Record<string, unknown> }> } | null;
-      if (!definition || !Array.isArray(definition.nodes)) continue;
-      /** 只在真实状态引用发生改变时递增团队修订。 */
-      let changed = false;
-      for (const node of definition.nodes) {
-        if (node?.type !== 'employee' || !node.data || typeof node.data !== 'object' || Array.isArray(node.data)) continue;
-        for (const key of ['triggerStatusId', 'startStatusId', 'completionStatusId'] as const) {
-          /** 来源为状态字段，而不是任意相同文本。 */
-          const id = node.data[key];
-          if (typeof id === 'string' && replacements[id]) {
-            node.data[key] = replacements[id];
-            changed = true;
-          }
-        }
-      }
-      if (changed) input.db.execute('UPDATE digital_team_workflow_templates SET definition_json=?,revision=revision+1,updated_at=? WHERE id=?', [JSON.stringify(definition), input.timestamp, template.id]);
-    }
     /** 旧项目看板原文继续保留，只更新生效的统一显示设置。 */
     const board = settings.getJson<{ settings: TaskBoardViewSettings; revision: number; updatedAt: string }>('task-board.global-display');
     if (board?.settings) {

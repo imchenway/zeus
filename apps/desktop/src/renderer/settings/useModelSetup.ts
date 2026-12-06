@@ -252,7 +252,7 @@ export function useModelSetup(input: {
     /** 能力事件只读取已就绪目录，失败等待用户的下一次显式检测。 */
     const refreshModels = (): void => {
       void client
-        .loadDigitalEmployeeCapabilities()
+        .loadGlobalModelCapabilities()
         .then((snapshot) => {
           setModels(availableCodexModels(snapshot.models));
           setModelsChecked(true);
@@ -443,7 +443,7 @@ export function useModelSetup(input: {
       return value;
     });
     /** 模型目录与账号并行读取，任一成功都可以独立更新页面。 */
-    const modelsRequest = client.loadDigitalEmployeeCapabilities().then((snapshot) => {
+    const modelsRequest = client.loadGlobalModelCapabilities().then((snapshot) => {
       if (requestRef.current === request) {
         setModels(availableCodexModels(snapshot.models));
         setModelsChecked(true);
@@ -457,7 +457,7 @@ export function useModelSetup(input: {
       let finalAccountAndModelResults: PromiseSettledResult<unknown>[] = [accountResult, modelsResult];
       if (didUpdate && runtimeResult.status === 'fulfilled') {
         /** 新实例就绪后覆盖并行阶段可能得到的旧账号与模型快照。 */
-        const [refreshedAccount, refreshedModels] = await Promise.allSettled([client.loadCodexAccount(), client.loadDigitalEmployeeCapabilities()]);
+        const [refreshedAccount, refreshedModels] = await Promise.allSettled([client.loadCodexAccount(), client.loadGlobalModelCapabilities()]);
         if (requestRef.current !== request) return;
         if (refreshedAccount.status === 'fulfilled') {
           setAccount(refreshedAccount.value);

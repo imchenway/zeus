@@ -25,7 +25,7 @@ import type {
   TaskWorkspacesSnapshot,
 } from '../../session/sessionTypes.js';
 import type { CodexSubscriptionConnectionDiagnostic, CodexUsageAnalyticsSnapshot, CodexUsageRange, CodexUsageSummarySnapshot, UsageAnalyticsSnapshot, UsageOverviewSnapshot } from '@zeus/shared';
-import type { CodexConfigActivationResult, CodexConfigImportPreview, CodexConfigImportResult, CodexLegacyImportResult, CodexLegacyImportSnapshot, SkillCatalog, SkillInstallResult, SkillInstallSource } from './codexContracts.js';
+import type { CodexConfigActivationResult, CodexConfigImportPreview, CodexConfigImportResult, CodexLegacyImportResult, CodexLegacyImportSnapshot, GlobalModelCapabilitiesSnapshot, SkillCatalog, SkillInstallResult, SkillInstallSource } from './codexContracts.js';
 import { buildCodexPublicCommandRequest, codexPublicClientCommandTypes, codexPublicClientScopeIds } from './codexPublicCommandClient.js';
 import { buildConversationStartCommandRequest, conversationStartClientCommandTypes } from '../conversations/conversationStartCommandClient.js';
 import { buildWorkspaceGitCommandRequest, workspaceGitClientCommandTypes } from '../git/workspaceGitCommandClient.js';
@@ -127,6 +127,8 @@ export interface CodexApiClient {
   /** 退出当前 Copilot 账号。 */
   logoutCopilotAccount: () => Promise<CopilotAccountCatalog>;
   loadAgents: () => Promise<AgentCatalogSnapshot>;
+  /** 只读当前可用的全局模型目录，不触发任何供应商启动。 */
+  loadGlobalModelCapabilities: () => Promise<GlobalModelCapabilitiesSnapshot>;
   loadCodexTaskPushCapabilities: (projectId: string, taskId: string) => Promise<CodexTaskPushCapabilities>;
   refreshTaskPushRepositoryRemote: (projectId: string, taskId: string, repositoryId: string) => Promise<CodexTaskRepositoryCapability>;
   loadCodexAccount: () => Promise<CodexAccountSnapshot>;
@@ -270,6 +272,7 @@ export function createCodexApiClient(transport: LocalApiTransport): CodexApiClie
     },
     logoutCopilotAccount: () => transport.request<CopilotAccountCatalog>('/api/copilot/account/logout', { method: 'POST', body: '{}' }),
     loadAgents: () => transport.request<AgentCatalogSnapshot>('/api/agents'),
+    loadGlobalModelCapabilities: () => transport.request<GlobalModelCapabilitiesSnapshot>('/api/model-capabilities'),
     loadCodexTaskPushCapabilities: (projectId, taskId) => transport.request<CodexTaskPushCapabilities>(`/api/projects/${encodeURIComponent(projectId)}/codex-task-push-capabilities?taskId=${encodeURIComponent(taskId)}`),
     refreshTaskPushRepositoryRemote: async (projectId, taskId, repositoryId) => {
       const body = await buildWorkspaceGitCommandRequest({

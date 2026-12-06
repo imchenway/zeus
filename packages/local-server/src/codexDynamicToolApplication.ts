@@ -6,7 +6,6 @@ import type { ZeusConversationPluginRuntime } from './zeusConversationPluginRunt
 import { isZeusNativeToolMutation, type ZeusToolBroker } from './zeusToolRegistry.js';
 import type { ConversationPermissionMode, ConversationCollaborationMode } from '@zeus/storage';
 import { createZeusPluginMcpApprovalEvidence, type ZeusPluginMcpApprovalSource } from './zeusPluginMcpBroker.js';
-import { taskWorkAssignmentApproval } from './taskWorkAssignmentApproval.js';
 
 interface CodexDynamicToolApplicationOptions {
   manager: Pick<CodexAppServerManager, 'respondToServerRequest'>;
@@ -27,7 +26,6 @@ interface CodexDynamicToolApplicationOptions {
     namespace: string;
     tool: string;
     argumentKeys: string[];
-    taskAssignment?: ReturnType<typeof taskWorkAssignmentApproval>;
   }): Promise<boolean>;
   broadcast(event: string, payload: Record<string, unknown>): void;
   now(): string;
@@ -242,28 +240,13 @@ async function resolveResponse(input: {
       return dynamicToolResponse(input.event, contentItems, !result.isError);
     }
     if (!input.options.toolBroker) throw dynamicToolError('ZEUS_NATIVE_AUTOMATION_UNAVAILABLE', 'The Zeus native automation host is unavailable.');
-    if (!input.tool || (input.namespace !== 'zeus_browser' && input.namespace !== 'zeus_computer' && input.namespace !== 'zeus_work' && input.namespace !== 'zeus_conversation' && input.namespace !== 'zeus_automation')) {
+    if (!input.tool || (input.namespace !== 'zeus_browser' && input.namespace !== 'zeus_computer' && input.namespace !== 'zeus_conversation' && input.namespace !== 'zeus_automation')) {
       throw dynamicToolError('ZEUS_NATIVE_TOOL_UNSUPPORTED', 'The requested dynamic tool is not owned by a Zeus native automation namespace.');
     }
     const permissionContext = input.options.pluginContext(input.conversation.id);
     if (!permissionContext) throw dynamicToolError('ZEUS_TOOL_PERMISSION_CONTEXT_MISSING', '无法核实本轮工具权限。');
-    if (input.namespace !== 'zeus_work' && permissionContext.permissionMode === 'read-only' && isZeusNativeToolMutation(input.namespace, input.tool, input.argumentsValue)) {
+    if (permissionContext.permissionMode === 'read-only' && isZeusNativeToolMutation(input.namespace, input.tool, input.argumentsValue)) {
       throw dynamicToolError('ZEUS_NATIVE_TOOL_READ_ONLY', '当前轮次为只读模式，已拒绝该工具的写入操作。');
-    }
-    // 代码写入权限不包含另建员工工作的授权，独立指派须由当前用户确认具体范围。
-    if (input.namespace === 'zeus_work' && input.tool === 'assign') {
-      const allowed = await input.options.requestPluginApproval({
-        conversationId: input.conversation.id,
-        threadId: input.threadId,
-        turnId: input.turnId,
-        callId: input.callId,
-        generationId: input.event.generationId,
-        namespace: input.namespace,
-        tool: input.tool,
-        argumentKeys: Object.keys(input.argumentsValue),
-        taskAssignment: taskWorkAssignmentApproval(input.callId, input.argumentsValue),
-      });
-      if (!allowed) throw dynamicToolError('ZEUS_TASK_DISCUSSION_ASSIGNMENT_DECLINED', '用户未确认数字员工指派。请继续在当前会话处理原请求。');
     }
     // Computer Use 由原生宿主按全局开关统一检查，输入框标签仅表达调用意图。
     const result = await input.options.toolBroker.invoke({

@@ -1152,10 +1152,6 @@ export class TaskRepository {
           'task_integrations',
           'git_snapshots',
           'git_changes',
-          'task_work_items',
-          'digital_employee_executions',
-          'task_stage_attempts',
-          'task_stage_deliverables',
         ]) {
           if (this.db.get(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, [table]) && this.db.get(`SELECT task_id FROM ${table} WHERE task_id = ? LIMIT 1`, [taskId])) {
             throw Object.assign(new Error('此任务已有会话或执行资源，无法直接修改项目。请使用“复制到其他项目”，保留原任务的执行历史。'), { code: 'ZEUS_TASK_PROJECT_CHANGE_UNAVAILABLE' });
@@ -1519,13 +1515,9 @@ export class TaskRepository {
     return descendants;
   }
 
-  /** 完成前检查正式登记的阻塞缺陷，自动执行和人工关单共用。 */
-  assertCanComplete(taskId: string): void {
-    // 独立任务仓库也可用于尚未初始化流程模块的资料读取；未登记缺陷时没有额外完成门禁。
-    if (!this.db.get(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'defect_workflow_records'`)) return;
-    /** 父任务及缺陷自身都必须经过复验或明确接受风险后才能完成。 */
-    const blocker = this.db.get<{ id: string }>(`SELECT id FROM defect_workflow_records WHERE (parent_task_id = ? OR defect_task_id = ?) AND status NOT IN ('accepted', 'risk_accepted') LIMIT 1`, [taskId, taskId]);
-    if (blocker) throw Object.assign(new Error('存在尚未通过复验的阻塞缺陷，请完成复验或登记接受风险的理由。'), { code: 'ZEUS_TASK_BLOCKING_DEFECT', statusCode: 409, defectId: blocker.id });
+  /** 任务完成前门禁保留扩展位。 */
+  assertCanComplete(_taskId: string): void {
+    // 无额外跨表阻塞约束。
   }
 
   /** 父子关系只限制同项目与无循环，层数由用户实际组织需要决定。 */

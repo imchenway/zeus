@@ -87,8 +87,7 @@ import { Form } from '../../ui/Form.js';
 import { ResourceLoading } from '../../ui/ResourceLoading.js';
 import { workspaceSectionFromHash, type WorkspaceNavigation } from './workspaceNavigation.js';
 
-/** 全局数字员工与数字团队均从首页独立进入。 */
-export type MainNavTarget = 'projects' | 'conversations' | 'automations' | 'skills' | 'digital-employees' | 'digital-teams' | 'settings';
+export type MainNavTarget = 'projects' | 'conversations' | 'automations' | 'skills' | 'settings';
 export type LegacyMainNavTarget = MainNavTarget | 'dashboard' | 'tasks' | 'runtime' | 'git-diff' | 'telegram' | 'settings-data';
 /** 项目工作区仅保留任务、源码和会话，Git 归属源码内部。 */
 export type ProjectWorkspaceSection = 'tasks' | 'code' | 'sessions';
@@ -256,7 +255,7 @@ export type NativeConversationAppClient = import('../../git/GitDeliveryRunContro
     | 'loadNativeConversationChoice'
     | 'startNativeConversation'
     | 'loadCodexTaskPushCapabilities'
-    | 'loadDigitalEmployeeCapabilities'
+    | 'loadGlobalModelCapabilities'
     | 'refreshTaskPushRepositoryRemote'
     | 'loadCodexAccount'
     | 'loadGrokAccount'
@@ -1321,8 +1320,6 @@ export function normalizeMainNavTarget(hash: string | undefined): MainNavTarget 
   if (target === 'dashboard' || target === 'tasks' || target === 'runtime' || target === 'conversations' || target === 'project-sessions') return 'conversations';
   if (target === 'git-diff' || target === 'projects' || target === 'project-tasks' || target === 'project-git' || target === 'project-commands' || target.startsWith('project-code')) return 'projects';
   if (target === 'skills') return 'skills';
-  if (target === 'digital-employees') return 'digital-employees';
-  if (target === 'digital-teams') return 'digital-teams';
   if (target === 'automations') return 'automations';
   if (target === 'telegram' || target === 'settings' || target?.startsWith('settings-')) return 'settings';
   return 'conversations';

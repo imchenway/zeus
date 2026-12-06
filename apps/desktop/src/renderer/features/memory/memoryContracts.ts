@@ -1,5 +1,5 @@
-export type MemoryScopeKind = 'global' | 'project' | 'employee';
-export type MemoryKind = 'preference' | 'safety_boundary' | 'stable_workflow' | 'domain_knowledge';
+export type MemoryScopeKind = 'global' | 'project';
+export type MemoryKind = 'preference' | 'safety_boundary' | 'stable_workflow';
 export type MemoryEffect = 'advisory' | 'external_state';
 export type MemoryConfirmationLevel = 'observed' | 'confirmed' | 'explicit';
 export type MemorySourceKind = 'user_explicit' | 'project_instruction' | 'repeated_confirmation' | 'manual_import';
@@ -17,8 +17,6 @@ export interface MemorySource {
 }
 
 export interface MemoryRecord {
-  /** 员工记忆保留来源项目限制，空值表示明确确认的通用记录。 */
-  projectLimitId?: string | null;
   id: string;
   memoryKey: string;
   scope: MemoryScope;

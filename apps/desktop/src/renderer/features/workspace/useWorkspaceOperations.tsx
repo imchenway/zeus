@@ -7,7 +7,6 @@ import { ConnectedSessionWorkspace, SessionWorkspace, readCachedCodexConversatio
 import { ConversationWorkspaceCache } from '../../session/ConversationWorkspaceCache.js';
 import type { SessionTerminalClient } from '../../session/SessionTerminal.js';
 import { TaskDetailPaneContent } from '../../task/TaskDetailPaneContent.js';
-import { TaskDigitalTeamProgress } from '../digital-teams/TaskDigitalTeamProgress.js';
 import { taskModelPushHasRealChoice } from '../../task/TaskModelPushPendingWorkspace.js';
 import { normalizeTaskTableColumnPreferences, resolveTaskManagementStatus } from '../../task/taskWorkspaceModel.js';
 import { createSessionOperationId } from '../../sessionOperationIdentity.js';
@@ -54,10 +53,6 @@ import type { WorkspaceDomainActions } from './useWorkspaceDomainActions.js';
 
 export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions: WorkspaceDomainActions) {
   const {
-    digitalTeamTask,
-    setDigitalTeamTask,
-    digitalTeamEntrySelection,
-    setDigitalTeamEntrySelection,
     actionState,
     activeNavTarget,
     activeProjectId,
@@ -1466,10 +1461,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     /** 保留当前工作面，直到惰性加载的设置或扩展页面可以显示。 */
     const navigate = () =>
       startTransition(() => {
-        if (target !== 'settings' && activeNavTarget !== 'settings') {
-          setDigitalTeamTask(undefined);
-          setDigitalTeamEntrySelection(undefined);
-        }
         setActiveNavTarget(target);
         if (!props.shellNavigation && typeof window !== 'undefined') {
           // 只更新地址栏语义，不触发浏览器原生锚点滚动，避免左栏和主工作区一起跳到底部。
@@ -1662,7 +1653,7 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
   } as CSSProperties;
   const workspaceDrawerPortalStyle = {
     // 会话抽屉避开活动栏与来源列表；其他模式只避开固定活动栏。
-    '--zeus-drawer-sidebar-inline-size': `${activeNavTarget !== 'settings' && activeNavTarget !== 'skills' && activeNavTarget !== 'digital-employees' && activeNavTarget !== 'digital-teams' && activeNavTarget !== 'automations' && activeProjectSection === 'sessions' ? projectSidebarWidth + 49 : 49}px`,
+    '--zeus-drawer-sidebar-inline-size': `${activeNavTarget !== 'settings' && activeNavTarget !== 'skills' && activeNavTarget !== 'automations' && activeProjectSection === 'sessions' ? projectSidebarWidth + 49 : 49}px`,
   } as CSSProperties;
   const projectDrawerVisualProps = projectPanel === 'config' ? ({ presentation: 'floating', backdrop: 'dimmed', size: 'wide' } as const) : ({ presentation: 'sheet', backdrop: 'dimmed', size: 'wide' } as const);
 
@@ -1785,8 +1776,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     commandClient: props.commandClient,
     tasksById,
     requestWorkspaceLeave,
-    setDigitalTeamTask,
-    setDigitalTeamEntrySelection,
     setActiveNavTarget,
     workspaceScrollRef,
     recordLocalError,
@@ -1803,8 +1792,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     commandClient: props.commandClient,
     tasksById,
     requestWorkspaceLeave,
-    setDigitalTeamTask,
-    setDigitalTeamEntrySelection,
     setActiveNavTarget,
     workspaceScrollRef,
     recordLocalError,
@@ -1823,33 +1810,10 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
   }, []);
   const stableUpdateTaskManagementStatus = useCallback((taskId: string, status: string) => sessionActionSourcesRef.current.updateTaskManagementStatus(taskId, status), []);
   const stableOpenTaskGitDelivery = useCallback((taskId: string, workspaceId?: string | null) => sessionActionSourcesRef.current.openTaskGitDelivery(taskId, workspaceId), []);
-  const stableOpenDigitalTeamRun = useCallback(async (runId: string) => {
-    const current = sessionActionSourcesRef.current;
-    const taskRecord = current.nativeSessionTask;
-    if (!taskRecord || !current.commandClient) return;
-    try {
-      /** 完整任务可能尚未进入列表，缺少时读取真实任务，不能让可见入口静默失效。 */
-      const task = current.tasksById.get(taskRecord.id) ?? (await current.commandClient.loadTask(taskRecord.id));
-      /** 任务入口保留准确运行选择；全局导航会清除该选择，不能复用。 */
-      current.requestWorkspaceLeave(() =>
-        startTransition(() => {
-          current.setDigitalTeamTask(task);
-          current.setDigitalTeamEntrySelection({ kind: 'run', runId });
-          current.setActiveNavTarget('digital-teams');
-          current.workspaceScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-        }),
-      );
-    } catch (cause) {
-      current.recordLocalError('open-task-digital-team-run', cause);
-    }
-  }, []);
 
-  /** 任务详情由左栏显示团队状态，独立会话页保留原进展入口。 */
   function renderNativeConversationWorkspace(onOpenTaskDetail: (taskId: string) => void, embeddedInTask = false): ReactNode {
-    /** 原会话阅读与输入保持同一控制器，不因后台团队状态重读重新创建。 */
     const workspace = renderNativeConversationWorkspaceContent(onOpenTaskDetail, embeddedInTask);
-    /** 保留正文与团队进展的共同外壳，跨项目切换不改变已有页面在树中的位置。 */
-    const retainWorkspace = (content: ReactNode): ReactNode => (
+    return (
       <ConversationWorkspaceCache
         conversationId={selectedNativeConversation?.id}
         conversationKey={
@@ -1858,24 +1822,8 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
             : undefined
         }
       >
-        {content}
-      </ConversationWorkspaceCache>
-    );
-    /** 完整页和任务内嵌页共用准确会话关联，不能由外层任务另取一份旧运行。 */
-    if (embeddedInTask || !nativeSessionTask || !selectedNativeConversation || !props.commandClient) return retainWorkspace(workspace);
-    return retainWorkspace(
-      <div className="task-conversation-with-team-progress">
-        <TaskDigitalTeamProgress
-          key={`${nativeSessionTask.id}:${selectedNativeConversation.id}`}
-          task={nativeSessionTask}
-          conversationId={selectedNativeConversation.id}
-          language={appShellSettings.appLanguage}
-          client={props.commandClient}
-          subscribe={props.onSubscribeRealtimeEvents}
-          onOpenRun={stableOpenDigitalTeamRun}
-        />
         {workspace}
-      </div>,
+      </ConversationWorkspaceCache>
     );
   }
 
@@ -1944,7 +1892,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           onStartConversation={stableStartNativeConversation}
           onStartProjectConversation={stableStartProjectConversation}
           onLoadSkills={props.nativeConversationClient.loadSkills}
-          onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
           onOpenAiSettings={openSessionAiSettings}
           onOpenSuggestionSettings={stableOpenSuggestionSettings}
           onOpenComputerSettings={stableOpenComputerSettings}
@@ -2007,7 +1954,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           onStartConversation={stableStartNativeConversation}
           onStartProjectConversation={stableStartProjectConversation}
           onLoadSkills={props.nativeConversationClient.loadSkills}
-          onLoadDigitalEmployees={props.commandClient?.loadProjectDigitalEmployees}
           onOpenAiSettings={openSessionAiSettings}
           onOpenSuggestionSettings={stableOpenSuggestionSettings}
           onOpenComputerSettings={stableOpenComputerSettings}
@@ -2061,7 +2007,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
           onTaskManagementStatusChange: (taskId, status) => updateTaskManagementStatus(taskId, status),
           onLoadCapabilities: props.nativeConversationClient?.loadCodexConversationCapabilities ? loadNewConversationCapabilities : undefined,
           onLoadSkills: props.nativeConversationClient?.loadSkills,
-          onLoadDigitalEmployees: props.commandClient?.loadProjectDigitalEmployees,
           onOpenAiSettings: openSessionAiSettings,
           onOpenSuggestionSettings: stableOpenSuggestionSettings,
           onOpenComputerSettings: () => {
@@ -2094,8 +2039,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
       <TaskDetailPaneContent
         key={taskDetailPaneTask.id}
         zentaoClient={props.commandClient}
-        deliverableClient={props.commandClient}
-        subscribeTaskWork={props.onSubscribeRealtimeEvents}
         onZentaoTaskUpdated={mergeTaskRecord}
         language={appShellSettings.appLanguage}
         task={taskDetailPaneTask}
@@ -2135,15 +2078,6 @@ export function useWorkspaceOperations(state: WorkspaceQueryState, domainActions
     );
   }
   return {
-    digitalTeamEntrySelection,
-    digitalTeamTask,
-    returnFromDigitalTeam: () => {
-      if (!digitalTeamTask) return;
-      setActiveNavTarget('projects');
-      setTaskDetail(digitalTeamTask);
-      setDigitalTeamTask(undefined);
-      setDigitalTeamEntrySelection(undefined);
-    },
     activateCodexConfig,
     archiveRuntimeSession,
     beginSaveTaskTableLayoutAndLeave,

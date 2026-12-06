@@ -77,7 +77,6 @@ export interface ConversationComposerProps {
   /** 讨论归属任务，用于读取成员实际继承配置。 */
   taskId?: string;
   onLoadExtensions?: (projectId?: string, forceReload?: boolean) => Promise<import('../features/codex/codexContracts.js').SkillCatalog>;
-  onLoadEmployees?: (projectId: string) => Promise<import('../features/digital-employees/digitalEmployeeContracts.js').DigitalEmployeeRecord[]>;
   /** 输入建议使用专用配置时直达通用设置。 */
   onOpenSuggestionSettings?: () => void;
   onOpenComputerSettings?: () => void;
@@ -156,7 +155,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
   /** 输入建议跟随会话时沿用原模型选择框。 */
   const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
   const composingRef = useRef(false);
-  const structuredSelectionRef = useRef<StructuredComposerSelection>({ displayText: props.state.draft, promptText: props.state.draft, expertMentions: [], skillReferences: [], pluginReferences: [], computerUseRequested: false });
+  const structuredSelectionRef = useRef<StructuredComposerSelection>({ displayText: props.state.draft, promptText: props.state.draft, skillReferences: [], pluginReferences: [], computerUseRequested: false });
   const [isComposing, setIsComposing] = useState(false);
   /** 输入 DOM 可复用，但草稿本地值必须跟随实际会话归属。 */
   const editorScopeKey = JSON.stringify([props.state.projectId, props.state.conversationId]);
@@ -286,7 +285,6 @@ export function ConversationComposer(props: ConversationComposerProps) {
             permissionMode: props.permissionMode,
             collaborationMode: props.collaborationMode,
             ...(structured.pluginReferences.length ? { pluginReferences: structured.pluginReferences } : {}),
-            ...(structured.expertMentions.length ? { expertMentions: structured.expertMentions } : {}),
             ...(structured.skillReferences.length ? { skillReferences: structured.skillReferences } : {}),
             ...(structured.computerUseRequested ? { computerUseRequested: true } : {}),
             displayText: structured.displayText,
@@ -337,10 +335,6 @@ export function ConversationComposer(props: ConversationComposerProps) {
   async function setGoalObjective(objective: string): Promise<void> {
     const normalized = objective.trim();
     if (!props.onSetGoal || !normalized || [...normalized].length > 4_000 || goalOperationBusy) return;
-    if (structuredSelectionRef.current.expertMentions.length > 0) {
-      setInputResourceError(new Error(props.language === 'zh-CN' ? '目标模式暂不支持指定数字员工。请退出目标模式后再选择。' : 'Goal mode does not support choosing a digital employee. Exit goal mode before selecting one.'));
-      return;
-    }
     setGoalSubmitting(true);
     try {
       const saved = await props.onSetGoal(normalized);
@@ -408,10 +402,6 @@ export function ConversationComposer(props: ConversationComposerProps) {
         return;
       }
       if (/^\/goal(?:\s|$)/u.test(editorValue.trim()) && !props.state.browserSubmission && props.goalAvailable) {
-        if (structuredSelectionRef.current.expertMentions.length > 0) {
-          setInputResourceError(new Error(props.language === 'zh-CN' ? '目标模式暂不支持指定数字员工。请退出目标模式后再选择。' : 'Goal mode does not support choosing a digital employee. Exit goal mode before selecting one.'));
-          return;
-        }
         void runGoalCommand(editorValue.trim());
         return;
       }
@@ -514,7 +504,6 @@ export function ConversationComposer(props: ConversationComposerProps) {
               completion={suggestion.completion}
               onCompletionActiveChange={suggestion.onCompletionActiveChange}
               loadCatalog={props.onLoadExtensions}
-              loadEmployees={props.onLoadEmployees}
               goalAvailable={props.goalAvailable}
               computerAvailable={props.computerAvailable}
               computerUnavailableReason={props.computerUnavailableReason}
@@ -598,9 +587,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
                   data-status={props.goal?.status}
                   onClick={() => {
                     if (props.goal) return props.onOpenGoal?.();
-                    if (!goalInputActive && structuredSelectionRef.current.expertMentions.length > 0) {
-                      setInputResourceError(new Error(props.language === 'zh-CN' ? '目标模式暂不支持指定数字员工。请退出目标模式后再选择。' : 'Goal mode does not support choosing a digital employee. Exit goal mode before selecting one.'));
-                    } else changeGoalInput(!goalInputActive);
+                    changeGoalInput(!goalInputActive);
                   }}
                   disabled={props.readOnly === true || props.inputBlocked === true || goalOperationBusy || (props.goal ? !props.onOpenGoal : !props.onSetGoal)}
                 >

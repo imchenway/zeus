@@ -545,7 +545,6 @@ interface PendingSendEnvelope {
   permissionMode?: NativePermissionMode;
   collaborationMode: NativeCollaborationMode;
   pluginReferences?: PluginSkillReference[];
-  expertMentions?: Array<{ employeeId: string }>;
   skillReferences?: Array<{ id: string }>;
   computerUseRequested?: boolean;
   idempotencyKey: string;
@@ -2863,7 +2862,6 @@ export function createSessionController(options: CreateSessionControllerOptions)
             ...(trackedEnvelope.permissionMode ? { permissionMode: trackedEnvelope.permissionMode } : {}),
             collaborationMode: trackedEnvelope.collaborationMode,
             ...(trackedEnvelope.pluginReferences?.length ? { pluginReferences: trackedEnvelope.pluginReferences } : {}),
-            ...(trackedEnvelope.expertMentions?.length ? { expertMentions: trackedEnvelope.expertMentions } : {}),
             ...(trackedEnvelope.skillReferences?.length ? { skillReferences: trackedEnvelope.skillReferences } : {}),
             ...(trackedEnvelope.computerUseRequested ? { computerUseRequested: true } : {}),
             idempotencyKey: trackedEnvelope.idempotencyKey,
@@ -4006,7 +4004,6 @@ export function createSessionController(options: CreateSessionControllerOptions)
         ...(appliedSettings ? { permissionMode: appliedSettings.permissionMode } : {}),
         collaborationMode: requestedCollaborationMode,
         ...(appliedSettings?.pluginReferences?.length ? { pluginReferences: appliedSettings.pluginReferences } : {}),
-        ...(appliedSettings?.expertMentions?.length ? { expertMentions: appliedSettings.expertMentions } : {}),
         ...(appliedSettings?.skillReferences?.length ? { skillReferences: appliedSettings.skillReferences } : {}),
         ...(appliedSettings?.computerUseRequested ? { computerUseRequested: true } : {}),
       });
@@ -4035,7 +4032,6 @@ export function createSessionController(options: CreateSessionControllerOptions)
         ...(appliedSettings ? { permissionMode: appliedSettings.permissionMode } : {}),
         collaborationMode: requestedCollaborationMode,
         ...(appliedSettings?.pluginReferences?.length ? { pluginReferences: appliedSettings.pluginReferences } : {}),
-        ...(appliedSettings?.expertMentions?.length ? { expertMentions: appliedSettings.expertMentions } : {}),
         ...(appliedSettings?.skillReferences?.length ? { skillReferences: appliedSettings.skillReferences } : {}),
         ...(appliedSettings?.computerUseRequested ? { computerUseRequested: true } : {}),
         idempotencyKey: createId(),
@@ -4690,7 +4686,6 @@ function isPendingSendEnvelope(value: unknown): value is PendingSendEnvelope {
     (pending.permissionMode === undefined || pending.permissionMode === 'read-only' || pending.permissionMode === 'auto' || pending.permissionMode === 'auto-review' || pending.permissionMode === 'full-access') &&
     (pending.collaborationMode === undefined || pending.collaborationMode === 'default' || pending.collaborationMode === 'plan') &&
     (pending.pluginReferences === undefined || isPluginSkillReferences(pending.pluginReferences)) &&
-    (pending.expertMentions === undefined || isStableIdReferences(pending.expertMentions, 'employeeId')) &&
     (pending.skillReferences === undefined || isStableIdReferences(pending.skillReferences, 'id')) &&
     (pending.computerUseRequested === undefined || typeof pending.computerUseRequested === 'boolean') &&
     typeof pending.idempotencyKey === 'string' &&

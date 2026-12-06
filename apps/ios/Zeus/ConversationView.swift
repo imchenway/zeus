@@ -512,8 +512,8 @@ struct ConversationView: View {
     /// 审批时先提交会话权限，随后仍走原审批回执。
     private func fullAccessAction(for request: JSONValue) -> (() async throws -> Void)? {
         let turnId = activeTurn.id
-        guard !readOnly, !turnId.isEmpty, request["turnId"].text == turnId, request["expertExecutionId"] == .null,
-              request["payload"]["taskWorkAssignment"] == .null, currentSettings["model"]?.text.isEmpty == false else { return nil }
+        guard !readOnly, !turnId.isEmpty, request["turnId"].text == turnId,
+              currentSettings["model"]?.text.isEmpty == false else { return nil }
         return {
             async let currentChoice = store.read(path + "/choice", cached: false)
             async let latest = store.read(path + "/readable-snapshot", cached: false)

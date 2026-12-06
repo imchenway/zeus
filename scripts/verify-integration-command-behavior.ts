@@ -503,11 +503,6 @@ async function probeMobileGateway(): Promise<Record<string, unknown>> {
     const changed = await call(`/api/tasks/${taskId}`, token, 'PATCH', { operationId: randomUUID(), issuedAt: now().toISOString(), input: { title: '手机编辑后', expectedUpdatedAt: created.body.updatedAt } });
     assertProbe(changed.status === 200 && changed.body.title === '手机编辑后', `手机更新必须进入真实 Core：${JSON.stringify(changed.body)}`);
     assertProbe((await call('/api/tasks', token, 'POST', { ...operation, input: { ...operation.input, title: '篡改同一操作' } })).status >= 400, '相同操作身份不能换业务输入。');
-    assertProbe((await call(`/api/tasks/${taskId}/work-item-previews`, token, 'POST', { employeeId: 'probe', supplementalAttachments: [{ localPath: '/etc/passwd' }] })).status === 400, '嵌套附件不能读取 Mac 任意文件。');
-    assertProbe(
-      (await call(`/api/tasks/${taskId}/work-items`, token, 'POST', { operationId: randomUUID(), issuedAt: now().toISOString(), input: { selection: { employeeId: 'probe', promptOverride: 'bypass' } } })).status === 400,
-      '派发与预览必须共用选择白名单。',
-    );
     const conversationPath = `/api/projects/${projectId}/conversations/${conversationId}`;
     assertProbe((await call(`${conversationPath}/readable-snapshot`, token)).status === 200, '手机必须能读取既有会话快照。');
     const acknowledgement = await call(`${conversationPath}/attention-acknowledgement`, token, 'PUT', { operationId: randomUUID(), issuedAt: now().toISOString(), expectedRevision: 0, input: { expectedRevision: 0 } });

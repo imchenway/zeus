@@ -136,7 +136,7 @@ export interface ConversationCapabilitiesSnapshot {
   availabilityReason?: string;
 }
 
-export interface DigitalEmployeeCapabilitiesSnapshot {
+export interface GlobalModelCapabilitiesSnapshot {
   /** 与任务推送共用当前默认模型。 */
   preferredModel?: string | null;
   /** 只公布宿主已就绪的原生目标能力。 */
@@ -165,8 +165,8 @@ export class ConversationCapabilityQueryApplication {
     return this.readExisting(this.requireProject(projectId), options);
   }
 
-  /** 全局模板只读取既有能力目录；不得为了展示配置而启动 Provider。 */
-  async readDigitalEmployee(): Promise<DigitalEmployeeCapabilitiesSnapshot> {
+  /** 全局模型目录只读取既有能力；不得为了展示配置而启动 Provider。 */
+  async readGlobalModels(): Promise<GlobalModelCapabilitiesSnapshot> {
     const transport = this.ports.provider.getState();
     const codexCapabilities = this.ports.codexNativeEnabled() && transport.type === 'ready' ? transport.capabilities : null;
     const models = mapConversationCapabilityModels(
@@ -174,6 +174,7 @@ export class ConversationCapabilityQueryApplication {
       await this.ports.modelCatalog.listSelectableModels(),
       this.ports.copilotCatalog.readAccount()?.authenticated ? this.ports.copilotCatalog.readModels() : [],
       this.ports.readAcpModels?.('antigravity'),
+      this.ports.readAcpModels?.('grok'),
     ).map((model) => ({ ...model, contextCapacity: this.ports.readContextCapacitySupport?.(model) }));
     const preferred = this.ports.readDefaultModel();
     const snapshot = {
@@ -184,18 +185,6 @@ export class ConversationCapabilityQueryApplication {
       models,
     };
     return models.length > 0 ? snapshot : { ...snapshot, available: false, availabilityReason: '当前没有已就绪的 Provider 模型；GET 不会为了读取能力而启动 Provider。' };
-  }
-
-  /** 返工和重试只读取原环境及其仓库与会话状态，不重新查询模型或 Git 引用。 */
-  readTaskEnvironmentAvailability(projectId: string, taskId: string, environmentId: string): 'available' | 'busy' | 'closed' | 'invalid' {
-    /** 原运行只能继续使用同项目、同任务的环境。 */
-    const environment = this.ports.environments.listByTask(taskId).find((candidate) => candidate.id === environmentId && candidate.projectId === projectId);
-    if (!environment) return 'invalid';
-    /** 合入或放弃任一仓库，会使原环境不能整体继续使用。 */
-    const { workspaces, activeConversationIds, closed } = this.readEnvironmentMembers(environment);
-    if (closed) return 'closed';
-    if (!workspaces.length) return 'invalid';
-    return activeConversationIds.length ? 'busy' : 'available';
   }
 
   /** 读取一次推送确认所需的模型、上下文和工作区快照；是否附带账号由调用入口决定。 */

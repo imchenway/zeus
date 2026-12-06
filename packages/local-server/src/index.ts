@@ -7,7 +7,6 @@ import { resolveContextCapacityPolicy, resolvePortableHistoryWindow } from './co
 import { assertContextCapacitySupported, asyncMessageQuestions, parseTaskPushMessageLayout } from '@zeus/shared';
 import type { ConversationWorktreeOptions } from '@zeus/shared';
 
-import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
 import { parseJsonObject } from './localServerPlatformSupport.js';
 import type { AsyncQuestionAnswer } from '@zeus/shared';
 import { redactRuntimeCredentialText as redactSensitiveText, userFacingErrorCause } from '@zeus/shared';
@@ -62,7 +61,6 @@ import {
 import { repairGeneratedTaskManagementStatuses, type ArchivedProjectTaskStatuses } from './taskManagementStatusMigration.js';
 import {
   migrateTaskBoardStatusPositions,
-  migrateUnifiedDigitalTeamTemplates,
   AgentCapabilitySnapshotRepository,
   type AppendAuditLogInput,
   ArtifactStore,
@@ -75,7 +73,6 @@ import {
   CommandRunRepository,
   type ConversationCollaborationMode,
   ConversationExecutionRepository,
-  ConversationExpertRepository,
   ConversationGoalRepository,
   ConversationMessageSearchIndex,
   type ConversationPermissionMode,
@@ -93,7 +90,6 @@ import {
   ConversationTurnRepository,
   type CreateTaskEventInput,
   createZeusDatabase,
-  DigitalEmployeeRepository,
   ExecutionHostHandoffRepository,
   ExecutionHostWorkRepository,
   GitSnapshotRepository,
@@ -115,7 +111,6 @@ import {
   TaskIntegrationRepository,
   type TaskManagementStatus,
   TaskRepository,
-  TaskStageRepository,
   TaskTemplateRepository,
   TaskWorkspaceRepository,
   TerminalEventRepository,
@@ -152,7 +147,6 @@ import { createContextDispatchAuditPort } from './contextDispatchAudit.js';
 import { ContextDispatchApplicationService, type ContextDispatchEnvelope, type ProviderDispatchContextCompilerInput } from './contextDispatchService.js';
 import { createConversationApplicationOperations, isNativeApiRecord, nativeApiError } from './conversationApplicationOperations.js';
 import { createConversationTitleGeneration } from './conversationTitleGeneration.js';
-import { routeConversationExpertEvent } from './conversationExpertEventRouting.js';
 import { ConversationCapabilityQueryApplication, resolveModelCapability } from './conversationCapabilityQueryApplication.js';
 import { compareConversationStageUpdatedDesc, ConversationChoiceQueryApplication, type ProjectConversationAttentionState } from './conversationChoiceQueryApplication.js';
 import { ConversationCommandApplication } from './conversationCommandApplication.js';
@@ -231,8 +225,6 @@ export type { BrowserAutomationContentItem, BrowserAutomationPort, BrowserAutoma
 export { isBrowserCuaPointerMethod } from './browserAutomation.js';
 export { isConversationBrowserFileAllowed } from './conversationResources.js';
 export { browserAutomationDeadline, remainingBrowserAutomationTime, createBrowserAutomationFlow } from './browserAutomationFlow.js';
-export { DigitalTeamWorkflowCoordinator, type DigitalTeamWorkflowCoordinatorOptions } from './digitalTeamWorkflowCoordinator.js';
-export { DigitalTeamWorkflowRouteError, registerDigitalTeamWorkflowRoutes, type DigitalTeamWorkflowRouteCoordinator } from './digitalTeamWorkflowRoutes.js';
 export {
   browserFrozenArgumentSchema,
   browserFrozenContractEntries,
@@ -554,7 +546,6 @@ export interface CreateConversationMessageBody {
   collaborationMode?: ConversationCollaborationMode;
   agentKind?: 'codex' | 'pi' | 'copilot' | 'antigravity' | 'grok' | 'claude';
   pluginReferences?: unknown;
-  expertMentions?: Array<{ employeeId: string }>;
   skillReferences?: Array<{ id: string }>;
   computerUseRequested?: boolean;
 }
@@ -583,15 +574,6 @@ export type StartTaskConversationBody = (
       inheritConversationId?: string;
       permissionMode?: ConversationPermissionMode;
       source?: 'task_push' | 'code_review' | 'conflict_resolution';
-      stageId?: string;
-      stageExecution?: {
-        workExecutionId: string;
-        employeeId: string;
-        employeeRevision: number;
-        employeeSnapshot: Record<string, unknown>;
-        skillId?: string | null;
-        effectivePermissions: Record<string, unknown>;
-      };
       model?: string;
       effort?: string;
       serviceTier?: string | null;
@@ -641,7 +623,6 @@ export type StartTaskConversationBody = (
   displayText?: string;
   collaborationMode?: ConversationCollaborationMode;
   agentKind?: 'codex' | 'pi' | 'copilot' | 'antigravity' | 'grok' | 'claude';
-  expertMentions?: Array<{ employeeId: string }>;
   skillReferences?: Array<{ id: string }>;
   computerUseRequested?: boolean;
 };
@@ -676,7 +657,6 @@ export interface StartProjectConversationBody {
   goalObjective?: string;
   pluginReferences?: unknown;
   displayText?: string;
-  expertMentions?: Array<{ employeeId: string }>;
   skillReferences?: Array<{ id: string }>;
   computerUseRequested?: boolean;
 }
@@ -774,7 +754,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   const taskIntegrationAttempts = new TaskIntegrationAttemptRepository(db);
   const taskConflictAiOperations = new Map<string, { conversationId: string; submissionId: string; running: boolean; finalizing: boolean }>();
   const taskEvents = new TaskEventRepository(db);
-  const taskStages = new TaskStageRepository(db, () => now().toISOString());
   const taskEventFileProjectionOutbox = new TaskEventFileProjectionRepository(db);
   const taskTemplates = new TaskTemplateRepository(db);
   const settingsIdentityCatalog = {
@@ -804,8 +783,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
   const settings = new SettingRepository(db);
   const auditLogs = new AuditLogRepository(db);
   const conversations = new ConversationRepository(db);
-  const conversationExperts = new ConversationExpertRepository(db);
-  const digitalEmployees = new DigitalEmployeeRepository(db);
   const conversationGoals = new ConversationGoalRepository(db);
   const codexUsageLedger = new CodexUsageLedgerRepository(db);
   const codexLegacyImports = new CodexLegacyImportRepository(db);
@@ -903,9 +880,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     },
   });
   let dispatchUnifiedConversationQueueHead: ((conversationId: string) => Promise<void>) | null = null;
-  let dispatchQueuedExpertRound: ((submissionId: string) => Promise<void>) | null = null;
-  /** 独立工作服务就绪后，显式续跑在再次写入 Provider 前恢复工作账本。 */
-  let resumeFailedAgentWork: ((submission: ZeusConversationSubmissionRecord) => Promise<void>) | null = null;
   const conversationToolResults = new ManagedConversationToolResultStore(dataLayout.conversationToolResults, conversationExecution, artifactStore);
   /** 来源身份与原文读取共用产品持久记录，模型不接触本机日志路径。 */
   const conversationSources = new ConversationSourceContextReader(conversations, conversationSubmissions, conversationProviderItems, conversationSnapshotV2);
@@ -1118,7 +1092,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     }
     /** 规则修订和事件序号是历史来源身份，不依赖机器时钟猜测。 */
     const automationRevisionIds = db.select<{ id: string }>('SELECT id FROM automation_task_revisions').map((row) => row.id);
-    const digitalTeamRunIds = db.select<{ id: string }>('SELECT id FROM digital_team_workflow_runs').map((row) => row.id);
     const taskEventSequenceByProject = Object.fromEntries(
       db
         .select<{ project_id: string; sequence: number }>('SELECT task.project_id, MAX(event.rowid) AS sequence FROM task_events event JOIN tasks task ON task.id = event.task_id GROUP BY task.project_id')
@@ -1148,7 +1121,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         configurations: legacyProjectTaskStatuses,
         replacements: replacementsByProject,
         automationRevisionIds,
-        digitalTeamRunIds,
         taskEventSequenceByProject,
         migratedAt: now().toISOString(),
       });
@@ -1217,15 +1189,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     // 全局视图归一化后立即落库，旧项目视图只保存在独立归档记录。
     settings.setJson(appShellSettingsKey, appShellSettings);
     await db.save();
-  }
-  /** 团队模板仍持有原项目身份，状态映射完成后再统一为全局模板。 */
-  if (!readOnlyValidation) {
-    const archived = settings.getJson<ArchivedProjectTaskStatuses>('archive.project-task-status-settings');
-    /** 首次统一后的模板使用已纠正身份，不重新引入已经退役的副本。 */
-    const replacements = Object.fromEntries(
-      Object.entries(archived?.replacements ?? {}).map(([projectId, mapping]) => [projectId, Object.fromEntries(Object.entries(mapping).map(([from, to]) => [from, archived?.canonicalReplacements?.[to] ?? to]))]),
-    );
-    if (migrateUnifiedDigitalTeamTemplates(db, replacements)) await db.save();
   }
   traceStartup('settings_ready');
   /** 正常实例统一全局状态；只读验收保留旧冻结历史的状态含义。 */
@@ -1563,14 +1526,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     assertContextCapacitySupported(budget, policy.contextWindow);
     if (!policy.choices.includes(budget)) throw nativeApiError('ZEUS_CONTEXT_CAPACITY_UNSUPPORTED', policy.reason);
   }
-  let taskWorkTools: TaskWorkToolPort | null = null;
-  /** 未完成初始化或停止时禁止工具绕开工作服务。 */
-  const nativeWorkTools: TaskWorkToolPort = {
-    invoke: (input) => {
-      if (!taskWorkTools) throw new Error('工作服务尚未就绪。');
-      return taskWorkTools.invoke(input);
-    },
-  };
   /** Pi 与 Copilot 共用持久会话编排，运行时、账户和目标控制按真实身份创建。 */
   const resolveWorkspaceInstructions = (input: { conversationId: string; projectId: string; cwd: string; environmentId?: string | null }) => {
     const project = projects.getById(input.projectId);
@@ -1716,7 +1671,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         : undefined,
       automationAgents: options.browserAutomation ? { invoke: (input) => conversationOperations.invokeAutomationAgentTool(input) } : undefined,
       isOperationHandoff: (conversationId, turnId) => conversationRuntime.isOperationHandoff(conversationId, turnId),
-      workTools: nativeWorkTools,
       auditNativeTool: async (event) => {
         auditLogs.append({
           actorType: 'zeus_native_tool',
@@ -1940,7 +1894,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     /** 所有恢复入口共用预算门禁，禁止先恢复 Provider 再发现能力已失效。 */
     validateContextCapacity: (conversation: import('@zeus/storage').ZeusConversationRecord) =>
       validateNativeContextCapacity(conversation.contextCapacityTokens, conversation.modelSourceId, conversation.modelId ?? conversation.providerModel ?? '', isManagedAgentKind(conversation.agentKind) ? conversation.agentKind : 'codex'),
-    conversationExperts,
     conversationSubmissions,
     conversations,
     db,
@@ -2405,7 +2358,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         : undefined,
       automationAgents: options.browserAutomation ? { invoke: (input) => conversationOperations.invokeAutomationAgentTool(input) } : undefined,
       stopSubagents: (conversationId) => conversationOperations.stopConversationSubagents(conversationId),
-      workTools: nativeWorkTools,
       plugins: zeusConversationPluginRuntime,
       auditNativeTool: async (event) => {
         auditLogs.append({
@@ -2460,16 +2412,10 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     if (!conversationExecution.isDispatchEnabled()) return;
     const conversation = conversations.getById(conversationId);
     if (!conversation || conversation.archived) return;
-    if (conversationExperts.hasExecutingRound(conversationId)) return;
     const head = selectAutomaticQueueDispatchCandidate(conversationSubmissions.listDispatchQueueByConversation(conversationId));
     if (!head || head.status !== 'queued') return;
     const input: unknown = JSON.parse(head.inputJson);
     const persisted = isNativeApiRecord(input) ? input : {};
-    if (persisted.expertRound === true) {
-      const dispatch = dispatchQueuedExpertRound;
-      if (dispatch) queueMicrotask(() => void dispatch(head.id));
-      return;
-    }
     if (!head.executionSnapshotId) {
       // Pi 内部问题答复与计划输入仍沿用原队列身份，由原执行入口恢复。
       if (isManagedAgentKind(conversation.agentKind)) await managedCoordinatorFor(conversation.agentKind).dispatchNextQueued(conversationId);
@@ -2517,8 +2463,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         publishNativeConversationEvent('conversation.queue.changed', { conversationId });
         return;
       }
-      /** 只有服务端接纳的显式续跑才能恢复同会话的工作。 */
-      if (persisted.internalOperation === true && head.idempotencyKey.startsWith('connection-retry:')) await resumeFailedAgentWork?.(head);
       const content = typeof persisted.text === 'string' ? persisted.text : '';
       const displayText = typeof persisted.displayText === 'string' ? persisted.displayText : undefined;
       const composerDraft = typeof persisted.composerDraft === 'string' ? persisted.composerDraft : undefined;
@@ -3417,10 +3361,7 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
         server.log.error({ err: error }, '撤销已结束轮次的 Computer Use 失败');
       });
     }
-    const expertRoute = routeConversationExpertEvent({ type, payload, experts: conversationExperts, turns: conversationTurns });
-    if (!expertRoute) return;
-    const mappedType = expertRoute.type;
-    payload = expertRoute.payload;
+    const mappedType = normalizedConversationEventType(type, payload);
     /** 摘要可以提前命名，成功回合用本轮已保存的完整正文补命名。 */
     if (payload.status === 'completed' && !payload.internalOperation && !payload.sourceConversationId && typeof payload.conversationId === 'string' && typeof payload.turnId === 'string') {
       if (mappedType === 'conversation.item.completed' && payload.itemType === 'reasoning') conversationTitles?.schedule(payload.conversationId, 'summary', payload.turnId);
@@ -3854,7 +3795,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     conversationChoiceQueries,
     conversationExecution,
     commandDeliveries,
-    conversationExperts,
     conversationRuntime,
     conversationExecutionCoordinator,
     conversationPlanActions,
@@ -3864,7 +3804,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     conversationTranscripts,
     conversationTurns,
     conversations,
-    digitalEmployees,
     countDirectProjectActiveWritableConversations: (...args: Parameters<typeof countDirectProjectActiveWritableConversations>) => countDirectProjectActiveWritableConversations(...args),
     createTaskCodeReviewPrompt,
     createTaskRuntimePrompt,
@@ -3916,7 +3855,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     taskIntegrationAttempts,
     taskIntegrations,
     taskManagementStatusIsTerminal,
-    taskStages,
     taskConflictExecutionForConversation,
     taskConversationExecutionWorkspaceMode,
     resolveNativeConversationExecutionRoot,
@@ -3927,7 +3865,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     transitionTaskStatus,
     trustedConversationAttachmentRoots,
   });
-  dispatchQueuedExpertRound = conversationOperations.dispatchExpertRound;
   const {
     archiveNativeConversation,
     restoreNativeConversation,
@@ -3943,7 +3880,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     executeConversationDispatchRequestResponse,
     executeProjectConversationIdempotent,
     executeTaskConversationIdempotent,
-    recoverExpertRounds,
     startNativeTaskConversationFromPlan,
     resolveDefaultModelServiceTierPlan,
     toNativeDurableAcceptance,
@@ -4332,8 +4268,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     commandRuns,
     conversationChoiceQueries,
     conversationExecution,
-    conversationExperts,
-    retryExpertExecution: conversationOperations.retryExpertExecution,
     conversationAttachmentRoot,
     taskAttachmentRoot,
     conversationCommands,
@@ -4480,7 +4414,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     taskIntegrationAttempts,
     taskIntegrations,
     taskManagementStatusIsTerminal,
-    taskStages,
     taskTemplates,
     taskWorkspaces,
     tasks,
@@ -4526,8 +4459,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
     // 目录事件仅传递刷新状态，不转发账号或供应商的任意回包。
     publishRealtimeEvent('codex.models.changed', { generationId: event.generationId, succeeded: event.method === 'zeus/models/updated' });
   });
-  taskWorkTools = platformRoutes.workTools;
-  resumeFailedAgentWork = platformRoutes.resumeFailedAgentWork;
   projectGitQueries = platformRoutes.projectGitQueries;
   conversationCapabilityQueries = platformRoutes.conversationCapabilityQueries;
   const { commandCenter } = platformRoutes;
@@ -4713,7 +4644,6 @@ async function createLocalServerWithDatabase(options: CreateLocalServerOptions, 
       await piNativeCoordinator.recoverGoals();
       await copilotNativeCoordinator.recoverGoals();
       if (startupRecoveryStopping) return;
-      await recoverExpertRounds();
       for (const conversation of conversations.listNativeBoundRecords()) {
         if (conversationOperations.readAutomationAgentContext(conversation.id)) await deliverAutomationResult(conversation.id);
       }
@@ -4928,4 +4858,14 @@ function toSecurityAuditLogEntry(record: ZeusAuditLogRecord): SecurityAuditLogEn
     payload: parseJsonObject(record.payloadJson),
     createdAt: record.createdAt,
   };
+}
+
+/** 将会话底层事件名归一化为对外推送的统一事件类型。 */
+function normalizedConversationEventType(type: string, payload: Record<string, unknown>): string {
+  if (type === 'conversation.item.updated') return payload.status === 'in_progress' ? 'conversation.item.delta' : 'conversation.item.completed';
+  if (type === 'conversation.provider.settings.updated') return 'conversation.settings.changed';
+  if (type === 'conversation.provider.token_usage.updated') return 'conversation.tokenUsage.changed';
+  if (type === 'codex.rate_limits.updated') return 'conversation.rateLimits.changed';
+  if (type === 'conversation.submission.steered') return 'conversation.queue.changed';
+  return type;
 }

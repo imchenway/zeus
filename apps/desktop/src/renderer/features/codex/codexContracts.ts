@@ -1,3 +1,15 @@
+import type { CodexTaskPushModelCapability } from '../../session/sessionTypes.js';
+
+/** 全局模型能力只读快照，供设置页与自动化共用的模型目录。 */
+export interface GlobalModelCapabilitiesSnapshot {
+  preferredModel?: string | null;
+  generationId: string;
+  initializedAt: string;
+  models: CodexTaskPushModelCapability[];
+  available?: false;
+  availabilityReason?: string;
+}
+
 export type CodexLegacyImportRunStatus = 'prepared' | 'waiting' | 'completed' | 'failed';
 
 export interface CodexLegacyImportEligibleSession {

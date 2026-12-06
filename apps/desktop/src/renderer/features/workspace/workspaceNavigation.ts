@@ -24,7 +24,7 @@ export type RestoredWorkspaceSelection = {
 };
 
 /** 只允许已注册的工作面作为重载和设置返回目标。 */
-const workspaceTargets = new Set<MainNavTarget>(['projects', 'conversations', 'automations', 'skills', 'digital-employees', 'digital-teams']);
+const workspaceTargets = new Set<MainNavTarget>(['projects', 'conversations', 'automations', 'skills']);
 
 /** 同一地址既可用于首次打开，也可用于已有窗口的历史导航。 */
 export function workspaceSectionFromHash(hash: string): ProjectWorkspaceSection | undefined {

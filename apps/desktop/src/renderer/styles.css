@@ -541,13 +541,6 @@
   overflow-wrap: anywhere;
 }
 
-.task-model-push-stage-lock {
-  display: block;
-  margin-top: -4px;
-  color: var(--zeus-product-muted);
-  line-height: 1.5;
-}
-
 @container (max-width: 520px) {
   .task-workflow-stage-editor {
     grid-template-columns: minmax(0, 1fr);
@@ -6041,8 +6034,8 @@ body[data-surface='project-git-diff'] .macos-ai-app.zeus-shell.project-git-diff-
   -webkit-app-region: no-drag;
 }
 
-/* 顶部工具栏保持可操作；数字员工只保护页头操作，保留空白区的窗口拖拽。 */
-.macos-ai-app :where(.zeus-object-toolbar, .project-code-mode-toolbar, .session-toolbar, .session-source-search-row, .settings-section-nav, .task-table-primary-toolbar, .digital-employee-page-heading > .digital-employee-actions) {
+/* 顶部工具栏保持可操作，保留空白区的窗口拖拽。 */
+.macos-ai-app :where(.zeus-object-toolbar, .project-code-mode-toolbar, .session-toolbar, .session-source-search-row, .settings-section-nav, .task-table-primary-toolbar) {
   app-region: no-drag;
   -webkit-app-region: no-drag;
   pointer-events: auto;
@@ -6051,7 +6044,7 @@ body[data-surface='project-git-diff'] .macos-ai-app.zeus-shell.project-git-diff-
 }
 
 .macos-ai-app
-  :where(.zeus-object-toolbar, .project-code-mode-toolbar, .session-toolbar, .session-source-search-row, .settings-section-nav, .task-table-primary-toolbar, .digital-employee-page-heading > .digital-employee-actions)
+  :where(.zeus-object-toolbar, .project-code-mode-toolbar, .session-toolbar, .session-source-search-row, .settings-section-nav, .task-table-primary-toolbar)
   :where(button, a, input, select, textarea, label) {
   pointer-events: auto;
 }
@@ -19973,19 +19966,6 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
   grid-column: auto;
 }
 
-.macos-ai-app .task-digital-employee-executor {
-  display: grid;
-  min-inline-size: 0;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: center;
-  gap: 4px 8px;
-}
-
-.macos-ai-app .task-digital-employee-executor-status {
-  color: var(--zeus-product-muted);
-  font-size: 10px;
-}
-
 .macos-ai-app .task-detail-conversation-state {
   background: var(--zeus-drawer-section-bg, var(--zeus-product-panel-muted));
   border-radius: 10px;
@@ -20220,42 +20200,6 @@ body[data-surface='task-git-delivery'] .task-git-merge-header :where(button, inp
 .macos-ai-app .task-detail-arrangement small {
   color: var(--zeus-product-muted);
   font-size: 12px;
-}
-.macos-ai-app .task-detail-arrangement .task-digital-employee-executor {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-/* 数字团队入口在任务详情内直接展开选择，读取失败时保留同排重试。 */
-.macos-ai-app .task-digital-team-selector {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-inline-size: 0;
-}
-.macos-ai-app .task-digital-team-selector > .zeus-select {
-  min-inline-size: 220px;
-}
-.macos-ai-app .task-assigned-employees,
-.macos-ai-app .task-assigned-employees > span {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-.macos-ai-app .task-assigned-employees {
-  flex-wrap: wrap;
-  gap: 12px;
-  font-size: 13px;
-}
-.macos-ai-app .task-assigned-employees .digital-employee-avatar,
-.macos-ai-app .zeus-select-option-icon .digital-employee-avatar,
-.macos-ai-app .task-conversation-selector .digital-employee-avatar {
-  inline-size: 28px;
-  block-size: 28px;
-  border-radius: 50%;
-  object-fit: cover;
-  flex-shrink: 0;
 }
 .macos-ai-app .zeus-select-option-icon {
   display: inline-flex;
@@ -23042,24 +22986,9 @@ html[data-zeus-theme='dark'] body > .macos-ai-app .native-switch-input {
   }
 }
 
-/* 员工身份与指派在可用宽度内同行，成员增多时再自然换行。 */
 .macos-ai-app .task-detail-arrangement > .task-detail-executor-row {
   margin-inline-start: auto;
   flex-wrap: wrap;
-}
-.macos-ai-app .task-detail-arrangement .task-digital-employee-executor {
-  flex: 0 0 auto;
-}
-.macos-ai-app .task-detail-arrangement .task-digital-employee-executor > .zeus-select {
-  flex: 0 0 auto;
-  inline-size: auto;
-  min-inline-size: 140px;
-}
-.macos-ai-app .task-work-entry-icon .digital-employee-avatar {
-  inline-size: 32px;
-  block-size: 32px;
-  border-radius: 50%;
-  object-fit: cover;
 }
 
 /* 结束状态的恢复提示与可编辑状态入口相邻，不展示不可用的主按钮。 */

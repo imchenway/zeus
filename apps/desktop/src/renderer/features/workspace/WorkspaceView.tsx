@@ -122,8 +122,6 @@ const ImRobotSettingsPane = lazy(() => import('../telegram/ImRobotSettingsPane.j
 const CommandCenterPanel = lazy(() => import('../../CommandCenterPanel.js').then((module) => ({ default: module.CommandCenterPanel })));
 /** 通知、项目入口和交付记录共用同一项目命令弹窗。 */
 const ProjectCommandDialog = lazy(() => import('../../CommandCenterPanel.js').then((module) => ({ default: module.ProjectCommandDialog })));
-/** DigitalEmployeeTemplatesSettings 仅在对应页面打开时加载。 */
-const DigitalEmployeeTemplatesSettings = lazy(() => import('../digital-employees/DigitalEmployeeTemplatesSettings.js').then((module) => ({ default: module.DigitalEmployeeTemplatesSettings })));
 /** CodexConfigImportSettings 仅在对应页面打开时加载。 */
 const CodexConfigImportSettings = lazy(() => import('../../settings/CodexConfigImportSettings.js').then((module) => ({ default: module.CodexConfigImportSettings })));
 /** CodexRemoteControlSettings 仅在对应页面打开时加载。 */
@@ -412,7 +410,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     openTaskConversationDrawer,
     openNativeConversationPage,
     openTaskCreateModal,
-    openTaskCreateForTeam,
     openTaskDetailPane,
     taskCopyLoading,
     openTaskGitDelivery,
@@ -492,9 +489,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     rejectGenericRuntimeConfirmation,
     renderNativeConversationWorkspace,
     renderTaskDetailPaneContent,
-    digitalTeamEntrySelection,
-    digitalTeamTask,
-    returnFromDigitalTeam,
     resetProjectSidebarWidth,
     resizeRuntimeSession,
     restoreRuntimeSession,
@@ -602,8 +596,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   }, [activeProjectId, activeProjectSection, openTaskDetailPane, pendingGlobalTask]);
   /** 任务详情也可从会话页打开；接入上下文仍由原工作面身份约束，关闭或切换后旧回执失效。 */
   const modelSetupTask = snapshot.tasks.find((task) => task.id === taskModelPushTaskId);
-  /** 团队执行读取最新任务授权与修订，避免授权保存后继续携带旧任务进入下一次操作。 */
-  const currentDigitalTeamTask = digitalTeamTask ? (snapshot.tasks.find((task) => task.id === digitalTeamTask.id) ?? digitalTeamTask) : undefined;
   const taskModelSetupContext: TaskModelSetupContext | undefined =
     modelSetupTask &&
     (activeNavTarget === 'projects' || activeNavTarget === 'conversations') &&
@@ -756,12 +748,10 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
     Boolean(selectedProject) &&
     activeNavTarget !== 'settings' &&
     activeNavTarget !== 'skills' &&
-    activeNavTarget !== 'digital-employees' &&
-    activeNavTarget !== 'digital-teams' &&
     activeNavTarget !== 'automations' &&
     activeProjectSection === 'sessions';
   const sessionCodexParityVisible = upstreamMainLayout
-    ? activeProjectSection === 'sessions' && activeNavTarget !== 'settings' && activeNavTarget !== 'skills' && activeNavTarget !== 'digital-employees' && activeNavTarget !== 'digital-teams' && activeNavTarget !== 'automations'
+    ? activeProjectSection === 'sessions' && activeNavTarget !== 'settings' && activeNavTarget !== 'skills' && activeNavTarget !== 'automations'
     : projectSessionSourceListVisible;
   /** 经典布局各页面共用 48px 顶栏高度，避免切页时侧栏与右角跳动。 */
   const classicTopbar = upstreamMainLayout;
@@ -1182,7 +1172,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
   /** 会话与停靠侧栏中的命令详情共用工作台弹窗。 */
   const workspace = (
     <main
-      className={`zeus-shell ai-native-shell macos-ai-app codex-thread-workbench workspace-product-shell theme-${appShellSettings.appearance}${upstreamMainLayout ? ' main-layout-upstream' : ' main-layout-current'}${activeNavTarget === 'settings' ? ' settings-dedicated-shell' : ''}${activeNavTarget === 'skills' ? ' skills-dedicated-shell' : ''}${activeNavTarget === 'digital-teams' ? ' digital-teams-dedicated-shell' : ''}${activeNavTarget === 'automations' ? ' automations-dedicated-shell' : ''}${sessionCodexParityVisible ? ' session-codex-parity-v1' : ''}${projectSessionSourceListVisible ? ' project-session-source-list-shell' : ''}${projectWorkspaceNavigationVisible ? ' project-navigation-rail-shell' : ''}`}
+      className={`zeus-shell ai-native-shell macos-ai-app codex-thread-workbench workspace-product-shell theme-${appShellSettings.appearance}${upstreamMainLayout ? ' main-layout-upstream' : ' main-layout-current'}${activeNavTarget === 'settings' ? ' settings-dedicated-shell' : ''}${activeNavTarget === 'skills' ? ' skills-dedicated-shell' : ''}${activeNavTarget === 'automations' ? ' automations-dedicated-shell' : ''}${sessionCodexParityVisible ? ' session-codex-parity-v1' : ''}${projectSessionSourceListVisible ? ' project-session-source-list-shell' : ''}${projectWorkspaceNavigationVisible ? ' project-navigation-rail-shell' : ''}`}
       data-theme={appShellSettings.appearance}
       data-language={appShellSettings.appLanguage}
       data-main-layout={appShellSettings.mainLayout}
@@ -1547,29 +1537,7 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
             {activeNavTarget === 'skills' ? (
               <toolPages.extensions client={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} projectId={activeProjectId} onChooseDirectory={props.onChooseProjectDirectory} />
             ) : null}
-            {/* 全局员工管理直接复用原页面，项目员工绑定仍由项目设置承载。 */}
-            {activeNavTarget === 'digital-employees' ? <DigitalEmployeeTemplatesSettings client={props.commandClient ?? null} skillClient={props.nativeConversationClient ?? null} language={appShellSettings.appLanguage} /> : null}
-            {activeNavTarget === 'digital-teams' ? (
-              <Suspense fallback={null}>
-                <toolPages.digitalTeams
-                  key={`${digitalTeamTask?.id ?? 'team'}:${digitalTeamEntrySelection?.kind ?? 'manage'}:${digitalTeamEntrySelection?.kind === 'template' ? digitalTeamEntrySelection.templateId : digitalTeamEntrySelection?.kind === 'run' ? digitalTeamEntrySelection.runId : ''}`}
-                  task={currentDigitalTeamTask}
-                  onCreateTask={openTaskCreateForTeam}
-                  initialSelection={digitalTeamEntrySelection}
-                  onBackToTask={currentDigitalTeamTask ? returnFromDigitalTeam : undefined}
-                  client={props.commandClient ?? null}
-                  projects={snapshot.projects}
-                  initialProjectId={activeProjectId}
-                  language={appShellSettings.appLanguage}
-                  onOpenConversation={async (projectId, conversationId) => {
-                    if (!props.nativeConversationClient) return;
-                    const choice = await props.nativeConversationClient.loadNativeConversationChoice(projectId, conversationId);
-                    await selectNativeConversation(choice);
-                  }}
-                />
-              </Suspense>
-            ) : null}
-            {/* 任务、会话和全局团队共用同一个任务创建入口。 */}
+            {/* 任务与会话共用同一个任务创建入口。 */}
             <MotionPresence>
               {taskCreateModalOpen ? (
                 <TaskCreateModal
@@ -1609,8 +1577,6 @@ export function WorkspaceView(input: { state: WorkspaceQueryState; domainActions
 
             {activeNavTarget !== 'settings' &&
             activeNavTarget !== 'skills' &&
-            activeNavTarget !== 'digital-employees' &&
-            activeNavTarget !== 'digital-teams' &&
             activeNavTarget !== 'automations' &&
             snapshot.projects.length > 0 &&
             (activeProjectSection === 'tasks' || activeProjectSection === 'sessions') ? (

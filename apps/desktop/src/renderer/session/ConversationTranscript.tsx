@@ -3583,7 +3583,6 @@ function renderTranscriptRow(row: TranscriptRow, options: TranscriptRowRenderOpt
         onAddResponseAnnotation={options.props.onAddResponseAnnotation}
         onUpdateResponseAnnotation={options.props.onUpdateResponseAnnotation}
         onRemoveResponseAnnotation={options.props.onRemoveResponseAnnotation}
-        onRetryExpertExecution={options.props.onRetryQueuedSubmission}
       />
       {showPendingDeliveryFeedback ? (
         <MessageDeliveryOutcomeFeedback

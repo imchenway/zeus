@@ -566,7 +566,6 @@ function historyItems(items: NativeConversationModelHistoryV2Item[], providerTur
     /** 附件、评论和任务布局通过结构化字段展示，空正文不回退为 JSON。 */
     const historicalUserPayload = historicalUserPresentation(content, item.role === 'user');
     const text = projectionText(content, reasoning || Object.keys(historicalUserPayload).length ? '' : item.content.preview, item.content.truncated);
-    const expertStatus = item.expertExecutionId && typeof contentRecord?.expertStatus === 'string' ? contentRecord.expertStatus : null;
     const persistedPlan = item.phase === 'plan';
     // 旧 Pi/DeepSeek 历史没有 phase；没有 reasoning/plan 证据的 assistant 内容是用户正文，
     // 不能因为缺少新版元数据就折叠进“处理过程”。
@@ -578,7 +577,7 @@ function historyItems(items: NativeConversationModelHistoryV2Item[], providerTur
         turnId: providerTurnByLocalId.get(item.turnId) ?? item.turnId,
         providerItemId: item.providerItemId,
         type: item.role === 'user' ? 'userMessage' : persistedPlan ? 'plan' : reasoning ? 'reasoning' : 'agentMessage',
-        status: expertStatus === 'failed' || expertStatus === 'interrupted' || expertStatus === 'cancelled' ? 'failed' : 'completed',
+        status: 'completed',
         phase,
         protocolFamily: item.protocolFamily ?? null,
         stageId: item.stageId ?? null,
@@ -602,11 +601,6 @@ function historyItems(items: NativeConversationModelHistoryV2Item[], providerTur
           ...(item.questionAnswer ? { questionAnswer: item.questionAnswer } : {}),
           ...(item.routeSwitch ? { routeSwitch: item.routeSwitch } : {}),
           ...providerPresentation(contentRecord),
-          ...(item.actor ? { actor: item.actor } : {}),
-          ...(item.actorKind ? { actorKind: item.actorKind } : {}),
-          ...(item.actorId ? { actorId: item.actorId } : {}),
-          ...(item.expertExecutionId ? { expertExecutionId: item.expertExecutionId } : {}),
-          ...(expertStatus ? { expertStatus } : {}),
           v2ContentKind: 'model_history',
           v2Sequence: item.sequence,
           v2ContentHandle: item.content.contentHandle,

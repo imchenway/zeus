@@ -5,8 +5,6 @@ export * from './gitDeliveryStore.js';
 import { migrateTaskReminders } from './taskReminderStore.js';
 /** 任务提醒与任务共用数据库和耐久事务。 */
 export { TaskReminderRepository } from './taskReminderStore.js';
-import { migrateEmployeeMemoryProposalSchema } from './employeeMemoryProposalStore.js';
-export * from './employeeMemoryProposalStore.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, lstatSync, realpathSync } from 'node:fs';
 import { chmod, mkdir, open, rename, stat, statfs, unlink } from 'node:fs/promises';
@@ -26,30 +24,14 @@ import { migrateConversationSyncEventStoreSchema, migrateConversationSyncProtoco
 import { DatabasePerformanceCollector, type DatabasePerformanceSnapshot } from './databasePerformance.js';
 import { migrateExecutionHostHandoffSchema } from './executionHostHandoffStore.js';
 import { migrateExecutionHostWorkSchema } from './executionHostWorkStore.js';
-import { migrateDigitalEmployeeSchema } from './digitalEmployeeStore.js';
-import { migrateDigitalEmployeeGlobalIdentity } from './digitalEmployeeIdentityMigration.js';
 import { migrateAutomationSchema } from './automationStore.js';
-import { migrateDigitalEmployeeCapabilitySchema } from './digitalEmployeeCapabilityMigration.js';
 import { migrateImSchema } from './imStore.js';
-import { migrateDigitalEmployeeStageHandoffSchema } from './digitalEmployeeStageHandoffMigration.js';
-import { migrateDigitalEmployeeLegacyRetirement } from './digitalEmployeeLegacyRetirementMigration.js';
-import { migrateConversationExpertSchema } from './conversationExpertStore.js';
 import { migrateConversationRuntimeSchema } from './conversationRuntimeStore.js';
 import { initializeConversationTranscriptIndexes, migrateConversationTranscriptStoreSchema, stopConversationTranscriptInitialization } from './conversationTranscriptStore.js';
-import { migrateEmployeeMemorySchema } from './employeeMemoryMigration.js';
 import { migrateLongTermMemorySchema } from './longTermMemoryStore.js';
 import { migratePluginStoreSchema } from './pluginStore.js';
 import { migrateTaskEventFileProjectionSchema } from './taskEventFileProjectionStore.js';
 import { migrateInputSuggestionSchema } from './inputSuggestionStore.js';
-import { migrateTaskStageAntigravitySchema, migrateTaskStageCopilotSchema, migrateTaskStageSchema } from './taskStageStore.js';
-import { migrateTaskWorkReviewSchema } from './taskWorkReviewStore.js';
-import { migrateTaskWorkDeploymentSchema } from './taskWorkDeploymentStore.js';
-import { migrateTaskWorkPlanningSchema } from './taskWorkPlanningStore.js';
-import { migrateTaskWorkCurrentSkillReferences, migrateTaskWorkSchema, migrateTaskWorkWorkspaceBindingSchema } from './taskWorkStore.js';
-import { migrateDigitalTeamWorkflowSchema, migrateLegacyEmployeeTeamTemplates } from './digitalTeamWorkflowStore.js';
-import { migrateDefectWorkflowSchema } from './defectWorkflowStore.js';
-import { migrateWorkArtifactSchema } from './workArtifactStore.js';
-import { migrateEmployeeAutomationsToUnified } from './automationEmployeeMigration.js';
 import type { SqlValue, ZeusDatabasePort } from './databasePort.js';
 import { type DbCodexUsageLedgerRow, deriveConversationStageProjection, isPlainRecord, ProviderEventReceiptRepository, subtractTokenUsageBreakdown, validateTokenUsageBreakdown } from './conversationStore.js';
 
@@ -59,23 +41,14 @@ export * from './commandDeliveryStore.js';
 export * from './databasePerformance.js';
 export * from './databasePort.js';
 export * from './imStore.js';
-export * from './digitalEmployeeStore.js';
-export * from './digitalEmployeeIdentityMigration.js';
-export * from './defectWorkflowStore.js';
-export * from './workArtifactStore.js';
-export * from './automationEmployeeMigration.js';
 export * from './automationStore.js';
 /** 逐会话通知存储与确认。 */
 export * from './automationNotificationStore.js';
-export * from './digitalEmployeeCapabilityMigration.js';
-export * from './digitalEmployeeStageHandoffMigration.js';
-export * from './digitalEmployeeLegacyRetirementMigration.js';
 export * from './executionHostHandoffStore.js';
 export * from './executionHostWorkStore.js';
 export * from './conversationHotQueryIndexes.js';
 export * from './conversationItemTypes.js';
 export * from './conversationExecutionStore.js';
-export * from './conversationExpertStore.js';
 export * from './conversationRuntimeStore.js';
 export * from './conversationTranscriptStore.js';
 export * from './conversationSystemMessageStore.js';
@@ -89,12 +62,6 @@ export * from './longTermMemoryStore.js';
 export * from './pluginStore.js';
 export * from './taskEventFileProjectionStore.js';
 export * from './inputSuggestionStore.js';
-export * from './taskStageStore.js';
-export * from './taskWorkStore.js';
-export * from './taskWorkPlanningStore.js';
-export * from './taskWorkReviewStore.js';
-export * from './taskWorkDeploymentStore.js';
-export * from './digitalTeamWorkflowStore.js';
 export * from './projectionDatabaseCandidate.js';
 export * from './projectionDatabaseRuntime.js';
 export * from './recoveryBackup.js';
@@ -1054,7 +1021,6 @@ export async function createZeusDatabase(filePath: string, options: CreateZeusDa
     migrateTaskManagementStatus(zeusDb);
     migrateTaskTypesAndContents(zeusDb);
     migrateTaskNote(zeusDb);
-    migrateDigitalEmployeeSchema(zeusDb);
     migrateImSchema(zeusDb);
     migrateAutomationSchema(zeusDb);
     migrateCodexNativeConversationSchema(zeusDb);
@@ -1075,24 +1041,9 @@ export async function createZeusDatabase(filePath: string, options: CreateZeusDa
     migrateCommandCenterSchema(zeusDb);
     migrateCommandDeliverySchema(zeusDb);
     migrateTaskEventFileProjectionSchema(zeusDb);
-    migrateTaskStageSchema(zeusDb);
-    migrateDigitalEmployeeStageHandoffSchema(zeusDb);
-    migrateDigitalEmployeeCapabilitySchema(zeusDb);
-    migrateTaskWorkSchema(zeusDb);
-    migrateTaskWorkWorkspaceBindingSchema(zeusDb);
-    migrateTaskWorkPlanningSchema(zeusDb);
-    migrateTaskStageCopilotSchema(zeusDb);
-    migrateTaskStageAntigravitySchema(zeusDb);
-    migrateTaskWorkReviewSchema(zeusDb);
-    migrateTaskWorkDeploymentSchema(zeusDb);
-    migrateDigitalTeamWorkflowSchema(zeusDb);
-    migrateDigitalEmployeeLegacyRetirement(zeusDb);
-    migrateDefectWorkflowSchema(zeusDb);
-    migrateWorkArtifactSchema(zeusDb);
     migrateProviderEventReceipts(zeusDb);
     migrateUnifiedConversationStoreSchema(zeusDb);
     migrateInputSuggestionSchema(zeusDb);
-    migrateConversationExpertSchema(zeusDb);
     migrateConversationRuntimeSchema(zeusDb);
     if (hasLegacyConversationItems(zeusDb)) migrateConversationLegacyCutoverSchema(zeusDb);
     migrateConversationProviderItemStoreSchema(zeusDb);
@@ -1108,16 +1059,10 @@ export async function createZeusDatabase(filePath: string, options: CreateZeusDa
     migrateAcceptedConversationTurnReferences(zeusDb);
     await initializeConversationTranscriptIndexes(zeusDb, true);
     migrateArtifactStoreSchema(zeusDb);
-    migrateTaskWorkCurrentSkillReferences(zeusDb);
     migrateConversationSyncEventStoreSchema(zeusDb);
     migrateConversationSyncProtocolV2(zeusDb);
     migrateLongTermMemorySchema(zeusDb);
-    migrateEmployeeMemorySchema(zeusDb);
-    migrateDigitalEmployeeGlobalIdentity(zeusDb);
-    /** 导入依赖准确的全局员工目录，必须等待身份列和迁移来源完整建立。 */
-    migrateLegacyEmployeeTeamTemplates(zeusDb);
-    migrateEmployeeAutomationsToUnified(zeusDb);
-    migrateEmployeeMemoryProposalSchema(zeusDb);
+    migrateRetiredDigitalEmployeesAndTeams(zeusDb);
     migratePluginStoreSchema(zeusDb);
     migrateExecutionHostWorkSchema(zeusDb);
     migrateExecutionHostHandoffSchema(zeusDb);
@@ -2964,5 +2909,205 @@ function migrateRetiredCodeGraph(db: ZeusDatabase): void {
     db.execute(`UPDATE settings SET value_json = json_remove(value_json, '$.cache', '$.lastCacheClearAt') WHERE key = 'app.shell.settings' AND json_valid(value_json)`);
     db.execute(`UPDATE settings SET value_json = json_remove(value_json, '$.scan', '$.defaultTaskPrompt', '$.database.schemaPaths') WHERE key LIKE 'project.config.%' AND json_valid(value_json)`);
     recordSchemaMigration(db, { migrationId, description: '删除图谱派生表与专用设置', checksumSource: 'retire-code-graph:derived-tables,scan-status,git-links,settings' });
+  });
+}
+
+/** 一次性无损退役数字员工、数字团队、任务工作项、阶段流程与会话专家表，并迁移存量 IM / 自动化 / 员工记忆。 */
+function migrateRetiredDigitalEmployeesAndTeams(db: ZeusDatabase): void {
+  const migrationId = '20261206_retire_digital_employees_teams';
+  if (db.get('SELECT 1 FROM schema_migrations WHERE migration_id = ?', [migrationId])) return;
+  const now = new Date().toISOString();
+  const hasTable = (name: string): boolean => Boolean(db.get(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`, [name]));
+  const hasColumn = (table: string, column: string): boolean => db.select<{ name: string }>(`PRAGMA table_info(${table})`).some((entry) => entry.name === column);
+
+  db.durableTransactionSync(() => {
+    // 1. IM 机器人平滑切回 zeus_default，解除因移除员工导致的配置失效。
+    if (hasTable('im_connections')) {
+      db.execute(
+        `UPDATE im_connections
+            SET agent_preset_kind = 'zeus_default',
+                agent_preset_id = NULL,
+                state = CASE WHEN state = 'reconfiguration_required' AND token_validated_at IS NOT NULL AND last_error LIKE '%ZEUS_IM_AGENT_PRESET%' THEN 'active' ELSE state END,
+                last_error = CASE WHEN last_error LIKE '%ZEUS_IM_AGENT_PRESET%' THEN NULL ELSE last_error END,
+                updated_at = ?
+          WHERE agent_preset_kind = 'digital_employee'`,
+        [now],
+      );
+    }
+
+    // 2. 存量绑定数字员工的自动化规则：预填原员工模型、转为普通会话并暂停待核对；解除旧普通会话停用提示并收口在途旧运行。
+    if (hasTable('automation_tasks')) {
+      const hasTemplates = hasTable('digital_employee_templates');
+      const hasEmployees = hasTable('digital_employees');
+      const tasks = db.select<{
+        id: string;
+        action_json: string;
+        model_source_id: string;
+        model_id: string;
+        migration_issue: string | null;
+      }>(`SELECT id, action_json, model_source_id, model_id, migration_issue FROM automation_tasks WHERE deleted_at IS NULL`);
+      for (const task of tasks) {
+        let action: { kind?: string; employeeId?: string | null } = {};
+        try {
+          action = JSON.parse(task.action_json) as { kind?: string; employeeId?: string | null };
+        } catch {
+          action = {};
+        }
+        if (action.kind && action.kind !== 'conversation') {
+          let modelSourceId = task.model_source_id && task.model_source_id !== 'inherit' ? task.model_source_id : 'codex';
+          let modelId = task.model_id && task.model_id !== 'inherit' && task.model_id !== 'employee-default' ? task.model_id : '';
+          if (action.employeeId) {
+            const employeeRow =
+              (hasTemplates
+                ? db.get<{ agent_kind: string | null; model: string | null }>(`SELECT agent_kind, model FROM digital_employee_templates WHERE id = ?`, [action.employeeId])
+                : undefined) ??
+              (hasEmployees ? db.get<{ agent_kind: string | null; model: string | null }>(`SELECT agent_kind, model FROM digital_employees WHERE id = ?`, [action.employeeId]) : undefined);
+            if (employeeRow) {
+              if (employeeRow.agent_kind === 'copilot' || employeeRow.agent_kind === 'antigravity' || employeeRow.agent_kind === 'grok') modelSourceId = employeeRow.agent_kind;
+              if (employeeRow.model?.trim()) modelId = employeeRow.model.trim();
+            }
+          }
+          db.execute(
+            `UPDATE automation_tasks
+                SET action_json = '{"kind":"conversation"}',
+                    model_source_id = ?,
+                    model_id = ?,
+                    status = 'paused',
+                    migration_issue = '数字员工已移除，规则已转为普通会话并保留原模型，请核对模型与目标后重新启用。',
+                    updated_at = ?
+              WHERE id = ?`,
+            [modelSourceId, modelId || 'inherit', now, task.id],
+          );
+        } else if (task.migration_issue?.includes('普通会话自动化已停止')) {
+          db.execute(`UPDATE automation_tasks SET migration_issue = NULL, updated_at = ? WHERE id = ?`, [now, task.id]);
+        }
+      }
+    }
+    if (hasTable('automation_runs')) {
+      db.execute(
+        `UPDATE automation_runs
+            SET status = 'cancelled',
+                completed_at = COALESCE(completed_at, ?),
+                error_code = 'ZEUS_DIGITAL_EMPLOYEE_RETIRED',
+                error_message = '数字员工与数字团队功能已移除，该运行已结束。',
+                updated_at = ?
+          WHERE status IN ('queued', 'dispatching', 'running', 'awaiting_review')
+            AND (
+              status = 'awaiting_review'
+              OR execution_references_json LIKE '%"task_work"%'
+              OR execution_references_json LIKE '%"workflow"%'
+              OR execution_references_json LIKE '%"legacy_employee"%'
+              OR execution_references_json LIKE '%"task_plan"%'
+              OR automation_revision_id IN (
+                SELECT id FROM automation_task_revisions WHERE json_extract(snapshot_json, '$.action.kind') <> 'conversation'
+              )
+            )`,
+        [now, now],
+      );
+    }
+
+    // 3. 员工作用域有效长期记忆：按项目限制补缺迁入对应 project 或 global（不覆盖已有现行记忆），清理剩余员工历史版本。
+    if (hasTable('long_term_memories')) {
+      const hasProjectLimit = hasColumn('long_term_memories', 'project_limit_id');
+      const hasEmployees = hasTable('digital_employees');
+      const activeEmployeeMemories = db.select<{ id: string; memory_key: string; scope_id: string; memory_kind: string; project_limit_id: string | null }>(
+        `SELECT id, memory_key, scope_id, memory_kind, ${hasProjectLimit ? 'project_limit_id' : 'NULL AS project_limit_id'}
+           FROM long_term_memories
+          WHERE scope_kind = 'employee'
+            AND tombstone = 0
+            AND id NOT IN (SELECT supersedes_id FROM long_term_memories WHERE supersedes_id IS NOT NULL)
+          ORDER BY updated_at DESC, id DESC`,
+      );
+      for (const memory of activeEmployeeMemories) {
+        const candidateProjectId =
+          memory.project_limit_id ??
+          (hasEmployees ? (db.get<{ project_id: string }>(`SELECT project_id FROM digital_employees WHERE id = ?`, [memory.scope_id])?.project_id ?? null) : null);
+        const validProjectId = candidateProjectId && db.get(`SELECT 1 FROM projects WHERE id = ?`, [candidateProjectId]) ? candidateProjectId : null;
+        const targetScopeKind = validProjectId ? 'project' : 'global';
+        const targetScopeId = validProjectId ?? '*';
+        const existingTarget = db.get(
+          `SELECT 1 FROM long_term_memories
+            WHERE scope_kind = ? AND scope_id = ? AND memory_key = ?
+              AND tombstone = 0
+              AND id NOT IN (SELECT supersedes_id FROM long_term_memories WHERE supersedes_id IS NOT NULL)
+            LIMIT 1`,
+          [targetScopeKind, targetScopeId, memory.memory_key],
+        );
+        if (!existingTarget) {
+          const nextKind = memory.memory_kind === 'domain_knowledge' ? 'stable_workflow' : memory.memory_kind;
+          db.execute(
+            `UPDATE long_term_memories
+                SET scope_kind = ?,
+                    scope_id = ?,
+                    memory_kind = ?,
+                    supersedes_id = NULL,
+                    ${hasProjectLimit ? 'project_limit_id = NULL,' : ''}
+                    updated_at = ?
+              WHERE id = ?`,
+            [targetScopeKind, targetScopeId, nextKind, now, memory.id],
+          );
+        }
+      }
+      db.execute(`UPDATE long_term_memories SET supersedes_id = NULL WHERE scope_kind = 'employee'`);
+      db.execute(`DELETE FROM long_term_memories WHERE scope_kind = 'employee'`);
+    }
+
+    // 4. 释放废弃任务工作/阶段成果的资产引用锁，允许资产 GC 正常回收。
+    if (hasTable('artifact_retention_holds')) {
+      db.execute(`DELETE FROM artifact_retention_holds WHERE owner_kind IN ('task_work_deliverable', 'task_work_submission', 'task_stage_deliverable', 'task_work_run_skill')`);
+    }
+    if (hasTable('artifact_owners')) {
+      db.execute(`DELETE FROM artifact_owners WHERE owner_kind IN ('task_work_deliverable', 'task_work_submission', 'task_stage_deliverable', 'task_work_run_skill')`);
+    }
+    if (hasTable('conversation_transcript_initialization_facts')) {
+      db.execute(`DELETE FROM conversation_transcript_initialization_facts WHERE source_domain = 'expert_execution'`);
+    }
+
+    // 5. 严格按子表到父表拓扑顺序 DROP 28 张废弃表（兼容 PRAGMA foreign_keys = ON，并解除对 task_environments / task_workspaces 的外键锁）。
+    for (const table of [
+      // 叶子表
+      'employee_memory_proposals',
+      'work_artifact_submissions',
+      'work_artifact_publications',
+      'work_task_doc_locations',
+      'task_work_review_notes',
+      'task_work_deployment_receipts',
+      'task_work_decisions',
+      'defect_workflow_records',
+      'digital_team_task_repair_budgets',
+      'digital_team_repair_round_receipts',
+      'digital_team_node_attempts',
+      'digital_employee_event_receipts',
+      'employee_team_recipes',
+      'conversation_expert_executions',
+      'conversation_expert_participants',
+      'task_stage_deliverables',
+      // 二级表
+      'digital_team_workflow_runs',
+      'task_work_deliverables',
+      'digital_employee_executions',
+      'task_stage_attempts',
+      // 三级表
+      'digital_team_workflow_templates',
+      'task_work_runs',
+      'digital_employee_automations',
+      'task_stages',
+      // 四级表
+      'task_work_items',
+      'task_workflows',
+      // 五级表
+      'digital_employees',
+      // 根表
+      'digital_employee_templates',
+      'digital_team_project_workflows',
+    ]) {
+      db.execute(`DROP TABLE IF EXISTS ${table}`);
+    }
+
+    recordSchemaMigration(db, {
+      migrationId,
+      description: '退役数字员工、数字团队、任务工作项、阶段流程与会话专家表，并无损迁移 IM/自动化/长期记忆',
+      checksumSource: 'retire-digital-employees-teams:v1',
+    });
   });
 }

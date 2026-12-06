@@ -1,4 +1,4 @@
-import type { AutomationDispatchTarget, AutomationActionConfig, AutomationExecutionReference, AutomationSourceEvent } from '@zeus/shared';
+import type { AutomationActionConfig, AutomationExecutionReference, AutomationSourceEvent } from '@zeus/shared';
 
 export type AutomationStatus = 'active' | 'paused' | 'deleted';
 export type AutomationTriggerKind = 'manual' | 'once' | 'interval' | 'daily' | 'weekly' | 'rrule' | 'event';
@@ -29,13 +29,13 @@ export interface AutomationNotifications {
 }
 
 export interface AutomationRunRecord {
-  /** 冻结目标的逐项目接纳进度和准确引用。 */
-  dispatchTargets: AutomationDispatchTarget[];
+  /** 历史多目标记录保留只读字段，兼容存量数据。 */
+  dispatchTargets: unknown[];
   /** 全部目标完成接纳或明确跳过后才有值。 */
   dispatchCompletedAt: string | null;
   /** 存量部分运行核对保留原状态和核对原因，不覆盖历史结论。 */
   dispatchReconciliation: { previousStatus: AutomationRunStatus; checkedAt: string; reason: string } | null;
-  /** 员工工作或整个项目流程的实际执行身份。 */
+  /** 自动化实际执行的会话引用。 */
   executionReferences: AutomationExecutionReference[];
   /** 本轮事件的发生时事实。 */
   sourceEvent: AutomationSourceEvent | null;
@@ -108,7 +108,7 @@ export interface AutomationTaskRecord {
 }
 
 export interface AutomationTaskInput {
-  /** 业务动作和员工引用。 */
+  /** 自动化执行动作，统一为普通会话。 */
   action?: AutomationActionConfig;
   name: string;
   description?: string;
@@ -120,9 +120,9 @@ export interface AutomationTaskInput {
   conversationMode?: AutomationConversationMode;
   originalConversationId?: string | null;
   permissionMode?: AutomationPermissionMode;
-  /** 历史字段，新规则执行继承统一默认。 */
+  /** 本条自动化使用的模型来源标识。 */
   modelSourceId?: string;
-  /** 历史字段，新规则执行继承统一默认。 */
+  /** 本条自动化使用的模型标识。 */
   modelId?: string;
   reasoningEffort?: string | null;
   serviceTier?: string | null;

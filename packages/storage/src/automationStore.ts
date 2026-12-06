@@ -1,13 +1,11 @@
 import { createHash } from 'node:crypto';
 import {
-  automationEventTaskMissing,
   localParts,
   parseAutomationOnceAt,
   parseAutomationWeekdays,
   temporaryWorkspaceId,
   zonedLocalToUtc,
   type AutomationActionConfig,
-  type AutomationDispatchTarget,
   type AutomationExecutionReference,
   type AutomationSourceEvent,
 } from '@zeus/shared';
@@ -115,9 +113,9 @@ export interface AutomationRevisionRecord {
 }
 
 export interface AutomationRunRecord {
-  /** 每个冻结目标的耐久接纳进度。 */
-  dispatchTargets: AutomationDispatchTarget[];
-  /** 全部目标已处理的事实，与工作完成时间分离。 */
+  /** 兼容既有表字段的派发目标记录。 */
+  dispatchTargets: Array<{ projectId?: string; status?: string; reason?: string | null }>;
+  /** 兼容既有表字段的派发完成时间。 */
   dispatchCompletedAt: string | null;
   /** 存量运行核对保留原结论，不抹掉曾经误报的历史。 */
   dispatchReconciliation: { previousStatus: AutomationRunStatus; checkedAt: string; reason: string; completedAt?: string | null } | null;
@@ -313,20 +311,7 @@ function parseJson<T>(value: string, fallback: T): T {
   }
 }
 
-function normalizeSnapshot(input: CreateAutomationTaskInput | (Partial<CreateAutomationTaskInput> & AutomationDefinitionSnapshot), projectEmployeeIds?: Record<string, string>): AutomationDefinitionSnapshot {
-  /** 新配置只触发员工工作或项目流程，普通会话只保留历史读取。 */
-  const action = { ...(input.action ?? { kind: 'employee_work', employeeId: null }) };
-  /** 请求正文不得注入项目绑定；已有内部映射只从仓储原记录传入。 */
-  delete action.projectEmployeeIds;
-  if (projectEmployeeIds && Object.keys(projectEmployeeIds).length > 0) action.projectEmployeeIds = projectEmployeeIds;
-  /** 员工身份在 HTTP 信任边界只接受非空字符串。 */
-  const employeeId = typeof action.employeeId === 'string' ? action.employeeId.trim() : null;
-  if (!['employee_work', 'project_task'].includes(action.kind) || !employeeId) throw new Error('ZEUS_AUTOMATION_ACTION_INVALID: 请选择数字员工工作或项目流程及执行员工。');
-  if ((action.taskId != null && typeof action.taskId !== 'string') || (action.title !== undefined && typeof action.title !== 'string') || (action.useEventTask !== undefined && typeof action.useEventTask !== 'boolean'))
-    throw new Error('ZEUS_AUTOMATION_ACTION_INVALID: 任务引用或动作配置无效。');
-  if (action.taskSelection !== undefined && !['specified', 'event', 'pool', 'create'].includes(action.taskSelection)) throw new Error('ZEUS_AUTOMATION_TASK_SELECTION_INVALID: 项目任务目标策略无效。');
-  if (action.taskFilter !== undefined && (!action.taskFilter || typeof action.taskFilter !== 'object' || Array.isArray(action.taskFilter))) throw new Error('ZEUS_AUTOMATION_TASK_FILTER_INVALID: 任务筛选必须是对象。');
-  if (action.kind === 'project_task' && action.taskSelection === 'specified' && !action.taskId?.trim()) throw new Error('ZEUS_AUTOMATION_TASK_REQUIRED: 指定已有任务必须提供任务身份。');
+function normalizeSnapshot(input: CreateAutomationTaskInput | (Partial<CreateAutomationTaskInput> & AutomationDefinitionSnapshot)): AutomationDefinitionSnapshot {
   const triggerKind = enumValue(input.triggerKind ?? 'manual', automationTriggerKinds, '触发方式');
   // 创建和编辑在写入配置前拒绝缺失或无效的一次性执行时间。
   if (triggerKind === 'once') parseAutomationOnceAt(input.triggerConfig?.at);
@@ -337,36 +322,29 @@ function normalizeSnapshot(input: CreateAutomationTaskInput | (Partial<CreateAut
   } catch {
     throw new Error('ZEUS_AUTOMATION_CONFIG_TIMEZONE_INVALID: 必须使用有效 IANA 时区。');
   }
+  const conversationMode = enumValue(input.conversationMode ?? 'independent', automationConversationModes, '会话模式');
+  const originalConversationId = conversationMode === 'original' ? requiredText(input.originalConversationId ?? '', '原会话', 256) : null;
+  const modelSourceId = requiredText(input.modelSourceId ?? 'codex', '模型来源', 128);
+  const modelId = requiredText(input.modelId ?? '', '模型', 256);
+  if (modelId === 'inherit' || modelId === 'employee-default') throw new Error('ZEUS_AUTOMATION_CONFIG_INVALID: 请选择有效的执行模型。');
   return {
-    action: {
-      ...action,
-      employeeId,
-      ...(action.kind === 'project_task'
-        ? {
-            taskFilter: {
-              managementStatuses: stringArray(action.taskFilter?.managementStatuses ?? [], '任务状态'),
-              taskTypes: stringArray(action.taskFilter?.taskTypes ?? [], '任务类型'),
-              requiredTags: stringArray(action.taskFilter?.requiredTags ?? [], '任务标签'),
-            },
-          }
-        : {}),
-    },
+    action: { kind: 'conversation' },
     name: requiredText(input.name, '名称', 120),
     description: (input.description ?? '').trim().slice(0, 500),
     prompt: requiredText(input.prompt, '指令', 100_000),
     triggerKind,
     triggerConfig: input.triggerConfig ?? {},
     timezone,
-    conversationMode: 'independent',
-    originalConversationId: null,
+    conversationMode,
+    originalConversationId,
     permissionMode: enumValue(input.permissionMode ?? 'read-only', automationPermissionModes, '权限模式'),
-    modelSourceId: 'inherit',
-    modelId: 'inherit',
-    reasoningEffort: null,
-    serviceTier: null,
-    fastMode: false,
-    skillId: null,
-    pluginIds: [],
+    modelSourceId,
+    modelId,
+    reasoningEffort: typeof input.reasoningEffort === 'string' && input.reasoningEffort.trim() ? input.reasoningEffort.trim().slice(0, 64) : null,
+    serviceTier: typeof input.serviceTier === 'string' && input.serviceTier.trim() ? input.serviceTier.trim().slice(0, 64) : null,
+    fastMode: Boolean(input.fastMode),
+    skillId: typeof input.skillId === 'string' && input.skillId.trim() ? input.skillId.trim().slice(0, 256) : null,
+    pluginIds: stringArray(input.pluginIds ?? [], '插件'),
     blockStrategy: enumValue(input.blockStrategy ?? 'serial', automationBlockStrategies, '阻塞策略'),
     queueCapacity: boundedInteger(input.queueCapacity, 10, 1, 10_000, '队列容量'),
     maxRunsPerDay: nullableBudget(input.maxRunsPerDay, '每日运行上限'),
@@ -382,10 +360,6 @@ function normalizeSnapshot(input: CreateAutomationTaskInput | (Partial<CreateAut
 
 /** 已有会话沿用原项目权限边界，不能由自动化静默扩成跨项目会话。 */
 function validateConversationProjects(snapshot: AutomationDefinitionSnapshot, projectIds: string[]): void {
-  if (snapshot.action.kind === 'project_task' && snapshot.action.taskSelection === 'specified' && projectIds.length !== 1) throw new Error('ZEUS_AUTOMATION_TASK_SCOPE: 指定已有任务只能选择一个项目。');
-  if (snapshot.action.kind === 'project_task' && snapshot.action.taskSelection === 'event' && snapshot.triggerKind !== 'event') throw new Error('ZEUS_AUTOMATION_EVENT_TASK_REQUIRED: 使用事件任务必须选择事件触发。');
-  if (snapshot.action.kind === 'project_task' && projectIds.length === 0) throw new Error('ZEUS_AUTOMATION_ACTION_PROJECT_REQUIRED: 处理项目任务必须选择项目。');
-  if (snapshot.action.kind !== 'conversation' && snapshot.conversationMode === 'original') throw new Error('ZEUS_AUTOMATION_ACTION_ORIGINAL_CONVERSATION_INVALID: 员工动作使用独立工作会话。');
   if (snapshot.conversationMode === 'original' && projectIds.length !== 1) {
     throw new Error('ZEUS_AUTOMATION_CONFIG_ORIGINAL_CONVERSATION_SINGLE_PROJECT_REQUIRED: 追加原会话必须选择一个项目；无项目或多项目运行请新建独立会话。');
   }
@@ -393,7 +367,7 @@ function validateConversationProjects(snapshot: AutomationDefinitionSnapshot, pr
 
 function mapTask(row: DbAutomationTaskRow): AutomationTaskRecord {
   return {
-    action: parseJson<AutomationActionConfig>(row.action_json, { kind: 'conversation', employeeId: null }),
+    action: { kind: 'conversation' },
     migrationIssue: row.migration_issue,
     eventCursors: parseJson<Record<string, number>>(row.event_cursors_json, {}),
     id: row.id,
@@ -431,7 +405,7 @@ function mapTask(row: DbAutomationTaskRow): AutomationTaskRecord {
 
 function mapRun(row: DbAutomationRunRow): AutomationRunRecord {
   return {
-    dispatchTargets: parseJson<AutomationDispatchTarget[]>(row.dispatch_targets_json, []),
+    dispatchTargets: parseJson<AutomationRunRecord['dispatchTargets']>(row.dispatch_targets_json, []),
     dispatchCompletedAt: row.dispatch_completed_at,
     dispatchReconciliation: row.dispatch_reconciliation_json ? parseJson<AutomationRunRecord['dispatchReconciliation']>(row.dispatch_reconciliation_json, null) : null,
     executionReferences: parseJson<AutomationExecutionReference[]>(row.execution_references_json, []),
@@ -563,50 +537,8 @@ export function migrateAutomationSchema(db: ZeusDatabasePort): void {
   migrateAutomationRunTargets(db);
   migrateAutomationActions(db);
   migrateAutomationDispatchProgress(db);
-  migrateAutomationTaskCreationGrants(db);
-  migrateAutomationConversationRules(db);
   migrateAutomationNotifications(db);
   migrateAutomationDispatchNotifications(db);
-}
-
-/** 旧普通会话只保留历史，规则需显式改选员工动作才可再次启用。 */
-function migrateAutomationConversationRules(db: ZeusDatabasePort): void {
-  /** 一次登记不反复暂停已经完成改配的规则。 */
-  const migrationId = '20261006_0782_automation_employee_actions';
-  if (db.get('SELECT migration_id FROM schema_migrations WHERE migration_id = ?', [migrationId])) return;
-  db.transaction(() => {
-    /** 暂停不改写旧修订和已经接纳的会话。 */
-    const tasks = new AutomationTaskRepository(db);
-    for (const task of tasks.list().filter((entry) => entry.action.kind === 'conversation')) tasks.setMigrationIssue(task.id, '普通会话自动化已停止，请选择数字员工或项目流程后保存。');
-    db.execute('INSERT INTO schema_migrations (migration_id, description, checksum, applied_at) VALUES (?, ?, ?, ?)', [
-      migrationId,
-      '自动化统一为员工或项目流程触发',
-      `sha256:${createHash('sha256').update(migrationId).digest('hex')}`,
-      nowIso(),
-    ]);
-  });
-}
-
-/** 旧完全访问确认未包含新建任务的本地提交，必须重新保存授权。 */
-function migrateAutomationTaskCreationGrants(db: ZeusDatabasePort): void {
-  /** 一次迁移只收紧已经存在的规则，不影响之后新建的显式授权。 */
-  const migrationId = '20261006_0782_automation_task_creation_grants';
-  if (db.get('SELECT migration_id FROM schema_migrations WHERE migration_id = ?', [migrationId])) return;
-  db.transaction(() => {
-    /** 复用现有授权与迁移暂停机制，不改写冻结修订和目标引用。 */
-    const tasks = new AutomationTaskRepository(db);
-    for (const task of tasks.list()) {
-      if (task.permissionMode !== 'full-access' || task.action.kind !== 'project_task' || (task.action.taskSelection ? task.action.taskSelection !== 'create' : Boolean(task.action.taskId))) continue;
-      tasks.setFullAccessGrant(task.id, task.revision, false);
-      tasks.setMigrationIssue(task.id, [task.migrationIssue, '旧规则的完全访问确认未包含新建任务的本地提交，请核对任务策略并重新保存授权；原运行不会自动获得新权限。'].filter(Boolean).join('\n'));
-    }
-    db.execute('INSERT INTO schema_migrations (migration_id, description, checksum, applied_at) VALUES (?, ?, ?, ?)', [
-      migrationId,
-      '新建项目任务的完全访问授权重新确认',
-      `sha256:${createHash('sha256').update(migrationId).digest('hex')}`,
-      nowIso(),
-    ]);
-  });
 }
 
 /** 动作、来源事实和执行引用在同一迁移中补齐，历史修订保持普通会话语义。 */
@@ -704,12 +636,7 @@ export class AutomationTaskRepository {
     /** 原目标范围用于辨别新增项目，普通编辑不推进既有游标。 */
     const previousProjectIds = this.listTargets(id).map((target) => target.projectId);
     const projectIds = input.projectIds === undefined ? previousProjectIds : stringArray(input.projectIds, '项目');
-    /** 普通编辑沿用原绑定；改选员工或移除项目时不能把旧映射带到新范围。 */
-    const projectEmployeeIds =
-      (input.action?.employeeId ?? existing.action.employeeId) === existing.action.employeeId
-        ? Object.fromEntries(Object.entries(existing.action.projectEmployeeIds ?? {}).filter(([projectId]) => projectIds.includes(projectId)))
-        : undefined;
-    const snapshot = normalizeSnapshot({ ...existing, ...input, projectIds }, projectEmployeeIds);
+    const snapshot = normalizeSnapshot({ ...existing, ...input, projectIds });
     validateConversationProjects(snapshot, projectIds);
     const revision = existing.revision + 1;
     const revisionId = `automation_revision_${randomId(12)}`;
@@ -751,11 +678,7 @@ export class AutomationTaskRepository {
         ],
       );
       if ((this.db.get<{ count: number }>(`SELECT changes() AS count`)?.count ?? 0) !== 1) throw new Error('ZEUS_AUTOMATION_CONFIG_REVISION_CONFLICT: 配置已被更新。');
-      this.db.execute('UPDATE automation_tasks SET action_json = ?, migration_issue = ? WHERE id = ?', [
-        JSON.stringify(snapshot.action),
-        input.action && (input.action.kind !== 'project_task' || input.action.taskSelection) ? null : existing.migrationIssue,
-        id,
-      ]);
+      this.db.execute('UPDATE automation_tasks SET action_json = ?, migration_issue = NULL WHERE id = ?', [JSON.stringify(snapshot.action), id]);
       this.insertRevision(revisionId, id, revision, snapshot, projectIds, timestamp);
       this.replaceTargets(id, projectIds, timestamp);
       /** 筛选生效边界变化时以新事件流当前边界替换，不能比较独立流的序号。 */
@@ -976,7 +899,7 @@ export class AutomationTaskRepository {
 /** 历史修订只补动作默认值，不重算其冻结的模型或权限。 */
 function normalizeRevisionSnapshot(value: string): AutomationDefinitionSnapshot {
   const snapshot = parseJson<AutomationDefinitionSnapshot>(value, {} as AutomationDefinitionSnapshot);
-  return { ...snapshot, action: snapshot.action ?? { kind: 'conversation', employeeId: null } };
+  return { ...snapshot, action: { kind: 'conversation' } };
 }
 
 export class AutomationRunRepository {
@@ -1004,31 +927,14 @@ export class AutomationRunRepository {
     const calendarDay = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day));
     /** UTC 日历前后各扩一天，覆盖时区偏移、夏令时和非整点时区。 */
     const rows = this.db.select<{ occurred_at: string; total_tokens: number }>(
-      `WITH RECURSIVE execution_refs AS (
+      `WITH execution_refs AS (
         SELECT json_extract(ref.value, '$.kind') AS kind, json_extract(ref.value, '$.id') AS id,
-          json_extract(ref.value, '$.generation') AS generation, json_extract(ref.value, '$.conversationId') AS conversation_id
+          json_extract(ref.value, '$.conversationId') AS conversation_id
         FROM automation_runs run, json_each(run.execution_references_json) ref WHERE run.automation_id = ?
-      ), root_items(id) AS (
-        SELECT work.work_item_id FROM task_work_runs work JOIN execution_refs ref ON ref.kind = 'task_work' AND ref.id = work.id
-        UNION
-        SELECT work.work_item_id FROM task_work_runs work JOIN digital_team_node_attempts node ON node.work_run_id = work.id
-          JOIN execution_refs ref ON ref.kind = 'workflow' AND ref.id = node.run_id
-        UNION
-        SELECT item.id FROM task_work_items item JOIN task_stages stage ON stage.id = json_extract(item.arrangement_json, '$.stageId')
-          JOIN execution_refs ref ON ref.kind = 'task_plan' AND ref.id = stage.workflow_id
-          AND ref.generation = COALESCE(json_extract(stage.output_contract_json, '$.workGeneration'), 1)
-      ), scoped_items(id) AS (
-        SELECT id FROM root_items
-        UNION
-        SELECT child.id FROM task_work_items child JOIN scoped_items parent ON json_extract(child.arrangement_json, '$.parentWorkItemId') = parent.id
       ), scoped_conversations(id) AS (
         SELECT conversation_id FROM automation_runs WHERE automation_id = ? AND conversation_id IS NOT NULL
         UNION SELECT conversation_id FROM execution_refs WHERE conversation_id IS NOT NULL
         UNION SELECT id FROM execution_refs WHERE kind = 'conversation'
-        UNION SELECT work.conversation_id FROM task_work_runs work JOIN scoped_items item ON item.id = work.work_item_id
-        UNION SELECT workflow.main_conversation_id FROM digital_team_workflow_runs workflow JOIN execution_refs ref ON ref.kind = 'workflow' AND ref.id = workflow.id
-        UNION SELECT node.conversation_id FROM digital_team_node_attempts node JOIN execution_refs ref ON ref.kind = 'workflow' AND ref.id = node.run_id
-        UNION SELECT execution.conversation_id FROM digital_employee_executions execution JOIN execution_refs ref ON ref.kind = 'legacy_employee' AND ref.id = execution.id
       )
       SELECT ledger.occurred_at, ledger.total_tokens FROM codex_usage_ledger ledger
       WHERE ledger.conversation_id IN (SELECT id FROM scoped_conversations)
@@ -1198,214 +1104,6 @@ export class AutomationRunRepository {
       if (snapshot.conversationMode === 'independent') this.db.execute(`UPDATE conversations SET origin_kind = 'automation', listing_scope = 'automation_inbox', automation_run_id = ? WHERE id = ?`, [id, conversationId]);
     });
     return this.getById(id)!;
-  }
-
-  /** 冻结完整目标，并由真实任务归属补齐旧引用；缺失关系保持待核对。 */
-  ensureDispatchTargets(id: string): AutomationRunRecord {
-    /** 已经保存的目标不能被当前配置覆盖。 */
-    const run = this.getById(id)!;
-    if (run.dispatchTargets.length > 0) return run;
-    /** 无项目工作使用稳定技术归属。 */
-    const projectIds = run.projectIds.length > 0 ? run.projectIds : [run.projectId];
-    /** 引用必须能证明项目，不能按数量或数组位置猜测。 */
-    const targets: AutomationDispatchTarget[] = projectIds.map((projectId) => ({ projectId, taskId: null, employeeId: null, sourceRef: `automation:${run.id}:${projectId}`, status: 'pending', reference: null, reason: null }));
-    for (const reference of run.executionReferences) {
-      /** 旧引用从准确业务运行反查任务，再读取归属。 */
-      const taskId =
-        reference.taskId ??
-        (reference.kind === 'workflow'
-          ? this.db.get<{ task_id: string }>('SELECT task_id FROM digital_team_workflow_runs WHERE id = ?', [reference.id])?.task_id
-          : reference.kind === 'task_work'
-            ? this.db.get<{ task_id: string }>('SELECT item.task_id FROM task_work_runs run JOIN task_work_items item ON item.id = run.work_item_id WHERE run.id = ?', [reference.id])?.task_id
-            : reference.kind === 'legacy_employee'
-              ? this.db.get<{ task_id: string }>('SELECT task_id FROM digital_employee_executions WHERE id = ?', [reference.id])?.task_id
-              : undefined);
-      /** 单一引用也必须具有可验证的项目归属。 */
-      const projectId = taskId ? this.db.get<{ project_id: string }>('SELECT project_id FROM tasks WHERE id = ?', [taskId])?.project_id : undefined;
-      /** 多份引用落入一个项目仍全部保留在原引用账本，目标只记录接纳代表。 */
-      const target = targets.find((entry) => entry.projectId === projectId);
-      if (target) Object.assign(target, { taskId: taskId ?? null, status: 'accepted', reference });
-    }
-    this.db.execute('UPDATE automation_runs SET dispatch_targets_json = ?, dispatch_completed_at = ? WHERE id = ?', [JSON.stringify(targets), targets.every((target) => target.status === 'accepted') ? nowIso() : null, id]);
-    return this.getById(id)!;
-  }
-
-  /** 核对全部旧员工动作，已误报的部分成功显式保留核对原因。 */
-  listUntrackedActionRuns(): AutomationRunRecord[] {
-    return this.db
-      .select<DbAutomationRunRow>(
-        `SELECT ${runSelect} FROM automation_runs WHERE dispatch_targets_json = '[]' AND status IN ('dispatching', 'running', 'succeeded') AND automation_revision_id IN (SELECT id FROM automation_task_revisions WHERE json_extract(snapshot_json, '$.action.kind') IN ('employee_work', 'project_task'))`,
-      )
-      .map(mapRun);
-  }
-
-  /** 接纳前冻结任务、绑定和来源；接纳结果只能更新原项目。 */
-  updateDispatchTarget(id: string, target: AutomationDispatchTarget): AutomationRunRecord {
-    return this.db.transaction(() => {
-      /** 逐目标状态始终从当前耐久运行读取，不能用旧快照覆盖其他目标。 */
-      const run = this.ensureDispatchTargets(id);
-      /** 目标不允许追加成不同的项目范围。 */
-      const current = run.dispatchTargets.find((entry) => entry.projectId === target.projectId);
-      if (!current || current.sourceRef !== target.sourceRef) throw new Error('ZEUS_AUTOMATION_DISPATCH_TARGET_INVALID: 接纳目标与冻结项目不一致。');
-      if (current.status === 'accepted' || current.status === 'skipped') return run;
-      if (current.taskId && current.taskId !== target.taskId) throw new Error('ZEUS_AUTOMATION_DISPATCH_TARGET_INVALID: 恢复不能更换已冻结任务。');
-      if (current.employeeId && current.employeeId !== target.employeeId) throw new Error('ZEUS_AUTOMATION_DISPATCH_TARGET_INVALID: 恢复不能更换已冻结员工。');
-      if (target.status === 'accepted' && (!target.reference?.id || (target.taskId && target.reference.taskId !== target.taskId))) throw new Error('ZEUS_AUTOMATION_DISPATCH_TARGET_INVALID: 接纳引用缺少准确任务身份。');
-      /** 新引用按身份去重，旧工作引用完整保留。 */
-      const references = [...run.executionReferences];
-      if (target.reference && !references.some((reference) => reference.kind === target.reference!.kind && reference.id === target.reference!.id)) references.push(target.reference);
-      this.db.execute('UPDATE automation_runs SET dispatch_targets_json = ?, execution_references_json = ?, updated_at = ? WHERE id = ?', [
-        JSON.stringify(run.dispatchTargets.map((entry) => (entry.projectId === target.projectId ? target : entry))),
-        JSON.stringify(references),
-        nowIso(),
-        id,
-      ]);
-      return this.getById(id)!;
-    });
-  }
-
-  /** 精确来源身份对账；Core 与 Task Work 接纳均持久化后才返回。 */
-  findAcceptedExecution(target: AutomationDispatchTarget): AutomationExecutionReference | null | false {
-    /** 旧安排领取也以正式来源回执冻结原流程代次。 */
-    const plannedReceipt = this.db.get<{ evidence_json: string }>("SELECT evidence_json FROM command_delivery_receipts WHERE operation_identity = ? AND outcome = 'accepted'", [`automation-planned:${target.sourceRef}`]);
-    if (plannedReceipt) {
-      /** 来源回执记录准确计划身份，当前任务的新安排不能替代。 */
-      const evidence = parseJson<{ result?: AutomationExecutionReference | null }>(plannedReceipt.evidence_json, {});
-      if (evidence.result === null) return false;
-      const reference = evidence.result;
-      if (reference?.kind !== 'task_plan' || !reference.id || reference.taskId !== target.taskId || !Number.isInteger(reference.generation)) throw new Error('ZEUS_AUTOMATION_DISPATCH_OUTCOME_UNKNOWN: 旧安排接纳回执不可核对。');
-      return reference;
-    }
-    /** 工作来源包含冻结绑定，禁止按任务最新执行猜测。 */
-    const work = target.employeeId
-      ? this.db.get<{ run_id: string; task_id: string; conversation_id: string | null }>(
-          'SELECT run.id AS run_id, item.task_id, run.conversation_id FROM task_work_items item JOIN task_work_runs run ON run.work_item_id = item.id WHERE item.source = ? AND item.source_ref = ? ORDER BY run.attempt, run.created_at, run.id LIMIT 1',
-          ['automation', `${target.employeeId}:${target.sourceRef}`],
-        )
-      : undefined;
-    /** 流程接纳与该命令回执在同一 Core 事务中提交。 */
-    const receipt = this.db.get<{ evidence_json: string }>("SELECT evidence_json FROM command_delivery_receipts WHERE operation_identity = ? AND outcome = 'accepted'", [`project-workflow:${target.sourceRef}`]);
-    /** 同一来源被两种业务同时接纳属于冲突，不猜测选择。 */
-    if (work && receipt) throw new Error('ZEUS_AUTOMATION_DISPATCH_OUTCOME_UNKNOWN: 同一目标存在两种接纳记录。');
-    if (work) {
-      if (target.taskId && work.task_id !== target.taskId) throw new Error('ZEUS_AUTOMATION_DISPATCH_OUTCOME_UNKNOWN: 接纳记录的任务不符。');
-      return { kind: 'task_work', id: work.run_id, taskId: work.task_id, ...(work.conversation_id ? { conversationId: work.conversation_id } : {}) };
-    }
-    if (receipt) {
-      /** 只读取正式回执里的已接纳运行身份。 */
-      const evidence = parseJson<{ result?: { run?: { id?: string; taskId?: string } } }>(receipt.evidence_json, {});
-      /** 回执不可读时保持未知，不能从最新流程猜测。 */
-      const workflowId = evidence.result?.run?.id;
-      const workflow = workflowId ? this.db.get<{ task_id: string; project_id: string }>('SELECT task_id, project_id FROM digital_team_workflow_runs WHERE id = ?', [workflowId]) : undefined;
-      if (!workflow || workflow.project_id !== target.projectId || (target.taskId && workflow.task_id !== target.taskId)) throw new Error('ZEUS_AUTOMATION_DISPATCH_OUTCOME_UNKNOWN: 已接纳流程回执不能对应冻结目标。');
-      return { kind: 'workflow', id: workflowId!, taskId: workflow.task_id };
-    }
-    return null;
-  }
-
-  /** 全部目标有明确接纳或跳过结果后才能进入工作终态核对。 */
-  completeDispatch(id: string): AutomationRunRecord {
-    /** 已接纳数量不能代替冻结目标完整性。 */
-    const run = this.ensureDispatchTargets(id);
-    if (run.dispatchTargets.some((target) => target.status !== 'accepted' && target.status !== 'skipped')) throw new Error('ZEUS_AUTOMATION_DISPATCH_INCOMPLETE: 仍有目标没有明确处理结果。');
-    this.db.execute(
-      "UPDATE automation_runs SET status = 'running', dispatch_completed_at = COALESCE(dispatch_completed_at, ?), error_code = NULL, error_message = NULL, updated_at = ? WHERE id = ? AND status IN ('dispatching', 'running')",
-      [nowIso(), nowIso(), id],
-    );
-    return this.getById(id)!;
-  }
-
-  /** 部分接纳失败时原子暂停规则并记录通知来源，不释放正在执行的工作。 */
-  pauseDispatch(id: string, errorCode: string, errorMessage: string): AutomationRunRecord {
-    return this.db.transaction(() => {
-      /** 只更新仍由原派发占用的运行，终态不会被迟到异常改写。 */
-      const run = this.getById(id);
-      if (!run) throw new Error('ZEUS_AUTOMATION_RUN_NOT_FOUND: 自动化运行不存在。');
-      if (run.status !== 'dispatching') return run;
-      /** 接纳异常可能晚于删除返回，只暂停仍存在的规则。 */
-      const tasks = new AutomationTaskRepository(this.db);
-      if (tasks.getById(run.automationId)) tasks.setStatus(run.automationId, 'paused');
-      this.db.execute('UPDATE automation_runs SET unread = 1, error_code = ?, error_message = ?, updated_at = ? WHERE id = ?', [errorCode, errorMessage, nowIso(), id]);
-      return this.getById(id)!;
-    });
-  }
-
-  /** 界面与恢复命令共用原目标资格，删除或身份迁移后的规则不能被恢复。 */
-  canResumeDispatch(run: AutomationRunRecord): boolean {
-    /** 派发中的运行仅在规则暂停时提供人工恢复，日额度等待仍由调度器处理。 */
-    const tasks = new AutomationTaskRepository(this.db);
-    const task = tasks.getById(run.automationId);
-    if (!task || run.dispatchCompletedAt || !(['blocked', 'outcome_unknown'].includes(run.status) || (run.status === 'dispatching' && task.status === 'paused'))) return false;
-    if (run.dispatchTargets.some((target) => target.reason?.startsWith('ZEUS_AUTOMATION_EMPLOYEE_IDENTITY_MIGRATED:'))) return false;
-    /** 恢复沿用原规则修订和事件，当前编辑无法补充旧运行的目标。 */
-    const pending = run.dispatchTargets.filter((target) => target.status === 'pending' || target.status === 'accepting');
-    if (!pending.length) return false;
-    const action = tasks.getRevision(run.automationRevisionId)?.snapshot.action;
-    return Boolean(action && pending.every((target) => !automationEventTaskMissing(action, run.sourceEvent, target.projectId)));
-  }
-
-  /** 原运行恢复后只处理缺失目标；终态历史保存在尝试和核对记录。 */
-  resumeDispatch(id: string): AutomationRunRecord {
-    return this.db.transaction(() => {
-      /** 恢复明确限制为存在逐目标范围的部分派发。 */
-      const run = this.getById(id);
-      if (!run) throw new Error('ZEUS_AUTOMATION_RESUME_UNAVAILABLE: 当前运行没有可恢复的剩余目标。');
-      if (run.dispatchTargets.some((target) => target.reason?.startsWith('ZEUS_AUTOMATION_EMPLOYEE_IDENTITY_MIGRATED:'))) throw new Error('ZEUS_AUTOMATION_EMPLOYEE_IDENTITY_MIGRATED: 员工身份已迁移，本次未开始部分请重新运行。');
-      if (!this.canResumeDispatch(run)) throw new Error('ZEUS_AUTOMATION_RESUME_UNAVAILABLE: 当前运行没有可恢复的剩余目标。');
-      /** 同规则的其他在途工作必须先结束，避免重叠副作用。 */
-      if (this.listActive(run.automationId).some((active) => active.id !== id)) throw new Error('ZEUS_AUTOMATION_RESUME_BUSY: 同一自动化仍有其他运行。');
-      /** 原终态时间与原因旁路保留，当前完成时间等待后续准确结果。 */
-      this.db.execute('UPDATE automation_runs SET dispatch_reconciliation_json = COALESCE(dispatch_reconciliation_json, ?) WHERE id = ?', [
-        JSON.stringify({ previousStatus: run.status, checkedAt: nowIso(), reason: run.errorMessage ?? '用户沿原运行恢复剩余目标。', completedAt: run.completedAt }),
-        id,
-      ]);
-      /** 已有部分工作时保留派发占位，不能在恢复保存期间放行后继运行。 */
-      this.db.execute('UPDATE automation_runs SET status = ?, queue_position = 0, completed_at = NULL, error_code = NULL, error_message = NULL, updated_at = ? WHERE id = ?', [
-        run.status === 'dispatching' ? 'dispatching' : 'queued',
-        nowIso(),
-        id,
-      ]);
-      new AutomationTaskRepository(this.db).setStatus(run.automationId, 'active');
-      return this.getById(id)!;
-    });
-  }
-
-  /** 存量误报成功保留原状态和完成时间，在当前投影显露实际未完整派发。 */
-  recordIncompleteReconciliation(id: string, reason: string): AutomationRunRecord {
-    /** 原核对只记录一次，后续恢复不覆盖历史。 */
-    const run = this.getById(id)!;
-    this.db.execute('UPDATE automation_runs SET dispatch_reconciliation_json = COALESCE(dispatch_reconciliation_json, ?) WHERE id = ?', [
-      JSON.stringify({ previousStatus: run.status, checkedAt: nowIso(), reason, completedAt: run.completedAt }),
-      id,
-    ]);
-    /** 历史运行仍须记录未知结果，规则删除不能中断核对。 */
-    const tasks = new AutomationTaskRepository(this.db);
-    if (tasks.getById(run.automationId)) tasks.setStatus(run.automationId, 'paused');
-    return this.setTerminal(id, 'outcome_unknown', 'ZEUS_AUTOMATION_DISPATCH_INCOMPLETE', reason);
-  }
-
-  /** 先耐久保存真实执行关联，再等待各执行终态；不会把首个会话结束当作流程结束。 */
-  markExecuting(id: string, references: AutomationExecutionReference[]): AutomationRunRecord {
-    if (references.length === 0 || references.some((reference) => !reference.id)) throw new Error('ZEUS_AUTOMATION_EXECUTION_REFERENCE_REQUIRED: 自动化执行必须返回真实运行引用。');
-    this.db.execute(`UPDATE automation_runs SET status = 'running', execution_references_json = ?, updated_at = ? WHERE id = ? AND status IN ('dispatching', 'running')`, [JSON.stringify(references), nowIso(), id]);
-    return this.getById(id)!;
-  }
-
-  /** 独立员工工作已产出成果时释放执行队列，验收仍由原任务处理。 */
-  markAwaitingReview(id: string): AutomationRunRecord {
-    return this.db.transaction(() => {
-      /** 冻结动作决定是否可以释放，后续编辑不改变原运行的验收边界。 */
-      const run = this.getById(id);
-      if (!run) throw new Error('ZEUS_AUTOMATION_RUN_NOT_FOUND: 自动化运行不存在。');
-      if (run.status !== 'running' && !(run.status === 'outcome_unknown' && run.dispatchCompletedAt)) return run;
-      if (new AutomationTaskRepository(this.db).getRevision(run.automationRevisionId)?.snapshot.action.kind !== 'employee_work') return run;
-      /** 待验收不是成功或终态，完成时间仍为空。 */
-      const timestamp = nowIso();
-      this.db.execute("UPDATE automation_runs SET status = 'awaiting_review', unread = 1, completed_at = NULL, error_code = NULL, error_message = NULL, updated_at = ? WHERE id = ?", [timestamp, id]);
-      this.db.execute("UPDATE automation_run_attempts SET status = 'awaiting_review', completed_at = NULL, error_code = NULL, error_message = NULL WHERE run_id = ? AND attempt = ?", [id, run.attempt]);
-      this.promoteNext(id);
-      return this.getById(id)!;
-    });
   }
 
   setTerminal(id: string, status: Extract<AutomationRunStatus, 'succeeded' | 'failed' | 'blocked' | 'cancelled' | 'outcome_unknown'>, errorCode: string | null = null, errorMessage: string | null = null): AutomationRunRecord {

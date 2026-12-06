@@ -178,13 +178,6 @@ function classifyDirectAccess(file, source, occurrence) {
 }
 
 function classifyRepositoryCall(file, method) {
-  if (file === 'packages/local-server/src/taskWorkManagement.ts') {
-    return {
-      owner: 'task_work_item_repository',
-      lifecycle: 'unrelated_domain',
-      replacement: 'not a legacy conversation_items access',
-    };
-  }
   if (file === 'packages/local-server/src/legacyCodexThreadMigration.ts') {
     return { owner: 'legacy_codex_thread_migration', lifecycle: 'migration_compatibility', replacement: 'unified import adapter with stable source identities' };
   }

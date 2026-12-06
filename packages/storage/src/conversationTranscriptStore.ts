@@ -17,7 +17,7 @@ export const conversationTranscriptPlacementByteLimit = 128 * 1_024;
 /** 旧数据初始化每次扫描和提交的来源数。 */
 const conversationTranscriptInitializationBatchLimit = 512;
 /** 旧数据初始化按固定来源顺序保存独立扫描游标。 */
-const conversationTranscriptInitializationDomains = ['model_history', 'provider_item', 'process', 'expert_execution', 'request', 'resource'] as const;
+const conversationTranscriptInitializationDomains = ['model_history', 'provider_item', 'process', 'request', 'resource'] as const;
 
 /** 排序时也过滤升级前已暂存的内部输入，保持采集断点的偏移量有效。 */
 const reconstructionFactVisibleInTranscriptSql = `(fact.source_domain <> 'model_history' OR NOT EXISTS (
@@ -1101,7 +1101,6 @@ export class ConversationTranscriptRepository {
     if (domain === 'model_history') return this.modelHistoryFacts(conversationId, offset, limit);
     if (domain === 'provider_item') return this.providerItemFacts(conversationId, offset, limit);
     if (domain === 'process') return this.processFacts(conversationId, offset, limit);
-    if (domain === 'expert_execution') return this.expertExecutionFacts(conversationId, offset, limit);
     if (domain === 'request') return this.requestFacts(conversationId, offset, limit);
     return this.resourceFacts(conversationId, offset, limit);
   }
@@ -1123,8 +1122,8 @@ export class ConversationTranscriptRepository {
     const normalized: ReconstructionFact = { ...fact, originalPreferredEntryId: fact.originalPreferredEntryId ?? fact.preferredEntryId, identityEvidence: 'source-identity' };
     if (fact.sourceDomain === 'model_history') {
       /** 仅提取已有身份字段，不装载历史正文。 */
-      const history = this.db.get<{ role: string; client_message_id: string | null; provider_item_id: string | null; expert_execution_id: string | null }>(
-        `SELECT history.role, submission.client_message_id, history.expert_execution_id,
+      const history = this.db.get<{ role: string; client_message_id: string | null; provider_item_id: string | null }>(
+        `SELECT history.role, submission.client_message_id,
            COALESCE(CASE WHEN json_valid(history.content_json) THEN json_extract(history.content_json, '$.providerItemId') END,
              NULLIF(history.tool_pair_id, ''),
              CASE WHEN segment.runtime_kind = 'pi' AND json_valid(history.content_json) THEN json_extract(history.content_json, '$.stageId') END,
@@ -1139,12 +1138,10 @@ export class ConversationTranscriptRepository {
       normalized.preferredEntryId =
         history.role === 'user' && history.client_message_id
           ? `user-message:${history.client_message_id}`
-          : history.expert_execution_id
-            ? `expert:${history.expert_execution_id}`
-            : history.provider_item_id
-              ? providerEntryId(fact.segmentId ?? fact.sourceScope, history.provider_item_id, fact.facet)
-              : `history:${fact.sourceId}`;
-      normalized.identityEvidence = history.client_message_id && history.role === 'user' ? 'submission' : history.expert_execution_id ? 'expert-execution' : history.provider_item_id ? 'provider-item' : 'source-identity';
+          : history.provider_item_id
+            ? providerEntryId(fact.segmentId ?? fact.sourceScope, history.provider_item_id, fact.facet)
+            : `history:${fact.sourceId}`;
+      normalized.identityEvidence = history.client_message_id && history.role === 'user' ? 'submission' : history.provider_item_id ? 'provider-item' : 'source-identity';
     } else if (fact.sourceDomain === 'provider_item') {
       /** Provider 用户回显必须使用显式消息别名找到本地提交身份。 */
       const provider = this.db.get<{ item_type: string }>('SELECT item_type FROM conversation_provider_item_states WHERE conversation_id = ? AND provider_thread_id = ? AND provider_item_id = ?', [
@@ -1259,7 +1256,6 @@ export class ConversationTranscriptRepository {
       reasoning_source_json: string | null;
       tool_pair_id: string | null;
       confirmed_at: string;
-      expert_execution_id: string | null;
       client_message_id: string | null;
     }>(
       `SELECT history.id, history.sequence, history.turn_id, history.submission_id, history.segment_id,
@@ -1269,7 +1265,7 @@ export class ConversationTranscriptRepository {
                 'agentKind', segment.runtime_kind) AS content_json,
               CASE WHEN json_valid(history.reasoning_source_json) THEN json_object('itemId', json_extract(history.reasoning_source_json, '$.itemId'), 'providerItemId', json_extract(history.reasoning_source_json, '$.providerItemId'), 'stageId', json_extract(history.reasoning_source_json, '$.stageId'), 'readableSummary', json_extract(history.reasoning_source_json, '$.readableSummary')) END AS reasoning_source_json,
               history.tool_pair_id,
-              history.confirmed_at, history.expert_execution_id, submission.client_message_id
+              history.confirmed_at, submission.client_message_id
          FROM conversation_model_history AS history
          LEFT JOIN conversation_submissions AS submission ON submission.id = history.submission_id
          LEFT JOIN conversation_runtime_segments AS segment ON segment.id = history.segment_id
@@ -1285,18 +1281,15 @@ export class ConversationTranscriptRepository {
         stringValue(row.tool_pair_id) ??
         (content.agentKind === 'pi' || content.agentKind === 'copilot' || content.agentKind === 'antigravity' || content.agentKind === 'grok' ? stringValue(content.stageId) : null) ??
         stringValue(reasoning.itemId) ??
-        stringValue(reasoning.providerItemId) ??
-        row.expert_execution_id;
+        stringValue(reasoning.providerItemId);
       const reasoningBlock = row.role === 'assistant' && (reasoning.readableSummary === true || reasoning.readableSummary === 1);
       const facet = row.tool_pair_id ? 'tool_activity' : reasoningBlock ? 'reasoning_block' : 'body';
       const preferredEntryId =
         row.role === 'user' && row.client_message_id
           ? `user-message:${row.client_message_id}`
-          : row.expert_execution_id
-            ? `expert:${row.expert_execution_id}`
-            : providerItemId
-              ? providerEntryId(row.segment_id, providerItemId, facet)
-              : `history:${row.id}`;
+          : providerItemId
+            ? providerEntryId(row.segment_id, providerItemId, facet)
+            : `history:${row.id}`;
       return {
         conversationId,
         sourceDomain: 'model_history',
@@ -1404,37 +1397,6 @@ export class ConversationTranscriptRepository {
           sourcePriority: 40,
         } satisfies ReconstructionFact;
       });
-  }
-
-  /** 把专家活动状态转换为可与最终历史共用的显示事实。 */
-  private expertExecutionFacts(conversationId: string, offset: number, limit: number): ReconstructionFact[] {
-    return this.db
-      .select<{ id: string; submission_id: string; status: string; answer: string | null; error_json: string | null; created_at: string; updated_at: string; turn_id: string; segment_id: string }>(
-        `SELECT execution.id, execution.submission_id, execution.status, NULL AS answer, NULL AS error_json,
-                execution.created_at, execution.updated_at, turn.id AS turn_id, history.segment_id
-           FROM conversation_expert_executions AS execution
-           JOIN conversation_turns AS turn ON turn.client_submission_id = execution.submission_id
-           JOIN conversation_model_history AS history ON history.submission_id = execution.submission_id AND history.role = 'user'
-          WHERE execution.conversation_id = ?
-          ORDER BY execution.created_at, execution.ordinal, execution.id LIMIT ? OFFSET ?`,
-        [conversationId, limit, offset],
-      )
-      .map((row, index) => ({
-        conversationId,
-        sourceDomain: 'expert_execution',
-        sourceScope: row.submission_id,
-        sourceId: row.id,
-        facet: 'body',
-        preferredEntryId: `expert:${row.id}`,
-        kind: 'content',
-        turnId: row.turn_id,
-        segmentId: row.segment_id,
-        firstSeenAt: row.created_at,
-        orderingEvidence: 'reconstructed',
-        contentHash: hashConversationTranscriptContent([row.status, row.answer, row.error_json, row.updated_at]),
-        sourceOrder: offset + index + 1,
-        sourcePriority: 35,
-      }));
   }
 
   /** 把结构化问答转换为旧数据重建事实。 */

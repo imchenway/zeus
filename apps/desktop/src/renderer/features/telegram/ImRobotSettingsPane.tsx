@@ -736,13 +736,13 @@ function ConnectionCard(props: {
 }
 
 /** 把配置引用转换为原生选择控件的稳定值。 */
-function agentPresetKey(ref: ImAgentPresetRef): string {
-  return ref.kind === 'zeus_default' ? 'zeus_default' : `digital_employee:${ref.digitalEmployeeId}`;
+function agentPresetKey(_ref: ImAgentPresetRef): string {
+  return 'zeus_default';
 }
 
 /** 将选项值还原为服务端配置引用。 */
-function parseAgentPresetKey(value: string): ImAgentPresetRef {
-  return value === 'zeus_default' ? { kind: 'zeus_default', digitalEmployeeId: null } : { kind: 'digital_employee', digitalEmployeeId: value.replace(/^digital_employee:/, '') };
+function parseAgentPresetKey(_value: string): ImAgentPresetRef {
+  return { kind: 'zeus_default', digitalEmployeeId: null };
 }
 
 /** 用服务端结果替换唯一连接，保留渠道目录。 */

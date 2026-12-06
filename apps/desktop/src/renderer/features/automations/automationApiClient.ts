@@ -7,8 +7,6 @@ export interface AutomationApiClient {
   createAutomation(input: AutomationTaskInput): Promise<AutomationTaskRecord>;
   updateAutomation(automationId: string, expectedRevision: number, input: Partial<AutomationTaskInput>): Promise<AutomationTaskRecord>;
   runAutomation(automationId: string): Promise<AutomationRunRecord[]>;
-  /** 恢复原运行的剩余项目，保留已接纳工作和冻结任务身份。 */
-  resumeAutomationRun(runId: string): Promise<AutomationRunRecord>;
   setAutomationStatus(automationId: string, status: 'active' | 'paused'): Promise<AutomationTaskRecord>;
   setAutomationFullAccessGrant(automationId: string, expectedRevision: number, granted: boolean): Promise<{ granted: boolean; revision: number }>;
   deleteAutomation(automationId: string): Promise<void>;
@@ -22,8 +20,6 @@ export function createAutomationApiClient(transport: LocalApiTransport): Automat
     createAutomation: (input) => automationRequest(transport, '/api/automations', 'POST', input),
     updateAutomation: (automationId, expectedRevision, input) => automationRequest(transport, `/api/automations/${encodeURIComponent(automationId)}`, 'PATCH', { ...input, expectedRevision }),
     runAutomation: async (automationId) => (await automationRequest<{ items: AutomationRunRecord[] }>(transport, `/api/automations/${encodeURIComponent(automationId)}/run`, 'POST', {})).items,
-    /** 同一次点击沿用幂等请求，不创建新的自动化触发。 */
-    resumeAutomationRun: (runId) => automationRequest(transport, `/api/automation-runs/${encodeURIComponent(runId)}/resume`, 'POST', {}),
     setAutomationStatus: (automationId, status) => automationRequest(transport, `/api/automations/${encodeURIComponent(automationId)}/status`, 'POST', { status }),
     setAutomationFullAccessGrant: (automationId, expectedRevision, granted) => automationRequest(transport, `/api/automations/${encodeURIComponent(automationId)}/full-access-grant`, 'POST', { expectedRevision, granted }),
     deleteAutomation: (automationId) => automationRequest(transport, `/api/automations/${encodeURIComponent(automationId)}`, 'DELETE', null),

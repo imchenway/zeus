@@ -629,7 +629,7 @@
   }
 
   /* 原生按钮与已有 Button 共用尺寸；图标按钮、规则工作面内部控件和整行选择保留各自布局。 */
-  .settings-content-column :where(button:not(.digital-employee-list-row):not(.task-field-tab):not(.employee-avatar-option):not(.global-agent-settings-surface *), a.settings-action) {
+  .settings-content-column :where(button:not(.task-field-tab):not(.global-agent-settings-surface *), a.settings-action) {
     box-sizing: border-box;
     display: inline-flex;
     justify-content: center;
@@ -2415,79 +2415,6 @@
   .task-field-detail .task-enum-order-editor > header {
     padding: 0 0 12px;
   }
-  .digital-employee-page-heading {
-    align-items: start;
-  }
-  .digital-employee-page-heading p {
-    max-inline-size: 680px;
-    color: var(--zeus-product-muted);
-  }
-  .digital-employee-master-detail {
-    grid-template-columns: 224px minmax(0, 1fr);
-    border: 0;
-    border-radius: 0;
-    margin: 0;
-    gap: 26px;
-    min-block-size: 520px;
-    background: transparent;
-  }
-  .digital-employee-list-pane {
-    background: transparent;
-    border: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-  .digital-employee-list-row {
-    display: grid;
-    grid-template-columns: 46px minmax(0, 1fr);
-    align-items: center;
-    justify-content: start;
-    gap: 12px;
-    padding: 10px;
-    border: 0;
-    border-radius: 6px;
-    text-align: start;
-    background: transparent;
-    color: var(--zeus-product-text);
-    box-shadow: none;
-  }
-  .digital-employee-list-row > span {
-    min-inline-size: 0;
-    display: grid;
-    gap: 3px;
-  }
-  .digital-employee-list-row.is-selected {
-    background: var(--zeus-product-accent-soft);
-    box-shadow: none;
-  }
-  .digital-employee-list-row strong {
-    font-size: 13px;
-  }
-  .digital-employee-avatar {
-    display: block;
-    inline-size: 46px;
-    block-size: 48px;
-    border: 0;
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--zeus-product-muted) 5%, transparent);
-    object-fit: contain;
-    object-position: bottom;
-  }
-  .digital-employee-editor-pane {
-    padding: 0;
-    border: 0;
-    background: transparent;
-  }
-  .digital-employee-form {
-    padding: 22px 0;
-  }
-  .digital-employee-editor-actions {
-    padding: 16px 0;
-    border-top: 0;
-    background: transparent;
-  }
   .settings-archive-filters {
     display: grid;
     grid-template-columns: 200px minmax(0, 1fr);
@@ -2655,33 +2582,19 @@
     gap: 8px;
   }
   @media (max-width: 1000px) {
-    .digital-employee-list-row {
-      grid-template-columns: 36px minmax(0, 1fr);
-      gap: 8px;
-      padding: 8px;
-    }
-    .digital-employee-list-row .digital-employee-avatar {
-      inline-size: 36px;
-      block-size: 42px;
-    }
     .settings-form-grid,
     .legacy-import-history,
     .remote-host-details {
       grid-template-columns: minmax(0, 1fr);
     }
-    .digital-employee-master-detail,
     .task-fields-workspace {
       grid-template-columns: minmax(0, 1fr);
     }
-    .digital-employee-list-pane,
     .task-field-nav {
       flex-direction: row;
       overflow-x: auto;
       border: 0;
       padding: 0 0 12px;
-    }
-    .digital-employee-list-row {
-      flex: 0 0 190px;
     }
     .task-field-tab {
       flex-shrink: 0;

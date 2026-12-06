@@ -822,10 +822,6 @@ export interface NativeConversationModelHistoryV2Item {
   role: string;
   toolPairId: string | null;
   confirmedAt: string;
-  actorKind?: string | null;
-  actorId?: string | null;
-  actor?: Record<string, unknown> | null;
-  expertExecutionId?: string | null;
   content: NativeBoundedContentProjection;
   toolResult: {
     handle: string;
@@ -1564,7 +1560,6 @@ export interface NativeTurnSettingsSelection {
   permissionMode: NativePermissionMode;
   collaborationMode: NativeCollaborationMode;
   pluginReferences?: PluginSkillReference[];
-  expertMentions?: Array<{ employeeId: string }>;
   skillReferences?: Array<{ id: string }>;
   computerUseRequested?: boolean;
   displayText?: string;
@@ -1584,7 +1579,6 @@ export interface StartTaskModelPushRequest {
   agentKind?: 'codex' | 'pi' | 'copilot' | 'antigravity' | 'grok' | 'claude';
   mode: 'create';
   source: 'task_push';
-  stageId?: string;
   model: string;
   effort?: string;
   serviceTier?: string | null;
@@ -1631,7 +1625,6 @@ export type StartNativeConversationRequest =
       /** 首发与后续消息共用选区评论，保留原文与用户问题。 */
       conversationContext?: ConversationContextDraft;
       source?: 'code_review';
-      stageId?: string;
       content?: string;
       skillId?: string;
       attachments?: NativeConversationAttachment[];
@@ -1646,7 +1639,6 @@ export type StartNativeConversationRequest =
       agentKind?: 'codex' | 'pi' | 'copilot' | 'antigravity' | 'grok' | 'claude';
       goalObjective?: string;
       pluginReferences?: PluginSkillReference[];
-      expertMentions?: Array<{ employeeId: string }>;
       skillReferences?: Array<{ id: string }>;
       computerUseRequested?: boolean;
       displayText?: string;
@@ -1700,7 +1692,6 @@ export interface StartProjectConversationRequest {
   clientUserMessageId: string;
   goalObjective?: string;
   pluginReferences?: PluginSkillReference[];
-  expertMentions?: Array<{ employeeId: string }>;
   skillReferences?: Array<{ id: string }>;
   computerUseRequested?: boolean;
   displayText?: string;
@@ -1729,7 +1720,6 @@ export interface SendNativeMessageRequest {
   permissionMode?: NativePermissionMode;
   collaborationMode: NativeCollaborationMode;
   pluginReferences?: PluginSkillReference[];
-  expertMentions?: Array<{ employeeId: string }>;
   skillReferences?: Array<{ id: string }>;
   computerUseRequested?: boolean;
   idempotencyKey: string;
@@ -1829,16 +1819,6 @@ type NativeItemEventPayload = NativeEventIdentity & {
   transcript?: ConversationTranscriptEnvelope;
 };
 
-export interface NativeExpertExecutionProjection {
-  id: string;
-  submissionId: string;
-  ordinal: number;
-  status: string;
-  actor: Record<string, unknown>;
-  text: string;
-  error: Record<string, unknown> | null;
-}
-
 export type NativeConversationEvent =
   | NativeEvent<'conversation.system_message.updated', NativeEventIdentity & { message: ConversationSystemMessage }>
   | NativeEvent<
@@ -1865,8 +1845,6 @@ export type NativeConversationEvent =
   | NativeEvent<'conversation.item.delta', NativeItemEventPayload & { textContent: string }>
   | NativeEvent<'conversation.item.completed', NativeItemEventPayload & { textContent: string }>
   | NativeEvent<'conversation.transcript.placement.changed', NativeEventIdentity & { orderEpoch: number; revision: number }>
-  | NativeEvent<'conversation.expert.round.changed', NativeEventIdentity & { submissionId: string; turnId: string; executions: NativeExpertExecutionProjection[] }>
-  | NativeEvent<'conversation.expert.execution.changed', NativeEventIdentity & { turnId?: string; execution: NativeExpertExecutionProjection }>
   | NativeEvent<'conversation.settings.changed', NativeEventIdentity & { model: string; effort?: string }>
   | NativeEvent<'conversation.tokenUsage.changed', NativeEventIdentity & SharedNativeTokenUsageSnapshot>
   | NativeEvent<'conversation.sessionMetrics.changed', NativeEventIdentity & { sessionMetrics: NativeSessionMetricsSnapshot }>
@@ -1951,8 +1929,6 @@ export const nativeConversationEventTypes = new Set<NativeConversationEvent['typ
   'conversation.item.delta',
   'conversation.item.completed',
   'conversation.transcript.placement.changed',
-  'conversation.expert.round.changed',
-  'conversation.expert.execution.changed',
   'conversation.settings.changed',
   'conversation.tokenUsage.changed',
   'conversation.sessionMetrics.changed',

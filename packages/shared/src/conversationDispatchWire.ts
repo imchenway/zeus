@@ -38,7 +38,7 @@ export function hasApprovalCommand(command: unknown): boolean {
 
 /** 轮次和会话授权只从普通命令、文件审批发起；工具独立确认保留原范围。 */
 export function isScopedExecutionApproval(kind: string, payload: Record<string, unknown>): kind is 'command' | 'file' {
-  if (payload.taskWorkAssignment || payload.zeusPluginToolApproval === true || payload.nativeTool === true) return false;
+  if (payload.zeusPluginToolApproval === true || payload.nativeTool === true) return false;
   if (typeof payload.toolName === 'string' && (payload.toolName.startsWith('zeus_mcp_') || payload.toolName === 'zeus_plugin_invoke')) return false;
   return kind === 'command' ? hasApprovalCommand(payload.command) : kind === 'file' && payload.grantRoot == null;
 }

@@ -1,6 +1,5 @@
 import { registerAntigravityAccountRoutes, registerGrokAccountRoutes } from './antigravityAccountRoutes.js';
 import { antigravitySessionFile } from './antigravityRequestUsage.js';
-import { invokeWorkflowPluginTool } from './workflowToolAdapter.js';
 import { GitDeliveryExecution } from './gitDeliveryExecution.js';
 import { GitEnvironmentSummaryService } from './gitEnvironmentSummary.js';
 import { registerBrowserTranslationRoutes } from './browserTranslationRoutes.js';
@@ -15,11 +14,8 @@ import { resolveConversationGitRepository, resolveConversationGitWorkspace, reso
 import { parseJsonObject, resolveInteractiveRuntimeShell } from './localServerPlatformSupport.js';
 import { missingTaskRepositories } from './taskRepositoryMembership.js';
 import type { UnavailableTaskRepository } from '@zeus/shared';
-import type { AutomationExecutionState, BrowserTranslationModelSource, CommandActor, CodexSubscriptionConnectionDiagnostic, FilePreviewIntent, FilePreviewRequest, InputSuggestionModelOption } from '@zeus/shared';
-import { DefectWorkflowRepository, EmployeeMemoryProposalRepository, InputSuggestionJobRepository, migrateEmployeeAutomationsToUnified, WorkArtifactRepository } from '@zeus/storage';
-import { WorkArtifactDelivery } from './workArtifactDelivery.js';
-import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
-import { TaskWorkPlanningRepository, TaskWorkReviewRepository, TaskWorkDeploymentRepository } from '@zeus/storage';
+import type { BrowserTranslationModelSource, CodexSubscriptionConnectionDiagnostic, FilePreviewIntent, FilePreviewRequest, InputSuggestionModelOption } from '@zeus/shared';
+import { InputSuggestionJobRepository } from '@zeus/storage';
 import { hasDatabaseUriPassword } from './projectCore.js';
 import { createAutomationConversationDispatch } from './automationConversationDispatch.js';
 import { createAutomationNotificationService } from './automationNotificationService.js';
@@ -68,13 +64,11 @@ import {
 } from '@zeus/git-core';
 import { normalizeProjectConfig, type ProjectConfigSnapshot, type UpdateProjectConfigBody } from './projectCore.js';
 import { getSecretPresenceLabel } from './securityCore.js';
-import { automationEventTaskMissing, isCodexServiceTierId, resolveAutomationTaskSelection, temporaryWorkspaceId, type TaskAttachmentReference, type TaskPushParentAttachmentOption } from '@zeus/shared';
+import { isCodexServiceTierId, temporaryWorkspaceId, type TaskAttachmentReference, type TaskPushParentAttachmentOption } from '@zeus/shared';
 import {
   AutomationRunRepository,
   AutomationTaskRepository,
-  CommandDefinitionRepository,
   ConversationExecutionRepository,
-  ConversationExpertRepository,
   ConversationProviderItemRepository,
   ConversationRepository,
   ConversationResourceRepository,
@@ -82,14 +76,6 @@ import {
   ConversationServerRequestRepository,
   ConversationTurnRepository,
   ConversationWorktreeRecoveryRepository,
-  DigitalEmployeeAutomationRepository,
-  DigitalEmployeeExecutionRepository,
-  DigitalEmployeeProjectEventRepository,
-  DigitalEmployeeRepository,
-  DigitalEmployeeTemplateRepository,
-  DigitalTeamNodeAttemptRepository,
-  DigitalTeamWorkflowRunRepository,
-  DigitalTeamWorkflowTemplateRepository,
   ImRepository,
   ProjectionDatabaseRuntimeManager,
   ProjectRepository,
@@ -99,11 +85,6 @@ import {
   TaskEventRepository,
   type TaskManagementStatus,
   TaskRepository,
-  TaskStageRepository,
-  TaskWorkDecisionRepository,
-  TaskWorkDeliverableRepository,
-  TaskWorkItemRepository,
-  TaskWorkRunRepository,
   TaskWorkspaceRepository,
   TerminalEventRepository,
   type ZeusConversationRecord,
@@ -117,7 +98,7 @@ import { type TaskStatus } from './taskCore.js';
 import { createTelegramBotMessageClient, getTelegramConfigurationState, type TelegramMessageSender, type TelegramPollingService } from './telegramAdapter.js';
 import { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { createHash } from 'node:crypto';
-import { existsSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { type CodexRemoteControlSnapshot, registerCodexPublicCommandRoutes } from './codexPublicCommandRoutes.js';
 import { CodexSubagentQueryApplication } from './codexSubagentQueryApplication.js';
@@ -126,12 +107,8 @@ import { createCodexSubagentRuntimeReader } from './codexSubagentRuntimeProjecti
 import { createCommandCenter } from './commandCenter.js';
 import { ConversationCapabilityQueryApplication } from './conversationCapabilityQueryApplication.js';
 import { ProjectRepositoryDiscoveryService } from './projectRepositoryDiscovery.js';
-import { createDigitalEmployeeOrchestrator, type DigitalEmployeeOrchestrator } from './digitalEmployeeOrchestrator.js';
 import { type AutomationScheduler, createAutomationScheduler } from './automationScheduler.js';
 import { registerAutomationRoutes } from './automationRoutes.js';
-import { registerDigitalEmployeeRoutes } from './digitalEmployeeRoutes.js';
-import { DigitalTeamWorkflowCoordinator } from './digitalTeamWorkflowCoordinator.js';
-import { registerDigitalTeamWorkflowRoutes } from './digitalTeamWorkflowRoutes.js';
 import { registerConversationCapabilityQueryRoutes } from './conversationCapabilityQueryRoutes.js';
 import { ConversationChoiceQueryApplication } from './conversationChoiceQueryApplication.js';
 import { registerConversationChoiceQueryRoutes } from './conversationChoiceQueryRoutes.js';
@@ -221,9 +198,6 @@ import { registerRuntimeQueryRoutes } from './runtimeQueryRoutes.js';
 import { registerRuntimeSessionCommandRoutes } from './runtimeSessionCommandRoutes.js';
 import { type ParsedSettingsCommand, SettingsCommandApplication, settingsCommandHttpError, type SettingsCommandRequest, settingsCommandTypes } from './settingsCommandApplication.js';
 import { registerStorageRecoveryPreflightApi } from './storageRecoveryPreflightApi.js';
-import { TaskStageApplication } from './taskStageApplication.js';
-import { registerTaskStageRoutes } from './taskStageRoutes.js';
-import { registerTaskWorkManagement, type TaskWorkManagementController } from './taskWorkManagement.js';
 import { telegramChildOperation, TelegramCommandApplication, telegramCommandHttpError, type TelegramCommandRequest, telegramCommandTypes } from './telegramCommandApplication.js';
 import { registerTelegramPollingApi } from './telegramPollingApi.js';
 import { registerTelegramSettingsRoutes } from './telegramSettingsRoutes.js';
@@ -530,7 +504,6 @@ export type LocalServerPlatformRouteDependencies = Record<string, any> & {
   conversationChoiceQueries: ConversationChoiceQueryApplication;
   conversationExecution: ConversationExecutionRepository;
   stopContextCompaction(conversationId: string, turnId: string): string | null;
-  conversationExperts: ConversationExpertRepository;
   conversationDispatchCommands: ConversationDispatchCommandApplication;
   conversationAttachmentRoot?: string;
   /** 普通消息与计划修改共享同一个受信资源校验入口。 */
@@ -575,7 +548,6 @@ export type LocalServerPlatformRouteDependencies = Record<string, any> & {
   codexHome?: string;
   taskBoards: TaskBoardRepository;
   taskEvents: TaskEventRepository;
-  taskStages: TaskStageRepository;
   taskWorkspaces: TaskWorkspaceRepository;
   tasks: TaskRepository;
   telegramCommands: TelegramCommandApplication;
@@ -605,10 +577,6 @@ async function withCodexConnectionDiagnosticTimeout<T>(operation: Promise<T>): P
 
 export async function registerLocalServerPlatformRoutes(dependencies: LocalServerPlatformRouteDependencies): Promise<{
   close(): Promise<void>;
-  /** 原生工作工具由已注册的工作管理器处理。 */
-  workTools: TaskWorkToolPort;
-  /** 队列派发通过工作管理器恢复现有 Agent 工作。 */
-  resumeFailedAgentWork: TaskWorkManagementController['resumeFailedAgentWork'];
   recover(): void;
   projectGitQueries: ProjectGitQueryApplication;
   conversationCapabilityQueries: ConversationCapabilityQueryApplication;
@@ -670,8 +638,6 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     conversationChoiceQueries,
     conversationExecution,
     stopContextCompaction,
-    conversationExperts,
-    retryExpertExecution,
     conversationAttachmentRoot,
     taskAttachmentRoot,
     conversationCommands,
@@ -812,7 +778,6 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     taskIntegrationAttempts,
     taskIntegrations,
     taskManagementStatusIsTerminal,
-    taskStages,
     taskTemplates,
     taskWorkspaces,
     tasks,
@@ -843,9 +808,6 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     zentaoCredentials,
   } = dependencies;
   let closeLocalServerResources: () => Promise<void>;
-  let digitalEmployeeOrchestrator: DigitalEmployeeOrchestrator | null = null;
-  let taskWorkManagement: TaskWorkManagementController | null = null;
-  let digitalTeamWorkflowCoordinator: DigitalTeamWorkflowCoordinator | null = null;
   let automationScheduler: AutomationScheduler | null = null;
   server.get('/health', async () => {
     const storage = db.storageHealthSnapshot();
@@ -1309,17 +1271,6 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
   /** 统一通知复用这一服务，避免重复创建任务提醒定时器。 */
   const taskReminders = registerTaskReminderService({ server, db, terminalStatuses: deadlineTerminalStatuses, readOnly: readOnlyValidation, publish: publishRealtimeEvent, now });
   registerWorkManagementQueryRoutes({ server, application: workManagementQueries });
-
-  const taskStageApplication = new TaskStageApplication({
-    db,
-    tasks,
-    stages: taskStages,
-    conversations,
-    artifacts: artifactStore,
-    recordTaskEvent,
-    publishRealtimeEvent,
-  });
-  registerTaskStageRoutes({ server, application: taskStageApplication, commands: workManagementCommands, save: () => db.save() });
 
   const runtimeQueries = new RuntimeQueryApplication({
     runtimeSessions,
@@ -2231,9 +2182,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         return conversationQueueCoreMutations.update({ conversationId: params.conversationId, submissionId: params.submissionId, content, ...(normalized !== undefined ? { attachments: normalized } : {}) });
       },
       queueRetry: ({ params }) => {
-        const conversation = requireNativeQueueConversation(params);
-        const expertExecution = conversationExperts.getExecution(params.submissionId);
-        if (expertExecution && expertExecution.conversationId === conversation.id) return retryExpertExecution(conversation.id, expertExecution.id);
+        requireNativeQueueConversation(params);
         return conversationQueueCoreMutations.retry({ conversationId: params.conversationId, submissionId: params.submissionId });
       },
       prepareQueueReroute: prepareConversationQueueReroute,
@@ -2261,46 +2210,7 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
         const compactionSubmissionId = stopContextCompaction(conversation.id, params.turnId);
         if (compactionSubmissionId) return toNativeInterruptAcceptance(operationIdentity, params.turnId, conversation, conversationSubmissions.getById(compactionSubmissionId));
         const turn = conversationTurns.listByConversation(conversation.id).find((candidate) => candidate.id === params.turnId || candidate.providerTurnId === params.turnId);
-        if (!turn) throw Object.assign(nativeApiError('ZEUS_NATIVE_TURN_NOT_FOUND', 'Native provider turn not found'), { statusCode: 404 });
-        if (!turn.providerTurnId && turn.clientSubmissionId) {
-          const executions = conversationExperts.listExecutionsBySubmission(turn.clientSubmissionId);
-          if (executions.length === 0) throw Object.assign(nativeApiError('ZEUS_NATIVE_TURN_NOT_FOUND', 'Native provider turn not found'), { statusCode: 404 });
-          const interruptedAt = now().toISOString();
-          for (const execution of executions) {
-            if (['completed', 'failed', 'interrupted', 'cancelled'].includes(execution.status)) continue;
-            const child = conversations.getById(execution.childConversationId);
-            const childTurn = conversationTurns.getLatestActiveByConversation(execution.childConversationId);
-            if (child && childTurn?.providerTurnId) {
-              try {
-                if (isManagedAgentKind(child.agentKind)) await managedCoordinatorFor(child.agentKind).interruptTurn({ conversation: child, providerTurnId: childTurn.providerTurnId });
-                else await codexNativeCoordinator.interruptTurn({ conversationId: child.id, providerTurnId: childTurn.providerTurnId });
-              } catch {
-                // 父轮次的停止意图仍需耐久收口；子 Provider 的迟到结果会被终态门禁丢弃。
-              }
-            }
-            const interrupted = conversationExperts.setExecutionStatus({ executionId: execution.id, status: 'interrupted', updatedAt: interruptedAt });
-            publishNativeConversationEvent('conversation.expert.execution.changed', {
-              conversationId: conversation.id,
-              turnId: turn.id,
-              execution: {
-                id: interrupted.id,
-                submissionId: interrupted.submissionId,
-                ordinal: interrupted.ordinal,
-                status: interrupted.status,
-                actor: JSON.parse(interrupted.employeeSnapshotJson),
-                text: interrupted.answer ?? '',
-                error: interrupted.errorJson ? JSON.parse(interrupted.errorJson) : null,
-              },
-            });
-          }
-          conversationExperts.finishRoundIfTerminal(turn.clientSubmissionId, interruptedAt);
-          await db.save();
-          queueMicrotask(() => void dispatchUnifiedConversationQueueHead?.(conversation.id).catch(() => undefined));
-          const updatedConversation = conversations.getById(conversation.id);
-          const submission = conversationSubmissions.getById(turn.clientSubmissionId);
-          if (!updatedConversation) throw nativeApiError('ZEUS_NATIVE_ACCEPTANCE_NOT_DURABLE', 'Native interrupt acceptance was not persisted.');
-          return toNativeInterruptAcceptance(operationIdentity, params.turnId, updatedConversation, submission);
-        }
+        if (!turn || !turn.providerTurnId) throw Object.assign(nativeApiError('ZEUS_NATIVE_TURN_NOT_FOUND', 'Native provider turn not found'), { statusCode: 404 });
         await stopConversationSubagents(conversation.id);
         const operation = isManagedAgentKind(conversation.agentKind)
           ? await managedCoordinatorFor(conversation.agentKind).interruptTurn({ conversation, providerTurnId: turn.providerTurnId! })
@@ -2510,28 +2420,13 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       const pendingPlanAction = conversationPlanActions.getLatestPending(conversation.id);
       // 询问回答是用户参与会话的正文历史，不是一次性 pending UI。只补回已经解决的
       // request_user_input；命令审批等协议请求仍由处理过程承载，避免扩大首屏载荷。
-      const directRequests = conversationRequests.listByConversation(conversation.id).filter((request) => request.status === 'pending' || (request.requestKind === 'request_user_input' && request.status === 'resolved'));
-      const expertRequests = conversationExperts.listParticipants(conversation.id).flatMap((participant) => conversationRequests.listPendingByConversation(participant.childConversationId));
-      const visibleRequests = [...directRequests, ...expertRequests];
+      const visibleRequests = conversationRequests.listByConversation(conversation.id).filter((request) => request.status === 'pending' || (request.requestKind === 'request_user_input' && request.status === 'resolved'));
       return {
         conversationId: conversation.id,
         // 先保留存储层本地身份；Renderer 会使用当前快照已知的映射统一为 Provider
         // 身份。这样超出最近轮次窗口的旧正文和旧回答仍共同使用本地 turnId，
         // 不会因为只有回答被提前转换而拆散到两个轮次。
-        requests: visibleRequests.map((providerRequest) => {
-          const projected = toNativeServerRequest(providerRequest);
-          const execution = conversationExperts.getActiveExecutionByChildConversation(providerRequest.conversationId);
-          if (!execution) return projected;
-          const parentTurn = conversationTurns.listByConversation(conversation.id).find((turn) => turn.clientSubmissionId === execution.submissionId);
-          return {
-            ...projected,
-            conversationId: conversation.id,
-            ...(parentTurn ? { turnId: parentTurn.id } : {}),
-            actor: JSON.parse(execution.employeeSnapshotJson),
-            expertExecutionId: execution.id,
-            ordinal: execution.ordinal,
-          };
-        }),
+        requests: visibleRequests.map((providerRequest) => toNativeServerRequest(providerRequest)),
         planImplementationRequests: pendingPlanAction ? [pendingPlanAction] : [],
       };
     },
@@ -3457,16 +3352,6 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     mapDomainError: mapWorkManagementTaskDomainError,
   });
 
-  const digitalEmployeeTemplates = new DigitalEmployeeTemplateRepository(db);
-  const digitalEmployees = new DigitalEmployeeRepository(db);
-  const digitalEmployeeAutomations = new DigitalEmployeeAutomationRepository(db);
-  const digitalEmployeeExecutions = new DigitalEmployeeExecutionRepository(db);
-  const digitalEmployeeProjectEvents = new DigitalEmployeeProjectEventRepository(db);
-  const digitalEmployeeCommandDefinitions = new CommandDefinitionRepository(db);
-  const taskWorkItems = new TaskWorkItemRepository(db, () => now().toISOString());
-  const taskWorkRuns = new TaskWorkRunRepository(db, () => now().toISOString());
-  const taskWorkDeliverables = new TaskWorkDeliverableRepository(db, () => now().toISOString());
-  const taskWorkDecisions = new TaskWorkDecisionRepository(db, () => now().toISOString());
   const imRepository = new ImRepository(db);
   const imTelegramService = new ImTelegramService({
     language: () => platformMutableState.appShellSettings.appLanguage,
@@ -3474,7 +3359,6 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     secretStore,
     telegramCommands,
     projects,
-    digitalEmployees,
     conversationAttachmentRoot,
     taskAttachmentRoot,
     now,
@@ -4006,8 +3890,6 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     tasks: automationTasks,
     conversations,
     projects,
-    workRuns: taskWorkRuns,
-    legacyExecutions: digitalEmployeeExecutions,
     readOnly: readOnlyValidation,
     redact: (message) => redactSensitiveText(message).text,
     publish: publishRealtimeEvent,
@@ -4117,238 +3999,16 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
     now: automationNow,
   });
 
-  registerDigitalEmployeeRoutes({
-    server,
-    application: workManagementCommands,
-    projects,
-    tasks,
-    taskEvents,
-    templates: digitalEmployeeTemplates,
-    employees: digitalEmployees,
-    automations: digitalEmployeeAutomations,
-    isAutomationMigrated: (automationId) => Boolean(automationTasks.getById(automationId)),
-    executions: digitalEmployeeExecutions,
-    projectEvents: digitalEmployeeProjectEvents,
-    stages: taskStages,
-    conversations,
-    taskStageApplication,
-    appendAuditLog,
-    publishRealtimeEvent,
-    isTaskTerminal: taskManagementStatusIsTerminal,
-    save: () => db.save(),
-    kick: () => digitalEmployeeOrchestrator?.kick(),
-  });
-
-  /** 手动、员工与自动化指派共用耐久命令；项目未配置流程时才返回单员工入口。 */
-  const acceptProjectWorkflowAssignment = async (input: {
-    projectId: string;
-    taskId: string;
-    employeeId: string;
-    executionId?: string | null;
-    source: string;
-    sourceRef?: string;
-    inputDeliverableIds?: string[];
-    reason?: string;
-    context?: Record<string, unknown>;
-    /** 已有任务的本次指令仅适用于能接纳新执行输入的入口。 */
-    automationInstruction?: string;
-    /** 自动化预检完成后，仅在实际写入新接纳时复核控制状态。 */
-    assertCanAccept?: () => void;
-  }): Promise<{ workflowRunId: string } | null> => {
-    if (!digitalTeamWorkflowCoordinator) throw nativeApiError('ZEUS_DIGITAL_TEAM_NOT_READY', '项目流程服务尚未就绪。');
-    /** 本次入口权限必须进入运行快照，不能被任务长期授权或员工默认扩大。 */
-    const permissionMode = input.context?.permissionMode;
-    if (permissionMode !== undefined && !['read-only', 'auto', 'full-access'].includes(String(permissionMode))) throw nativeApiError('ZEUS_DIGITAL_TEAM_PERMISSION_INVALID', '本次流程权限无效。');
-    /** 过期任务事实与正式成果选择一起冻结。 */
-    const assignment = {
-      taskId: input.taskId,
-      employeeId: input.employeeId,
-      permissionMode: permissionMode as 'read-only' | 'auto' | 'full-access' | undefined,
-      expectedTaskUpdatedAt: typeof input.context?.expectedTaskUpdatedAt === 'string' ? input.context.expectedTaskUpdatedAt : undefined,
-      inputDeliverableIds: input.inputDeliverableIds,
-      reason: input.reason,
-    };
-    /** 准备只读核验真实代码基线，不重放未知运行。 */
-    const prepared = await digitalTeamWorkflowCoordinator.prepareEmployeeAssignment(input.projectId, assignment);
-    if (!prepared) return null;
-    /** 来自既有执行或会话提交的身份，重复请求关联同一接纳。 */
-    const operationIdentity = `project-workflow:${input.executionId ?? input.sourceRef ?? `${input.taskId}:${input.employeeId}`}`;
-    /** 内部命令沿用统一摘要和幂等账本，人工来源保留真实 actor。 */
-    const request = imInternalCommandRequest({
-      commandType: workManagementCommandTypes.digitalTeamRunCreate,
-      scopeKind: 'project',
-      scopeId: input.projectId,
-      operationIdentity,
-      input: assignment,
-      inputSha256: workManagementInputSha256(assignment),
-    });
-    request.command.actor = input.context?.actor ? (input.context.actor as CommandActor) : { kind: 'system', id: 'project-workflow-admission' };
-    /** 已接纳的同身份返回原回执，改派由协调器登记交接。 */
-    const parsed = workManagementCommands.parse<typeof assignment>({ value: request, commandType: workManagementCommandTypes.digitalTeamRunCreate, scopeKind: 'project', expectedScopeId: () => input.projectId });
-    /** 业务写入和运行冻结在同一事务完成。 */
-    const receipt = workManagementCommands.executeCore({
-      parsed,
-      destinationId: 'project-workflow-admission',
-      resourceId: input.taskId,
-      mutateBusinessState: () => {
-        input.assertCanAccept?.();
-        /** 在途流程已冻结自己的执行输入，不能用它的回执确认一条新指令。 */
-        if (input.automationInstruction) throw new Error('ZEUS_AUTOMATION_WORKFLOW_IN_PROGRESS: 目标任务已有在途团队流程，无法接纳本次自动化指令。');
-        return digitalTeamWorkflowCoordinator!.acceptEmployeeAssignment(input.projectId, assignment, { commandId: parsed.command.commandId, operationIdentity: parsed.operationIdentity, actor: parsed.command.actor }, prepared);
-      },
-    });
-    await db.save();
-    /** 使用协调器实际运行身份，而不是第一个员工会话身份。 */
-    const projection = receipt.result as { run: { id: string } };
-    return { workflowRunId: projection.run.id };
-  };
-
-  /** 正式成果存于 ArtifactStore，项目 docs 与无项目受管目录均可从账本重建。 */
-  const workArtifacts = new WorkArtifactDelivery({
-    publications: new WorkArtifactRepository(db),
-    artifacts: artifactStore,
-    deliverables: taskWorkDeliverables,
-    runs: taskWorkRuns,
-    tasks,
-    projects,
-    conversations,
-    workspaces: taskWorkspaces,
-    managedRoot: join(dataLayout.artifactsDirectory, 'task-docs'),
-  });
-
-  /** Skill 删除即失效；启动时移除旧设计留下的可执行物化副本。 */
-  rmSync(join(dataLayout.artifactsDirectory, 'task-work-skill-snapshots'), { recursive: true, force: true });
-  taskWorkManagement = registerTaskWorkManagement({
-    server,
-    apiToken: options.apiToken,
-    application: workManagementCommands,
-    projects,
-    tasks,
-    employees: digitalEmployees,
-    legacyExecutions: digitalEmployeeExecutions,
-    items: taskWorkItems,
-    conversationGoals,
-    memoryProposals: new EmployeeMemoryProposalRepository(db, () => now().toISOString()),
-    planning: new TaskWorkPlanningRepository(db, () => now().toISOString()),
-    reviews: new TaskWorkReviewRepository(db, () => now().toISOString()),
-    deployments: new TaskWorkDeploymentRepository(db, () => now().toISOString()),
-    memory: longTermMemories,
-    turnChanges: turnChangeSets,
-    providerItems: conversationProviderItems,
-    runs: taskWorkRuns,
-    deliverables: taskWorkDeliverables,
-    decisions: taskWorkDecisions,
-    conversations,
-    conversationTurns,
-    conversationExecution,
-    conversationRequests,
-    conversationSubmissions,
-    commandDefinitions: digitalEmployeeCommandDefinitions,
-    commandRuns,
-    artifacts: artifactStore,
-    workArtifacts,
-    acceptProjectWorkflowAssignment,
-    skills: zeusSkillService,
-    plugins: zeusPluginService,
-    conversationCapabilities: conversationCapabilityQueries,
-    normalizeTaskPushSupplementalAttachments,
-    executeTaskConversationIdempotent: (project, task, body, idempotencyKey) => executeTaskConversationIdempotent(project, task, body, idempotencyKey),
-    isTaskTerminal: taskManagementStatusIsTerminal,
-    resolveTaskManagementStatusConfig: resolveTaskManagementStatusConfigForProject,
-    taskEvents,
-    publishRealtimeEvent,
-    transaction: (operation) => db.transaction(operation),
-    save: () => db.save(),
-    now,
-    readOnlyValidation: Boolean(readOnlyValidation),
-  });
-
   /** 只有迁移归档中的准确旧来源可解释项目状态，新修订与新事件统一使用全局状态。 */
-  const resolveArchivedTaskStatus = (projectId: string, statusId: string, source: { revisionId: string } | { eventSequence: number } | { runId: string }): string => {
+  const resolveArchivedTaskStatus = (projectId: string, statusId: string, source: { revisionId: string } | { eventSequence: number }): string => {
     /** 来源身份与事件边界独立归档，不改历史运行或修订快照。 */
     const archive = settings.getJson<ArchivedProjectTaskStatuses>('archive.project-task-status-settings');
     return resolveArchivedTaskManagementStatus(archive, projectId, statusId, source);
   };
 
-  /** 数字团队复用现有任务、会话、证据与 Git 能力，只新增冻结图和节点尝试账本。 */
-  digitalTeamWorkflowCoordinator = new DigitalTeamWorkflowCoordinator({
-    employees: digitalEmployees,
-    transaction: (operation) => db.transaction(operation),
-    resolveWorkflowArtifact: async (run, id, sha256) => {
-      const deliverable = taskWorkDeliverables.getById(id);
-      const verified = new DigitalTeamNodeAttemptRepository(db).listByRun(run.id).some((attempt) => attempt.deliverableId === id && attempt.status === 'succeeded');
-      if (!deliverable || deliverable.projectId !== run.projectId || deliverable.taskId !== run.taskId || deliverable.artifactSha256 !== sha256 || (deliverable.status !== 'accepted' && !verified))
-        throw nativeApiError('ZEUS_WORKFLOW_ARTIFACT_SCOPE', '固定成果不属于本任务已验收或当前流程已核验的准确交付。');
-      const stored = await artifactStore.resolveAuthorized({ sha256, owner: { kind: 'task_work_deliverable', id }, verifyHash: true });
-      return JSON.parse(JSON.stringify({ id, ...stored.ref })) as import('@zeus/shared').WorkflowValue;
-    },
-    listWorkflowTools: async (conversationId) => (await zeusConversationPluginRuntime.getCatalog(conversationId)).tools,
-    invokeWorkflowTool: (run, reference, input, approved, signal) =>
-      invokeWorkflowPluginTool({ conversationProjectId: conversations.getRecordById(reference.conversationId)?.projectId, runtime: zeusConversationPluginRuntime }, run, reference, input, approved, signal),
-    defects: new DefectWorkflowRepository(db),
-    isCompletedTaskStatus: (projectId, statusId) => resolveTaskManagementStatusConfigForProject(projectId).roles.completedStatusId === statusId,
-    validateTaskStatus: (projectId, statusId) => resolveTaskManagementStatusConfigForProject(projectId).statuses.some((status: import('@zeus/shared').TaskManagementStatusDefinition) => status.id === statusId),
-    resolveLegacyTaskStatus: (projectId, statusId, runId) => resolveArchivedTaskStatus(projectId, statusId, { runId }),
-    advanceTaskStatus: (taskId, statusId, source) => {
-      /** 流程产生的状态事件保留发生前后身份并阻止自触发。 */
-      const before = tasks.getById(taskId);
-      if (!before || before.managementStatus === statusId) return;
-      if (statusId === resolveTaskManagementStatusConfigForProject(before.projectId).roles.completedStatusId) tasks.assertCanComplete(taskId);
-      /** 状态与来源事件在当前 Core 事务内统一更新。 */
-      const updated = tasks.updateManagementStatus(taskId, statusId, before.updatedAt);
-      taskEvents.create({
-        taskId,
-        eventType: 'task.management_status.changed',
-        title: '项目流程推进任务状态',
-        payload: { before: before.managementStatus, after: updated.managementStatus, source: 'digital_team_workflow', suppressAutomation: true, digitalTeamRunId: source.runId, nodeId: source.nodeId, phase: source.phase },
-      });
-      publishRealtimeEvent('task.management_status.changed', { taskId, projectId: before.projectId, before: before.managementStatus, after: updated.managementStatus, source: 'digital_team_workflow' });
-    },
-    finishAcceptedDefect: (taskId, runId) => {
-      /** 父流程确已接纳复验后，缺陷任务才允许完成。 */
-      const defectTask = tasks.getById(taskId);
-      if (!defectTask) return;
-      tasks.assertCanComplete(taskId);
-      tasks.updateManagementStatus(taskId, resolveTaskManagementStatusConfigForProject(defectTask.projectId).roles.completedStatusId);
-      taskEvents.create({ taskId, eventType: 'task.defect.accepted', title: '缺陷复验通过', payload: { source: 'digital_team_workflow', suppressAutomation: true, digitalTeamRunId: runId } });
-    },
-    isTaskTerminal: taskManagementStatusIsTerminal,
-    templates: new DigitalTeamWorkflowTemplateRepository(db, () => now().toISOString()),
-    runs: new DigitalTeamWorkflowRunRepository(db, () => now().toISOString()),
-    attempts: new DigitalTeamNodeAttemptRepository(db, () => now().toISOString()),
-    projects,
-    tasks,
-    projectRepositories,
-    environments: taskEnvironments,
-    workspaces: taskWorkspaces,
-    submissions: conversationSubmissions,
-    conversations,
-    turns: conversationTurns,
-    providerItems: conversationProviderItems,
-    turnChanges: turnChangeSets,
-    artifacts: artifactStore,
-    taskWork: taskWorkManagement,
-    taskCreation: {
-      /** 团队任务仍复用任务创建的既有审计与来源处理。 */
-      create: (input, taskId, context) => workManagementCoreOperations.createUserTask(input, taskId, context),
-      /** 本次明确代码授权与运行创建共用 Core 事务，权限审计和实时投影沿用任务更新入口。 */
-      grantCodeAuthority: (taskId, expectedUpdatedAt, context) => workManagementTaskOperations.updateTask(taskId, { expectedUpdatedAt, allowCodeChanges: true, allowTests: true, allowGitCommit: true }, context),
-    },
-    save: () => db.save(),
-    publish: publishRealtimeEvent,
-    now,
-    readOnlyValidation: Boolean(readOnlyValidation),
-  });
-  taskWorkManagement.bindDigitalTeamTools(digitalTeamWorkflowCoordinator.workTools, async () => {
-    await digitalTeamWorkflowCoordinator?.processRuns();
-  });
-  registerDigitalTeamWorkflowRoutes({ server, application: workManagementCommands, coordinator: digitalTeamWorkflowCoordinator, save: () => db.save() });
-
   if (!readOnlyValidation) {
-    /** 目标冻结和接纳共用原规则的选择策略，兼容未显式保存策略的修订。 */
     automationScheduler = createAutomationScheduler({
       synchronizeNotifications: () => automationNotifications.synchronize(),
-      migrateLegacy: () => migrateEmployeeAutomationsToUnified(db),
       resolveLegacyTaskStatus: resolveArchivedTaskStatus,
       tasks: automationTasks,
       runs: automationRuns,
@@ -4360,207 +4020,6 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       now: automationNow,
       publish: publishRealtimeEvent,
       dispatch: createAutomationConversationDispatch({ conversations, modelConnections, executeConversationDispatchMessage, executeProjectConversationIdempotent, publish: publishNativeConversationEvent }),
-      prepareAction: async ({ run, snapshot, project }) => {
-        if (!digitalEmployeeOrchestrator) throw nativeApiError('ZEUS_AUTOMATION_WORK_UNAVAILABLE', '员工工作服务尚未就绪。');
-        /** 员工绑定与任务在业务接纳前解析并交由调度器冻结。 */
-        const employee = digitalEmployees.ensureProjectEmployee(project.id, snapshot.action.projectEmployeeIds?.[project.id] ?? snapshot.action.employeeId!);
-        if (!employee.enabled) throw nativeApiError('ZEUS_DIGITAL_EMPLOYEE_DISABLED', '自动化选择的员工未启用。');
-        /** 必须依据冻结修订选择目标。 */
-        const selection = resolveAutomationTaskSelection(snapshot.action, run.sourceEvent?.projectId === project.id);
-        if (automationEventTaskMissing(snapshot.action, run.sourceEvent, project.id)) throw nativeApiError('ZEUS_AUTOMATION_EVENT_TASK_REQUIRED', '该规则只能由携带任务的事件触发。');
-        /** 任务池为空明确跳过，不创建替代任务。 */
-        const pooledTask = selection === 'pool' ? digitalEmployeeOrchestrator.selectEligibleAutomationTask(project.id, employee.id, undefined, snapshot.action.taskFilter) : null;
-        if (selection === 'pool' && !pooledTask) return null;
-        /** 目标身份在接纳前冻结，重启不能另选一条任务。 */
-        const taskId =
-          selection === 'pool'
-            ? pooledTask!.id
-            : selection === 'specified'
-              ? snapshot.action.taskId
-              : selection === 'event'
-                ? run.sourceEvent?.projectId === project.id
-                  ? run.sourceEvent.taskId
-                  : null
-                : stableIdentity('automation_work_task', `${run.id}:${project.id}`);
-        if (!taskId) throw nativeApiError('ZEUS_AUTOMATION_TASK_REQUIRED', '所选策略没有可用目标任务。');
-        /** 已有目标必须属于当前项目且仍可执行，新建身份也不能覆盖旧任务。 */
-        const task = tasks.getById(taskId);
-        if (selection !== 'create' && (!task || task.projectId !== project.id)) throw nativeApiError('ZEUS_AUTOMATION_TASK_SCOPE', '自动化目标任务不属于已选择项目。');
-        if (task && taskManagementStatusIsTerminal(task)) throw nativeApiError('ZEUS_AUTOMATION_TASK_TERMINAL', '目标任务已经结束，过期事件不重新执行。');
-        if (selection !== 'create' && !digitalEmployeeOrchestrator.selectEligibleAutomationTask(project.id, employee.id, taskId, snapshot.action.taskFilter)) return null;
-        return { taskId, employeeId: employee.id };
-      },
-      dispatchAction: async ({ run, snapshot, project, target }) => {
-        if (!digitalEmployeeOrchestrator) throw nativeApiError('ZEUS_AUTOMATION_WORK_UNAVAILABLE', '员工工作服务尚未就绪。');
-        /** 只使用已经耐久冻结的任务与项目绑定，不再读取当前选择。 */
-        const taskId = target.taskId!;
-        /** 历史绑定的有效授权仍需实时核对，但不能换成另一员工。 */
-        const employee = digitalEmployees.getById(target.employeeId!);
-        if (!employee || employee.projectId !== project.id || !employee.enabled) throw nativeApiError('ZEUS_DIGITAL_EMPLOYEE_DISABLED', '已冻结的自动化员工不可用。');
-        /** 新建任务的需求正文已经承载自动化指令，已有任务使用独立的执行输入。 */
-        const selection = resolveAutomationTaskSelection(snapshot.action, run.sourceEvent?.projectId === project.id);
-        /** 创建任务采用原运行与项目的稳定身份，中断恢复只读取原记录。 */
-        let task = tasks.getById(taskId);
-        if (!task) {
-          /** 只有明确新建策略或既有新建语义才有创建权限。 */
-          if (selection !== 'create') throw nativeApiError('ZEUS_AUTOMATION_TASK_REQUIRED', '已冻结的待领取任务已不可用，不能创建替代任务。');
-          task = workManagementCoreOperations.createUserTask(
-            {
-              projectId: project.id,
-              title: snapshot.action.title || snapshot.name,
-              /** 自动化新建普通任务沿用任务域现行类型，不省略 Core 必填字段。 */
-              taskType: 'requirement',
-              description: snapshot.prompt,
-              sourceContext: { type: 'automation', automationId: run.automationId, automationRunId: run.id, suppressAutomation: true },
-              /** 新建任务沿用本条自动化的明确模式，不再叠加员工动作开关。 */
-              allowCodeChanges: snapshot.action.kind === 'project_task' && snapshot.permissionMode === 'full-access',
-              allowTests: snapshot.permissionMode !== 'read-only',
-              /** 项目任务自动化的持续授权明确包含本地提交，调度器在派发前核对冻结修订的授权。 */
-              allowGitCommit: snapshot.action.kind === 'project_task' && snapshot.permissionMode === 'full-access',
-            },
-            taskId,
-            { commandId: `automation-work:${run.id}:${project.id}`, operationIdentity: `automation-work:${run.id}:${project.id}`, actor: { kind: 'system', id: 'automation-scheduler' } },
-          );
-          await db.save();
-        }
-        if (task.projectId !== project.id) throw nativeApiError('ZEUS_AUTOMATION_TASK_SCOPE', '已冻结的自动化目标不属于当前项目。');
-        if (taskManagementStatusIsTerminal(task)) throw nativeApiError('ZEUS_AUTOMATION_TASK_TERMINAL', '目标任务已经结束，过期事件不重新执行。');
-        /** 预检返回后在各接纳写入前复核人工控制、原修订授权和当前预算。 */
-        const assertCanAccept = (): void => {
-          if (automationRuns.getById(run.id)?.status !== 'dispatching' || automationTasks.getById(run.automationId)?.status !== 'active') throw new Error('ZEUS_AUTOMATION_DISPATCH_INTERRUPTED: 自动化已暂停、删除或不再允许派发新工作。');
-          /** 原运行修订的授权必须仍然有效，不能借用后来修订的授权。 */
-          const authorizationRevision = automationTasks.getRevision(run.automationRevisionId);
-          if (snapshot.permissionMode === 'full-access' && (!authorizationRevision || !automationTasks.hasFullAccessGrant(run.automationId, authorizationRevision.revision)))
-            throw nativeApiError('ZEUS_AUTOMATION_PERMISSION_GRANT_REQUIRED', '原运行的完全访问授权已失效，请重新保存授权后运行。');
-          automationRuns.assertDailyTokenBudget(run.automationId, automationNow());
-        };
-        assertCanAccept();
-        /** 项目任务复用项目流程；员工调研仍保留独立工作。 */
-        const reference = await digitalEmployeeOrchestrator.queueAutomatedAssignment({
-          projectId: project.id,
-          taskId,
-          employeeId: employee.id,
-          sourceRef: target.sourceRef,
-          ...(selection !== 'create' ? { automationInstruction: snapshot.prompt } : {}),
-          bypassWorkflow: snapshot.action.kind === 'employee_work',
-          permissionMode: snapshot.permissionMode,
-          assertCanAccept,
-        });
-        return reference;
-      },
-      readExecution: (reference): AutomationExecutionState | undefined => {
-        if (reference.kind === 'task_plan') {
-          /** 原安排按准确代次等待整体完成，不采用重新安排后的成功状态。 */
-          const plan = reference.taskId ? new TaskWorkPlanningRepository(db).get(reference.taskId) : null;
-          if (!plan || plan.id !== reference.id || plan.generation !== reference.generation) return { status: 'outcome_unknown', errorCode: 'ZEUS_AUTOMATION_PLAN_REPLACED', errorMessage: '自动化关联的原工作安排已变化，请核对原分工交付。' };
-          /** 串行占位覆盖本代全部分工，非必要分工也可能仍在执行。 */
-          const items = plan.stages.flatMap((stage) => stage.items);
-          /** 读取各分工当前运行，安排取消本身不能证明 Provider 已停止。 */
-          const runs = items.map((item) => (item.currentRunId ? taskWorkRuns.getById(item.currentRunId) : undefined));
-          if (runs.some((run) => run && ['prepared', 'dispatching', 'active', 'waiting_input'].includes(run.status))) return { status: 'running' };
-          if (runs.some((run) => run?.status === 'outcome_unknown')) return { status: 'outcome_unknown', errorCode: 'ZEUS_AUTOMATION_PLAN_OUTCOME_UNKNOWN', errorMessage: '原工作安排存在结果未知的分工。' };
-          /** 全部分工停止后仍保留必要分工的失败，不用取消状态掩盖失败原因。 */
-          const required = items.filter((item) => item.arrangement?.required !== false);
-          if (required.some((item) => item.status === 'failed')) return { status: 'failed', errorCode: 'ZEUS_AUTOMATION_PLAN_WORK_FAILED', errorMessage: '原工作安排的必要分工失败。' };
-          return { status: plan.state === 'completed' ? 'completed' : plan.state === 'cancelled' ? 'cancelled' : 'running', paused: plan.state === 'paused' || plan.state === 'draft' };
-        }
-        if (reference.kind === 'workflow') {
-          /** 等待完整流程终结，第一份员工会话结束不能宣布成功。 */
-          const run = (digitalTeamWorkflowCoordinator?.getRunProjection(reference.id) as { run: import('@zeus/shared').DigitalTeamWorkflowRunRecord } | undefined)?.run;
-          if (!run) return undefined;
-          return {
-            status: run.status === 'completed' ? 'completed' : run.status === 'failed' ? 'failed' : run.status === 'cancelled' ? 'cancelled' : run.status === 'outcome_unknown' ? 'outcome_unknown' : 'running',
-            paused: run.controlState === 'paused',
-            errorCode: typeof run.error?.code === 'string' ? run.error.code : null,
-            errorMessage: typeof run.error?.message === 'string' ? run.error.message : null,
-          };
-        }
-        if (reference.kind === 'task_work') {
-          /** 已产出成果与验收成功分开读取，等待输入仍占用执行队列。 */
-          const run = taskWorkRuns.getById(reference.id);
-          if (!run) return undefined;
-          return {
-            status:
-              run.status === 'succeeded'
-                ? 'completed'
-                : run.status === 'runtime_completed'
-                  ? 'awaiting_review'
-                  : run.status === 'failed'
-                    ? 'failed'
-                    : run.status === 'cancelled'
-                      ? 'cancelled'
-                      : run.status === 'outcome_unknown'
-                        ? 'outcome_unknown'
-                        : 'running',
-            errorCode: run.errorCode,
-            errorMessage: run.errorMessage,
-          };
-        }
-        if (reference.kind === 'legacy_employee') {
-          /** 迁移中的旧执行继续使用自己的回执，不重建会话。 */
-          const execution = digitalEmployeeExecutions.getById(reference.id);
-          if (!execution) return undefined;
-          return {
-            status: execution.status === 'delivered' ? 'completed' : execution.status === 'failed' ? 'failed' : execution.status === 'cancelled' ? 'cancelled' : 'running',
-            errorCode: execution.errorCode,
-            errorMessage: execution.errorMessage,
-          };
-        }
-        return undefined;
-      },
-    });
-    digitalEmployeeOrchestrator = createDigitalEmployeeOrchestrator({
-      migrateAutomations: () => migrateEmployeeAutomationsToUnified(db),
-      acceptProjectWorkflowAssignment,
-      isAutomationMigrated: (automationId) => Boolean(automationTasks.getById(automationId)),
-      readProjectWorkflowRun: (runId) => {
-        /** 员工入口同样读取完整流程终态，而非初始会话。 */
-        const run = (digitalTeamWorkflowCoordinator?.getRunProjection(runId) as { run: import('@zeus/shared').DigitalTeamWorkflowRunRecord } | undefined)?.run;
-        return run
-          ? {
-              status: run.status === 'completed' ? 'completed' : run.status === 'failed' ? 'failed' : run.status === 'cancelled' ? 'cancelled' : run.status === 'outcome_unknown' ? 'outcome_unknown' : 'running',
-              paused: run.controlState === 'paused',
-              errorCode: typeof run.error?.code === 'string' ? run.error.code : null,
-              errorMessage: typeof run.error?.message === 'string' ? run.error.message : null,
-            }
-          : undefined;
-      },
-      server,
-      apiToken: options.apiToken,
-      workManagement: workManagementCommands,
-      workspaceGit: workspaceGitCommands,
-      workspaceGitOperations: {
-        prepare: prepareWorkspaceGitCommand,
-        execute: executeWorkspaceGitCommand,
-        isExplicitRejection: isWorkspaceGitExplicitRejection,
-      },
-      employees: digitalEmployees,
-      automations: digitalEmployeeAutomations,
-      executions: digitalEmployeeExecutions,
-      projectEvents: digitalEmployeeProjectEvents,
-      projects,
-      tasks,
-      taskEvents,
-      taskIntegrations,
-      taskWorkspaces,
-      stages: taskStages,
-      taskStageApplication,
-      conversations,
-      conversationSubmissions,
-      commandRuns,
-      conversationCapabilities: conversationCapabilityQueries,
-      conversationTurns,
-      taskWorkManagement,
-      executeTaskConversationIdempotent: (project, task, body, idempotencyKey) => executeTaskConversationIdempotent(project, task, body, idempotencyKey),
-      readTaskWorkspaceSnapshot,
-      createTask: (input, taskId, context) => workManagementCoreOperations.createUserTask(input, taskId, context),
-      resolveDefaultManagementStatus: (projectId) => resolveTaskManagementStatusConfigForProject(projectId).roles.defaultStatusId,
-      resolveCompletedManagementStatus: (projectId) => resolveTaskManagementStatusConfigForProject(projectId).roles.completedStatusId,
-      isTaskTerminal: taskManagementStatusIsTerminal,
-      appendAuditLog,
-      publishRealtimeEvent,
-      save: () => db.save(),
-      now,
     });
   }
 
@@ -5432,16 +4891,6 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
       cleanupErrors.push(error);
     }
     automationScheduler = null;
-    try {
-      await digitalTeamWorkflowCoordinator?.close();
-      await digitalEmployeeOrchestrator?.close();
-      await taskWorkManagement?.close();
-    } catch (error) {
-      cleanupErrors.push(error);
-    }
-    digitalEmployeeOrchestrator = null;
-    digitalTeamWorkflowCoordinator = null;
-    taskWorkManagement = null;
     commandCenter.close();
     if (platformMutableState.usageRefreshTimer) {
       clearInterval(platformMutableState.usageRefreshTimer);
@@ -5552,22 +5001,11 @@ export async function registerLocalServerPlatformRoutes(dependencies: LocalServe
   };
   return {
     close: closeLocalServerResources,
-    workTools: {
-      invoke: (input) => {
-        if (!taskWorkManagement) throw new Error('工作服务已停止。');
-        return taskWorkManagement.workTools.invoke(input);
-      },
-    },
-    /** 同一会话的显式续跑沿用独立工作的正式交付路径。 */
-    resumeFailedAgentWork: async (submission) => {
-      await taskWorkManagement?.resumeFailedAgentWork(submission);
-    },
     recover: () => {
       if (!readOnlyValidation) {
         gitDelivery.recover();
         workManagementTaskEffects.recover();
         repositoryDiscovery.recover();
-        digitalTeamWorkflowCoordinator?.kick();
       }
     },
     projectGitQueries,

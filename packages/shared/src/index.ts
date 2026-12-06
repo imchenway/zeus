@@ -917,22 +917,13 @@ export function zentaoInstanceApiBase(instance: Pick<ZentaoInstanceRecord, 'host
   return `${instance.host}${instance.basePath}/api.php/v1`;
 }
 
-/** 数字员工仅使用随应用分发的预置头像，不接受任意路径或网址。 */
-export const digitalEmployeeAvatarIds = ['loki', 'argus', 'eric', 'higgins', 'vidar'] as const;
-/** 头像身份跨模板与项目员工保持一致。 */
-export type DigitalEmployeeAvatarId = (typeof digitalEmployeeAvatarIds)[number];
-
 export * from './conversationCapabilities.js';
 export * from './faultReport.js';
 export * from './commandDeliveryDiagnostic.js';
-export * from './employeeWorkPlanning.js';
-export * from './employeeIdentity.js';
 export * from './automationActions.js';
-export * from './digitalTeamWorkflow.js';
 export * from './conversationWorkspace.js';
 export { gitConflictPreservationInstructions } from './gitConflictGuidance.js';
 export type { GitEnvironmentScope, GitEnvironmentWorkspace, GitEnvironmentSummary, GitEnvironmentStatus } from './gitEnvironmentSummary.js';
 
-export * from './workflowPrimitives.js';
 export * from './mobile.js';
 export * from './conversationSearch.js';

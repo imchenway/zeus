@@ -298,22 +298,6 @@ export const NotificationCenter = memo(function NotificationCenter({
                             <VisibleApplicationError error={error} language={zh ? 'zh-CN' : 'en'} />
                           </div>
                         ) : null}
-                        {item.source === 'automation' && item.canResume ? (
-                          <Button
-                            size="compact"
-                            className="automation-notification-resume"
-                            disabled={Boolean(model.busyId)}
-                            busy={model.busyId === `resume:${item.id}`}
-                            aria-label={zh ? `恢复“${title}”的剩余项目` : `Resume remaining projects for ${title}`}
-                            onClick={() => {
-                              return model.resume(item).then((resumed) => {
-                                if (resumed) surface.current?.focus({ preventScroll: true });
-                              });
-                            }}
-                          >
-                            {zh ? '恢复剩余项目' : 'Resume remaining projects'}
-                          </Button>
-                        ) : null}
                       </li>
                     );
                   })}

@@ -4,7 +4,7 @@ export type ImChannelId = (typeof imChannelIds)[number];
 
 export type ImChannelAvailability = 'available' | 'unsupported';
 export type ImConnectionState = 'pending_pairing' | 'active' | 'reconfiguration_required' | 'disabled';
-export type ImAgentPresetRef = { kind: 'zeus_default'; digitalEmployeeId: null } | { kind: 'digital_employee'; digitalEmployeeId: string };
+export type ImAgentPresetRef = { kind: 'zeus_default'; digitalEmployeeId: null };
 
 export interface ImChannelSnapshot {
   id: ImChannelId;

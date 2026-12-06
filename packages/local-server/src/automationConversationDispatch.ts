@@ -28,7 +28,7 @@ export function createAutomationConversationDispatch(options: {
           content: snapshot.prompt,
           delivery: 'queue',
           idempotencyKey: `automation:${run.id}`,
-          model: snapshot.modelId,
+          model: snapshot.modelSourceId === 'codex' ? snapshot.modelId : modelRef(snapshot.modelSourceId, snapshot.modelId),
           ...(snapshot.reasoningEffort ? { effort: snapshot.reasoningEffort } : {}),
           ...(snapshot.serviceTier ? { serviceTier: snapshot.serviceTier } : {}),
           permissionMode: snapshot.permissionMode,

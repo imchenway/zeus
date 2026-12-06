@@ -216,8 +216,8 @@ export function createCodexNativeConversationCoordinator(options: CreateCodexNat
     setRunState: (conversationId, state) => runStates.set(conversationId, state),
   });
   const zeusToolBroker =
-    options.browserAutomation || options.workTools || options.sourceContexts || options.automationAgents
-      ? createZeusToolBroker(options.browserAutomation, { audit: options.auditNativeTool, work: options.workTools, sources: options.sourceContexts, automationAgents: options.automationAgents })
+    options.browserAutomation || options.sourceContexts || options.automationAgents
+      ? createZeusToolBroker(options.browserAutomation, { audit: options.auditNativeTool, sources: options.sourceContexts, automationAgents: options.automationAgents })
       : undefined;
   /** 来源读取启用时，旧线程恢复也使用新建线程的完整工具目录。 */
   const resumeDynamicTools = options.sourceContexts ? codexConversationDynamicTools(zeusToolBroker, options.plugins ? codexPluginDynamicTools : []) : undefined;

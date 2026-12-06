@@ -46,7 +46,6 @@ import type { WorkspacePageProps } from '../features/workspace/workspaceContract
 import { readTaskZentaoLink, ZentaoPushModal } from './ZentaoSyncModal.js';
 import { ZentaoEffortModal } from './ZentaoEffortModal.js';
 import { useZentaoInstances } from './useZentaoInstances.js';
-import { TaskDetailDeliverables } from './TaskDetailDeliverables.js';
 import './task-detail.css';
 
 export interface TaskDetailPaneCopy {
@@ -91,10 +90,6 @@ export interface TaskDetailPaneCopy {
 export interface TaskDetailPaneContentProps {
   /** 各种详情呈现方式共用同一禅道客户端。 */
   zentaoClient?: DashboardClient;
-  /** 限定当前任务的工作记录、交付物和处理命令。 */
-  deliverableClient?: DashboardClient;
-  /** 任务详情打开期间接收本任务的工作和交付物变化。 */
-  subscribeTaskWork?: WorkspacePageProps['onSubscribeRealtimeEvents'];
   /** 同步后合并完整任务到现有共享缓存。 */
   onZentaoTaskUpdated?: (task: TaskRecord) => void;
   /** 可选择的项目来自当前工作区快照。 */
@@ -1617,18 +1612,6 @@ export function TaskDetailPaneContent(props: TaskDetailPaneContentProps) {
           <section className="task-detail-requirements" aria-label={zh ? '任务说明' : 'Requirements'}>
             {taskOverview}
           </section>
-          {props.deliverableClient ? (
-            <TaskDetailDeliverables
-              key={props.task.id}
-              taskId={props.task.id}
-              client={props.deliverableClient}
-              language={props.language}
-              revision={props.events[0]?.id ?? props.task.updatedAt}
-              readOnly={props.terminalReadOnly}
-              subscribe={props.subscribeTaskWork}
-              onOpenConversation={(conversationId) => props.onOpenConversation(props.task.id, conversationId)}
-            />
-          ) : null}
           <section className="task-detail-block" aria-label={props.copy.conversationsTitle} aria-busy={props.conversationsLoading}>
             <h2 className="task-detail-section-heading">{props.copy.conversationsTitle}</h2>
             {props.conversationsError ? (

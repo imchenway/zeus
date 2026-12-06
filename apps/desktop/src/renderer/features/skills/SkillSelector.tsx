@@ -130,54 +130,6 @@ export function SkillSelector(props: {
   );
 }
 
-export function SkillMultiSelector(props: {
-  client: Pick<NativeConversationAppClient, 'loadSkills'> | null;
-  projectId?: string;
-  value: string[];
-  onChange(value: string[]): void;
-  language: 'zh-CN' | 'en-US';
-  disabled?: boolean;
-  allowedIds?: readonly string[];
-  ariaLabel?: string;
-}) {
-  const [candidate, setCandidate] = useState('');
-  const [catalog, setCatalog] = useState<SkillCatalog | null>(null);
-  const zh = props.language === 'zh-CN';
-  return (
-    <span className="codex-skill-multi-selector">
-      <SkillSelector
-        adding
-        client={props.client}
-        projectId={props.projectId}
-        value={candidate}
-        onChange={(skillId) => {
-          setCandidate('');
-          if (skillId && !props.value.includes(skillId)) return props.onChange([...props.value, skillId]);
-        }}
-        language={props.language}
-        disabled={props.disabled}
-        allowedIds={props.allowedIds}
-        ariaLabel={props.ariaLabel ?? (zh ? '添加 Skill' : 'Add skill')}
-        onCatalogChange={setCatalog}
-      />
-      <span className="digital-employee-skill-policy-list">
-        {props.value.map((skillId) => {
-          const skill = catalog?.skills.find((candidate) => candidate.id === skillId);
-          return (
-            <span key={skillId} data-icon-tooltip={skill ? skill.invocation : skillId}>
-              <code>{skill?.name ?? (zh ? '原 Skill 已不可用' : 'Previous skill unavailable')}</code>
-              <Button unstyled type="button" disabled={props.disabled} onClick={() => props.onChange(props.value.filter((id) => id !== skillId))}>
-                {zh ? '移除' : 'Remove'}
-              </Button>
-            </span>
-          );
-        })}
-        {props.value.length === 0 ? <small>{zh ? '未选择 Skill。' : 'No skills selected.'}</small> : null}
-      </span>
-    </span>
-  );
-}
-
 function scopeLabel(scope: SkillCatalog['skills'][number]['scope'], zh: boolean): string {
   if (scope === 'plugin-personal') return zh ? 'Plugin · 个人' : 'Plugin · Personal';
   if (scope === 'plugin-project') return zh ? 'Plugin · 项目' : 'Plugin · Project';

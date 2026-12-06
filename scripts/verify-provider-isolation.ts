@@ -93,13 +93,13 @@ const operations = createTaskRuntimeOperations({
     },
   },
 });
-/** 会话、任务与员工目录必须各自保留 API 模型。 */
+/** 会话、任务与全局模型目录必须各自保留 API 模型。 */
 const conversation = await queries.readConversation(project.id);
 assert(conversation.models.some((model) => model.id === apiModel.id));
 assert.equal(conversation.codexAccount.signedIn, false);
 assert.equal(hasAvailableConversationModel(conversation), true);
 assert.equal((await queries.readTaskPush(project.id, task.id, { readProviderAccount: true })).taskId, task.id);
-assert((await queries.readDigitalEmployee()).models.some((model) => model.id === apiModel.id));
+assert((await queries.readGlobalModels()).models.some((model) => model.id === apiModel.id));
 assert.equal((await operations.resolveConversationCapabilities(project, apiModel.id)).models.length, 2);
 assert.equal(codexStarts, 0);
 await assert.rejects(operations.resolveConversationCapabilities(project, 'deleted:model'), { code: 'ZEUS_MODEL_UNAVAILABLE' });

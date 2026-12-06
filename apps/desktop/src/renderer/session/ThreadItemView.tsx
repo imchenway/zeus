@@ -94,8 +94,6 @@ const copy = {
     steeringQueued: '正在引导…',
     deletingQueued: '正在删除…',
     remoteDevice: '由远程设备发送',
-    retryExpert: '重试该专家',
-    retryingExpert: '正在重试…',
   },
   'en-US': {
     user: 'You',
@@ -141,8 +139,6 @@ const copy = {
     steeringQueued: 'Steering…',
     deletingQueued: 'Deleting…',
     remoteDevice: 'Sent from a remote device',
-    retryExpert: 'Retry this expert',
-    retryingExpert: 'Retrying…',
   },
 } as const;
 
@@ -177,14 +173,6 @@ export interface ThreadItemViewProps {
   queuedSteerDisabledReason?: string | null;
   onSteerQueuedSubmission?: (submissionId: string) => void | Promise<void>;
   onDeleteQueuedSubmission?: (submissionId: string) => void | Promise<void>;
-  onRetryExpertExecution?: (executionId: string) => void | Promise<void>;
-}
-
-function digitalEmployeeActor(value: unknown): { name: string; role: string } | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const actor = value as Record<string, unknown>;
-  if (actor.kind !== 'digital_employee' || typeof actor.name !== 'string' || !actor.name.trim()) return null;
-  return { name: actor.name.trim(), role: typeof actor.role === 'string' ? actor.role.trim() : '' };
 }
 
 function resourceTaskPushAttachmentKey(resource: ConversationResource): string | null {
@@ -532,7 +520,6 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
   const [queuedAction, setQueuedAction] = useState<'steer' | 'delete' | null>(null);
   const [queuedActionError, setQueuedActionError] = useState<unknown>(null);
   const [submittingEdit, setSubmittingEdit] = useState(false);
-  const [retryingExpert, setRetryingExpert] = useState(false);
   /** 当前 Markdown 渲染组件报告的正文就绪状态。 */
   const [markdownSettled, setMarkdownSettled] = useState(false);
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -605,18 +592,13 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
   const longUserMessage = role === 'user' && !taskPushLayout && !contextOnlyPlaceholder && itemText.length > 640;
   const visibleText = contextOnlyPlaceholder ? '' : longUserMessage && !expanded ? `${itemText.slice(0, 620).trimEnd()}…` : itemText;
   const structuredUserTokens = role === 'user' && !taskPushLayout && !contextOnlyPlaceholder ? structuredMessageTokens(itemText) : [];
-  const expertActor = role === 'assistant' ? digitalEmployeeActor(props.item.payload.actor) : null;
-  const expertExecutionId = typeof props.item.payload.expertExecutionId === 'string' ? props.item.payload.expertExecutionId : null;
-  const expertFailed = Boolean(expertActor && expertExecutionId && props.item.payload.expertStatus === 'failed');
   const label = subagentInput
     ? subagentInput.fromParent === true
       ? props.language === 'zh-CN'
         ? '来自主智能体'
         : 'From parent agent'
       : `${props.language === 'zh-CN' ? '来自智能体' : 'From agent'} ${typeof subagentInput.sender === 'string' ? subagentInput.sender : ''}`
-    : expertActor
-      ? [expertActor.name, expertActor.role].filter(Boolean).join(' · ')
-      : (providerRoleLabel(props.item, role, props.assistantLabel) ?? roleLabel(role, labels));
+    : (providerRoleLabel(props.item, role, props.assistantLabel) ?? roleLabel(role, labels));
   const command = normalizeType(props.item.type) === 'commandexecution' || normalizeType(props.item.type) === 'command';
   const mcpApp = normalizeType(props.item.type) === 'pluginmcpapp';
   /** 规则正文复用阶段正文样式，读屏名称保留其输入来源。 */
@@ -629,7 +611,7 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
         ? 'AGENTS.md 规则更新'
         : 'AGENTS.md instruction update'
       : label;
-  const showVisibleRoleLabel = Boolean(subagentInput || expertActor) || (role !== 'user' && role !== 'assistant' && role !== 'commentary' && role !== 'error');
+  const showVisibleRoleLabel = Boolean(subagentInput) || (role !== 'user' && role !== 'assistant' && role !== 'commentary' && role !== 'error');
   // 任务首发消息已经是工作面的稳定内容，内部创建进度只在底部统一呈现。
   const optimisticStatus = props.item.optimistic && !taskPushLayout ? optimisticDeliveryStatus(props.item, labels, props.waitingInQueue) : null;
   /** 排队操作沿用父级传入的权限，不从外观或本地状态推断可发送性。 */
@@ -719,7 +701,7 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
     <>
       {showMeta ? (
         <header className="session-thread-item-meta">
-          {showVisibleRoleLabel ? <strong className={expertActor ? 'session-expert-actor-label' : undefined}>{label}</strong> : null}
+          {showVisibleRoleLabel ? <strong>{label}</strong> : null}
           {optimisticStatus ? (
             <span className="session-item-state" role="status" aria-live="polite" aria-atomic="true">
               {optimisticStatus}
@@ -887,24 +869,6 @@ export const ThreadItemView = memo(function ThreadItemView(props: ThreadItemView
           <MessageRemoteDeviceIcon />
         </span>
       ) : null}
-      {expertFailed && props.onRetryExpertExecution ? (
-        <NoticeActionButton
-          action="primary"
-          className="session-expert-retry"
-          busy={retryingExpert}
-          disabled={retryingExpert}
-          onClick={() => {
-            setRetryingExpert(true);
-            setQueuedActionError(null);
-            return Promise.resolve(props.onRetryExpertExecution?.(expertExecutionId!))
-              .catch(setQueuedActionError)
-              .finally(() => setRetryingExpert(false));
-          }}
-        >
-          <ArrowClockwiseIcon aria-hidden="true" />
-          {retryingExpert ? labels.retryingExpert : labels.retryExpert}
-        </NoticeActionButton>
-      ) : null}
     </>
   );
 
@@ -1064,7 +1028,7 @@ function structuredMessageTokens(text: string): StructuredMessageToken[] {
     tokens.push({ label: computerLabel, kind: 'computer' });
     seen.add(computerLabel);
   }
-  const pattern = /(^|\s)([/@][^\s]+)/gu;
+  const pattern = /(^|\s)(\/[^\s]+)/gu;
   for (const match of searchableText.matchAll(pattern)) {
     const label = match[2]?.trim();
     if (!label || seen.has(label)) continue;
@@ -1074,7 +1038,7 @@ function structuredMessageTokens(text: string): StructuredMessageToken[] {
     seen.add(label);
     tokens.push({
       label,
-      kind: label === '/Computer Use' ? 'computer' : label.startsWith('@') ? 'expert' : 'skill',
+      kind: label === '/Computer Use' ? 'computer' : 'skill',
     });
   }
   return tokens;

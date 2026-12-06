@@ -72,12 +72,12 @@ const mutationRoutes: readonly MobileMutationRoute[] = [
   },
   {
     method: 'POST',
-    path: new RegExp(`^/api/tasks/${resourceSegment}/work-items$`, 'u'),
-    commandType: workManagementCommandTypes.taskWorkItemCreate,
+    path: new RegExp(`^/api/tasks/${resourceSegment}/conversations$`, 'u'),
+    commandType: conversationStartCommandTypes.taskConversationCreate,
     scopeKind: 'task',
     scopeGroup: 1,
-    prefix: 'task_work_item_',
-    fields: ['selection', 'previewSha256', 'expectedTaskRevision', 'expectedEmployeeRevision'],
+    prefix: 'task_conversation_',
+    fields: ['model', 'effort', 'serviceTier', 'permissionMode', 'workMode', 'collaborationMode', 'workspace', 'supplementalInfo'],
   },
   {
     method: 'POST',
@@ -184,7 +184,7 @@ const mutationRoutes: readonly MobileMutationRoute[] = [
 const queryRoutes = [
   /^\/api\/(projects|tasks)$/u,
   new RegExp(`^/api/tasks/(?!archived$)${resourceSegment}(/(events|conversation-choices))?$`, 'u'),
-  new RegExp(`^/api/projects/${resourceSegment}/(conversation-choices|conversation-choice-groups|digital-employees|codex-conversation-capabilities|codex-task-push-capabilities)$`, 'u'),
+  new RegExp(`^/api/projects/${resourceSegment}/(conversation-choices|conversation-choice-groups|codex-conversation-capabilities|codex-task-push-capabilities)$`, 'u'),
   new RegExp(`^${conversationPath}/(choice|readable-snapshot|model-history|pending-requests|queue-state|events|content|tool-results)$`, 'u'),
   new RegExp(`^${conversationPath}/turns/${resourceSegment}/(process|model-history|change-set/summary)$`, 'u'),
   new RegExp(`^${conversationPath}/turns/${resourceSegment}/change-set/${resourceSegment}/files$`, 'u'),
@@ -193,7 +193,7 @@ const queryRoutes = [
 /** 严格识别受支持的查询；预览本身仍由既有业务服务验证。 */
 export function isMobileQuery(method: string, path: string): boolean {
   if (method === 'GET') return queryRoutes.some((pattern) => pattern.test(path));
-  return method === 'POST' && (new RegExp(`^/api/tasks/${resourceSegment}/work-item-previews$`, 'u').test(path) || new RegExp(`^${conversationPath}/transcript/placements$`, 'u').test(path));
+  return method === 'POST' && new RegExp(`^${conversationPath}/transcript/placements$`, 'u').test(path);
 }
 
 /** 查询回执和提交命令使用相同身份，不允许一个设备猜测另一设备的操作。 */
@@ -230,7 +230,18 @@ export function mobileCommandRequest(deviceId: string, method: string, path: str
       if (answer.asNewMessage !== true) Object.assign(input, { delivery: 'steer_now', expectedTurnId: answer.providerTurnId });
     }
   }
-  if (route.commandType === workManagementCommandTypes.taskWorkItemCreate) validateMobileSelection(input.selection);
+  if (route.commandType === conversationStartCommandTypes.taskConversationCreate) {
+    validateMobileTaskWorkspace(input.workspace);
+    const workMode = input.workMode ?? input.collaborationMode ?? 'default';
+    delete input.collaborationMode;
+    Object.assign(input, {
+      mode: 'create',
+      source: 'task_push',
+      clientUserMessageId: `mobile_message_${digest(`${deviceId}:${operationId}`)}`,
+      permissionMode: input.permissionMode ?? 'read-only',
+      workMode,
+    });
+  }
   if (route.commandType === conversationDispatchCommandTypes.queueSendNow && (typeof input.expectedTurnId !== 'string' || !input.expectedTurnId.trim())) throw mobileError('请刷新并确认要引导的当前轮次。');
   if (route.commandType === conversationDispatchCommandTypes.serverRequestRespond && input.answerAttachments !== undefined) throw mobileError('手机暂不支持回答附件，请在 Mac 添加。');
   const issuedAt = typeof body.issuedAt === 'string' ? body.issuedAt : '';
@@ -254,16 +265,28 @@ export function mobileCommandRequest(deviceId: string, method: string, path: str
   };
 }
 
-/** 任务预览和派发共用边界，禁止嵌套输入绕过本机文件限制。 */
-export function validateMobileSelection(value: unknown): void {
-  const selection = mobileRecord(value);
-  if (Object.keys(selection).some((key) => !['employeeId', 'workspace', 'modelOverride', 'reasoningEffort', 'serviceTier', 'workMode', 'permissionMode', 'skillIds', 'selectedDeliverableIds', 'supplementalInfo'].includes(key)))
-    throw mobileError('任务推送包含不支持的字段。');
-  if (selection.workspace !== undefined) {
-    const workspace = mobileRecord(selection.workspace);
-    const keys = workspace.mode === 'create' || workspace.mode === 'direct' ? ['mode'] : workspace.mode === 'existing' ? ['mode', 'environmentId'] : workspace.mode === 'local' ? ['mode', 'branchName'] : [];
-    if (!keys.length || Object.keys(workspace).some((key) => !keys.includes(key))) throw mobileError('任务环境参数无效。');
+/** 任务环境参数白名单，禁止移动端传入任意路径绕过本机工作区边界。 */
+export function validateMobileTaskWorkspace(value: unknown): void {
+  if (value === undefined) return;
+  const workspace = mobileRecord(value);
+  if (workspace.mode === 'direct') {
+    if (Object.keys(workspace).some((key) => !['mode', 'confirmConcurrentWrites'].includes(key))) throw mobileError('任务环境参数无效。');
+    return;
   }
+  if (workspace.mode === 'existing') {
+    if (Object.keys(workspace).some((key) => !['mode', 'environmentId'].includes(key))) throw mobileError('任务环境参数无效。');
+    return;
+  }
+  if (workspace.mode === 'create' || workspace.mode === 'local') {
+    if (Object.keys(workspace).some((key) => !['mode', 'repositoryRevision', 'repositories'].includes(key)) || !Array.isArray(workspace.repositories)) throw mobileError('任务环境参数无效。');
+    const repoKeys = workspace.mode === 'create' ? ['repositoryId', 'sourceRef', 'branchName', 'includeLocalChanges'] : ['repositoryId', 'branchName'];
+    for (const entry of workspace.repositories) {
+      const repo = mobileRecord(entry);
+      if (Object.keys(repo).some((key) => !repoKeys.includes(key))) throw mobileError('任务环境仓库参数无效。');
+    }
+    return;
+  }
+  throw mobileError('任务环境参数无效。');
 }
 
 /** 移动投影使用当前宿主已有的轮次身份和任务设置。 */
@@ -330,8 +353,8 @@ export function projectMobileResponse(path: string, value: unknown, options: Mob
     const body = mobileRecord(value);
     return {
       ...projectModelCapabilities(body),
-      ...select(body, ['existingEnvironments']),
-      repositories: Array.isArray(body.repositories) ? body.repositories.map((repo) => select(repo, ['localTaskBranches'])) : [],
+      ...select(body, ['repositoryRevision', 'existingEnvironments']),
+      repositories: Array.isArray(body.repositories) ? body.repositories.map((repo) => select(repo, ['id', 'branch', 'sourceRefs', 'suggestedBranchName', 'localTaskBranches'])) : [],
     };
   }
   if (path.endsWith('/readable-snapshot')) {

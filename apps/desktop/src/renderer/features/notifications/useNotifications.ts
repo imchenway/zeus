@@ -258,30 +258,6 @@ export function useNotifications(input: {
     [client, language, refresh],
   );
 
-  /** 恢复成功后仅确认点击时的通知修订，失败时保留异常和原运行入口。 */
-  const resume = useCallback(
-    async (item: AutomationNotification): Promise<boolean> => {
-      if (actionInFlight.current || !client || !item.canResume) return false;
-      actionInFlight.current = true;
-      setBusyId(`resume:${item.id}`);
-      setActionError(null);
-      try {
-        await client.resumeAutomationRun(item.runId);
-        await client.acknowledgeAutomationNotification(item.id, item.revision);
-        await refresh();
-        return true;
-      } catch (error) {
-        setActionError(formatVisibleApplicationError(error, language === 'zh-CN' ? 'zh-CN' : 'en'));
-        await refresh();
-        return false;
-      } finally {
-        actionInFlight.current = false;
-        setBusyId(null);
-      }
-    },
-    [client, language, refresh],
-  );
-
   /** 单条图标可确认任意通知，不导航、不恢复或启动任何工作。 */
   const markRead = useCallback(
     async (item: NotificationItem): Promise<void> => {
@@ -314,10 +290,9 @@ export function useNotifications(input: {
       changeFilter,
       markAllRead,
       open,
-      resume,
       markRead,
     }),
-    [actionError, busyId, changeFilter, filter, items, loadError, loaded, loading, markAllRead, markRead, nextCursor, open, refresh, resume, unreadCount],
+    [actionError, busyId, changeFilter, filter, items, loadError, loaded, loading, markAllRead, markRead, nextCursor, open, refresh, unreadCount],
   );
 }
 

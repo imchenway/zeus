@@ -2442,13 +2442,13 @@ html[data-zeus-theme='dark'] .application-network-notice.macos-ai-app {
 }
 
 /* 普通裸容器内联错误保持克制；统一信标横条自行管理柔和底色。 */
-.macos-ai-app :is([role='alert'], [role='status'], .is-error):not(.zeus-notice):not(.digital-employee-feedback):not(.digital-team-message):not(.im-state-message):has(> span.application-error-inline) {
+.macos-ai-app :is([role='alert'], [role='status'], .is-error):not(.zeus-notice):not(.im-state-message):has(> span.application-error-inline) {
   background: transparent;
   color: var(--zeus-product-text);
   min-inline-size: 0;
 }
 
-.macos-ai-app .is-error:not(.zeus-notice):not(.digital-employee-feedback):not(.digital-team-message):not(.im-state-message):has(> span.application-error-inline) {
+.macos-ai-app .is-error:not(.zeus-notice):not(.im-state-message):has(> span.application-error-inline) {
   border-color: transparent;
 }
 

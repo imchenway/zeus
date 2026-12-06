@@ -188,7 +188,6 @@ export interface SessionWorkspaceStartInput {
   contextCapacityTokens?: number | null;
   mode: SessionStartMode;
   source?: 'code_review';
-  stageId?: string;
   task: SessionWorkspaceTask;
   inheritConversationId?: string;
   conversation?: NativeConversationChoice;
@@ -204,7 +203,6 @@ export interface SessionWorkspaceStartInput {
   goalObjective?: string;
   skillId?: string;
   pluginReferences?: PluginSkillReference[];
-  expertMentions?: Array<{ employeeId: string }>;
   skillReferences?: Array<{ id: string }>;
   computerUseRequested?: boolean;
   displayText?: string;
@@ -233,7 +231,6 @@ export interface ProjectSessionWorkspaceStartInput {
   effort?: string;
   goalObjective?: string;
   pluginReferences?: PluginSkillReference[];
-  expertMentions?: Array<{ employeeId: string }>;
   skillReferences?: Array<{ id: string }>;
   computerUseRequested?: boolean;
   displayText?: string;
@@ -249,7 +246,6 @@ export interface SessionWorkspaceActions {
   /** 普通读取复用进行中的目录请求；登录或配置变更后强制读取新目录。 */
   onLoadCapabilities?: (projectId: string, force?: boolean) => Promise<CodexConversationCapabilities>;
   onLoadSkills?: import('../features/codex/codexApiClient.js').CodexApiClient['loadSkills'];
-  onLoadDigitalEmployees?: (projectId: string) => Promise<import('../features/digital-employees/digitalEmployeeContracts.js').DigitalEmployeeRecord[]>;
   /** 解释失败原因后可直接打开对应的现有设置页。 */
   onOpenAiSettings?: (section: 'runtime' | 'models') => void;
   /** 输入建议的模型或档位需要用户修改时打开通用设置。 */
@@ -374,7 +370,6 @@ type StartNativeConversationPayload =
       conversationContext?: ConversationContextDraft;
       mode: 'create';
       source?: 'code_review';
-      stageId?: string;
       content: string;
       attachments?: NativeConversationAttachment[];
       inheritConversationId?: string;
@@ -387,7 +382,6 @@ type StartNativeConversationPayload =
       goalObjective?: string;
       skillId?: string;
       pluginReferences?: PluginSkillReference[];
-      expertMentions?: Array<{ employeeId: string }>;
       skillReferences?: Array<{ id: string }>;
       computerUseRequested?: boolean;
       displayText?: string;
@@ -476,7 +470,6 @@ export interface ConnectedSessionWorkspaceProps {
   onStartConversation?: SessionWorkspaceActions['onStartConversation'];
   onStartProjectConversation?: SessionWorkspaceActions['onStartProjectConversation'];
   onLoadSkills?: SessionWorkspaceActions['onLoadSkills'];
-  onLoadDigitalEmployees?: SessionWorkspaceActions['onLoadDigitalEmployees'];
   onOpenAiSettings?: SessionWorkspaceActions['onOpenAiSettings'];
   onOpenSuggestionSettings?: SessionWorkspaceActions['onOpenSuggestionSettings'];
   onOpenComputerSettings?: SessionWorkspaceActions['onOpenComputerSettings'];
@@ -980,7 +973,6 @@ export const ConnectedSessionWorkspace = memo(function ConnectedSessionWorkspace
       onOpenTaskGitDelivery: props.onOpenTaskGitDelivery,
       onLoadCapabilities: props.client.loadCodexConversationCapabilities ? loadConversationCapabilities : undefined,
       onLoadSkills: props.onLoadSkills,
-      onLoadDigitalEmployees: props.onLoadDigitalEmployees,
       onOpenAiSettings: props.onOpenAiSettings,
       onOpenSuggestionSettings: props.onOpenSuggestionSettings,
       onOpenComputerSettings: props.onOpenComputerSettings,
@@ -1000,7 +992,6 @@ export const ConnectedSessionWorkspace = memo(function ConnectedSessionWorkspace
     props.localActions,
     props.onChooseAttachments,
     props.onLoadSkills,
-    props.onLoadDigitalEmployees,
     props.onOpenAiSettings,
     props.onOpenSuggestionSettings,
     props.onOpenComputerSettings,
@@ -1566,7 +1557,6 @@ function buildProjectConversationStartPayload(input: ProjectSessionWorkspaceStar
     ...(input.contextCapacityTokens !== undefined ? { contextCapacityTokens: input.contextCapacityTokens } : {}),
     ...(input.goalObjective ? { goalObjective: input.goalObjective } : {}),
     ...(input.pluginReferences?.length ? { pluginReferences: input.pluginReferences } : {}),
-    ...(input.expertMentions?.length ? { expertMentions: input.expertMentions } : {}),
     ...(input.skillReferences?.length ? { skillReferences: input.skillReferences } : {}),
     ...(input.computerUseRequested ? { computerUseRequested: true } : {}),
     ...(input.displayText ? { displayText: input.displayText } : {}),
@@ -1611,7 +1601,6 @@ function isProjectConversationStartRequest(value: unknown): value is StartProjec
     (value.effort === undefined || typeof value.effort === 'string') &&
     (value.goalObjective === undefined || (typeof value.goalObjective === 'string' && Boolean(value.goalObjective.trim()) && [...value.goalObjective].length <= 4_000)) &&
     isPluginSkillReferences(value.pluginReferences) &&
-    isExpertMentions(value.expertMentions) &&
     isSkillReferences(value.skillReferences) &&
     (value.computerUseRequested === undefined || typeof value.computerUseRequested === 'boolean') &&
     (value.displayText === undefined || typeof value.displayText === 'string') &&
@@ -1640,10 +1629,6 @@ function isPluginSkillReferences(value: unknown): value is PluginSkillReference[
       value.length <= 64 &&
       value.every((reference) => isRecord(reference) && (reference.kind === 'plugin' || reference.kind === 'skill') && typeof reference.id === 'string' && Boolean(reference.id.trim()) && reference.id.length <= 512))
   );
-}
-
-function isExpertMentions(value: unknown): value is Array<{ employeeId: string }> | undefined {
-  return value === undefined || (Array.isArray(value) && value.length <= 8 && value.every((entry) => isRecord(entry) && typeof entry.employeeId === 'string' && Boolean(entry.employeeId)));
 }
 
 function isSkillReferences(value: unknown): value is Array<{ id: string }> | undefined {
@@ -1798,7 +1783,6 @@ function buildStartNativeConversationPayload(input: SessionWorkspaceStartInput):
     return {
       mode: 'create',
       ...(input.source ? { source: input.source } : {}),
-      ...(input.stageId ? { stageId: input.stageId } : {}),
       content,
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       ...(input.browserDraft?.submission ? { browserComments: input.browserDraft.submission.comments, browserCommentContent: input.browserDraft.submission.content } : {}),
@@ -1814,7 +1798,6 @@ function buildStartNativeConversationPayload(input: SessionWorkspaceStartInput):
       ...(input.goalObjective ? { goalObjective: input.goalObjective } : {}),
       ...(input.skillId ? { skillId: input.skillId } : {}),
       ...(input.pluginReferences?.length ? { pluginReferences: input.pluginReferences } : {}),
-      ...(input.expertMentions?.length ? { expertMentions: input.expertMentions } : {}),
       ...(input.skillReferences?.length ? { skillReferences: input.skillReferences } : {}),
       ...(input.computerUseRequested ? { computerUseRequested: true } : {}),
       ...(input.displayText ? { displayText: input.displayText } : {}),
@@ -1874,7 +1857,6 @@ function isStartNativeConversationRequest(value: unknown): value is StartNativeC
       (request.browserCommentContent === undefined || typeof request.browserCommentContent === 'string') &&
       (request.source === undefined || request.source === 'code_review') &&
       (request.skillId === undefined || (typeof request.skillId === 'string' && /^[a-f0-9]{32}$/u.test(request.skillId))) &&
-      (request.stageId === undefined || (typeof request.stageId === 'string' && Boolean(request.stageId))) &&
       (request.inheritConversationId === undefined || (typeof request.inheritConversationId === 'string' && Boolean(request.inheritConversationId))) &&
       (request.source !== 'code_review' ||
         (typeof request.inheritConversationId === 'string' &&
@@ -1888,7 +1870,6 @@ function isStartNativeConversationRequest(value: unknown): value is StartNativeC
       serviceTierOverrideField(request.serviceTier) &&
       (request.goalObjective === undefined || (typeof request.goalObjective === 'string' && Boolean(request.goalObjective.trim()) && [...request.goalObjective].length <= 4_000)) &&
       isPluginSkillReferences(request.pluginReferences) &&
-      isExpertMentions(request.expertMentions) &&
       isSkillReferences(request.skillReferences) &&
       (request.computerUseRequested === undefined || typeof request.computerUseRequested === 'boolean') &&
       (request.displayText === undefined || typeof request.displayText === 'string')
@@ -3526,7 +3507,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
         projectId={props.conversation?.projectId}
         restoreProjectModelPreferences={['project', 'task_development'].includes(conversationRuntimePreferenceKind(owner, props.conversation?.title))}
         onLoadExtensions={actions.onLoadSkills}
-        onLoadEmployees={actions.onLoadDigitalEmployees}
         taskId={props.conversation?.taskId ?? undefined}
         onOpenSuggestionSettings={actions.onOpenSuggestionSettings}
         onOpenComputerSettings={actions.onOpenComputerSettings}
@@ -4258,7 +4238,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps) {
           onStartProject={actions.onStartProjectConversation}
           onLoadCapabilities={actions.onLoadCapabilities}
           onLoadSkills={actions.onLoadSkills}
-          onLoadDigitalEmployees={actions.onLoadDigitalEmployees}
           onOpenSuggestionSettings={actions.onOpenSuggestionSettings}
           onOpenComputerSettings={actions.onOpenComputerSettings}
           onSelectProject={actions.onSelectNewConversationProject}
@@ -4444,7 +4423,6 @@ export function NewConversationComposer(props: {
   onStartProject?: SessionWorkspaceActions['onStartProjectConversation'];
   onLoadCapabilities?: SessionWorkspaceActions['onLoadCapabilities'];
   onLoadSkills?: SessionWorkspaceActions['onLoadSkills'];
-  onLoadDigitalEmployees?: SessionWorkspaceActions['onLoadDigitalEmployees'];
   onOpenSuggestionSettings?: SessionWorkspaceActions['onOpenSuggestionSettings'];
   onOpenComputerSettings?: SessionWorkspaceActions['onOpenComputerSettings'];
   onSelectProject?: SessionWorkspaceActions['onSelectNewConversationProject'];
@@ -4528,7 +4506,6 @@ export function NewConversationComposer(props: {
   const structuredSelectionRef = useRef<StructuredComposerSelection>({
     displayText: props.initialContent ?? '',
     promptText: props.initialContent ?? '',
-    expertMentions: [],
     skillReferences: [],
     pluginReferences: [],
     computerUseRequested: false,
@@ -5003,10 +4980,6 @@ export function NewConversationComposer(props: {
       return;
     }
     setOfflineSubmission(null);
-    if (submittedGoal && structured.expertMentions.length > 0) {
-      setLocalError(props.language === 'zh-CN' ? '目标模式暂不支持指定数字员工。请退出目标模式后再选择。' : 'Goal mode does not support choosing a digital employee. Exit goal mode before selecting one.');
-      return;
-    }
     if (props.owner.kind === 'project' && props.owner.projectId !== temporaryWorkspaceId && workspaceMode === 'worktree' && !isConversationWorktreeOptions(worktree)) {
       setLocalError(props.language === 'zh-CN' ? '请选择来源分支并填写工作树分支名。' : 'Choose a source branch and enter a worktree branch name.');
       return;
@@ -5077,7 +5050,6 @@ export function NewConversationComposer(props: {
           effort: selectedEffort || undefined,
           ...(submittedGoal ? { goalObjective: submittedGoal } : {}),
           ...(pluginReferences.length ? { pluginReferences } : {}),
-          ...(structured.expertMentions.length ? { expertMentions: structured.expertMentions } : {}),
           ...(skillReferences.length ? { skillReferences } : {}),
           ...(structured.computerUseRequested ? { computerUseRequested: true } : {}),
           displayText: submittedDisplayText,
@@ -5100,7 +5072,6 @@ export function NewConversationComposer(props: {
           effort: selectedEffort || undefined,
           ...(submittedGoal ? { goalObjective: submittedGoal } : {}),
           ...(pluginReferences.length ? { pluginReferences } : {}),
-          ...(structured.expertMentions.length ? { expertMentions: structured.expertMentions } : {}),
           ...(skillReferences.length ? { skillReferences } : {}),
           ...(structured.computerUseRequested ? { computerUseRequested: true } : {}),
           displayText: submittedDisplayText,
@@ -5305,7 +5276,6 @@ export function NewConversationComposer(props: {
               completion={suggestion.completion}
               onCompletionActiveChange={suggestion.onCompletionActiveChange}
               loadCatalog={props.onLoadSkills}
-              loadEmployees={props.onLoadDigitalEmployees}
               goalAvailable={goalAvailable}
               computerAvailable={computerAvailable}
               computerUnavailableReason={computerUnavailableReason}
@@ -5337,10 +5307,6 @@ export function NewConversationComposer(props: {
                 if (intent !== 'submit') return;
                 event.preventDefault();
                 if (/^\/goal(?:\s|$)/u.test(content.trim()) && goalAvailable) {
-                  if (structuredSelectionRef.current.expertMentions.length > 0) {
-                    setLocalError(props.language === 'zh-CN' ? '目标模式暂不支持指定数字员工。请退出目标模式后再选择。' : 'Goal mode does not support choosing a digital employee. Exit goal mode before selecting one.');
-                    return;
-                  }
                   // 只移除命令和前导空白，引用按原正文的后缀位置保留。
                   const objective = content.trimStart().slice('/goal'.length).trimStart();
                   if (['pause', 'resume', 'clear'].includes(objective.trimEnd())) return;
@@ -5391,10 +5357,6 @@ export function NewConversationComposer(props: {
                   data-active={goalInputActive ? 'true' : 'false'}
                   disabled={submitting || !props.owner}
                   onClick={() => {
-                    if (!goalInputActive && structuredSelectionRef.current.expertMentions.length > 0) {
-                      setLocalError(props.language === 'zh-CN' ? '目标模式暂不支持指定数字员工。请退出目标模式后再选择。' : 'Goal mode does not support choosing a digital employee. Exit goal mode before selecting one.');
-                      return;
-                    }
                     changeGoalInput(!goalInputActive);
                   }}
                 >

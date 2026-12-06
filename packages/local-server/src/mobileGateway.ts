@@ -6,7 +6,7 @@ import type { WebSocket } from 'ws';
 import { canonicalCommandInputJson, mobileDefaultPorts, mobileManagementCommands, mobileProtocol, parseCommandEnvelope, type MobileConfiguration, type MobileDevice, type MobilePairing, type MobileSettingsSnapshot } from '@zeus/shared';
 import type { CommandDeliveryRepository, SettingRepository, ZeusDatabase } from '@zeus/storage';
 import { disableMobileServe, enableMobileServe, MobileServeSetupError, readMobileTailscaleHost, type MobileServeOwnership } from './mobileTailscale.js';
-import { isMobileQuery, mobileCommandId, mobileCommandRequest, mobileError, mobileRecord, projectMobileConversationEvent, projectMobileResponse, validateMobileSelection, type MobileProjectionOptions } from './mobileBusinessRoutes.js';
+import { isMobileQuery, mobileCommandId, mobileCommandRequest, mobileError, mobileRecord, projectMobileConversationEvent, projectMobileResponse, type MobileProjectionOptions } from './mobileBusinessRoutes.js';
 
 /** 接入配置只属于当前数据根，不进入设置导出白名单。 */
 const mobileSettingKey = 'mobile.access';
@@ -435,9 +435,6 @@ export class MobileGateway {
         if (path.split('/').some((segment) => segment === '.' || segment === '..')) throw mobileError('请求路径无效。');
         const query = isMobileQuery(request.method, path);
         if (request.method === 'GET' && !query) throw mobileError('手机端未开放此查询。', 403);
-        if (query && request.method === 'POST' && path.endsWith('/work-item-previews')) {
-          validateMobileSelection(request.body);
-        }
         const payload = query ? request.body : mobileCommandRequest(device.id, request.method, path, request.body);
         const response = await this.options.core.inject({
           method: request.method as 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',

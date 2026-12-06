@@ -1,7 +1,6 @@
 import type { ConversationRepository, ConversationServerRequestRepository, ConversationTurnRepository, ZeusConversationServerRequestRecord } from '@zeus/storage';
 import type { NativeAcceptedOperation, NativeConversationRunState, RespondNativeRequestInput } from './codexNativeConversationContracts.js';
 import { coordinatorError, invalidServerRequestResponse, nativePendingRequestProjection, parseJsonRecord } from './codexNativeConversationPolicy.js';
-import type { taskWorkAssignmentApproval } from './taskWorkAssignmentApproval.js';
 
 export function createCodexPluginToolApprovalApplication(options: {
   conversations: ConversationRepository;
@@ -24,7 +23,6 @@ export function createCodexPluginToolApprovalApplication(options: {
     namespace: string;
     tool: string;
     argumentKeys: string[];
-    taskAssignment?: ReturnType<typeof taskWorkAssignmentApproval>;
   }): Promise<boolean> {
     const conversation = options.conversations.getById(input.conversationId);
     if (!conversation) throw coordinatorError('ZEUS_PLUGIN_TOOL_CONVERSATION_NOT_FOUND', 'Plugin 工具审批没有对应的持久会话。');
@@ -49,7 +47,6 @@ export function createCodexPluginToolApprovalApplication(options: {
         tool: input.tool,
         argumentKeys: input.argumentKeys,
         reason: 'Zeus Plugin MCP 工具按当前工具级策略需要审批。',
-        ...input.taskAssignment,
         availableDecisions: ['accept', 'decline', 'cancel'],
       },
       status: 'pending',

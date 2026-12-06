@@ -105,7 +105,7 @@ export interface ConversationMarkdownProps {
 
 export type StructuredMessageToken = {
   label: string;
-  kind: 'expert' | 'skill' | 'plugin' | 'plugin-skill' | 'computer';
+  kind: 'skill' | 'plugin' | 'plugin-skill' | 'computer';
 };
 
 interface MarkdownRuntimeContextValue {

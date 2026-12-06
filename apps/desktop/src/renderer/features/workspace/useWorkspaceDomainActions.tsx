@@ -21,7 +21,6 @@ import {
   type TaskManagementStatus,
   type TaskPriority,
   type TaskRecord,
-  type TaskStageRecord,
   type TaskType,
   type UpdateTaskRelationshipsRequest,
   type UpdateTaskRequest,
@@ -181,10 +180,6 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   /** 后台发现与当前推送弹窗的仓库更新共用独立生命周期。 */
   const refreshTaskModelPushRepositories = useProjectRepositoryDiscovery(state);
   const {
-    taskCreateTeamId,
-    setTaskCreateTeamId,
-    setDigitalTeamTask,
-    setDigitalTeamEntrySelection,
     actionState,
     activeProjectId,
     activeProjectIdRef,
@@ -1397,11 +1392,6 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         taskDetailTargetRef.current = createdTask.id;
         setActiveProjectSection('tasks');
         setTaskDetailPaneTaskId(createdTask.id);
-        if (taskCreateTeamId && !pushAfterCreate) {
-          setDigitalTeamTask(createdTask);
-          setDigitalTeamEntrySelection({ kind: 'template', templateId: taskCreateTeamId });
-          setActiveNavTarget('digital-teams');
-        }
         if (props.onLoadTaskEvents) {
           // 已创建成功后，事件读取失败不能让用户重复创建任务。
           void refreshOpenTaskEvents(createdTask.id);
@@ -1441,18 +1431,10 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   function openTaskCreateModal(parentTaskId: string | null = null): void {
     taskCopyRevisionRef.current += 1;
     setTaskCopyLoading(false);
-    setTaskCreateTeamId(null);
     taskCreateReturnFocusRef.current = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setTaskCreateForm({ ...buildTaskCreateInitialForm(appShellSettings.appLanguage), projectId: activeProjectId ?? '', parentTaskId });
     setTaskCreateError('');
     setTaskCreateModalOpen(true);
-  }
-
-  /** 从团队页复用新建任务表单，成功后将团队带到真实任务。 */
-  function openTaskCreateForTeam(templateId: string, projectId: string): void {
-    openTaskCreateModal();
-    setTaskCreateTeamId(templateId);
-    setTaskCreateForm((current) => ({ ...current, projectId }));
   }
 
   /** 复制仅预填可编辑内容，目标选择和保存沿用新建任务流程。 */
@@ -1496,7 +1478,6 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   function closeTaskCreateModal(): void {
     taskCopyRevisionRef.current += 1;
     setTaskCopyLoading(false);
-    setTaskCreateTeamId(null);
     setTaskCreateModalOpen(false);
     setTaskCreateError('');
     const restoreTaskCreateFocus = () => taskCreateReturnFocusRef.current?.focus();
@@ -2602,16 +2583,16 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
   }
 
   /** 点击后立即打开弹窗并异步读取完整资料；只有用户再次确认才会创建会话或执行任务。 */
-  async function openTaskModelPush(taskId: string, stage?: TaskStageRecord): Promise<void> {
+  async function openTaskModelPush(taskId: string): Promise<void> {
     // 同一任务重复点击只唤回已打开的系统窗口，不覆盖补充说明和附件。
-    if (taskModelPushTaskId === taskId && focusTaskPushWindow() && !stage) return;
+    if (taskModelPushTaskId === taskId && focusTaskPushWindow()) return;
     /** 当前任务及客户端属于同一次入口操作。 */
     const task = snapshot.tasks.find((candidate) => candidate.id === taskId);
     const client = props.nativeConversationClient;
     if (!task || taskModelPushPendingByTaskRef.current[task.id]?.status === 'submitting') return;
     if (taskModelPushEntryRef.current?.taskId === taskId && taskModelPushEntryRef.current.pending && isTaskModelPushOriginCurrent(taskModelPushEntryRef.current.origin, taskModelPushNavigationRef.current)) return;
     /** 同步登记请求，覆盖同一事件周期内的重复点击。 */
-    const entry = { taskId, stage, origin: taskModelPushNavigationRef.current, pending: true };
+    const entry = { taskId, origin: taskModelPushNavigationRef.current, pending: true };
     taskModelPushEntryRef.current = entry;
     const request = ++taskModelPushCapabilityRequestRef.current;
     setTaskModelPushEntry('checking');
@@ -2625,13 +2606,8 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     setTaskModelPushRuntimeCapabilities(runtimeCapabilities);
     setTaskModelPushForm({
       ...initialForm,
-      ...(stage ? { stageId: stage.id } : {}),
-      model: stage?.modelRef ?? initialForm.model,
-      effort: stage?.effort ?? initialForm.effort,
-      serviceTier: stage?.serviceTier ? { type: 'catalog', id: stage.serviceTier } : initialForm.serviceTier,
-      serviceTierDowngraded: stage?.serviceTier ? false : initialForm.serviceTierDowngraded,
-      workMode: stage?.workMode ?? remembered?.workMode ?? 'default',
-      permissionMode: stage?.permissionMode ?? remembered?.permissionMode ?? 'read-only',
+      workMode: remembered?.workMode ?? 'default',
+      permissionMode: remembered?.permissionMode ?? 'read-only',
     });
     setTaskModelPushStatus('loading');
     setTaskModelPushRefreshingRepositoryId(null);
@@ -2654,11 +2630,11 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     return request === taskModelPushCapabilityRequestRef.current && isTaskModelPushOriginCurrent(origin, taskModelPushNavigationRef.current);
   }
 
-  /** 首次加载失败后按原任务阶段重试，不丢失阶段模型或权限。 */
+  /** 首次加载失败后按原任务重试。 */
   function retryTaskModelPushEntry(): void {
     /** 重试信息只在当前任务入口期间有效。 */
     const entry = taskModelPushEntryRef.current;
-    if (entry && isTaskModelPushOriginCurrent(entry.origin, taskModelPushNavigationRef.current)) void openTaskModelPush(entry.taskId, entry.stage);
+    if (entry && isTaskModelPushOriginCurrent(entry.origin, taskModelPushNavigationRef.current)) void openTaskModelPush(entry.taskId);
   }
 
   /** 完整资料共用一条加载路径，接入返回时保留原表单与附件。 */
@@ -2674,7 +2650,6 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
         if (!runtimeCapabilities || taskCapabilitiesResolved || catalogGeneration !== modelCatalogGeneration() || !isTaskModelPushRequestCurrent(request, origin)) return;
         setTaskModelPushRuntimeCapabilities(runtimeCapabilities);
         setTaskModelPushForm((current) => {
-          if (current.stageId) return current;
           /** 只补齐模型配置，不覆盖用户正在填写的补充内容、附件或仓库选择。 */
           const normalized = resolveTaskModelPushInitialForm(runtimeCapabilities, current, current.skillId);
           return { ...current, model: normalized.model, effort: normalized.effort, serviceTier: normalized.serviceTier, serviceTierDowngraded: normalized.serviceTierDowngraded };
@@ -2713,11 +2688,11 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     setTaskModelPushCapabilities(capabilities);
     setTaskModelPushForm((current) => {
       /** 接入不同模型时恢复它自己的项目记忆；同模型刷新不覆盖正在编辑的表单。 */
-      const selectedForm = selected && !current.stageId && resolveModelCapability(capabilities.models, current.model)?.id !== selected.id ? selectTaskModelPushModel(current, capabilities.models, task.projectId, selected.id) : current;
+      const selectedForm = selected && resolveModelCapability(capabilities.models, current.model)?.id !== selected.id ? selectTaskModelPushModel(current, capabilities.models, task.projectId, selected.id) : current;
       const normalized = resolveTaskModelPushInitialForm(
         capabilities,
         {
-          model: selectedForm.stageId ? selectedForm.model : (selected?.id ?? selectedForm.model),
+          model: selected?.id ?? selectedForm.model,
           effort: selectedForm.effort,
           serviceTier: selectedForm.serviceTier,
           workMode: selectedForm.workMode,
@@ -2734,17 +2709,6 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
           serviceTier: normalized.serviceTier,
           serviceTierDowngraded: normalized.serviceTierDowngraded,
           environmentId: current.environmentId || normalized.environmentId,
-          ...(current.stageId ? { stageId: current.stageId } : {}),
-          ...(current.stageId
-            ? {
-                model: current.model,
-                effort: current.effort,
-                serviceTier: current.serviceTier,
-                serviceTierDowngraded: false,
-                workMode: current.workMode,
-                permissionMode: current.permissionMode,
-              }
-            : {}),
           supplementalInfo: current.supplementalInfo,
           supplementalAttachments: current.supplementalAttachments,
         },
@@ -2901,7 +2865,6 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
               mode: 'create',
               source: 'task_push',
               contextCapacityTokens: normalizedForm.contextCapacityTokens === undefined ? null : normalizedForm.contextCapacityTokens,
-              ...(normalizedForm.stageId ? { stageId: normalizedForm.stageId } : {}),
               model: selectedModel.id,
               ...(normalizedForm.effort ? { effort: normalizedForm.effort } : {}),
               ...serviceTierWireOverride(normalizedForm.serviceTier),
@@ -3466,7 +3429,6 @@ export function useWorkspaceDomainActions(state: WorkspaceQueryState) {
     openNativeConversationPage,
     openConversationById,
     openTaskCreateModal,
-    openTaskCreateForTeam,
     openTaskCopyModal,
     openTaskDetailPane,
     openTaskGitDelivery,

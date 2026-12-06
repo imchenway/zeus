@@ -2,7 +2,6 @@ import type { AsyncQuestionNotification, FilePreviewSourceWorkspace, WorktreeCle
 import { mergeTaskProjection } from '../tasks/taskQueryStore.js';
 import { compareConversationWorkStartedDesc, cloneTaskManagementStatusConfig, defaultTaskManagementStatusConfig, matchesTaskDeadline, projectTerminalOutput, type TaskDeadlineFilter, temporaryWorkspaceId } from '@zeus/shared';
 import type { ConversationSearchTarget } from '../../session/ConversationNavigation.js';
-import type { DigitalTeamEntrySelection } from '../digital-teams/DigitalTeamWorkspace.js';
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { reuseConversationQueryValue } from '../conversations/conversationQueryReuse.js';
 import type { GlobalAgentSettingsHandle } from '../../settings/GlobalAgentSettingsPane.js';
@@ -62,7 +61,6 @@ import {
   type TaskManagementStatus,
   type TaskPageViewMode,
   type TaskRecord,
-  type TaskStageRecord,
   type TaskStatusFilter,
   type TaskTableColumnPreferences,
   type TaskTemplateRecord,
@@ -575,12 +573,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   const gitDiffCopy = uiCopy.gitDiffWorkspace;
   const selectSearchPlaceholder = appShellSettings.appLanguage === 'zh-CN' ? '搜索选项' : 'Search options';
   const selectNoResults = appShellSettings.appLanguage === 'zh-CN' ? '没有匹配选项' : 'No matching options';
-  /** 任务入口上下文供团队页面和新建任务成功后的导航共用。 */
-  const [digitalTeamTask, setDigitalTeamTask] = useState<TaskRecord | undefined>();
-  /** 团队页面首次打开时选择的模板或运行。 */
-  const [digitalTeamEntrySelection, setDigitalTeamEntrySelection] = useState<DigitalTeamEntrySelection | undefined>();
-  /** 仅本次新建任务携带的团队，取消或完成后清空。 */
-  const [taskCreateTeamId, setTaskCreateTeamId] = useState<string | null>(null);
   const [taskCreateModalOpen, setTaskCreateModalOpen] = useState(false);
   const [taskDeleteDialogTaskId, setTaskDeleteDialogTaskId] = useState<string | null>(null);
   const [taskCreateForm, setTaskCreateForm] = useState<TaskCreateFormState>(() => buildTaskCreateInitialForm(appShellSettings.appLanguage));
@@ -588,10 +580,9 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
   const [taskModelPushTaskId, setTaskModelPushTaskId] = useState<string | null>(null);
   /** 入口检查与接入期间不展示确认页，失败保留在任务操作旁。 */
   const [taskModelPushEntry, setTaskModelPushEntry] = useState<'checking' | 'choose' | 'custom' | 'confirmation' | 'error'>('confirmation');
-  /** 同步阻止入口重复打开，失败时允许按原阶段和工作面身份重查。 */
+  /** 同步阻止入口重复打开，失败时允许按原工作面身份重查。 */
   const taskModelPushEntryRef = useRef<{
     taskId: string;
-    stage?: TaskStageRecord;
     origin: TaskModelPushNavigationTarget;
     pending: boolean;
     /** 重新确认只接续用户打开的那次失败推送。 */
@@ -2138,12 +2129,6 @@ export function useWorkspaceQueryState(props: WorkspacePageProps) {
     taskConversationReopenState,
     taskCreateError,
     taskCreateForm,
-    digitalTeamTask,
-    setDigitalTeamTask,
-    digitalTeamEntrySelection,
-    setDigitalTeamEntrySelection,
-    taskCreateTeamId,
-    setTaskCreateTeamId,
     taskCreateModalOpen,
     taskCreateReturnFocusRef,
     taskCreateTitleInputRef,

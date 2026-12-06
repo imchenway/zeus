@@ -1,4 +1,3 @@
-import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
 import type { ConversationDispatchPerformanceSample } from './performanceObservability.js';
 import type { AsyncQuestionAnswer } from '@zeus/shared';
 import type { ConversationSourceContextReader } from './conversationSourceContext.js';
@@ -75,8 +74,6 @@ export interface CreateCodexNativeConversationCoordinatorOptions {
   automationAgents?: Pick<BrowserAutomationPort, 'invoke'>;
   /** 主会话停止时联动停止已接纳的子任务。 */
   stopSubagents?(conversationId: string): Promise<void>;
-  /** 当前任务的本地编排工具。 */
-  workTools?: TaskWorkToolPort;
   /** 具备产品来源查询时，向模型注册只读历史入口。 */
   sourceContexts?: ConversationSourceContextReader;
   plugins?: ZeusConversationPluginRuntime;

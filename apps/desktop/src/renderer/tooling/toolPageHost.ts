@@ -3,10 +3,8 @@ export { MotionPresence } from '../ui/MotionPresence.js';
 /** 工具页通过宿主识别内部临时工作区，沿用共享标识而不直接依赖系统包。 */
 export { temporaryWorkspaceId } from '@zeus/shared';
 /** 自动化工具页通过宿主复用执行日校验、ACP 运行时判定和按规则时区转换时间的共享函数。 */
-export { automationEventTaskMissing, formatAutomationOnceInput, formatZeusDateTime, hasValidAutomationWeekdays, isAcpAgentKind, parseAutomationOnceInput } from '@zeus/shared';
-/** 自动化工具页的动作和员工目录类型统一由宿主暴露。 */
+export { formatAutomationOnceInput, formatZeusDateTime, hasValidAutomationWeekdays, isAcpAgentKind, parseAutomationOnceInput } from '@zeus/shared';
 export { type AutomationActionKind } from '@zeus/shared';
-export { type DigitalEmployeeTemplateRecord } from '../features/digital-employees/digitalEmployeeContracts.js';
 export { formatVisibleApplicationError, VisibleApplicationError, reportApplicationError } from '../ui/ApplicationErrorDialog.js';
 export { type CodexTaskPushModelCapability } from '../session/sessionTypes.js';
 export { type DashboardClient, type ProjectRecord } from '../apiClient.js';

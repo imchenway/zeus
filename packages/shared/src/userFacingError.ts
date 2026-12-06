@@ -50,22 +50,6 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
   [['ZEUS_CONVERSATION_RESOURCE_TOO_LARGE'], ['文件较大，无法在此预览。请打开文件或选择其他打开方式。', 'The file is too large to preview here. Open the file or choose another application.']],
   // 启动目录的诊断路径与维护命令留在详情，主提示只说明阻止启动的原因。
   [['ZEUS_DATA_ROOT_OFFLINE_ADOPTION_REQUIRED'], ['无法确认本地数据目录的归属，启动已停止。', 'Startup stopped because the local data folder could not be identified.']],
-  // 工作安排表单复用后端明确的校验原因，用户可按提示修正草稿。
-  [['请选择实际需要的成果类型。'], ['请为每份分工至少选择一种成果类型，再保存安排。', 'Select at least one output type for each assignment before saving the plan.']],
-  [['请安排 1 到 12 个阶段。'], ['请安排 1 到 12 个阶段。', 'Create between 1 and 12 stages.']],
-  [['每个阶段需要 1 到 24 份明确分工。'], ['每个阶段需要 1 到 24 份明确分工。', 'Each stage needs between 1 and 24 assignments.']],
-  [['每个阶段至少需要一份必要分工。'], ['每个阶段至少需要一份必要分工。', 'Each stage needs at least one required assignment.']],
-  [['请填写阶段名称。'], ['请填写阶段名称。', 'Enter a stage name.']],
-  [['请填写分工目标。'], ['请填写分工目标。', 'Enter an assignment objective.']],
-  [['请填写工作边界与完成标准。'], ['请填写工作边界与完成标准。', 'Enter the work scope and completion criteria.']],
-  [['阶段推进方式无效。'], ['请重新选择阶段通过后的动作。', 'Select the action to take after the stage passes again.']],
-  [['成果接纳方式无效。'], ['请重新选择成果接纳方式。', 'Select the output acceptance method again.']],
-  [['分工内容无效。'], ['分工内容无法读取，请重新检查工作安排。', 'The assignment could not be read. Review the work plan.']],
-  // 自动接纳的输入校验必须说明补齐方式，不把可纠正的表单错误显示为未知故障。
-  [
-    ['自动接纳需要至少一条明确的验证命令。', '验证命令不能为空。'],
-    ['请至少填写一条验证命令，并移除空白行，再保存安排。', 'Enter at least one verification command and remove blank lines before saving the plan.'],
-  ],
   [
     ['ZEUS_CONVERSATION_READ_FAILED', 'ZEUS_CONVERSATION_SNAPSHOT_V2_READ_FAILED', 'Snapshot V2 首屏身份、结构代次或事件水位不一致。'],
     ['会话内容暂时无法刷新', 'Conversation content could not be refreshed right now.', 'retry'],
@@ -137,20 +121,8 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
     ['已取消移动。', 'Move cancelled.'],
   ],
   [
-    ['当前版本尚不支持启动自定义阶段。', 'Custom stages cannot be started in this version.'],
-    ['当前版本尚不支持启动自定义阶段。', 'Custom stages cannot be started in this version.'],
-  ],
-  [
-    ['找不到已验收交付物所属的对话。', 'The conversation associated with the accepted deliverable could not be found.'],
-    ['找不到已验收交付物所属的对话。', 'The conversation associated with the accepted deliverable could not be found.'],
-  ],
-  [
     ['仓库已不在当前项目中。', 'The repository is no longer part of this project.'],
     ['仓库已不在当前项目中。', 'The repository is no longer part of this project.'],
-  ],
-  [
-    ['目标模式暂不支持指定数字员工。请退出目标模式后再选择。', 'Goal mode does not support choosing a digital employee. Exit goal mode before selecting one.'],
-    ['目标模式暂不支持指定数字员工。请退出目标模式后再选择。', 'Goal mode does not support choosing a digital employee. Exit goal mode before selecting one.'],
   ],
   [
     ['代码审查会话未被接受，请查看当前错误提示。', 'The code review conversation was not accepted. Check the current error notice.'],
@@ -192,40 +164,9 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
   [['ZEUS_LONG_TERM_MEMORY_CONFIRMATION_REQUIRED'], ['这条长期规则会影响后续操作，需要你明确确认后才能保存。', 'This long-term rule affects future actions and needs your explicit confirmation before it can be saved.']],
   [['ZEUS_LONG_TERM_MEMORY_HEAD_CONFLICT'], ['这条记忆的当前版本与本次修改不一致，请载入最新记忆后再修改。', 'The current version of this memory does not match this edit. Load the latest memory before editing.']],
   [['ZEUS_LONG_TERM_MEMORY_NOT_FOUND'], ['找不到要修改或移除的记忆，请刷新记忆列表。', 'The memory to edit or remove could not be found. Refresh the memory list.']],
-  [['ZEUS_TASK_WORK_TASK_TERMINAL'], ['任务已完成或取消，不能创建新工作项。请先重新打开任务。', 'The task is completed or cancelled and cannot accept new work. Reopen it first.']],
-  [['ZEUS_DIGITAL_EMPLOYEE_DISABLED'], ['这个数字员工已停用，请启用后再指派工作。', 'This digital employee is disabled. Enable it before assigning work.']],
-  [['ZEUS_DIGITAL_EMPLOYEE_AGENT_ENTRYPOINT_REQUIRED'], ['这个数字员工缺少可执行配置。请在员工设置中补齐配置并保存。', 'This digital employee has no executable configuration. Complete and save it in employee settings.']],
-  [
-    ['ZEUS_TASK_WORK_SKILL_INVALID', 'ZEUS_TASK_WORK_SKILL_UNAVAILABLE'],
-    ['所选技能当前不可用，请重新选择技能。', 'The selected skill is unavailable. Select a skill again.'],
-  ],
-  [
-    ['ZEUS_TASK_WORK_ENVIRONMENT_INVALID', 'ZEUS_TASK_WORK_LOCAL_BRANCH_INVALID', 'ZEUS_TASK_WORK_SOURCE_REF_UNAVAILABLE'],
-    ['所选任务分支或工作目录不可用。请重新选择可用分支或工作目录。', 'The selected task branch or working folder is unavailable. Select an available branch or folder.'],
-  ],
-  [['ZEUS_TASK_WORK_ENVIRONMENT_CLOSED'], ['所选任务工作目录已经关闭，请选择其他目录或新建目录。', 'The selected task working folder is closed. Select another folder or create one.']],
-  [
-    ['ZEUS_TASK_WORK_ENVIRONMENT_BUSY', 'ZEUS_TASK_WORK_LOCAL_BRANCH_CHECKED_OUT', 'ZEUS_TASK_WORK_LOCAL_BRANCH_MANAGED'],
-    ['所选分支或目录正在被其他工作使用。请选择其他目录，或先完成现有工作。', 'Other work is using this branch or folder. Select another folder or finish the existing work first.'],
-  ],
-  [['ZEUS_TASK_WORK_REPOSITORY_REVISION_REQUIRED'], ['未能读取完整项目仓库信息，暂时不能启动。请刷新仓库列表。', 'The project repository information could not be fully read, so work cannot start. Refresh the repository list.']],
-  [
-    ['ZEUS_TASK_WORK_CONTEXT_DELIVERABLE_INVALID'],
-    ['所选交付物尚未验收或不属于这项任务。请选择本任务中已验收的交付物。', 'The selected deliverable is not accepted or belongs to another task. Select an accepted deliverable from this task.'],
-  ],
-  [['ZEUS_TASK_WORK_MODEL_UNAVAILABLE'], ['项目中没有可用的所选模型。请在项目的“可用模型”中启用模型后重新选择。', 'The selected model is unavailable in this project. Enable it under the project’s Available models, then select it again.']],
-  [['ZEUS_TASK_WORK_REASONING_NOT_ALLOWED'], ['当前模型不支持所选推理强度，请选择支持的强度。', 'The model does not support the selected reasoning effort. Select a supported level.']],
-  [['ZEUS_TASK_WORK_SERVICE_TIER_NOT_ALLOWED'], ['当前模型不支持所选服务速率，请选择支持的选项。', 'The model does not support the selected service tier. Select a supported option.']],
-  [['ZEUS_TASK_WORK_COMMAND_PARAMETER_REQUIRED'], ['有必填命令参数尚未填写。请补齐表单中的必填项；详情中列出了对应参数。', 'Required command parameters are missing. Complete the required form fields; the details identify the parameters.']],
-  [
-    ['ZEUS_TASK_WORK_COMMAND_PARAMETER_INVALID', 'ZEUS_TASK_WORK_COMMAND_PARAMETER_UNKNOWN'],
-    ['命令参数的类型不正确或包含未定义项。请按命令表单重新填写，并查看详情中的参数名称。', 'A command parameter has the wrong type or is not defined. Enter values using the command form and check the parameter names in the details.'],
-  ],
   [
     [
       'ZEUS_GIT_COMMAND_OUTCOME_UNKNOWN',
-      'ZEUS_TASK_WORK_OUTCOME_UNKNOWN',
-      'ZEUS_TASK_WORK_STOP_OUTCOME_UNKNOWN',
       'ZEUS_AUTOMATION_DISPATCH_OUTCOME_UNKNOWN',
       'ZEUS_WORKSPACE_GIT_COMMAND_OUTCOME_UNKNOWN',
       'ZEUS_WORK_MANAGEMENT_EXTERNAL_OUTCOME_UNKNOWN',
@@ -523,7 +464,7 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
     ['请为每个代码仓库选择一个可用的来源分支，且不要重复选择仓库。', 'Choose one available source branch for each repository and avoid duplicate repositories.'],
   ],
   [
-    ['ZEUS_TASK_ENVIRONMENT_BUSY', 'ZEUS_TASK_WORK_DIRECT_WORKSPACE_BUSY'],
+    ['ZEUS_TASK_ENVIRONMENT_BUSY'],
     ['已有 AI 会话正在修改这个目录。请等待或停止该会话，或选择其他工作目录。', 'An AI conversation is already modifying this folder. Wait for it to finish, stop it, or choose another working folder.'],
   ],
   [
@@ -537,60 +478,6 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
   [['ZEUS_TASK_RUNTIME_CLEANUP_BUSY'], ['正在停止此任务的运行程序，暂时不能更改任务状态。请等待停止完成。', 'Programs running for this task are being stopped. Wait for them to stop before changing the task status.']],
   [['ZEUS_TASK_INTEGRATION_NOT_MERGED'], ['任务分支还没有合入来源分支，请先完成合入再推送。', 'The task branch has not been merged into its source branch. Merge it before pushing.']],
   [['ZEUS_TASK_PUSH_ATTACHMENT_UNAVAILABLE'], ['部分附件无法读取，因此没有创建对话。请检查或移除这些附件。', 'Some attachments cannot be read, so the conversation was not created. Check or remove those attachments.']],
-  [['ZEUS_TASK_WORK_DELIVERABLE_CORRUPT'], ['交付物内容未通过完整性检查，暂时不能使用。请查看详情并重新生成交付物。', 'The deliverable failed its integrity check and cannot be used. See the details and generate it again.']],
-  [['ZEUS_TASK_STAGE_INPUT_UNAVAILABLE'], ['无法完整读取上一阶段的交付物，因此当前阶段没有启动。请先检查该交付物。', 'The previous stage’s deliverable could not be fully read, so this stage did not start. Check that deliverable first.']],
-  [['ZEUS_TASK_WORK_CONVERSATION_REQUEST_SUPERSEDED'], ['这个待办已移到原任务对话中，请前往该对话处理。', 'This request has moved to the original task conversation. Handle it there.']],
-  [['ZEUS_TASK_WORK_DECISION_KIND_INVALID'], ['这个待办需要验收交付物，请使用接受或要求修改的操作。', 'This request requires deliverable review. Use the accept or request-changes action.']],
-  [['ZEUS_TASK_WORK_DELIVERABLE_EMPTY'], ['AI 已结束处理，但没有生成可提交的交付物。请查看会话内容后决定下一步。', 'The AI finished without producing a deliverable. Review the conversation before deciding what to do next.']],
-  [
-    [
-      'ZEUS_TASK_WORK_REVISION_CONFLICT',
-      'ZEUS_TASK_WORK_PREVIEW_STALE',
-      'ZEUS_TASK_WORK_CONTEXT_CHANGED',
-      'ZEUS_TASK_WORK_COMMAND_CONFIRMATION_STALE',
-      'ZEUS_TASK_WORK_OUTCOME_DECISION_STALE',
-      'ZEUS_TASK_WORK_COMMAND_FAILURE_STALE',
-      'ZEUS_TASK_STAGE_REVISION_CONFLICT',
-      'ZEUS_TASK_STAGE_DELIVERABLE_CONFLICT',
-    ],
-    ['这项工作已在其他位置更新，本次操作没有使用旧内容继续执行。请载入最新状态后重新确认。', 'This work was updated elsewhere. The action did not continue with the old content. Load the latest state and review it again.'],
-  ],
-  [['ZEUS_TASK_WORK_NOT_RETRYABLE'], ['这项工作当前不允许重新运行。请先查看它的最新状态并处理阻止继续的原因。', 'This work cannot be run again in its current state. Check its latest state and resolve the reason it is blocked.']],
-  [['ZEUS_TASK_WORK_COMMAND_CHANGED'], ['要执行的命令已被修改。请取消当前工作项，重新指派并确认新命令。', 'The command has changed. Cancel this work item, assign it again, and confirm the updated command.']],
-  [
-    ['ZEUS_TASK_WORK_OUTCOME_ACTION_INVALID'],
-    ['请先检查实际执行结果，再选择“确认成功”或“确认失败”。确认不会重新执行命令。', 'Check the actual result, then choose Confirm success or Confirm failure. Confirming does not run the command again.'],
-  ],
-  [
-    ['ZEUS_TASK_WORK_SKILL_SNAPSHOT_MISSING', 'ZEUS_TASK_WORK_PLUGIN_SKILL_SNAPSHOT_INVALID'],
-    ['这次运行缺少可用的技能记录，无法按原配置继续。请重新选择技能并创建新的运行。', 'This run has no usable skill record and cannot continue with its original settings. Select skills again and create a new run.'],
-  ],
-  [
-    ['ZEUS_TASK_WORK_SKILL_UNSAFE', 'ZEUS_TASK_WORK_SKILL_SNAPSHOT_PATH_INVALID'],
-    ['技能包含指向不允许位置的文件，Zeus 已阻止读取。请检查技能文件。', 'The skill contains files pointing to a disallowed location. Zeus blocked access. Check the skill files.'],
-  ],
-  [['ZEUS_TASK_WORK_SKILL_TOO_LARGE'], ['技能文件超过本次运行允许的大小，请减少不需要的文件。', 'The skill files exceed the size allowed for this run. Remove files that are not needed.']],
-  [
-    ['ZEUS_TASK_WORK_SKILL_CATALOG_UNAVAILABLE', 'ZEUS_TASK_WORK_PLUGIN_SKILL_CATALOG_UNAVAILABLE'],
-    ['当前无法读取技能列表，请在技能或插件设置中检查是否可用。', 'The skill list cannot be read. Check availability in skill or plugin settings.'],
-  ],
-  [
-    ['ZEUS_TASK_WORK_PLUGIN_SKILL_SNAPSHOT_STALE'],
-    ['所选插件技能已更新。请检查新版本并重新指派工作，当前运行不会自动切换版本。', 'The selected plugin skill was updated. Review the new version and assign the work again. The current run will not switch versions automatically.'],
-  ],
-  [
-    ['ZEUS_TASK_WORK_SKILL_SNAPSHOT_CORRUPT'],
-    ['保存的技能文件已损坏或变化，无法按原配置继续。请检查技能并创建新的运行。', 'The saved skill files are damaged or changed. The run cannot continue with its original settings. Check the skill and create a new run.'],
-  ],
-  [
-    ['ZEUS_TASK_STAGE_NOT_READY', 'ZEUS_TASK_STAGE_ACTIVE_ATTEMPT_EXISTS'],
-    ['这个阶段已经开始，不能修改它使用的配置。请结束当前处理后创建新的尝试。', 'This stage has started and its settings cannot be changed. End the current work before creating a new attempt.'],
-  ],
-  [
-    ['ZEUS_TASK_STAGE_DOWNSTREAM_STARTED'],
-    ['后续阶段已经开始，不能直接修改上一阶段的验收结果。请先取消后续阶段或要求返工。', 'A later stage has started, so the earlier review result cannot be changed directly. Cancel or request rework of the later stage first.'],
-  ],
-  [['ZEUS_TASK_STAGE_NOT_CONFIGURED'], ['当前阶段尚未选择可用模型，请先配置模型。', 'No available model is selected for this stage. Configure its model first.']],
   [
     ['ZEUS_TASK_BOARD_DERIVED_GROUP_READ_ONLY'],
     ['这列由任务的执行结果决定，不能通过拖动改变。请使用任务中对应的运行或分支操作。', 'This column is determined by task execution and cannot be changed by dragging. Use the task’s run or branch actions.'],
@@ -685,7 +572,7 @@ const explanations: ReadonlyArray<readonly [codes: readonly string[], explanatio
     ['Zeus 无法读取保存的插件配置。请查看错误详情并检查插件安装。', 'Zeus cannot read the saved plugin configuration. See the error details and check the plugin installation.'],
   ],
   [
-    ['ZEUS_SKILL_NOT_FOUND', 'ZEUS_SKILL_INPUT_INVALID', 'ZEUS_PLUGIN_REFERENCE_NOT_FOUND', 'ZEUS_TASK_WORK_PLUGIN_SKILL_UNAVAILABLE'],
+    ['ZEUS_SKILL_NOT_FOUND', 'ZEUS_SKILL_INPUT_INVALID', 'ZEUS_PLUGIN_REFERENCE_NOT_FOUND'],
     ['所选技能或插件在当前项目中不可用，请重新选择可用项。', 'The selected skill or plugin is unavailable in this project. Select an available item.'],
   ],
   [['ZEUS_SKILL_REFERENCE_DUPLICATE'], ['同一条消息不能重复选择同一个技能，请移除重复项。', 'The same skill cannot be selected twice for one message. Remove the duplicate.']],

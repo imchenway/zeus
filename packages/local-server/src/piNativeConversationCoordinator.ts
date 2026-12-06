@@ -2,8 +2,6 @@ import { modelResponseRetryPolicy } from '@zeus/ai-runtime';
 import { antigravityTextHash, readVerifiedAntigravityRequests, type AntigravityRequestUsage } from './antigravityRequestUsage.js';
 import { estimateAntigravityTurn, estimateAntigravityUsage, repairAntigravityTurn, repriceAntigravityRequests } from './antigravityUsagePricing.js';
 import { piSdkBinaryVersion } from '@zeus/ai-runtime';
-import type { TaskWorkToolPort } from './taskWorkDynamicTools.js';
-import { taskWorkAssignmentApproval } from './taskWorkAssignmentApproval.js';
 import { compactLargeToolPayload, LARGE_TOOL_PAYLOAD_COMPACT_BYTES } from './conversationStorageCompaction.js';
 import { isScopedExecutionApproval, type AsyncQuestionAnswer, type ConversationResource } from '@zeus/shared';
 import { createHash } from 'node:crypto';
@@ -247,8 +245,6 @@ export interface CreatePiNativeConversationCoordinatorOptions {
   automationAgents?: Pick<BrowserAutomationPort, 'invoke'>;
   /** 已交接的父轮次等待实际结果后再提醒。 */
   isOperationHandoff?(conversationId: string, turnId: string): boolean;
-  /** 当前任务的本地编排工具。 */
-  workTools?: TaskWorkToolPort;
   /** 与 Codex 共用产品来源及历史读取，不依赖 Pi JSONL 路径。 */
   sourceContexts?: ConversationSourceContextReader;
   auditNativeTool?: (event: ZeusToolAuditEvent) => void | Promise<void>;
@@ -449,8 +445,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
   const pendingApprovals = new Map<string, { resolve: (response: unknown) => void; session: AgentSessionIdentity; conversationId: string; delivered?: Promise<boolean>; responding?: boolean }>();
   let eventSequence = 0;
   const zeusToolBroker =
-    options.browserAutomation || options.workTools || options.sourceContexts || options.automationAgents
-      ? createZeusToolBroker(options.browserAutomation, { audit: options.auditNativeTool, work: options.workTools, sources: options.sourceContexts, automationAgents: options.automationAgents })
+    options.browserAutomation || options.sourceContexts || options.automationAgents
+      ? createZeusToolBroker(options.browserAutomation, { audit: options.auditNativeTool, sources: options.sourceContexts, automationAgents: options.automationAgents })
       : undefined;
 
   /** 将 Pi 发送前的 Plugin 检查写入权威队列；异常时保留消息并进入人工重试状态。 */
@@ -3573,16 +3569,8 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
     if (nativeTool) {
       const activeRun = [...runs.values()].reverse().find((candidate) => candidate.providerThreadId === request.session.nativeSessionId);
       if (!activeRun) throw piError('ZEUS_PI_RUN_NOT_ACTIVE', 'Pi 原生工具没有对应的活动轮次。');
-      if (nativeTool.namespace !== 'zeus_work' && context.permissionMode === 'read-only' && isZeusNativeToolMutation(nativeTool.namespace, nativeTool.tool, request.args)) {
+      if (context.permissionMode === 'read-only' && isZeusNativeToolMutation(nativeTool.namespace, nativeTool.tool, request.args)) {
         throw piError('ZEUS_PI_TOOL_READ_ONLY', '当前轮次为只读模式，已拒绝该工具的写入操作。');
-      }
-      // 员工指派复用当前会话审批，但不能由自动权限审查代替用户决定。
-      if (nativeTool.namespace === 'zeus_work' && nativeTool.tool === 'assign') {
-        const response = await requestInteraction(context, request, 'command', {
-          ...taskWorkAssignmentApproval(request.toolCallId, request.args),
-          availableDecisions: ['accept', 'decline', 'cancel'],
-        });
-        if (!readApprovalDecision(response)) throw piError('ZEUS_TASK_DISCUSSION_ASSIGNMENT_DECLINED', '用户未确认数字员工指派。请继续在当前会话处理原请求。');
       }
       // 与 Codex 共用原生宿主的全局开关，不按本轮输入框标签重复授权。
       const result = await zeusToolBroker!.invokePi({
@@ -3906,7 +3894,7 @@ export function createPiNativeConversationCoordinator(options: CreatePiNativeCon
       await options.db.save();
       if (options.requests.getById(persisted.id)?.status !== 'pending') return await response;
       publish('conversation.request.created', context.conversationId, { requestId: persisted.id, requestKind: kind, request: nativePendingRequestProjection(persisted, options.transcripts) });
-      if (!acp && kind !== 'request_user_input' && !payload.taskWorkAssignment && context.permissionMode === 'auto-review') {
+      if (!acp && kind !== 'request_user_input' && context.permissionMode === 'auto-review') {
         // 审查与人工回答竞争同一持久请求；先解决者生效，迟到结果不得覆盖。
         void (async () => {
           let review;

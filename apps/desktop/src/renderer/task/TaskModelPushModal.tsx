@@ -53,7 +53,6 @@ import { XIcon } from '@phosphor-icons/react/dist/csr/X';
 export interface TaskModelPushForm {
   /** 缺省使用模型默认，具体数值仅用于本次工作。 */
   contextCapacityTokens?: number | null;
-  stageId?: string;
   model: string;
   effort: string;
   serviceTier: NativeServiceTierSelection;
@@ -977,7 +976,7 @@ export function TaskModelPushModal(props: {
                   triggerLabel={modelValue ? modelPresentation.triggerLabel : zh ? '选择或接入模型' : 'Choose or connect a model'}
                   triggerIcon={modelValue ? modelProviderOptionForRef(modelValue).icon : undefined}
                   onChange={onModelChange}
-                  disabled={!runtimeCapabilities || modelPresentation.options.length === 0 || busy || Boolean(props.form.stageId)}
+                  disabled={!runtimeCapabilities || modelPresentation.options.length === 0 || busy}
                   searchPlaceholder={zh ? '搜索供应商或模型' : 'Search providers or models'}
                   emptyLabel={zh ? '没有匹配模型' : 'No matching models'}
                 />
@@ -1005,7 +1004,7 @@ export function TaskModelPushModal(props: {
                   }))}
                   triggerLabel={!selectedModel ? (props.status === 'loading' ? (zh ? '加载中…' : 'Loading…') : '—') : supportedReasoningEfforts.length === 0 ? (zh ? '不支持' : 'Not supported') : undefined}
                   onChange={(effort) => props.onChange({ ...props.form, effort })}
-                  disabled={supportedReasoningEfforts.length === 0 || busy || Boolean(props.form.stageId)}
+                  disabled={supportedReasoningEfforts.length === 0 || busy}
                   searchable={false}
                 />
               </label>
@@ -1025,7 +1024,7 @@ export function TaskModelPushModal(props: {
                       serviceTierDowngraded: normalizeServiceTierSelection(selection, selectedModel).downgraded,
                     });
                   }}
-                  disabled={!selectedModel || busy || Boolean(props.form.stageId)}
+                  disabled={!selectedModel || busy}
                   searchable={false}
                 />
               </label>
@@ -1052,7 +1051,7 @@ export function TaskModelPushModal(props: {
                     { value: 'plan', label: zh ? '规划' : 'Plan' },
                   ]}
                   onChange={(workMode) => props.onChange({ ...props.form, workMode })}
-                  disabled={busy || Boolean(props.form.stageId)}
+                  disabled={busy}
                   searchable={false}
                 />
               </label>
@@ -1065,11 +1064,11 @@ export function TaskModelPushModal(props: {
                   options={[
                     { value: 'read-only', label: zh ? '只读' : 'Read only' },
                     { value: 'auto', label: zh ? '请求批准' : 'Request approval' },
-                    { value: 'auto-review', label: zh ? '替我批准' : 'Approve for me', disabled: !selectedModel || selectedModel.agentKind === 'pi' || selectedModel.agentKind === 'copilot' || Boolean(props.form.stageId) },
+                    { value: 'auto-review', label: zh ? '替我批准' : 'Approve for me', disabled: !selectedModel || selectedModel.agentKind === 'pi' || selectedModel.agentKind === 'copilot' },
                     { value: 'full-access', label: zh ? '完全访问' : 'Full access' },
                   ]}
                   onChange={(permissionMode) => props.onChange({ ...props.form, permissionMode })}
-                  disabled={busy || Boolean(props.form.stageId)}
+                  disabled={busy}
                   searchable={false}
                 />
               </label>
@@ -1078,13 +1077,6 @@ export function TaskModelPushModal(props: {
               <p className="task-model-push-warning" role="status">
                 {zh ? '当前模型不支持所选档位，本次将使用标准速度。' : 'This model does not support the selected speed. This request will use standard speed.'}
               </p>
-            ) : null}
-            {props.form.stageId ? (
-              <small className="task-model-push-stage-lock">
-                {zh
-                  ? '本次使用任务阶段中设定的模型、速度和权限。若需调整，请返回任务详情修改尚未启动的阶段。'
-                  : 'This run uses the model, speed, and permissions set for the task stage. To change them, return to the task details and edit a stage that has not started.'}
-              </small>
             ) : null}
 
             <section className="task-model-push-supplement" aria-busy={inputResources.processing || undefined} aria-labelledby="task-model-push-supplement-label">
